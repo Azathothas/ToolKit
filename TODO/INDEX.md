@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 267  open 0  blocked 0  done 267
+total 281  open 12  blocked 0  done 269
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 0 | 0 | 127 | 127 |
-| P3 | 0 | 0 | 36 | 36 |
-| **all** | **0** | **0** | **267** | **267** |
+| P2 | 5 | 0 | 129 | 134 |
+| P3 | 7 | 0 | 36 | 43 |
+| **all** | **12** | **0** | **269** | **281** |
 
 ---
 
@@ -56,6 +56,20 @@ total 267  open 0  blocked 0  done 267
 | DOC-14 | P2 | M | done | The skills tell an agent things the tool does not do | [`docs.md`](docs.md) |
 | DOC-15 | P3 | S | done | The consumer register misses one consumer and describes another's call wrongly | [`docs.md`](docs.md) |
 | DOC-16 | P3 | S | done | Two configuration examples in the manual are refused as whole files | [`docs.md`](docs.md) |
+| HOST-01 | P2 | L | done | A server is set up by hand | [`host.md`](host.md) |
+| HOST-02 | P3 | M | open | host.sh has no rootless mode | [`host.md`](host.md) |
+| HOST-03 | P3 | L | open | host.sh converges only apt and systemd hosts | [`host.md`](host.md) |
+| HOST-04 | P2 | M | open | A blank second disk stays unformatted | [`host.md`](host.md) |
+| HOST-05 | P2 | L | open | The agent's own environment is still set up by hand | [`host.md`](host.md) |
+| HOST-06 | P2 | M | open | A build can starve the agents beside it | [`host.md`](host.md) |
+| HOST-07 | P3 | M | open | A host cannot measure its own memory settings | [`host.md`](host.md) |
+| HOST-08 | P3 | S | open | host.sh installs through its own helpers, not bootstrap.sh's table | [`host.md`](host.md) |
+| HOST-09 | P2 | M | done | An agent host has no disposable instances | [`host.md`](host.md) |
+| HOST-10 | P2 | S | open | CPU mitigations a guest cannot rule out cost up to six times on a system call | [`host.md`](host.md) |
+| HOST-11 | P3 | S | open | auditd's syscall rules slow every system call | [`host.md`](host.md) |
+| HOST-12 | P3 | M | open | Incus VMs under nested KVM fault pages four times slower than a microVM | [`host.md`](host.md) |
+| HOST-13 | P2 | L | open | Hosts without nested virtualisation cannot run a VM | [`host.md`](host.md) |
+| HOST-14 | P3 | S | open | --check misses what another tuning script left behind | [`host.md`](host.md) |
 | TOOL-01 | P1 | M | done | A record checker, so the counts cannot disagree with the rows | [`tooling.md`](tooling.md) |
 | TOOL-02 | P1 | S | done | One command that runs the whole local gate | [`tooling.md`](tooling.md) |
 | TOOL-03 | P0 | S | done | `git-sync.ps1` bound a gate string to the author identity | [`tooling.md`](tooling.md) |

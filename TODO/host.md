@@ -1,0 +1,720 @@
+# TODO: host
+
+Entries for [`scripts/common/host.sh`](../scripts/common/host.sh), which converges
+a Debian or Ubuntu server into a host that coding agents and a person share.
+
+[`INDEX.md`](INDEX.md) is the list; [`PROGRESS.md`](PROGRESS.md) is the order.
+
+---
+
+## HOST-01. A server is set up by hand
+
+**Source** [issue 46](https://github.com/Azathothas/ToolKit/issues/46) and [issue 47](https://github.com/Azathothas/ToolKit/issues/47)
+**Category** host, **Priority** P2, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A fresh VPS became an agent host through a runbook typed by hand. Issue 46
+lists ten defects that runbook met on one host, and issue 47 the memory and
+network settings measured there. A second host built from the runbook repeats
+every defect that nobody remembers.
+
+## Premise
+
+⚠ Written after the code, and measured against it. The operator asked for five
+VPSes from four providers to be provisioned, and `host.sh` was written to do it.
+
+Measured on those five KVM guests: 1 to 4 vCPU, 1 to 16 GB of RAM, 20 to 200 GB
+of disk. Three ran Debian 13 and two ran Debian 12. One carried a Debian cloud
+kernel. One was the hand-built host of issues 46 and 47, wiped first. Ubuntu was
+read, not driven.
+
+## Approach
+
+`scripts/common/host.sh`: POSIX sh, root, apt and systemd. Twenty-seven units
+run in a fixed order, each in its own subshell, so a unit that fails is recorded
+and the next one still runs. Each checks, applies and reports. `--check` changes
+nothing and exits 1 on drift. A full apply that fails nowhere keeps its arguments
+in `/var/lib/host/args`, and `--saved` repeats them.
+
+- Access: an account with a locked password and passwordless sudo; sshd key-only
+  on a chosen port, with the old port kept open until a second run closes it.
+- A second route that does not depend on Tailscale SSH: `--user-keypair`,
+  `--peer-keys` and `--ssh-peers` let the fleet's accounts reach each other on
+  OpenSSH over the tailnet, and `--tailscale-ssh no` turns Tailscale SSH off.
+- Firewall: ufw, with a timer that turns it off again unless confirmed.
+- Memory, from issue 47: zswap with zstd before disk swap, `/tmp` on disk,
+  swappiness 100, THP `madvise`, earlyoom, `MemoryLow` for login sessions.
+- Network, from issue 47: BBR and fq, 16 MB TCP ceilings, forwarding for an exit
+  node, IPv6 off where the host has no IPv6 route.
+- The rest: DNS over TLS, chrony with NTS and the KVM clock, a persistent journal,
+  auditd, vnstat, Docker CE and rootless Podman, Tailscale, unattended upgrades.
+
+⛔ It does not format a disk, install toolchains, or write agent instructions.
+`HOST-04` and `HOST-05` carry those.
+
+## Consumers
+
+None. No repository fetches `host.sh`. The operator copies it from a checkout.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check --saved
+```
+
+Run as root on a host that a full apply has provisioned. Passing is exit 0 and
+the line `failed: 0  drift: 0`.
+
+---
+
+## Closing
+
+**Closed 2026-12-01T10:10:56Z.** Five hosts were each applied, rebooted, applied
+again and checked. Two of them moved from Debian 12 to 13 inside the first
+apply. One booted from a cloud kernel into the generic one, since the cloud
+kernel has no zswap. The last apply on each host passed every unit, and the
+saved check exited 0 on all five.
+
+```text
+1v1g-racknerd      run rc=0 failed: 0  drift: 0 | saved-check exit=0
+1v1g-colocrossing  run rc=0 failed: 0  drift: 0 | saved-check exit=0
+3v4g-colocrossing  run rc=0 failed: 0  drift: 0 | saved-check exit=0
+4v16g-readydedis   run rc=0 failed: 0  drift: 0 | saved-check exit=0
+2v4g-upcloud       run rc=0 failed: 0  drift: 0 | saved-check exit=0
+```
+
+Guards planted on one host, each read from the process:
+
+```text
+sysctl drift planted: `--check --only sysctl` exit 1, then 0 after one apply
+root's authorized_keys moved away: ssh unit "failed", exit 1, nothing written
+--ssh-port 99999: exit 2;  --only nosuch: exit 2
+--check --json and --facts: both parse with jq
+```
+
+Defects the drive found beyond issue 46's ten. Each is fixed in the script:
+
+1. A Debian cloud kernel has no zswap at all. `--kernel generic` replaces it.
+2. A provider drop-in, `resolved.conf.d/ctrl-dns.conf`, added plain servers
+   after this script's. The resolver file is now read last and resets each list.
+3. A provider wrote netplan and ifupdown for one NIC, so `networking.service`
+   failed at every boot. The cleanup unit disables it when networkd owns the NIC.
+4. Purging `tasksel` removed `task-ssh-server`, which left `openssh-server`
+   marked automatic. Every package the script relies on is now marked manual.
+5. The hand-built host's `chrony.conf` lacked `confdir` and `sourcedir`, so no
+   drop-in was read. The time unit restores both lines.
+6. Two settings were derived from values that move: Docker's cache budget from
+   free space, and the dirty limits from MemTotal. Both now use stable inputs.
+7. ⚠ One provider's own firewall drops inbound 8022 and outbound 853, 4460 and
+   123. No setting on the host can change that, so the host keeps port 22 and
+   opportunistic DNS over TLS, and its clock runs from the KVM clock.
+8. Tailscale marked three exit nodes as unable to relay. An exit node advertises
+   `::/0`, and Tailscale wants IPv6 forwarding on even where IPv6 is off. The
+   sysctl unit now always sets it, and keeps router advertisements accepted on
+   an interface whose IPv6 route comes from them.
+9. Three files were written through `printf | put_file`. The pipe ran
+   `put_file` in a subshell, so those changes were never reported. They are
+   here-documents now.
+10. ufw's `limit` refuses a sixth SSH connection inside 30 s from one address.
+    A remote driver that opens many connections has to retry exit 255.
+
+11. ufw's SSH `limit` rule came before the tailnet's allow rule, so agents on the
+    tailnet were throttled too. The limit now names the public interface: a burst of
+    ten connections over the tailnet all succeeded.
+12. A review of six VPS tuning scripts added four more settings:
+    - Docker's `default-network-opts`, since `ip` binds only the default bridge's
+      published ports and Compose networks still published on 0.0.0.0;
+    - `ip-forward-no-drop`, checked by `dockerd --validate` before it is written;
+    - `PerSourcePenaltyExemptList` for the tailnet, where sshd supports it;
+    - ufw's `IPT_SYSCTL` pinned, plus a read-back of live sysctl values.
+
+Proved after round two: Tailscale SSH turned off on one host, then OpenSSH on
+8022 reached it from the operator's PC and from another host as the account;
+root was refused, and Tailscale SSH came back when turned on again. Tailscale's
+health list was empty on all five hosts.
+
+⚠ Not driven: Ubuntu, a host without the KVM clock, and a run without Tailscale.
+
+## HOST-02. host.sh has no rootless mode
+
+**Source** [issue 46](https://github.com/Azathothas/ToolKit/issues/46), "With and without root"
+**Category** host, **Priority** P3, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+`host.sh` exits 2 without root. Issue 46 asks for a rootless run that does the
+units an account can do alone and names the rest as skipped.
+
+## Premise
+
+Read, not measured: issue 46's table names the rootless units as layout,
+toolchains, the toolchain timer, git, shell and the instructions file. `HOST-05`
+owns most of those units.
+
+## Approach
+
+Build the rootless path after `HOST-05`. Then each unit reports root-only as a
+skip with that reason instead of the whole run exiting 2.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check
+```
+
+Run as an account without sudo: exit 0 or 1, and every root-only unit reported
+as skipped with a reason.
+
+## HOST-03. host.sh converges only apt and systemd hosts
+
+**Source** [issue 46](https://github.com/Azathothas/ToolKit/issues/46), "Across distributions"
+**Category** host, **Priority** P3, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+On dnf, zypper, apk, pacman or xbps, or without systemd, `host.sh` exits 2.
+
+## Premise
+
+Read, not measured: issue 46 names `dnf-automatic`, `transactional-update`,
+`grubby`, `doas` and OpenRC or runit as the parts that differ.
+
+## Approach
+
+Move the package and service calls behind the two seams that already exist,
+`apt_install` and `svc_enable_now`, and add the other managers there. Reuse
+`bootstrap.sh`'s detection, as `HOST-08` decides.
+
+⛔ Rolling and minimal distributions get a report of pending updates, not
+unattended upgrades.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check
+```
+
+On Fedora and on Alpine as root: exit 0 or 1, never 2.
+
+## HOST-04. A blank second disk stays unformatted
+
+**Source** [issue 46](https://github.com/Azathothas/ToolKit/issues/46), steps 1, 4 and 5
+**Category** host, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+A host with a second, blank disk keeps everything on its system disk.
+`host.sh` uses `/data` when it is already mounted and never creates it.
+
+## Premise
+
+Read in issue 46: the disk was proved blank by `wipefs -n` and zero bytes in its
+first 16 MiB, then partitioned, formatted and mounted by UUID with `nofail`.
+
+## Approach
+
+A `disk` unit that takes `--data-disk DEVICE` and refuses any device with a
+signature, a partition or a non-zero byte in its first 16 MiB. A `layout` unit
+then creates the work, tools, cache and tmp directories on it.
+
+⛔ No flag overrides the blank-disk refusal.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --only disk --data-disk /dev/vdb
+```
+
+On a blank disk: exit 0 and `/data` mounted. On a disk with a filesystem: exit 1
+and nothing written.
+
+## HOST-05. The agent's own environment is still set up by hand
+
+**Source** [issue 46](https://github.com/Azathothas/ToolKit/issues/46), steps 5, 6, 10, 13 and 14. The operator left it for a later session.
+**Category** host, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+`host.sh` builds the machine and stops at the account. The environment each
+agent runs in is still made by hand: toolchains, their update timer, one env
+file for every shell, git settings, the interactive layer and the instructions
+file.
+
+## Premise
+
+Read in issue 46. One fact was seen on the five hosts: `/usr/sbin` is not on a
+non-root `PATH` on Debian, so `ethtool` was not found as `agent`.
+
+## Approach
+
+Units `toolchains`, `toolchain-timer`, `env`, `git`, `shell`, `agents-md` and
+`motd`, run as the account. The env file is sourced before the interactive
+guard, so a non-interactive SSH command reads it. `--git-name` and `--git-email`
+come from the caller, never from the script.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+ssh agent@HOST 'command -v cargo uv node ethtool'
+```
+
+Exit 0, with all four found in a non-interactive SSH session.
+
+## HOST-06. A build can starve the agents beside it
+
+**Source** [issue 47](https://github.com/Azathothas/ToolKit/issues/47), "Builds in their own cgroup"
+**Category** host, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+A build and the agents share one memory pool. Issue 47 measured a 54% lower p95
+agent latency when the build ran in its own throttled cgroup.
+
+## Premise
+
+Measured in issue 47, on one 3.8 GB host. `HOST-01` built the other half of
+that result: every login session gets `MemoryLow`.
+
+## Approach
+
+Issue 47's `heavy-run` with shims for `cargo`, `make` and `ninja`, in a
+directory nothing else manages. It is first on the account's `PATH`, so it waits
+on `HOST-05`'s env file.
+
+⛔ A shim is written by renaming a new file over the target, never with `>`
+(issue 47, defect 1).
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+ssh agent@HOST 'cargo --version && systemctl --user list-units --type=scope'
+```
+
+Exit 0, and the cargo call ran in a transient scope with `MemoryHigh` set.
+
+## HOST-07. A host cannot measure its own memory settings
+
+**Source** [issue 47](https://github.com/Azathothas/ToolKit/issues/47), "For the script in #46"
+**Category** host, **Priority** P3, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+The memory settings rest on numbers measured on one host. Another host has to
+trust them, because nothing re-measures them.
+
+## Premise
+
+Read in issue 47: the harness is one build, N simulated agents, and PSI and
+vmstat deltas.
+
+## Approach
+
+`--bench` runs the harness, prints the same table as issue 47, and changes
+nothing.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --bench
+```
+
+Exit 0, and a table with wall time, PSI stall and agent latency.
+
+## HOST-08. host.sh installs through its own helpers, not bootstrap.sh's table
+
+**Source** [issue 46](https://github.com/Azathothas/ToolKit/issues/46), "Reuse, do not copy"
+**Category** host, **Priority** P3, **Effort** S, **Status** open
+
+---
+
+## Problem
+
+Issue 46 asked `host.sh` to install through `bootstrap.sh`. It calls apt itself
+through a small `apt_install`, so two scripts name packages in two ways.
+
+## Premise
+
+Read in both files. The two do different jobs: `bootstrap.sh` puts tools on
+`PATH` for an account, on any of twelve package managers. `host.sh` converges
+system state on apt alone, and it marks each package it relies on as manual.
+
+## Approach
+
+Decide before `HOST-03` makes `host.sh` cover more package managers.
+
+## Decision
+
+Recommendation: call `bootstrap.sh --toolset` for the tool names once `HOST-03`
+needs more than apt, and keep system packages in `host.sh`. Unruled.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check --saved
+```
+
+Exit 0 on a provisioned host after the change.
+
+## HOST-09. An agent host has no disposable instances
+
+**Source** the operator: every VPS, even a 1 GB one, should serve throwaway test machines, since most providers offer no API and no reset
+**Category** host, **Priority** P2, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+A cheap VPS with no provider API cannot be reset. Docker and Podman give a
+process tree, not a machine: no systemd, no Docker inside, no kernel of its own.
+A test that needs a whole machine has nowhere to run.
+
+## Premise
+
+Measured on the fleet. Debian 13's `incus` 6.0.4 cannot run Docker inside an
+instance; the fix is in 6.0.6 and 6.19. Zabbly's Incus 7.7 was installed on two
+hosts and driven: a container on a host without `/dev/kvm`, and a VM on a host
+with it.
+
+## Approach
+
+An opt-in `incus` unit: `--incus`, `--incus-subnet`, `--incus-pool`,
+`--incus-channel`.
+
+- Zabbly's packages, key pinned by fingerprint. `incus` with QEMU where
+  `/dev/kvm` exists, `incus-base` elsewhere.
+- A btrfs loop pool, so instances can never fill the host's disk. On a host with
+  a data disk, `/var/lib/incus` is bound onto it first.
+- A NAT bridge whose ACL rejects the tailnet, link-local and metadata, private
+  ranges and the host's public address. The firewall unit owns the three ufw
+  rules for DHCP, DNS and the route to the internet.
+- Profiles `docker` (nesting and syscall interception) and `eph` (isolated id
+  map, `/dev/net/tun`, hard memory limit).
+
+⛔ Never `ufw allow in on incusbr0`: it opens every listener on the host.
+
+⚠ Without the ACL an instance reaches the tailnet as the host: Tailscale
+accepts any packet leaving on `tailscale0`, and Incus masquerades the bridge.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+incus launch images:debian/13 t -p default -p docker && incus exec t -- docker run --rm hello-world
+```
+
+Run on a host with `--incus`: exit 0 and "Hello from Docker".
+
+---
+
+## Closing
+
+**Closed 2026-12-01.** Driven on two hosts before the unit was written, then
+converged by it on all five.
+
+```text
+4v16g-readydedis, incus-base 7.7, no /dev/kvm: container up with network 4.9 s
+  Docker CE 29.10.1, runc 1.5.3 inside: hello-world PASS, docker build PASS
+  incusd 83 MB RSS idle, lxcfs 3 MB, dnsmasq 5 MB
+  from the container: internet open; tailnet peer, 100.100.100.100, host 8022 on
+  the bridge and on the public address, 169.254.169.254 all closed; the same with
+  the host's dockerd running and FORWARD at DROP
+3v4g-colocrossing, incus 7.7 with QEMU, nested KVM: VM up with network 59 s
+  (image pull included); Docker inside: hello-world PASS, docker build PASS
+```
+
+Then the unit converged all five hosts, and `--check --saved` reported no drift on
+any of them. One container from the `eph` and `docker` profiles on each host, from
+a cold image:
+
+```text
+host               up with network   docker hello-world   incusd RSS
+1v1g-racknerd      28.0 s            PASS 46.6 s          69 MiB
+1v1g-colocrossing  28.3 s            PASS 58.7 s          70 MiB
+3v4g-colocrossing  10.0 s            PASS 26.5 s          113 MiB
+4v16g-readydedis    1.6 s            PASS 12.1 s          117 MiB
+2v4g-upcloud       40.5 s            PASS 56.8 s          105 MiB
+ACL on all five: internet open; tailnet peer, 100.100.100.100, host 8022 on the
+bridge and on the public address, 169.254.169.254 closed
+```
+
+Found on the way:
+
+1. `incus network acl create` and `incus profile create` read YAML from stdin
+   when stdin is not a terminal, so over SSH they wait forever. Every call in
+   the unit gets `</dev/null`.
+2. Inside a nested-KVM VM, a pipe round trip took 83 us on 2 vCPUs and 10.7 us
+   on 1, since every cross-vCPU wakeup is an interrupt the outer hypervisor
+   handles. A small throwaway VM should have one vCPU. `HOST-12` holds the
+   page-fault cost.
+
+## HOST-10. CPU mitigations a guest cannot rule out cost up to six times on a system call
+
+**Source** measured on `2v4g-upcloud` while comparing kernels for PVM
+**Category** host, **Priority** P2, **Effort** S, **Status** open
+
+---
+
+## Problem
+
+Debian's 6.12 kernel on an AMD Zen 5 guest turns on SRSO "Safe RET" ("no
+microcode") and TSA ("forcing mitigation on in a VM"). Both run on every system
+call and every return to user space.
+
+## Premise
+
+Measured with one boot of the same kernel with `spec_rstack_overflow=off
+tsa=off`, the auditd rules loaded in both:
+
+```text
+                 mitigated   without   ratio
+getppid          768 ns      ~125 ns   6x
+fork+wait        120 us      ~55 us    2.2x
+fork+exec        713 us      ~345 us   2x
+page fault       2163 ns     756 ns    2.9x
+pipe round trip  13.8 us     ~6.3 us   2x
+```
+
+Read, not measured: AMD's bulletins list Zen 5 as not affected by SRSO or TSA.
+The guest applies them because the hypervisor hides the CPU bits that say so.
+The Zen 3 host (`4v16g-readydedis`) is affected, so it keeps them.
+
+## Approach
+
+Make it a per-host choice, never a default: a flag that adds the two parameters
+to the kernel command line only on a CPU family the vendor lists as not
+affected.
+
+## Decision
+
+⚠ This turns off a security mitigation. Recommendation: apply it on Zen 5
+hosts only, after checking AMD's bulletins for each parameter. Unruled.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+grep -H . /sys/devices/system/cpu/vulnerabilities/spec_rstack_overflow /sys/devices/system/cpu/vulnerabilities/tsa
+```
+
+On a Zen 5 host after the change, both read "Vulnerable", and the bench numbers
+above hold.
+
+## HOST-11. auditd's syscall rules slow every system call
+
+**Source** measured on the fleet while looking for a slow `getppid`
+**Category** host, **Priority** P3, **Effort** S, **Status** open
+
+---
+
+## Problem
+
+Any syscall audit rule, and every `-w` watch, sends each system call through
+audit's slow path. The audit unit loads 17 rules.
+
+## Premise
+
+Measured, rules loaded and then removed:
+
+```text
+4v16g-readydedis  getppid 499 -> 227 ns   fork 196 -> 129 us
+3v4g-colocrossing getppid 700 -> 494 ns
+4v16g-readydedis  cc -O2 x25 1.41 -> 1.36 s (3%)   find /usr 0.16 -> 0.12 s (33%)
+```
+
+## Approach
+
+`--audit full | logins | off`: `logins` keeps auditd for the PAM and login
+records, which cost nothing per syscall, and drops the syscall rules.
+
+## Decision
+
+The operator asked for forensic evidence. Recommendation: keep `full` on hosts
+that face untrusted code, `logins` on build hosts. Unruled.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+auditctl -l
+```
+
+With `--audit logins`: "No rules", and `getppid` within 10% of the unaudited
+figure.
+
+## HOST-12. Incus VMs under nested KVM fault pages four times slower than a microVM
+
+**Source** measured on `3v4g-colocrossing` during `HOST-09`
+**Category** host, **Priority** P3, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+In an Incus VM on a nested-KVM host, a first touch of a page costs 40 to 60
+us. The same guest work in a Cloud Hypervisor microVM on the same host costs
+10 us.
+
+## Premise
+
+Measured. Incus backs VM memory with `memory-backend-memfd` and `share=on`.
+`transparent_hugepage/shmem_enabled=advise` did not change it: ShmemHugePages
+stayed 0.
+
+## Approach
+
+Measure each suspect alone: the guest kernel (the image's Debian kernel against
+the microVM's), private memory instead of shared, and pre-faulted memory.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+incus exec VM -- /root/bench /bin/true 128
+```
+
+`page_fault` within 2x of the microVM's figure on the same host.
+
+## HOST-13. Hosts without nested virtualisation cannot run a VM
+
+**Source** the operator, and [PodUtils/podos issue 1](https://github.com/PodUtils/podos/issues/1)
+**Category** host, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+Three of the five hosts have no `/dev/kvm`, and their providers do not offer
+nested virtualisation. Incus VMs, Firecracker and Kata cannot run there.
+
+## Premise
+
+Measured with PVM (cocoonstack's 6.12.33 host kernel, its guest kernel, stock
+Cloud Hypervisor v55), booted once through `grub-reboot` and then reverted. A
+guest against native on the same kernel:
+
+```text
+                   Intel Xeon Gold 6152   AMD EPYC 9575F (Zen 5)
+boot to userspace  0.14 s                 0.06 s
+fork+wait          4.6x                   6.5x
+fork+exec          3.0x                   2.5x
+page fault         4.3x                   6x
+pipe round trip    1.4x                   0.8x
+cpu                1.0-1.1x               1.0x
+nested KVM (Intel Xeon E5-2697 v2): page fault 2.6x, fork+exec 2.7x, cpu 1.0x
+```
+
+The Intel host needs `pti=off`, since PVM refuses to load where KPTI is on. The
+AMD host needs neither that nor anything else but `no5lvl`. The packaged host
+kernel is 6.12.33, far behind Debian's stable fixes.
+
+## Approach
+
+A host-kernel unit, two phases like the test: `grub-reboot` once, prove SSH,
+then commit. Prefer a PVM kernel that tracks stable.
+
+## Decision
+
+Recommendation: wait for a PVM kernel on current stable before any host runs
+untrusted code on it. Unruled.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+ls -l /dev/kvm && cloud-hypervisor --version
+```
+
+On a host without nested virtualisation: `/dev/kvm` exists and a guest boots.
+
+## HOST-14. --check misses what another tuning script left behind
+
+**Source** a review of six VPS tuning scripts, kept outside this tree
+**Category** host, **Priority** P3, **Effort** S, **Status** open
+
+---
+
+## Problem
+
+Tuning scripts leave sysctl files, `limits.d` files and services that change
+what this script set. `--check` now reads live sysctl values back, but it does
+not name the file or service responsible.
+
+## Premise
+
+Read in the scripts' source. One of them points ufw's `IPT_SYSCTL` at
+`/etc/sysctl.conf`, which ufw applies after sysctl.d. The firewall unit now
+pins that setting.
+
+## Approach
+
+List the known files and services in one table, and report each one found.
+
+## Consumers
+
+None.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check --saved --only sysctl,limits
+```
+
+With a foreign file planted: exit 1, and the file named in the report.

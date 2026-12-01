@@ -93,6 +93,7 @@ the language does.**
 | [`common/set-record.mjs`](common/) and [`common/write-file.mjs`](common/) | ⛔ **Neither needs one.** They are node, and node is the same program on every host: no `sed`, no `sort`, no shell built-ins, no aliases. ⚠ A twin for `set-record` would be a second implementation of table arithmetic, in the one file whose whole job is that the arithmetic is right. ⚠ What they need instead is node, which is the one dependency anything under `scripts/` has. |
 | [`common/check-twins.sh`](common/) | ⛔ **It cannot have one.** It works by running both halves of every pair, so it needs a POSIX shell no matter what language it is written in. |
 | [`common/bootstrap.sh`](common/), [`common/tmux.conf`](common/) and [`common/shell-profile.sh`](common/) | ⛔ **No twin.** The job is to drive a Unix package manager inside a Unix userland, and to configure a Unix shell. A PowerShell half would have nothing to install and nowhere to install it, and none of the three is a check. |
+| [`common/host.sh`](common/) | ⛔ **No twin.** Its job is the system state of a Linux server: sshd, a firewall, swap, sysctls and services under systemd. Windows has none of them, and it is not a check. |
 | [`../tools/windows/wsl-toolkit/`](../tools/windows/wsl-toolkit/README.md) | ⛔ **Not a check and not a script.** It is a Go module, and the gate's `go` check is the check OVER it. Its release refusals are `repo release`, under [`../tools/repo/`](../tools/repo/). |
 | [`cc_profile/`](cc_profile/README.md) | ⛔ **No twin.** Its job is the Claude desktop app on Windows: an MSIX package, `CreateProcess`, consoles, jobs and shortcuts. A POSIX half would have no such app to start. |
 | [`ag_profile/`](ag_profile/README.md) | ⛔ **No twin.** Its job is the Antigravity desktop app on Windows: isolated user data, `CreateProcess`, consoles, jobs and shortcuts. A POSIX half has no Windows desktop app to launch. |
@@ -727,6 +728,50 @@ Exit codes: 0 done, 1 something asked for could not be installed, 2 could not ru
 
 ```sh
 sh scripts/common/bootstrap.sh --toolset agent --dry-run
+```
+
+### `common/host.sh`
+
+Turn a Debian or Ubuntu server into a host that coding agents and a person share
+over SSH. Each run checks, applies and reports, so a second run changes nothing.
+
+⭐ **Twenty-eight units, in a fixed order.** Each one runs in its own subshell. A
+unit that fails is reported, and the next unit still runs. `--list-units` prints
+them, and `--only` and `--skip` take their names.
+
+⭐ **`--check` changes nothing and exits 1 on drift.** A full apply that fails
+nowhere keeps its arguments in `/var/lib/host/args`. `--check --saved` then asks
+whether the host still matches what it was provisioned as.
+
+⛔ **It does not lock its caller out on purpose.** It refuses to turn password
+login off while root has no key. A port move keeps the old port open until a
+second run closes it. `--firewall-rollback MIN` turns the firewall off again
+unless `--confirm-firewall` runs first.
+
+⭐ **OpenSSH is a route of its own, not a fallback.** `--user-keypair`,
+`--peer-keys` and `--ssh-peers` let the hosts of a fleet reach each other on the
+OpenSSH port over the tailnet. A peer key logs in only from a tailnet address.
+`--tailscale-ssh no` then turns Tailscale SSH off and loses no access.
+
+⚠ **Long apt runs die with the SSH session that started them.** Start it under
+`systemd-run` when it runs over SSH. The upgrade and the release units can each
+take many minutes.
+
+⚠ **Docker and Podman cannot share one image store.** Neither engine reads the
+other's. The containers unit installs both, starts Docker only on first use and
+prunes both daily.
+
+⭐ **`--incus` adds throwaway machines.** Docker runs inside its containers and VMs.
+The bridge's ACL keeps every instance off the tailnet, the host and private
+ranges. VMs need `/dev/kvm`; elsewhere the unit installs the container-only
+package.
+
+It needs root, apt and systemd. Anything else exits 2 with the reason.
+
+Exit codes: 0 done, 1 a unit failed or drift was found, 2 could not run.
+
+```sh
+sudo sh scripts/common/host.sh --check --hostname 2v4g-example --ssh-port 8022
 ```
 
 ### `common/tmux.conf`

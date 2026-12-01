@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-10-21T08:31:38Z, resumed 2026-10-24T01:18:23Z and 2026-10-26T20:40Z; it ends on wsl-toolkit-v9.0.1
-baseline        9784821, gate 24 of 24, 139,905 tracked lines, 600 mutation rows
-head            this commit: wsl-toolkit 9.0.1 published from 2225272, installed, driven and accepted
-entries         total 267  open 0  blocked 0  done 267
-this session    ruling 31, then rulings 32 to 36
+session started 2026-12-01T08:31:00Z; it ends on HOST-09, Incus on five hosts provisioned by host.sh
+baseline        92b4599, gate 24 of 24 with host.sh staged
+head            this commit: scripts/common/host.sh, HOST-01 and HOST-09 done, HOST-02 to HOST-08 and HOST-10 to HOST-14 filed
+entries         total 281  open 12  blocked 0  done 269
+this session    issues 46 and 47, driven on five VPSes for the operator
 ```
 
 ## Baseline
@@ -47,62 +47,50 @@ Measured on this host unless a row says read.
 
 ## This session
 
-- ⭐ **Two releases**: `wsl-toolkit-v9.0.0`, a major, and `v9.0.1`. Each was published with
-  22 assets, self-updated here and driven. 9.0.1's full acceptance suite passed 111 of 111 on
-  a fresh instance.
-- ⭐ **Ruling 36's leftovers are finished here**, with nothing handed back: `WSL-134`,
-  `WSL-135`, `WSL-138`, `WSL-158`, `WSL-159`, `WSL-196` to `WSL-205` and `TOOL-40`. Each group
-  was reviewed adversarially and repaired before it merged.
-- ⭐ **The drives and the acceptance run found four more, and each is closed**: `WSL-206`,
-  `DOC-16`, `TOOL-41` and `WSL-207`.
-- ⭐ **This host is cleaned**: every scratch instance is removed, and so are the default base's
-  jobs, sessions, demo grant, images and proof cache. Both WSL disks are sparse and trimmed.
+- ⭐ **`scripts/common/host.sh`**: 28 units that turn a Debian or Ubuntu server into an
+  agent host. Each checks, applies and reports, and `--check --saved` names drift.
+- ⭐ **Driven on five VPSes from four providers**: two moved from Debian 12 to 13 in the
+  run, one left a cloud kernel without zswap, one was the hand-built host of issues 46
+  and 47, wiped first. Each was applied, rebooted, applied again and checked clean.
+- ⭐ **Seven defects found on the way, each fixed in the script**, and listed in
+  `HOST-01`'s closing.
+- ⚠ **What issues 46 and 47 ask for and this does not build is filed**: `HOST-02` to
+  `HOST-08`. Both issues stay open until those close.
+- ⭐ **A second SSH route and healthy exit nodes**: OpenSSH on the tailnet between the
+  hosts' accounts, Tailscale SSH optional, IPv6 forwarding for the exit node.
+- ⭐ **Incus on every host**, `HOST-09`: Docker runs inside a container and inside a VM,
+  and an instance reaches the internet but not the tailnet or the host.
+- ⭐ **Measured, and filed for a ruling**: mitigations a guest cannot rule out
+  (`HOST-10`), auditd's per-syscall cost (`HOST-11`), Incus VM page faults (`HOST-12`),
+  and PVM, which booted a VM on two hosts with no nested virtualisation (`HOST-13`).
 
 ## In progress
 
-None. Every entry this session took on is closed, and the release that carries it is
-published and installed here.
+None. `HOST-01` and `HOST-09` are closed. The open entries wait on the order below.
 
-## The work order, set by the operator on 2026-10-21
+## The work order, set by the operator on 2026-12-01
 
-Ruling 31. The argument for the order is in [INDEX.md](INDEX.md).
+The operator asked for the machines this session and left the agent environment for a
+later one.
 
-1. ⛔ **Hotfix `wsl-toolkit-v7.0.1`**: `WSL-168`, `WSL-169` and the first half of
-   `WSL-137`. **Closed:** 7.0.1 shipped.
-2. ⛔ **`wsl-toolkit-v7.0.2`, the audit's data-loss fixes**: `WSL-169`, `WSL-171` to
-   `WSL-175`, `WSL-177`, `WSL-179`, `WSL-181`, `WSL-182` and `WSL-185`. **Closed:** 7.0.2
-   shipped.
-3. **The record and the checks that hold it**: `DOC-10`, `TOOL-29`, `TOOL-30`, `DOC-09`,
-   `TOOL-31`, `TOOL-35`, `DOC-13`, `DOC-11` and `DOC-12`. **Closed:** all done.
-4. **The survey's asks**: `WSL-120` to `WSL-126`, `WSL-128` to `WSL-131`, `WSL-133`,
-   `WSL-136`, `WSL-137`, `WSL-140`, `WSL-143`, `WSL-146`, `WSL-147`, `WSL-150`, `WSL-153`,
-   `WSL-155` and `WSL-161`. **Closed:** all in 8.0.0.
-5. **The old record's open findings and the audit's rows**: `WSL-170`, `WSL-176`,
-   `WSL-178`, `WSL-180`, `WSL-183` to `WSL-188`, `DOC-15`, `WSL-139`, `WSL-141`, `WSL-144`,
-   `WSL-157`, `WSL-149`, `WSL-151`, `WSL-152`, `WSL-154`, `WSL-156`, `WSL-160`, `WSL-162` to
-   `WSL-164`, `WSL-132`, `WSL-142`, `WSL-145` and `WSL-148`. **Closed:** all in 8.0.0.
-6. **The tooling**: `TOOL-32`, `TOOL-33`, `TOOL-37`, `TOOL-38` and `WSL-165`.
-   **Closed:** all done.
-7. **The skills**, `DOC-14`, reviewed against the merged tool and installed.
-   **Closed:** done and installed.
-8. **The release**, planned as 7.1.0 and made 8.0.0 by ruling 34: every branch merged
-   and gated, CI green, published, `selfupdate`, driven, the acceptance suite on a fresh
-   instance. **Closed:** `wsl-toolkit-v8.0.0`, 104 of 104.
-9. **This host**, ruling 31: the package's copy emptied, the operator's
-   `qemu-binfmt-restore.service` retired with `wsl-toolkit-base`, the installed skills
-   updated. **Closed:** all three.
-10. **The exit codes**, ruling 35: `WSL-127` and `WSL-166`. **Closed:** both in 8.0.0.
-11. **One base under a canonical name**, ruling 32: `WSL-167`, then `WSL-193`.
-    **Closed:** both in 8.0.0.
-12. **Unblocked by ruling 36**: `WSL-134`, `WSL-135`, `WSL-138`, `WSL-158` and `WSL-159`.
-    **Closed:** all five, merged for 9.0.0.
-13. **The 9.0.0 release**: `WSL-196` to `WSL-205` and `TOOL-40`, with the five above.
-    `WSL-200` is a break, so the release is a major one. **Closed:** all of them, in 9.0.0.
-14. **What the 9.0.0 drive and the acceptance run found**: `WSL-206`, `DOC-16`, `TOOL-41`
-    and `WSL-207`. **Closed:** `WSL-206` and `DOC-16` in 9.0.1, `TOOL-41` by a dispatched
-    herdr build, `WSL-207` by the full suite.
+1. **The hosts**: `HOST-01`. **Closed:** five hosts provisioned, rebooted and checked.
+2. **The agent environment, in a later session**: `HOST-05`, then `HOST-06`, which
+   needs its env file, then `HOST-02`.
+3. **The data disk**: `HOST-04`.
+4. **More package managers**: `HOST-08` decides the seam, then `HOST-03`.
+5. **The benchmark**: `HOST-07`.
+6. **Throwaway machines**: `HOST-09`. **Closed:** Incus on all five hosts, Docker inside.
+7. **The operator's rulings, then the work**: `HOST-10`, `HOST-11` and `HOST-13`.
+8. **What the measurements left open**: `HOST-12`, then `HOST-14`.
 
 ## Open questions for the operator
 
-None. Ruling 36 settled the seven that were here, and each entry it touches carries its
-decision. ⛔ Only a credential waits on the operator: the three sign-ins of `WSL-135`.
+1. `HOST-08`: should `host.sh` install its tools through `bootstrap.sh`'s table? The
+   entry recommends doing it once `HOST-03` needs more than apt.
+2. One provider's own firewall drops inbound 8022. Only its control panel can open it;
+   until then that host keeps port 22.
+3. `HOST-10`: turn off SRSO and TSA mitigations on the Zen 5 host, where the vendor lists
+   the CPU as not affected? Up to six times faster system calls.
+4. `HOST-11`: keep auditd's syscall rules everywhere, or only where untrusted code runs?
+5. `HOST-13`: run a PVM host kernel that lags stable fixes, to get VMs on the three hosts
+   without nested virtualisation?

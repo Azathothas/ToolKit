@@ -21,6 +21,21 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-01
+
+### 2026-12-01T12:09:31Z: `host.sh` runs Incus for throwaway machines, and keeps OpenSSH as its own route
+
+**Record:** `HOST-09` in [`TODO/host.md`](TODO/host.md). `HOST-10` to `HOST-14` are filed
+from the measurements and wait on the operator or on more work.
+**Deployed:** no deploy, and no tag. The five hosts of `HOST-01` were converged with it.
+
+### 2026-12-01T10:12:28Z: `host.sh` turns a Debian or Ubuntu server into an agent host
+
+**Record:** `HOST-01` in [`TODO/host.md`](TODO/host.md), from issues 46 and 47. `HOST-02` to
+`HOST-08` stay open for what those issues ask and this does not build.
+**Deployed:** no deploy, and no tag. ⚠ [`scripts/common/host.sh`](scripts/common/host.sh) is a
+new file, so no caller fetches it yet. It provisioned five hosts for the operator this session.
+
 ## 2026-10-27
 
 ### 2026-10-27T21:44:31Z: `wsl-toolkit` is 9.0.1: `base status` names what its exit counts
