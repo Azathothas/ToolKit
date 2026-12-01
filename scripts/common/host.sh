@@ -64,6 +64,17 @@ usage: sh host.sh [options]
   --data-dir DIR           where swap, /tmp and container data go. Default:
                            /data when it is a mount point, else none.
   --swap SIZE              auto | none | a size such as 4G. Default auto.
+  --mitigations-off LIST   CPU mitigations to turn off on the kernel command
+                           line: srso, tsa (comma-separated). For hosts where
+                           the operator has ruled the risk out; takes a reboot.
+  --audit MODE             full | lean | off. Default lean: auditd records
+                           logins, sudo and SSH authentication with no syscall
+                           rules (every syscall rule slows every system call),
+                           process accounting records each process at exit,
+                           and an inotify watch logs changes to identity,
+                           sudo, SSH and key files. full adds the syscall and
+                           watch rules back. off loads no rules and adds
+                           neither; it leaves what lean installed in place.
   --kernel MODE            keep | generic. generic replaces a Debian cloud
                            kernel, which is built without zswap. Default keep.
   --release-upgrade        move Debian oldstable to stable first.
@@ -126,6 +137,8 @@ OPT_DOT=yes
 OPT_DATA_DIR=auto
 OPT_SWAP=auto
 OPT_KERNEL=keep
+OPT_MITIGATIONS_OFF=''
+OPT_AUDIT=lean
 OPT_RELEASE_UPGRADE=0
 OPT_CONTAINERS=docker,podman
 OPT_TS_KEY=''
@@ -192,6 +205,8 @@ while [ $# -gt 0 ]; do
     --data-dir) need_arg "$1" $#; OPT_DATA_DIR=$2; shift ;;
     --swap) need_arg "$1" $#; OPT_SWAP=$2; shift ;;
     --kernel) need_arg "$1" $#; OPT_KERNEL=$2; shift ;;
+    --mitigations-off) need_arg "$1" $#; OPT_MITIGATIONS_OFF=$2; shift ;;
+    --audit) need_arg "$1" $#; OPT_AUDIT=$2; shift ;;
     --release-upgrade) OPT_RELEASE_UPGRADE=1 ;;
     --containers) need_arg "$1" $#; OPT_CONTAINERS=$2; shift ;;
     --tailscale-key) need_arg "$1" $#; OPT_TS_KEY=$2; shift ;;
@@ -230,6 +245,10 @@ fi
 case $OPT_FW_ROLLBACK in ''|*[!0-9]*) die "--firewall-rollback takes minutes" ;; esac
 case $OPT_DOT in yes|opportunistic|no) ;; *) die "--dot: yes | opportunistic | no" ;; esac
 case $OPT_KERNEL in keep|generic) ;; *) die "--kernel: keep | generic" ;; esac
+case $OPT_AUDIT in full|lean|off) ;; *) die "--audit: full | lean | off" ;; esac
+for m in $(printf '%s' "$OPT_MITIGATIONS_OFF" | tr ',' ' '); do
+  case $m in srso|tsa) ;; *) die "--mitigations-off: srso and tsa only, not $m" ;; esac
+done
 case $OPT_IPV6 in auto|keep|disable|enable) ;; *) die "--ipv6: auto | keep | disable | enable" ;; esac
 case $OPT_TS_SSH in yes|no) ;; *) die "--tailscale-ssh: yes | no" ;; esac
 case $OPT_INCUS_SUBNET in [0-9]*.[0-9]*.[0-9]*.[0-9]*/[0-9]*) ;; *) die "--incus-subnet: an address with its prefix, e.g. 10.77.1.1/24" ;; esac
@@ -667,9 +686,40 @@ unit_upgrade() {
   finish_unit
 }
 
+# Kernel parameters that turn CPU mitigations off, by the name the flag takes.
+# ⚠ Measured on an AMD Zen 5 guest, where the hypervisor hides the CPU bits that
+# would tell Debian's kernel it is not affected: a system call 6x faster, fork,
+# exec and page faults 2-3x (ToolKit HOST-10). Only on the operator's word.
+mitigation_param() {
+  case $1 in
+    srso) printf 'spec_rstack_overflow=off' ;;
+    tsa) printf 'tsa=off' ;;
+  esac
+}
+
 unit_kernel() {
-  if [ "$OPT_KERNEL" != generic ]; then skip_unit "--kernel keep"; return 0; fi
-  if [ "$OS_ID" != debian ]; then skip_unit "Debian only"; return 0; fi
+  km_file=/etc/default/grub.d/61-mitigations.cfg
+  km_params=''
+  for km_m in $(printf '%s' "$OPT_MITIGATIONS_OFF" | tr ',' ' '); do
+    km_params="${km_params:+$km_params }$(mitigation_param "$km_m")"
+  done
+  if [ -n "$km_params" ]; then
+    # The $GRUB_... is for grub-mkconfig to expand, not this shell.
+    # shellcheck disable=SC2016
+    printf '# Written by host.sh (unit kernel): the operator turned these CPU mitigations off.\nGRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT %s"\n' "$km_params" > "$RUN_DIR/mitigations.cfg"
+    put_file "$km_file" 644 < "$RUN_DIR/mitigations.cfg"
+    if [ "$PUT_CHANGED" = 1 ] && command -v update-grub >/dev/null 2>&1; then run update-grub; fi
+    for km_p in $km_params; do
+      grep -qw -- "$km_p" /proc/cmdline || need_reboot "boot with $km_p"
+    done
+    note "mitigations off: $km_params"
+  elif [ -f "$km_file" ]; then
+    remove_file "$km_file"
+    if command -v update-grub >/dev/null 2>&1; then run update-grub; fi
+    need_reboot "boot with the CPU mitigations back on"
+  fi
+  if [ "$OPT_KERNEL" != generic ]; then finish_unit; return 0; fi
+  if [ "$OS_ID" != debian ]; then note "--kernel generic is Debian only"; finish_unit; return 0; fi
   apt_install "linux-image-$ARCH"
   kn_purge=''
   for kn_p in $(dpkg-query -W -f='${Package} ${db:Status-Status}\n' 'linux-image-*cloud*' 'linux-headers-*cloud*' 2>/dev/null | awk '$2 == "installed" {print $1}'); do
@@ -1578,6 +1628,18 @@ unit_audit() {
       apt_install "$au_p"
     fi
   done
+  if [ "$OPT_AUDIT" != full ]; then
+    # ⚠ Any syscall rule, and every -w watch, which auditctl turns into one,
+    # sends every system call through audit's slow path. Measured: a bare
+    # syscall 1.5-2x slower with the full set below, and no slower than with
+    # audit off once there are no rules (ToolKit HOST-11). auditd still records
+    # logins, sudo and SSH authentication, which userspace sends it.
+    put_file /etc/audit/rules.d/60-host.rules 644 <<'EOF'
+## Written by host.sh (unit audit, --audit lean or off): no syscall or watch
+## rules. Process accounting and the host-watch path unit stand in for them.
+EOF
+    au_c=$PUT_CHANGED
+  else
   put_file /etc/audit/rules.d/60-host.rules 644 <<'EOF'
 ## Written by host.sh (unit audit): who changed identity, privilege, remote
 ## access, boot or kernel state, and what logged-in users ran as root. Nothing
@@ -1601,6 +1663,76 @@ unit_audit() {
 -a always,exit -F arch=b64 -S execve -F euid=0 -F auid>=1000 -F auid!=unset -k root-exec
 EOF
   au_c=$PUT_CHANGED
+  fi
+  if [ "$OPT_AUDIT" = lean ]; then
+    # Process accounting: one record per process when it exits (command, user,
+    # times, exit status), read with lastcomm. No per-syscall cost.
+    apt_install acct
+    svc_enable_now acct
+    # Changes to the files an intruder would touch first, logged to the journal
+    # with the new hash. inotify, so nothing runs until a file changes.
+    put_file /usr/local/lib/host/watch.sh 755 <<'EOF'
+#!/bin/sh
+# Written by host.sh (unit audit): log which watched file changed, with its new
+# hash, owner and mode. Run by host-watch.service when host-watch.path fires.
+state=/var/lib/host/watch.sums
+new=$(mktemp)
+for f in /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/sudoers /etc/sudoers.d/* \
+         /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys \
+         /etc/crontab /etc/cron.d/* /etc/hosts /etc/ufw/user.rules; do
+  [ -f "$f" ] || continue
+  printf '%s %s %s\n' "$(sha256sum "$f" | cut -c1-16)" "$(stat -c '%U:%G:%a' "$f")" "$f" >> "$new"
+done
+if [ -f "$state" ]; then
+  diff "$state" "$new" | sed -n 's/^> /changed: /p; s/^< /was: /p' | logger -t host-watch -p auth.notice
+fi
+mv -f "$new" "$state"
+EOF
+    put_file /etc/systemd/system/host-watch.service 644 <<'EOF'
+# Written by host.sh (unit audit).
+[Unit]
+Description=Log changes to identity, sudo, SSH and key files
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/host/watch.sh
+EOF
+    au_w=$PUT_CHANGED
+    # The login account's keys are watched too; a path unit takes no globs.
+    aw_home=$(getent passwd "$OPT_USER" | cut -d: -f6)
+    aw_keys=''
+    [ -n "$aw_home" ] && aw_keys="PathChanged=$aw_home/.ssh/authorized_keys"
+    put_file /etc/systemd/system/host-watch.path 644 <<EOF
+# Written by host.sh (unit audit): a directory entry fires on a file created,
+# removed or renamed in it; a file fires when it is written.
+[Unit]
+Description=Watch identity, sudo, SSH and key files
+
+[Path]
+PathChanged=/etc/passwd
+PathChanged=/etc/shadow
+PathChanged=/etc/group
+PathChanged=/etc/gshadow
+PathChanged=/etc/sudoers
+PathChanged=/etc/sudoers.d
+PathChanged=/etc/ssh/sshd_config
+PathChanged=/etc/ssh/sshd_config.d
+PathChanged=/root/.ssh/authorized_keys
+$aw_keys
+PathChanged=/etc/crontab
+PathChanged=/etc/cron.d
+PathChanged=/etc/hosts
+PathChanged=/etc/ufw/user.rules
+Unit=host-watch.service
+
+[Install]
+WantedBy=paths.target
+EOF
+    [ "$PUT_CHANGED" = 1 ] && au_w=1
+    if [ "$au_w" = 1 ]; then daemon_reload; fi
+    if [ "$MODE" = apply ] && [ ! -f /var/lib/host/watch.sums ]; then run /usr/local/lib/host/watch.sh; fi
+    svc_enable_now host-watch.path
+  fi
   conf_set /etc/audit/auditd.conf ' = ' max_log_file 32 num_logs 8 max_log_file_action ROTATE space_left_action SYSLOG admin_space_left_action SUSPEND > "$RUN_DIR/auditd.conf"
   if [ -f /etc/audit/auditd.conf ] || [ "$MODE" = apply ]; then
     put_file /etc/audit/auditd.conf 640 < "$RUN_DIR/auditd.conf"
@@ -1612,6 +1744,7 @@ EOF
     # auditd refuses `systemctl restart`; it re-reads its config on SIGHUP.
     run service auditd reload
   fi
+  note "audit $OPT_AUDIT, $(auditctl -l 2>/dev/null | grep -vc '^No rules') rules loaded"
   finish_unit
 }
 

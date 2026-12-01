@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 281  open 12  blocked 0  done 269
+total 281  open 10  blocked 0  done 271
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 5 | 0 | 129 | 134 |
-| P3 | 7 | 0 | 36 | 43 |
-| **all** | **12** | **0** | **269** | **281** |
+| P2 | 4 | 0 | 130 | 134 |
+| P3 | 6 | 0 | 37 | 43 |
+| **all** | **10** | **0** | **271** | **281** |
 
 ---
 
@@ -65,8 +65,8 @@ total 281  open 12  blocked 0  done 269
 | HOST-07 | P3 | M | open | A host cannot measure its own memory settings | [`host.md`](host.md) |
 | HOST-08 | P3 | S | open | host.sh installs through its own helpers, not bootstrap.sh's table | [`host.md`](host.md) |
 | HOST-09 | P2 | M | done | An agent host has no disposable instances | [`host.md`](host.md) |
-| HOST-10 | P2 | S | open | CPU mitigations a guest cannot rule out cost up to six times on a system call | [`host.md`](host.md) |
-| HOST-11 | P3 | S | open | auditd's syscall rules slow every system call | [`host.md`](host.md) |
+| HOST-10 | P2 | S | done | CPU mitigations a guest cannot rule out cost up to six times on a system call | [`host.md`](host.md) |
+| HOST-11 | P3 | S | done | auditd's syscall rules slow every system call | [`host.md`](host.md) |
 | HOST-12 | P3 | M | open | Incus VMs under nested KVM fault pages four times slower than a microVM | [`host.md`](host.md) |
 | HOST-13 | P2 | L | open | Hosts without nested virtualisation cannot run a VM | [`host.md`](host.md) |
 | HOST-14 | P3 | S | open | --check misses what another tuning script left behind | [`host.md`](host.md) |

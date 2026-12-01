@@ -23,6 +23,13 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-01
 
+### 2026-12-01T14:46:49Z: `host.sh` audits without per-syscall rules, and can turn off two guest mitigations
+
+**Record:** `HOST-10` and `HOST-11` in [`TODO/host.md`](TODO/host.md), closed on the operator's
+rulings. `HOST-13` gains a kernel built and booted, and `HOST-09` the blind trial.
+**Deployed:** no deploy, and no tag. All five hosts run `--audit lean`, and the two AMD hosts
+carry `--mitigations-off srso,tsa`.
+
 ### 2026-12-01T12:09:31Z: `host.sh` runs Incus for throwaway machines, and keeps OpenSSH as its own route
 
 **Record:** `HOST-09` in [`TODO/host.md`](TODO/host.md). `HOST-10` to `HOST-14` are filed

@@ -10,10 +10,10 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-01T08:31:00Z; it ends on HOST-09, Incus on five hosts provisioned by host.sh
-baseline        92b4599, gate 24 of 24 with host.sh staged
-head            this commit: scripts/common/host.sh, HOST-01 and HOST-09 done, HOST-02 to HOST-08 and HOST-10 to HOST-14 filed
-entries         total 281  open 12  blocked 0  done 269
+session started 2026-12-01T08:31:00Z; it ends on HOST-10 and HOST-11, the operator's rulings built
+baseline        b743083, gate 24 of 24
+head            this commit: host.sh --audit and --mitigations-off, HOST-10 and HOST-11 done, HOST-13 measured
+entries         total 281  open 10  blocked 0  done 271
 this session    issues 46 and 47, driven on five VPSes for the operator
 ```
 
@@ -63,10 +63,20 @@ Measured on this host unless a row says read.
 - ⭐ **Measured, and filed for a ruling**: mitigations a guest cannot rule out
   (`HOST-10`), auditd's per-syscall cost (`HOST-11`), Incus VM page faults (`HOST-12`),
   and PVM, which booted a VM on two hosts with no nested virtualisation (`HOST-13`).
+- ⭐ **The operator's rulings, built**: `--mitigations-off srso,tsa` on both AMD hosts
+  (`HOST-10`), and `--audit lean` by default on all five (`HOST-11`). On the Zen 5 host a
+  system call went from 768 ns to 62-68 ns.
+- ⭐ **A kernel of our own, tried**: 7.3.6 with PVM and #47's settings as Kconfig
+  defaults built in about 13 minutes and booted with nothing on its command line
+  (`HOST-13`). A cost study and a distribution comparison answered the operator's other
+  two questions: only PVM pays for a kernel, and the hosts stay on Debian.
+- ⭐ **Throwaway machines tried blind**: four simulated agents each got a machine and did
+  real work on it, rated 9, 9, 9 and 7 of 10. Recorded in `HOST-09`'s closing.
 
 ## In progress
 
-None. `HOST-01` and `HOST-09` are closed. The open entries wait on the order below.
+None. `HOST-01`, `HOST-09`, `HOST-10` and `HOST-11` are closed. The open entries wait on
+the order below.
 
 ## The work order, set by the operator on 2026-12-01
 
@@ -80,8 +90,10 @@ later one.
 4. **More package managers**: `HOST-08` decides the seam, then `HOST-03`.
 5. **The benchmark**: `HOST-07`.
 6. **Throwaway machines**: `HOST-09`. **Closed:** Incus on all five hosts, Docker inside.
-7. **The operator's rulings, then the work**: `HOST-10`, `HOST-11` and `HOST-13`.
-8. **What the measurements left open**: `HOST-12`, then `HOST-14`.
+7. **The operator's rulings, then the work**: `HOST-10` and `HOST-11`. **Closed:** both
+   ruled and built.
+8. **A PVM host kernel**: `HOST-13`.
+9. **What the measurements left open**: `HOST-12`, then `HOST-14`.
 
 ## Open questions for the operator
 
@@ -89,8 +101,6 @@ later one.
    entry recommends doing it once `HOST-03` needs more than apt.
 2. One provider's own firewall drops inbound 8022. Only its control panel can open it;
    until then that host keeps port 22.
-3. `HOST-10`: turn off SRSO and TSA mitigations on the Zen 5 host, where the vendor lists
-   the CPU as not affected? Up to six times faster system calls.
-4. `HOST-11`: keep auditd's syscall rules everywhere, or only where untrusted code runs?
-5. `HOST-13`: run a PVM host kernel that lags stable fixes, to get VMs on the three hosts
-   without nested virtualisation?
+3. `HOST-13`: run a PVM host kernel of our own, to get VMs on the three hosts without
+   nested virtualisation? It costs about 10 to 15 person-days once and 6 to 10 hours a
+   month, and PVM's guest-entry buffer clearing is unconfirmed.

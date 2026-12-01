@@ -493,10 +493,30 @@ Found on the way:
    handles. A small throwaway VM should have one vCPU. `HOST-12` holds the
    page-fault cost.
 
+Then tried blind, the same day. A provisioner outside this tree builds a base
+image on each host. It mints one single-use, ephemeral, tagged Tailscale key per
+machine, and a timer on each host deletes a machine once its time is up. Four
+simulated agents had only the requester's guide. Each filed a request, got a
+machine and did real work on it:
+
+```text
+agent         machine             ready   work                                        rating
+tiny-agent    s container         56 s    shellcheck and self-tests; both SSH routes  9/10
+python-agent  s container, Docker 41 s    spec checks 5 of 5; a Docker build inside   9/10
+rust-agent    m container         37 s    build 4m57s; 1130 tests passed, 0 failed    9/10
+kernel-agent  m VM, nested KVM    97 s    podnet: TUN, netns, WireGuard, modules      7/10
+reaper        expired canary      on time; its tailnet node went offline
+```
+
+The 7 was the VM, 2.5 GiB without swap, which a Rust build drove out of memory
+for about ten minutes. VM images now get swap at first boot, zswap and earlyoom,
+as a container gets the host's. The images also gained what the four asked for:
+Rust, pip, shellcheck, Docker's buildx and compose, nftables and WireGuard tools.
+
 ## HOST-10. CPU mitigations a guest cannot rule out cost up to six times on a system call
 
 **Source** measured on `2v4g-upcloud` while comparing kernels for PVM
-**Category** host, **Priority** P2, **Effort** S, **Status** open
+**Category** host, **Priority** P2, **Effort** S, **Status** done
 
 ---
 
@@ -548,10 +568,41 @@ grep -H . /sys/devices/system/cpu/vulnerabilities/spec_rstack_overflow /sys/devi
 On a Zen 5 host after the change, both read "Vulnerable", and the bench numbers
 above hold.
 
+---
+
+## Closing
+
+**Closed 2026-12-01.** The operator ruled: SRSO and TSA are not a risk on these
+hosts, which are locked down and used only by the operator's own agents. The
+kernel unit gained `--mitigations-off srso,tsa`, which writes the parameters to
+`/etc/default/grub.d/61-mitigations.cfg` and asks for a reboot. Both AMD hosts
+carry it.
+
+```text
+2v4g-upcloud after the reboot, lean audit (HOST-11) and srso,tsa off, two runs:
+getppid 62-68 ns (768 at the start)   fork+wait 46-76 us (120-185)
+fork+exec ~310 us (713-773)           page fault ~0.71 us (2.2-2.4)
+pipe round trip ~4.7 us (13.8)
+
+4v16g-readydedis (Zen 3) after the reboot, the same settings, three runs:
+getppid 78-90 ns (496 at the start)   fork+wait 67-84 us (129)
+fork+exec 402-431 us (627)            page fault 0.93-1.16 us (1.73)
+pipe round trip 8.8-13.9 us (18.1)
+```
+
+TSA there read `Vulnerable: Clear CPU buffers attempted, no microcode` before
+the change: the provider's microcode never enabled its mitigation.
+
+⚠ **A correction to the Premise.** It says AMD lists Zen 5 as not affected by
+either. That is wrong for TSA: AMD-SB-7073 lists EPYC 9005 (Zen 5) as affected.
+For SRSO it holds, except across VM exits. The ruling rests on the operator's
+lockdown, not on AMD's list. `4v16g-readydedis` (Zen 3) is affected by both and
+carries the flag on the same ruling.
+
 ## HOST-11. auditd's syscall rules slow every system call
 
 **Source** measured on the fleet while looking for a slow `getppid`
-**Category** host, **Priority** P3, **Effort** S, **Status** open
+**Category** host, **Priority** P3, **Effort** S, **Status** done
 
 ---
 
@@ -592,6 +643,39 @@ auditctl -l
 
 With `--audit logins`: "No rules", and `getppid` within 10% of the unaudited
 figure.
+
+---
+
+## Closing
+
+**Closed 2026-12-01.** The operator asked for the rules to be minimised. Built
+as `--audit full | lean | off`, default `lean`, after measuring each candidate
+on two hosts:
+
+```text
+                 getppid Intel  getppid AMD   fork, fork+exec
+full, 17 rules   842 ns         734 ns        baseline
+zero rules       559 ns         440 ns        same
+audit disabled   592 ns         489 ns        same
+zero rules+acct  511 ns         452 ns        same
+```
+
+Zero rules cost no more than audit switched off, and process accounting cost
+nothing measurable. `lean` therefore keeps auditd for the login, sudo and SSH
+records userspace sends it, and replaces the rules with two things:
+
+- process accounting: one record per process at exit, read with `lastcomm`;
+- `host-watch.path`: an inotify watch on identity, sudo, SSH, key, cron, hosts
+  and firewall files that logs each change with its old and new hash.
+
+All five hosts run it, with 0 rules loaded. An edit to `/etc/hosts` on one host
+was logged as "was" and "changed" lines, and so was its revert. The first build
+hashed the login account's `authorized_keys` but did not watch it, since a path
+unit takes no globs; the unit now names it. A line added to that file on one host
+and then removed was logged both times.
+
+⚠ What `lean` gives up: who changed a watched file (the watch logs what and when,
+not the process), and the arguments of commands not run through sudo.
 
 ## HOST-12. Incus VMs under nested KVM fault pages four times slower than a microVM
 
@@ -683,6 +767,41 @@ ls -l /dev/kvm && cloud-hypervisor --version
 ```
 
 On a host without nested virtualisation: `/dev/kvm` exists and a guest boots.
+
+## Findings since filing
+
+The operator asked what building our own kernel would cost.
+
+- Research (`own-kernel-cost`, kept outside this tree): about 10 to 15
+  person-days once, and 6 to 10 hours a month on an LTS base. CI machine time is
+  free for a public repository. A kernel only pays for itself with PVM: the #47
+  settings are applied at runtime already.
+- The PVM series on 6.12.33 is 143 commits over 137 files. Merging it onto each
+  6.12 stable release hit a new conflict in 7 of 87 releases.
+- ⚠ From reading the code only: PVM may not clear CPU buffers (VERW) or flush
+  caches before entering a guest, as hardware KVM does. Confirm with the PVM
+  authors before a PVM host runs untrusted work.
+- Measured on `4v16g-readydedis`: `kholia/linux` `pvm-730` (7.3.6 with PVM) does
+  not build with KVM as modules. 7.x exports KVM's internal symbols only to
+  `kvm-amd` and `kvm-intel`, so `modpost` refuses `kvm-pvm.ko`. A one-branch
+  patch to `arch/x86/include/asm/kvm_types.h` adds `kvm-pvm` to the list.
+- With that patch and a fleet config (Debian's, trimmed to the 177 modules the
+  fleet loads, plus #47's settings as Kconfig defaults), the build took about 13
+  minutes on 4 vCPUs. The image package is 18 MB. Debian's full config, 3937
+  modules, took 54 minutes (3260 s) from a clean tree on the same host, and its
+  image package is 90 MB. Test machines shared the CPU with the trimmed build's
+  last two minutes and with the full build's first five. Booted once on `1v1g-racknerd`
+  with no tuning on its command line, it reported:
+
+  ```text
+  zswap enabled=Y compressor=zstd shrinker=Y; tcp_congestion_control bbr; default_qdisc fq
+  thp madvise; lru_gen 0x0007; /dev/ptp_kvm present; 0 failed units
+  tailscale Running; docker 29.10.1; incus fine; modprobe kvm_pvm -> /dev/kvm
+  a PVM guest booted and ran the bench; native figures within that host's noise
+  ```
+
+  This is podos's acceptance criterion 3 met on one host: zstd at first boot with
+  no initramfs change. The host went back to Debian's kernel afterwards.
 
 ## HOST-14. --check misses what another tuning script left behind
 
