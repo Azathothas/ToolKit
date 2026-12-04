@@ -21,6 +21,14 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-04
+
+### 2026-12-04T15:59:13Z: `host.sh` turns a provider's cloud-init off, and its sysctl unit stops reporting false drift
+
+**Record:** `HOST-15` in [`TODO/host.md`](TODO/host.md), from a Servarica VPS added to the fleet.
+**Deployed:** no deploy, and no tag. The operator's fleet pins it by commit and converges its
+hosts with it.
+
 ## 2026-12-01
 
 ### 2026-12-01T14:46:49Z: `host.sh` audits without per-syscall rules, and can turn off two guest mitigations

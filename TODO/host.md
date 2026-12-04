@@ -837,3 +837,66 @@ sh scripts/common/host.sh --check --saved --only sysctl,limits
 ```
 
 With a foreign file planted: exit 1, and the file named in the report.
+
+---
+
+## HOST-15. A provider's cloud-init rewrites what host.sh converged
+
+**Source** a Servarica VPS added to the fleet, a Proxmox guest seeded by NoCloud
+**Category** host, **Priority** P2, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+cloud-init reads its seed again whenever the seed's instance-id changes, and a
+Proxmox panel regenerates the seed on any edit. Its user-data outranks
+`cloud.cfg.d`, so `preserve_hostname` there does not hold: it resets the
+hostname and `/etc/hosts`, regenerates the SSH host keys, sets the root
+password, writes `PasswordAuthentication yes` and re-renders the network.
+
+## Premise
+
+Read on the hosts of the fleet. The new host's seed (`/dev/sr1`, label
+`cidata`) carried `chpasswd`, `password`, `ssh_pwauth`, `disable_root` and
+`manage_etc_hosts`. Two hosts had already lost cloud-init, but only as a side
+effect: purging `eject` (unit cleanup) purges cloud-init on Debian. Drop-ins
+that turn passwords back on were left behind on three hosts:
+`50-cloud-init.conf`, a panel's `99-resetpw.conf` (`PermitRootLogin yes`) and
+`99-ctrl.conf`. `00-host.conf` outranks them only while it is read first.
+
+## Approach
+
+A unit `cloudinit` before `hostname`, and `--cloud-init off | keep`, default
+`off`: purge cloud-init, write `/etc/cloud/cloud-init.disabled` and a
+`99-host.cfg` that keeps the hostname, `/etc/hosts` and the network out of its
+hands should it come back. The network file it rendered last stays. `keep`
+leaves it installed with only the hostname lines, and cleanup then leaves
+`eject` alone. The ssh unit removes any other drop-in that turns password, kbd-
+interactive or root password login on.
+
+The same change writes `63-host.conf` once in the sysctl unit: on a host whose
+IPv6 default route comes from router advertisements and not through
+systemd-networkd, it was written twice, and `--check` compared the first
+version and reported drift on every run.
+
+## Consumers
+
+The operator's fleet (`vps-setup`), which pins host.sh by commit.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check --saved --only cloudinit,ssh,sysctl
+```
+
+On a host with cloud-init installed: drift naming the purge, the marker and
+the drop-in. After an apply: no drift, `cloud-init` not installed,
+`/etc/cloud/cloud-init.disabled` present, and `sshd -T` showing
+`passwordauthentication no`.
+
+---
+
+## Closing
+
+**Closed 2026-12-04.** Built as above and driven on the fleet's hosts.

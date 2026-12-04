@@ -735,7 +735,7 @@ sh scripts/common/bootstrap.sh --toolset agent --dry-run
 Turn a Debian or Ubuntu server into a host that coding agents and a person share
 over SSH. Each run checks, applies and reports, so a second run changes nothing.
 
-⭐ **Twenty-eight units, in a fixed order.** Each one runs in its own subshell. A
+⭐ **Twenty-nine units, in a fixed order.** Each one runs in its own subshell. A
 unit that fails is reported, and the next unit still runs. `--list-units` prints
 them, and `--only` and `--skip` take their names.
 
@@ -752,6 +752,10 @@ unless `--confirm-firewall` runs first.
 `--peer-keys` and `--ssh-peers` let the hosts of a fleet reach each other on the
 OpenSSH port over the tailnet. A peer key logs in only from a tailnet address.
 `--tailscale-ssh no` then turns Tailscale SSH off and loses no access.
+
+⭐ **A provider's cloud-init cannot undo it.** `--cloud-init off`, the default,
+purges cloud-init and leaves `/etc/cloud/cloud-init.disabled`, and the ssh unit
+removes any drop-in that turns passwords back on.
 
 ⚠ **Long apt runs die with the SSH session that started them.** Start it under
 `systemd-run` when it runs over SSH. The upgrade and the release units can each

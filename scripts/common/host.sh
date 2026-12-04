@@ -41,7 +41,7 @@ step() { printf '%s:   %s\n'   "$SELF" "$*" >&2; }
 warn() { printf '%s: [!] %s\n' "$SELF" "$*" >&2; }
 die()  { printf '%s: [-] %s\n' "$SELF" "$*" >&2; exit 2; }
 
-ALL_UNITS='sources release upgrade kernel packages timezone hostname account ssh firewall resolver time tmp swap zswap sysctl thp limits oom journal audit vnstat containers incus tailscale updates ipv6 cleanup'
+ALL_UNITS='sources release upgrade kernel packages timezone cloudinit hostname account ssh firewall resolver time tmp swap zswap sysctl thp limits oom journal audit vnstat containers incus tailscale updates ipv6 cleanup'
 
 usage() {
   cat <<'USAGE'
@@ -78,6 +78,13 @@ usage: sh host.sh [options]
   --kernel MODE            keep | generic. generic replaces a Debian cloud
                            kernel, which is built without zswap. Default keep.
   --release-upgrade        move Debian oldstable to stable first.
+  --cloud-init MODE        off | keep. off purges cloud-init and leaves
+                           /etc/cloud/cloud-init.disabled, so a provider's seed
+                           (a new instance-id, a panel's reset) cannot rewrite
+                           the hostname, SSH, passwords or network again; the
+                           network file it wrote last stays. keep leaves it
+                           installed but out of the hostname and /etc/hosts.
+                           Default off.
   --containers LIST        docker,podman | docker | podman | none.
                            Default docker,podman.
   --incus                  install Incus (Zabbly packages) for ephemeral
@@ -137,6 +144,7 @@ OPT_DOT=yes
 OPT_DATA_DIR=auto
 OPT_SWAP=auto
 OPT_KERNEL=keep
+OPT_CLOUD_INIT=off
 OPT_MITIGATIONS_OFF=''
 OPT_AUDIT=lean
 OPT_RELEASE_UPGRADE=0
@@ -205,6 +213,7 @@ while [ $# -gt 0 ]; do
     --data-dir) need_arg "$1" $#; OPT_DATA_DIR=$2; shift ;;
     --swap) need_arg "$1" $#; OPT_SWAP=$2; shift ;;
     --kernel) need_arg "$1" $#; OPT_KERNEL=$2; shift ;;
+    --cloud-init) need_arg "$1" $#; OPT_CLOUD_INIT=$2; shift ;;
     --mitigations-off) need_arg "$1" $#; OPT_MITIGATIONS_OFF=$2; shift ;;
     --audit) need_arg "$1" $#; OPT_AUDIT=$2; shift ;;
     --release-upgrade) OPT_RELEASE_UPGRADE=1 ;;
@@ -245,6 +254,7 @@ fi
 case $OPT_FW_ROLLBACK in ''|*[!0-9]*) die "--firewall-rollback takes minutes" ;; esac
 case $OPT_DOT in yes|opportunistic|no) ;; *) die "--dot: yes | opportunistic | no" ;; esac
 case $OPT_KERNEL in keep|generic) ;; *) die "--kernel: keep | generic" ;; esac
+case $OPT_CLOUD_INIT in off|keep) ;; *) die "--cloud-init: off | keep" ;; esac
 case $OPT_AUDIT in full|lean|off) ;; *) die "--audit: full | lean | off" ;; esac
 for m in $(printf '%s' "$OPT_MITIGATIONS_OFF" | tr ',' ' '); do
   case $m in srso|tsa) ;; *) die "--mitigations-off: srso and tsa only, not $m" ;; esac
@@ -768,6 +778,55 @@ EOF
   finish_unit
 }
 
+# cloudinit: a provider's cloud-init seed is read again whenever its
+# instance-id changes (a Proxmox panel regenerates the seed on any edit), and
+# its user-data outranks anything in cloud.cfg.d: it resets the hostname and
+# /etc/hosts, regenerates the SSH host keys, sets the root password, turns
+# password login back on and re-renders the network. Only a cloud-init that
+# does not run is safe. Purging eject (unit cleanup) takes cloud-init with it
+# on Debian, so under keep, cleanup leaves eject alone.
+unit_cloudinit() {
+  ci_cfg=/etc/cloud/cloud.cfg.d/99-host.cfg
+  if [ "$OPT_CLOUD_INIT" = off ]; then
+    ci_had=0
+    if pkg_installed cloud-init || [ -d /etc/cloud ]; then ci_had=1; fi
+    # The netplan or ifupdown file it rendered is not the package's, and stays.
+    apt_purge cloud-init
+    if [ "$ci_had" = 0 ]; then
+      note "no cloud-init"
+      finish_unit
+      return 0
+    fi
+    # Honoured by cloud-init's systemd generator: a cloud-init that comes back
+    # with a package stays off until this file is removed.
+    put_file /etc/cloud/cloud-init.disabled 644 <<'EOF'
+# Written by host.sh (unit cloudinit, --cloud-init off): cloud-init does not run
+# on this host. host.sh owns the hostname, SSH, accounts and the resolver.
+EOF
+    put_file "$ci_cfg" 644 <<'EOF'
+# Written by host.sh (unit cloudinit). cloud-init is off (cloud-init.disabled);
+# should it run anyway, it leaves the hostname, /etc/hosts and the network alone.
+preserve_hostname: true
+manage_etc_hosts: false
+network:
+  config: disabled
+EOF
+    note "off"
+  else
+    if [ -d /etc/cloud ]; then
+      remove_file /etc/cloud/cloud-init.disabled
+      put_file "$ci_cfg" 644 <<'EOF'
+# Written by host.sh (unit cloudinit, --cloud-init keep): the hostname and
+# /etc/hosts belong to host.sh, so cloud-init leaves both alone on later boots.
+preserve_hostname: true
+manage_etc_hosts: false
+EOF
+    fi
+    note "kept"
+  fi
+  finish_unit
+}
+
 unit_hostname() {
   if [ -z "$OPT_HOSTNAME" ]; then skip_unit "no --hostname"; return 0; fi
   hn_static=$(cat /etc/hostname 2>/dev/null || true)
@@ -795,14 +854,6 @@ unit_hostname() {
     }
     END { if (!done) print "127.0.1.1 " new }' /etc/hosts > "$RUN_DIR/hosts"
   put_file /etc/hosts 644 < "$RUN_DIR/hosts"
-  if [ -d /etc/cloud ]; then
-    put_file /etc/cloud/cloud.cfg.d/99-host.cfg 644 <<'EOF'
-# Written by host.sh (unit hostname): the hostname and /etc/hosts belong to
-# host.sh, so cloud-init leaves both alone on later boots.
-preserve_hostname: true
-manage_etc_hosts: false
-EOF
-  fi
   finish_unit
 }
 
@@ -961,6 +1012,18 @@ EOF
   # Superseded by 00-host.conf: the files the hand-built host of #46 wrote.
   for ss_old in 10-hardening.conf 20-devbox.conf; do
     if [ -f "/etc/ssh/sshd_config.d/$ss_old" ]; then remove_file "/etc/ssh/sshd_config.d/$ss_old"; ss_changed=1; fi
+  done
+  # Drop-ins a provider left that turn passwords back on: cloud-init's
+  # 50-cloud-init.conf, a panel's reset-password 99-resetpw.conf or 99-ctrl.conf.
+  # 00-host.conf outranks them while it is read first; without it, they would
+  # reopen root to a password the provider's panel knows.
+  for ss_f in /etc/ssh/sshd_config.d/*.conf; do
+    [ -f "$ss_f" ] || continue
+    [ "$ss_f" = /etc/ssh/sshd_config.d/00-host.conf ] && continue
+    if grep -Eqi '^[[:space:]]*((PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PermitEmptyPasswords)[[:space:]]+yes|PermitRootLogin[[:space:]]+yes)' "$ss_f"; then
+      remove_file "$ss_f"
+      ss_changed=1
+    fi
   done
   if [ "$MODE" = apply ] && [ "$ss_changed" = 1 ]; then
     if ! sshd -t 2> "$RUN_DIR/sshd-t"; then
@@ -1461,15 +1524,24 @@ EOF
     printf '%s\n' '# Reboot 10 s after a kernel panic instead of hanging until someone looks.'
     printf '%s\n' 'kernel.panic = 10'
   } > "$RUN_DIR/63-host.conf"
-  put_file /etc/sysctl.d/63-host.conf 644 < "$RUN_DIR/63-host.conf"
-  [ "$PUT_CHANGED" = 1 ] && sy_c=1
   # ⚠ Forwarding makes the host a router, and a router ignores router
   # advertisements by default: an IPv6 default route learnt from one then
   # expires within half an hour. Keep accepting them on that interface, through
-  # systemd-networkd where it handles them, else through the kernel.
+  # systemd-networkd where it handles them, else through the kernel. The kernel
+  # line joins 63-host.conf before the file is written, so it is written once:
+  # written twice, --check compared the first version and reported drift.
+  sy_net=''
   if [ "$V6_FROM_RA" = 1 ] && [ -n "$V6_RA_IF" ]; then
     sy_net=$(networkctl status "$V6_RA_IF" 2>/dev/null | sed -n 's/^ *Network File: //p')
-    if [ -n "$sy_net" ] && [ "$sy_net" != n/a ]; then
+    [ "$sy_net" != n/a ] || sy_net=''
+    if [ -z "$sy_net" ]; then
+      printf 'net.ipv6.conf.%s.accept_ra = 2\n' "$V6_RA_IF" >> "$RUN_DIR/63-host.conf"
+    fi
+  fi
+  put_file /etc/sysctl.d/63-host.conf 644 < "$RUN_DIR/63-host.conf"
+  [ "$PUT_CHANGED" = 1 ] && sy_c=1
+  if [ "$V6_FROM_RA" = 1 ] && [ -n "$V6_RA_IF" ]; then
+    if [ -n "$sy_net" ]; then
       put_file "/etc/systemd/network/${sy_net##*/}.d/60-host-accept-ra.conf" 644 <<'EOF'
 # Written by host.sh (unit sysctl): IPv6 forwarding is on for the exit node,
 # and this keeps the IPv6 default route that router advertisements provide.
@@ -1477,10 +1549,6 @@ EOF
 IPv6AcceptRA=yes
 EOF
       if [ "$MODE" = apply ] && [ "$PUT_CHANGED" = 1 ]; then run networkctl reload; fi
-    else
-      printf 'net.ipv6.conf.%s.accept_ra = 2\n' "$V6_RA_IF" >> "$RUN_DIR/63-host.conf"
-      put_file /etc/sysctl.d/63-host.conf 644 < "$RUN_DIR/63-host.conf"
-      [ "$PUT_CHANGED" = 1 ] && sy_c=1
     fi
     note "IPv6 router advertisements kept on $V6_RA_IF"
   fi
@@ -2284,8 +2352,13 @@ unit_cleanup() {
       run apt-mark manual "$cl_p" >/dev/null
     fi
   done
+  cl_bloat=$BLOAT_PACKAGES
+  # cloud-init depends on eject on Debian: purging eject purges it too.
+  if [ "$OPT_CLOUD_INIT" = keep ] && pkg_installed cloud-init; then
+    cl_bloat=$(printf '%s\n' "$cl_bloat" | tr ' ' '\n' | grep -vx eject | tr '\n' ' ')
+  fi
   # shellcheck disable=SC2086
-  apt_purge $BLOAT_PACKAGES
+  apt_purge $cl_bloat
   # Two network managers for one interface: a provider image that wrote both a
   # netplan file (rendered by systemd-networkd) and /etc/network/interfaces gets
   # a networking.service that fails at every boot with "Address already
@@ -2326,6 +2399,7 @@ dispatch() {
     kernel) unit_kernel ;;
     packages) unit_packages ;;
     timezone) unit_timezone ;;
+    cloudinit) unit_cloudinit ;;
     hostname) unit_hostname ;;
     account) unit_account ;;
     ssh) unit_ssh ;;
