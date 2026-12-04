@@ -954,3 +954,9 @@ by the daemon.
 **Closed 2026-12-04.** Built as above. On the fleet's new host the injected
 lockup was detected under the installed unit with the drop-in, and
 `systemd-analyze security` rated the unit 2.1.
+
+Amended 2026-12-04: `--podstat-canary MIN` turns on podstat's noisy-neighbor
+canary at the operator's request, from `/etc/podstat/daemon.toml` (every field
+of `[canary]`: podstat 0.1 fails on a partial table) and a drop-in that appends
+`--config` to the rendered `ExecStart`. Its first run on the new host recorded
+a baseline, regime healthy.

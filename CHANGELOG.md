@@ -23,6 +23,11 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-04
 
+### 2026-12-04T17:19:50Z: `host.sh --podstat-canary MIN` runs podstat's noisy-neighbor canary
+
+**Record:** `HOST-16` in [`TODO/host.md`](TODO/host.md), amended.
+**Deployed:** no deploy, and no tag. The operator's fleet passes `--podstat-canary 10`.
+
 ### 2026-12-04T16:31:39Z: `host.sh --podstat` installs PodUtils podstat, pinned, with its kernel watchdog working
 
 **Record:** `HOST-16` in [`TODO/host.md`](TODO/host.md); the defects found are `PodUtils/podstat#5`

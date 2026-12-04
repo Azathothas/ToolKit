@@ -89,6 +89,10 @@ usage: sh host.sh [options]
                            CPU steal, PSI, disk latency, kernel stalls) at the
                            version and SHA-256 pinned in this file, and run its
                            daemon. vnstat stays.
+  --podstat-canary MIN     with --podstat: run podstat's noisy-neighbor canary
+                           (a <= 50 ms CPU, memory-latency and fsync probe, only
+                           while the host is under 20% CPU) every MIN minutes,
+                           from /etc/podstat/daemon.toml. Off by default.
   --containers LIST        docker,podman | docker | podman | none.
                            Default docker,podman.
   --incus                  install Incus (Zabbly packages) for ephemeral
@@ -154,6 +158,7 @@ OPT_AUDIT=lean
 OPT_RELEASE_UPGRADE=0
 OPT_CONTAINERS=docker,podman
 OPT_PODSTAT=0
+OPT_PODSTAT_CANARY=''
 OPT_TS_KEY=''
 OPT_TS_TAGS=''
 OPT_EXIT_NODE=1
@@ -219,6 +224,7 @@ while [ $# -gt 0 ]; do
     --swap) need_arg "$1" $#; OPT_SWAP=$2; shift ;;
     --kernel) need_arg "$1" $#; OPT_KERNEL=$2; shift ;;
     --podstat) OPT_PODSTAT=1 ;;
+    --podstat-canary) need_arg "$1" $#; OPT_PODSTAT_CANARY=$2; shift ;;
     --cloud-init) need_arg "$1" $#; OPT_CLOUD_INIT=$2; shift ;;
     --mitigations-off) need_arg "$1" $#; OPT_MITIGATIONS_OFF=$2; shift ;;
     --audit) need_arg "$1" $#; OPT_AUDIT=$2; shift ;;
@@ -261,6 +267,7 @@ case $OPT_FW_ROLLBACK in ''|*[!0-9]*) die "--firewall-rollback takes minutes" ;;
 case $OPT_DOT in yes|opportunistic|no) ;; *) die "--dot: yes | opportunistic | no" ;; esac
 case $OPT_KERNEL in keep|generic) ;; *) die "--kernel: keep | generic" ;; esac
 case $OPT_CLOUD_INIT in off|keep) ;; *) die "--cloud-init: off | keep" ;; esac
+case $OPT_PODSTAT_CANARY in ''|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) die "--podstat-canary takes minutes, 1 to 999" ;; esac
 case $OPT_AUDIT in full|lean|off) ;; *) die "--audit: full | lean | off" ;; esac
 for m in $(printf '%s' "$OPT_MITIGATIONS_OFF" | tr ',' ' '); do
   case $m in srso|tsa) ;; *) die "--mitigations-off: srso and tsa only, not $m" ;; esac
@@ -1915,6 +1922,37 @@ AmbientCapabilities=CAP_SYSLOG
 EOF
   [ "$PUT_CHANGED" = 1 ] && ps_restart=1
   [ "$ps_new" = 1 ] && ps_restart=1
+  # The noisy-neighbor canary, from a config file: the daemon reads one only
+  # through --config, so a drop-in appends it to the rendered ExecStart. Every
+  # field of [canary] is given, as podstat 0.1 has no defaults inside the table.
+  ps_conf=/etc/podstat/daemon.toml
+  ps_exec=/etc/systemd/system/podstat.service.d/61-host-config.conf
+  if [ -n "$OPT_PODSTAT_CANARY" ]; then
+    put_file "$ps_conf" 644 <<EOF
+# Written by host.sh (unit podstat, --podstat-canary $OPT_PODSTAT_CANARY).
+[canary]
+enabled = true
+interval_s = $(( OPT_PODSTAT_CANARY * 60 ))
+max_host_cpu_pct = 20.0
+max_wall_ms = 50
+min_canary_ratio = 0.70
+max_mem_ratio = 2.0
+max_mem_spread = 2.5
+max_fsync_ratio = 3.0
+EOF
+    [ "$PUT_CHANGED" = 1 ] && ps_restart=1
+    ps_start=$(sed -n 's/^ExecStart=//p' "$RUN_DIR/podstat.service" | head -n 1)
+    [ -n "$ps_start" ] || fail_unit "the rendered podstat unit has no ExecStart"
+    printf '%s\n' '# Written by host.sh (unit podstat): the rendered command, with the config file.' \
+      '[Service]' 'ExecStart=' "ExecStart=$ps_start --config $ps_conf" > "$RUN_DIR/podstat-exec.conf"
+    put_file "$ps_exec" 644 < "$RUN_DIR/podstat-exec.conf"
+    [ "$PUT_CHANGED" = 1 ] && ps_restart=1
+    note "canary every $OPT_PODSTAT_CANARY min"
+  else
+    if [ -f "$ps_exec" ] || [ -f "$ps_conf" ]; then ps_restart=1; fi
+    remove_file "$ps_exec"
+    remove_file "$ps_conf"
+  fi
   if [ "$MODE" = apply ] && [ "$ps_restart" = 1 ]; then daemon_reload; fi
   svc_enable_now podstat.service
   if [ "$MODE" = apply ] && [ "$ps_restart" = 1 ]; then run systemctl restart podstat.service; fi
