@@ -900,3 +900,57 @@ the drop-in. After an apply: no drift, `cloud-init` not installed,
 ## Closing
 
 **Closed 2026-12-04.** Built as above and driven on the fleet's hosts.
+
+---
+
+## HOST-16. A host has no telemetry beyond traffic counters
+
+**Source** the operator's fleet, `PodUtils/podstat#3`
+**Category** host, **Priority** P3, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+vnstat counts traffic and nothing else. Steal time, scheduling delay, PSI,
+disk latency and kernel soft lockups on a rented VPS are read by hand, after
+the fact.
+
+## Premise
+
+`PodUtils/podstat` v0.1.0-beta.1 covers them in one static binary. Tested on a
+Debian 13 KVM host and in an Incus container: about 5 MiB RSS and 0.1% CPU,
+rollups after five minutes, and a vnstat import whose totals matched vnstat to
+the byte. Its own unit hides `/dev/kmsg` from the daemon (`PrivateDevices=yes`,
+no `CAP_SYSLOG` under `dmesg_restrict`), so an injected soft lockup went
+unseen: `PodUtils/podstat#5`. The other findings are `#6` to `#11` there.
+
+## Approach
+
+`--podstat`, off by default: install the release binary for this architecture
+at the version and SHA-256 pinned in host.sh, write the unit the binary itself
+renders, and a drop-in that gives the daemon `/dev/kmsg` read-only with
+`CAP_SYSLOG` and nothing else. vnstat stays until podstat replaces it.
+
+## Consumers
+
+The operator's fleet (`vps-setup`).
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check --saved --only podstat
+podstat --health
+```
+
+No drift; and after a line `watchdog: BUG: soft lockup - CPU#1 stuck for 22s!`
+is written to `/dev/kmsg` at priority 2, `--health` counts one soft lockup seen
+by the daemon.
+
+---
+
+## Closing
+
+**Closed 2026-12-04.** Built as above. On the fleet's new host the injected
+lockup was detected under the installed unit with the drop-in, and
+`systemd-analyze security` rated the unit 2.1.

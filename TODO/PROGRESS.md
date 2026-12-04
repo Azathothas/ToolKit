@@ -13,7 +13,7 @@ standing rules and the rulings in force, and history is in git, the entries and
 session started 2026-12-01T08:31:00Z; it ends on HOST-10 and HOST-11, the operator's rulings built
 baseline        b743083, gate 24 of 24
 head            this commit: host.sh --audit and --mitigations-off, HOST-10 and HOST-11 done, HOST-13 measured
-entries         total 282  open 10  blocked 0  done 272
+entries         total 283  open 10  blocked 0  done 273
 this session    issues 46 and 47, driven on five VPSes for the operator
 ```
 

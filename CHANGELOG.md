@@ -23,6 +23,12 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-04
 
+### 2026-12-04T16:31:39Z: `host.sh --podstat` installs PodUtils podstat, pinned, with its kernel watchdog working
+
+**Record:** `HOST-16` in [`TODO/host.md`](TODO/host.md); the defects found are `PodUtils/podstat#5`
+to `#11`.
+**Deployed:** no deploy, and no tag. The operator's fleet pins it by commit and passes `--podstat`.
+
 ### 2026-12-04T15:59:13Z: `host.sh` turns a provider's cloud-init off, and its sysctl unit stops reporting false drift
 
 **Record:** `HOST-15` in [`TODO/host.md`](TODO/host.md), from a Servarica VPS added to the fleet.

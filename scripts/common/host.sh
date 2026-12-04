@@ -41,7 +41,7 @@ step() { printf '%s:   %s\n'   "$SELF" "$*" >&2; }
 warn() { printf '%s: [!] %s\n' "$SELF" "$*" >&2; }
 die()  { printf '%s: [-] %s\n' "$SELF" "$*" >&2; exit 2; }
 
-ALL_UNITS='sources release upgrade kernel packages timezone cloudinit hostname account ssh firewall resolver time tmp swap zswap sysctl thp limits oom journal audit vnstat containers incus tailscale updates ipv6 cleanup'
+ALL_UNITS='sources release upgrade kernel packages timezone cloudinit hostname account ssh firewall resolver time tmp swap zswap sysctl thp limits oom journal audit vnstat podstat containers incus tailscale updates ipv6 cleanup'
 
 usage() {
   cat <<'USAGE'
@@ -85,6 +85,10 @@ usage: sh host.sh [options]
                            network file it wrote last stays. keep leaves it
                            installed but out of the hostname and /etc/hosts.
                            Default off.
+  --podstat                install PodUtils podstat (host telemetry: traffic,
+                           CPU steal, PSI, disk latency, kernel stalls) at the
+                           version and SHA-256 pinned in this file, and run its
+                           daemon. vnstat stays.
   --containers LIST        docker,podman | docker | podman | none.
                            Default docker,podman.
   --incus                  install Incus (Zabbly packages) for ephemeral
@@ -149,6 +153,7 @@ OPT_MITIGATIONS_OFF=''
 OPT_AUDIT=lean
 OPT_RELEASE_UPGRADE=0
 OPT_CONTAINERS=docker,podman
+OPT_PODSTAT=0
 OPT_TS_KEY=''
 OPT_TS_TAGS=''
 OPT_EXIT_NODE=1
@@ -213,6 +218,7 @@ while [ $# -gt 0 ]; do
     --data-dir) need_arg "$1" $#; OPT_DATA_DIR=$2; shift ;;
     --swap) need_arg "$1" $#; OPT_SWAP=$2; shift ;;
     --kernel) need_arg "$1" $#; OPT_KERNEL=$2; shift ;;
+    --podstat) OPT_PODSTAT=1 ;;
     --cloud-init) need_arg "$1" $#; OPT_CLOUD_INIT=$2; shift ;;
     --mitigations-off) need_arg "$1" $#; OPT_MITIGATIONS_OFF=$2; shift ;;
     --audit) need_arg "$1" $#; OPT_AUDIT=$2; shift ;;
@@ -1858,6 +1864,64 @@ docker_daemon_json() {
   } + (if $root == "" then {} else {"data-root": $root} end)'
 }
 
+# podstat: one static binary from PodUtils/podstat's release, checked against
+# the SHA-256 pinned here, never a script piped from the network.
+PODSTAT_VERSION=0.1.0-beta.1
+PODSTAT_PINNED_SHA256_AMD64=2bf43ab6d4c3a11574151d7f277cec9f3e55a1ee1125c5819365dad9771a6f24
+PODSTAT_PINNED_SHA256_ARM64=d81da61f3201c4c59fcb3c086279d1f447310d43d0a603b4a9bb2fa262d0bf99
+
+unit_podstat() {
+  if [ "$OPT_PODSTAT" != 1 ]; then skip_unit "not asked for (--podstat)"; return 0; fi
+  case $ARCH in
+    amd64|x86_64) ps_target=x86_64-unknown-linux-musl; ps_sum=$PODSTAT_PINNED_SHA256_AMD64 ;;
+    arm64|aarch64) ps_target=aarch64-unknown-linux-musl; ps_sum=$PODSTAT_PINNED_SHA256_ARM64 ;;
+    *) note "no podstat build for $ARCH"; finish_unit; return 0 ;;
+  esac
+  ps_bin=/usr/local/bin/podstat
+  ps_have=''
+  if [ -f "$ps_bin" ]; then ps_have=$(sha256sum < "$ps_bin" | cut -d' ' -f1); fi
+  ps_new=0
+  if [ "$ps_have" != "$ps_sum" ]; then
+    changed "install podstat $PODSTAT_VERSION"
+    ps_new=1
+    if [ "$MODE" = apply ]; then
+      curl -fsSL --proto '=https' --retry 3 \
+        "https://github.com/PodUtils/podstat/releases/download/v$PODSTAT_VERSION/podstat-$ps_target" \
+        -o "$RUN_DIR/podstat" || fail_unit "download of podstat $PODSTAT_VERSION failed"
+      [ "$(sha256sum < "$RUN_DIR/podstat" | cut -d' ' -f1)" = "$ps_sum" ] \
+        || fail_unit "podstat $PODSTAT_VERSION does not match its pinned SHA-256; not installed"
+      install -m 755 "$RUN_DIR/podstat" "$ps_bin"
+    fi
+  fi
+  if [ ! -x "$ps_bin" ]; then finish_unit; return 0; fi
+  # The unit is podstat's own, as this version renders it.
+  "$ps_bin" service render --scope system > "$RUN_DIR/podstat.service" \
+    || fail_unit "podstat service render failed"
+  put_file /etc/systemd/system/podstat.service 644 < "$RUN_DIR/podstat.service"
+  ps_restart=$PUT_CHANGED
+  # ⚠ Its kernel stall watchdog reads /dev/kmsg, which the rendered unit hides
+  # (PrivateDevices=yes) and which kernel.dmesg_restrict keeps from its dynamic
+  # account without CAP_SYSLOG: the daemon then never sees a soft lockup while
+  # `podstat --health`, run as root, says kmsg is available. PodUtils/podstat#5.
+  put_file /etc/systemd/system/podstat.service.d/60-host-kmsg.conf 644 <<'EOF'
+# Written by host.sh (unit podstat): /dev/kmsg, read-only, for the kernel stall
+# watchdog. Everything else of the rendered sandbox stays.
+[Service]
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=/dev/kmsg r
+CapabilityBoundingSet=CAP_SYSLOG
+AmbientCapabilities=CAP_SYSLOG
+EOF
+  [ "$PUT_CHANGED" = 1 ] && ps_restart=1
+  [ "$ps_new" = 1 ] && ps_restart=1
+  if [ "$MODE" = apply ] && [ "$ps_restart" = 1 ]; then daemon_reload; fi
+  svc_enable_now podstat.service
+  if [ "$MODE" = apply ] && [ "$ps_restart" = 1 ]; then run systemctl restart podstat.service; fi
+  note "podstat $PODSTAT_VERSION"
+  finish_unit
+}
+
 unit_containers() {
   if [ "$OPT_CONTAINERS" = none ]; then skip_unit "--containers none"; return 0; fi
   apt_install jq
@@ -2416,6 +2480,7 @@ dispatch() {
     journal) unit_journal ;;
     audit) unit_audit ;;
     vnstat) unit_vnstat ;;
+    podstat) unit_podstat ;;
     containers) unit_containers ;;
     incus) unit_incus ;;
     tailscale) unit_tailscale ;;
