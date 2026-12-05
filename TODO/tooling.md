@@ -3796,3 +3796,8 @@ the finding RESOLVED, exit 0.
   copies are SAFE now. A single one is ORPHANED, and `mitigate` kills it only with
   `-IncludeOrphaned`. A spawn finding targets only a script that carries a quarter of the
   storm threshold. The operator was told which process was killed, and how to start it again.
+- `install` over a running copy left the old watchdog alive. Stopping the task did not end
+  the PowerShell under it, and the survivor held the single-instance lock, so the new copy
+  logged "another StormWatch is running" and exited. `install` and `uninstall` now stop
+  every running watchdog but themselves, and `install` fails unless the task is Running.
+  Driven: the reinstall over the old copy logged `started` from the new one.

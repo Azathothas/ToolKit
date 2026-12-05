@@ -882,6 +882,15 @@ function Invoke-Resident {
 
 #region install and status
 
+# Every running watchdog but this process. Stopping the task does not always end the
+# PowerShell under it, and a survivor keeps the single-instance lock, so a new copy
+# would exit at once.
+function Stop-Watchdogs {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'stormwatch\.ps1' -and $_.CommandLine -notmatch 'stormwatch\.ps1"?\s+(install|uninstall|status|verify|mitigate|diagnose|help|test-toast)' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
 function Install-StormWatch {
     $dir = $script:InstallDir
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -909,19 +918,20 @@ function Install-StormWatch {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
         -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -Priority 7
     Stop-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
+    Stop-Watchdogs
     Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
         -Description 'StormWatch: finds what keeps Microsoft Defender busy and says what to stop. README.md in its folder.' -Force | Out-Null
     Start-ScheduledTask -TaskName $script:TaskName
     Start-Sleep -Seconds 3
-    Write-Output "installed in $dir; task $($script:TaskName): $((Get-ScheduledTask -TaskName $script:TaskName).State)"
+    $state = (Get-ScheduledTask -TaskName $script:TaskName).State
+    Write-Output "installed in $dir; task $($script:TaskName): $state"
+    if ([string]$state -ne 'Running') { throw "the task is $state, not Running. Read $($script:LogFile)" }
 }
 
 function Uninstall-StormWatch {
     Stop-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $script:TaskName -Confirm:$false -ErrorAction SilentlyContinue
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'stormwatch\.ps1"?\s+run' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Watchdogs
     Write-Output "task $($script:TaskName) removed. The files stay in $($script:InstallDir); delete that folder to remove them."
 }
 
