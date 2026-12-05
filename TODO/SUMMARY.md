@@ -5,26 +5,24 @@ that reads this and acts on it is reading what was true last time.
 
 ---
 
-## 2026-12-01T08:31:00Z to 2026-12-01T14:46:49Z, issues 46 and 47, and it ends on `HOST-10` and `HOST-11`
+## 2026-12-05T10:20:13Z to 2026-12-05T10:45:08Z, StormWatch, and it ends on `TOOL-42`
 
 | row | measured |
 | --- | --- |
-| Elapsed | about **six and a half hours** of wall clock, in four rounds of operator asks |
-| Commits | 2 on `main` since `92b4599`, `b743083` and this one |
-| Released | nothing. No caller fetches `scripts/common/host.sh` yet |
-| Work | ⭐ **`HOST-01`, `HOST-09`, `HOST-10` and `HOST-11` done**; `HOST-02` to `HOST-08` filed for what issues 46 and 47 ask and this does not build; `HOST-12` to `HOST-14` open from measurements |
-| Driven | ⭐ **five VPSes from four providers**: applied, rebooted, applied again, and `--check --saved` exit 0 on each. Two moved from Debian 12 to 13, one from a cloud kernel to the generic one. A kernel of our own booted on one; four blind agents worked on throwaway machines on them |
-| Checks | shellcheck clean on `host.sh`; the gate below; guards planted on one host, each read from the process |
+| Elapsed | about half an hour in this tree, after about two hours finding the cause on the operator's PC |
+| Commits | 1 on `main` since `dbaff9e`, this one |
+| Released | nothing. No caller fetches `scripts/stormwatch/` |
+| Work | ⭐ **`TOOL-42` done**: the script, its suite, its README and the standalone skill |
+| Driven | ⭐ **on the operator's PC**: two leaked forking loops found, verified SAFE, killed with their forked children, and verified GONE. The suite 44 of 44 under PowerShell 7 and under Windows PowerShell 5.1 |
+| Checks | PSScriptAnalyzer clean on both files with the gate's two exclusions; the gate below |
 | Health | 10 open, 0 blocked |
 
-⛔ **What the session got wrong.** Its first background drivers were children of a shell
-that exited, so four followers died while the runs went on. The `attach` command came
-from that. Two settings were first derived from values that move, and one kernel check
-built a pattern that could never match. A run on each host found them, before any commit.
-Its third comment said AMD lists Zen 5 as unaffected by TSA; AMD lists it as affected, and
-`HOST-10` carries the correction. Its first throwaway VM had no swap, and a tester's Rust
-build took it down for about ten minutes.
+⛔ **What the session got wrong.** Its first `verify` called Explorer SAFE; the run stopped
+there, and nothing was killed. Its first live `mitigate` killed one of the operator's own
+processes, a detached PowerShell monitor in notify-only mode, because one orphaned script
+was taken for a leak. Both rules are fixed and each is a case. Earlier, while finding the
+cause, it left a Defender performance recording running for five minutes before it stopped it.
 
-⚠ **What is not measured.** Ubuntu was read, not driven. One provider's own firewall
-drops inbound 8022 and outbound 853, 4460 and 123, so that host keeps port 22. Whether
-PVM clears CPU buffers before entering a guest was read from code, not tested.
+⚠ **What is not measured.** The notification's click was not seen: it was shown, and no
+error was logged. WMI's process-start events at thousands a second may drop some, so the
+rate is a lower bound. Nothing inside WSL is watched.

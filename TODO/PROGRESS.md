@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-01T08:31:00Z; it ends on HOST-10 and HOST-11, the operator's rulings built
-baseline        b743083, gate 24 of 24
-head            this commit: host.sh --audit and --mitigations-off, HOST-10 and HOST-11 done, HOST-13 measured
-entries         total 283  open 10  blocked 0  done 273
-this session    issues 46 and 47, driven on five VPSes for the operator
+session started 2026-12-05T10:20:13Z; it ends on TOOL-42, StormWatch, for the operator
+baseline        dbaff9e, gate 24 of 24
+head            this commit: scripts/stormwatch/ and skills/stormwatch/, TOOL-42 done
+entries         total 284  open 10  blocked 0  done 274
+this session    one ask: a watchdog for what keeps Defender busy, published with its skill
 ```
 
 ## Baseline
@@ -44,39 +44,24 @@ Measured on this host unless a row says read.
 | herdr in the default base | one workspace, `work`, in the account's home. The muse-code guide's workspace in the demo grant is closed, and the grant revoked |
 | scratch under `.tmp` | `check.exe`, `repo.exe`, `repo-pre-push.exe` and `consumer-wsl-toolkit.exe`, which the gate and the hooks rebuild; the empty `go-tmp`; `bsd67-driver`, kept by `WSL-67` |
 | git | `main` alone, and one worktree, this checkout |
+| StormWatch | the task `StormWatch` runs `C:\Program Files\StormWatch\stormwatch.ps1 run` at logon. `stormwatch.ps1 uninstall` removes the task; the folder stays |
 
 ## This session
 
-- ⭐ **`scripts/common/host.sh`**: 28 units that turn a Debian or Ubuntu server into an
-  agent host. Each checks, applies and reports, and `--check --saved` names drift.
-- ⭐ **Driven on five VPSes from four providers**: two moved from Debian 12 to 13 in the
-  run, one left a cloud kernel without zswap, one was the hand-built host of issues 46
-  and 47, wiped first. Each was applied, rebooted, applied again and checked clean.
-- ⭐ **Seven defects found on the way, each fixed in the script**, and listed in
-  `HOST-01`'s closing.
-- ⚠ **What issues 46 and 47 ask for and this does not build is filed**: `HOST-02` to
-  `HOST-08`. Both issues stay open until those close.
-- ⭐ **A second SSH route and healthy exit nodes**: OpenSSH on the tailnet between the
-  hosts' accounts, Tailscale SSH optional, IPv6 forwarding for the exit node.
-- ⭐ **Incus on every host**, `HOST-09`: Docker runs inside a container and inside a VM,
-  and an instance reaches the internet but not the tailnet or the host.
-- ⭐ **Measured, and filed for a ruling**: mitigations a guest cannot rule out
-  (`HOST-10`), auditd's per-syscall cost (`HOST-11`), Incus VM page faults (`HOST-12`),
-  and PVM, which booted a VM on two hosts with no nested virtualisation (`HOST-13`).
-- ⭐ **The operator's rulings, built**: `--mitigations-off srso,tsa` on both AMD hosts
-  (`HOST-10`), and `--audit lean` by default on all five (`HOST-11`). On the Zen 5 host a
-  system call went from 768 ns to 62-68 ns.
-- ⭐ **A kernel of our own, tried**: 7.3.6 with PVM and #47's settings as Kconfig
-  defaults built in about 13 minutes and booted with nothing on its command line
-  (`HOST-13`). A cost study and a distribution comparison answered the operator's other
-  two questions: only PVM pays for a kernel, and the hosts stay on Debian.
-- ⭐ **Throwaway machines tried blind**: four simulated agents each got a machine and did
-  real work on it, rated 9, 9, 9 and 7 of 10. Recorded in `HOST-09`'s closing.
+- ⭐ **`scripts/stormwatch/stormwatch.ps1`**: a resident watchdog for what keeps Microsoft
+  Defender busy. It reports process-spawn storms, leaked copies of a script loop, a running
+  scan and trace sessions left recording, and alerts through a notification, an event and ntfy.
+- ⭐ **`verify` and `mitigate`**: a report records each process by pid, start time and
+  command line, so `verify` tells a leaked copy from a reused pid. `mitigate` kills only
+  duplicated orphaned copies unless a flag widens it, and never a program that is not a script.
+- ⭐ **`skills/stormwatch/SKILL.md`**: the triage steps for an agent with no other context.
+- ⚠ **Two defects found by driving it, each now a case**: `verify` called Explorer SAFE, and a
+  first `mitigate` killed one of the operator's detached monitors. `TOOL-42` has both.
+- **Installed on the operator's PC** as the logon task `StormWatch`, from `C:\Program Files`.
 
 ## In progress
 
-None. `HOST-01`, `HOST-09`, `HOST-10` and `HOST-11` are closed. The open entries wait on
-the order below.
+None. `TOOL-42` is closed. The open entries wait on the order below.
 
 ## The work order, set by the operator on 2026-12-01
 
@@ -94,6 +79,8 @@ later one.
    ruled and built.
 8. **A PVM host kernel**: `HOST-13`.
 9. **What the measurements left open**: `HOST-12`, then `HOST-14`.
+10. **StormWatch, asked on 2026-12-05**: `TOOL-42`. **Closed:** script, suite, README and
+    skill, installed on the operator's PC.
 
 ## Open questions for the operator
 

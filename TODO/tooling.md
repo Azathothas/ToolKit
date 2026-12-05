@@ -3706,3 +3706,93 @@ The nightly's four builds pass through the changed steps.
 ```text
 gh run 40605845890, herdr-build.yml on 2e871e0, ref v0.9.5: 4 of 4 jobs green
 ```
+
+---
+
+## TOOL-42. Defender holds several cores for days, and nothing names the loop behind it
+
+**Source** the operator, from a PC where `MsMpEng.exe` held two to four cores for days, with the fans at full speed
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+Task Manager names only `MsMpEng.exe`. Folder exclusions, the scan CPU limit and reboots
+did not help, and the load came back after each reboot. Nothing on the machine said which
+process caused it, or whether killing that process was safe.
+
+## Premise
+
+Measured on the operator's PC, Windows 11 26300. A Defender performance recording showed
+26 s of file scanning in 346 s, while `MsMpEng` used 150 to 414 percent of one core, so the
+cost was not file scanning. A 30 s `Win32_ProcessStartTrace` count found 11,719 process
+starts, almost all Git Bash `bash`, `grep`, `jq`, `tr`, `cut` and `sed`. They came from about
+ten copies of one watch loop. An agent's background monitor had started a new copy each time
+it re-armed, and each old copy ran on with no parent reading it. Killing the orphaned copies
+took the rate from about 23,000 starts a minute to about 1,300, and `MsMpEng` to 5 to 17
+percent of one core.
+
+⚠ Read, not measured: Defender documentation says that a path exclusion skips scans of
+files and does not skip the inspection of a process at its start. The measurement agrees
+with it.
+
+## Approach
+
+`scripts/stormwatch/stormwatch.ps1`, one Windows PowerShell script with no dependency. A
+logon task runs it elevated and hidden from `C:\Program Files\StormWatch`. It samples
+Defender's CPU, the process-start rate, orphaned duplicate interpreter command lines and
+`WPR_initiated_*` trace sessions. When one trips, it writes a Markdown and JSON report pair,
+a Windows notification, an Application event and an optional ntfy post. `verify` re-checks a
+report's processes by pid, start time and command line. `mitigate` kills only what `verify`
+calls SAFE. `scripts/stormwatch/README.md` is the reference, and `skills/stormwatch/SKILL.md`
+the standalone skill.
+
+⛔ It kills nothing on its own unless `AutoKillOrphans` is set. It never calls a program that
+is not a script interpreter SAFE.
+
+## Consumers
+
+None: no repository fetches it. The operator's PC runs an installed copy.
+
+## Prove
+
+```powershell
+pwsh -NoProfile -File scripts/stormwatch/tests/stormwatch.tests.ps1
+```
+
+Exit 0, and the last line reports no failed case. The cases also run under Windows
+PowerShell 5.1.
+
+---
+
+## Closing
+
+**Closed 2026-12-05T10:45:08Z, in the change that adds it.** The script, its README, its
+suite and the skill are under `scripts/stormwatch/` and `skills/stormwatch/`. It is
+installed on the operator's PC as the task `StormWatch`.
+
+```text
+cases=44 passed=44 failed=0 skipped=0
+```
+
+The same suite under Windows PowerShell 5.1 printed the same line. PSScriptAnalyzer, with
+the gate's two exclusions, reports nothing on either file.
+
+Driven on the operator's PC, against two leaked copies of a forking `bash` loop:
+`diagnose` found a leak finding and a spawn finding at 116 to 147 starts a second. Then
+`verify latest`, unelevated, called both copies SAFE, exit 1. `mitigate latest` killed them
+and the two children forked while they died, exit 0. A second `verify` called both GONE and
+the finding RESOLVED, exit 0.
+
+⛔ **The first live runs found two defects, and each is now a case in the suite.**
+
+- `verify` called Explorer SAFE. Explorer's parent exits at sign-in, so "no live parent"
+  alone says nothing about a program. A process that is not a script interpreter is now
+  PROTECTED, and no flag kills it. No kill happened: the run was stopped at `verify`.
+- `mitigate` killed one of the operator's own processes: a detached PowerShell monitor in
+  notify-only mode, which was third among the spawn finding's sources. One orphaned script
+  is not proof of a leak, because a detached job looks the same. Only duplicated orphaned
+  copies are SAFE now. A single one is ORPHANED, and `mitigate` kills it only with
+  `-IncludeOrphaned`. A spawn finding targets only a script that carries a quarter of the
+  storm threshold. The operator was told which process was killed, and how to start it again.

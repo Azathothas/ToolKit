@@ -1,19 +1,21 @@
 # skills/
 
-Three skills for an agent that has to use this repository's products, and nothing
+Four skills for an agent that has to use this repository's products, and nothing
 else to go on.
 
 | skill | what it is for |
 | --- | --- |
 | [`wsl-toolkit/`](wsl-toolkit/SKILL.md) | building and operating a base: the configuration, `base ensure`, grants, `base exec`, and attacking the base rather than trusting a page |
 | [`wsl-toolkit-agents/`](wsl-toolkit-agents/SKILL.md) | driving Muse Code, pi and omp through herdr, from Windows and from inside the base, including the model and the effort each one starts on |
+| [`stormwatch/`](stormwatch/SKILL.md) | triaging a StormWatch alert: `verify` before any kill, what each verdict allows, `mitigate`, and finding the program that restarts a loop |
 | [`text-tool/`](text-tool/SKILL.md) | writing and editing files from a shell that would otherwise mangle the payload. It covers the safe channels, `--expect`, many files at once, and the `eol` mode |
 
 ⛔ **Each one stands alone.** It is handed to an agent with no other context, so it
 repeats what it needs rather than pointing into this tree.
 
 ⛔ **Each one says how to get its tool and how to print its own reference.** That is
-`wsl-toolkit man --no-pager`, `herdr agent --help` and `text-tool --help`. Each is
+`wsl-toolkit man --no-pager`, `herdr agent --help`, `text-tool --help` and
+`stormwatch.ps1 help`. Each is
 generated from what the executable really has, and a pasted list is wrong the day
 after it is written.
 

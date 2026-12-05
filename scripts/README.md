@@ -8,6 +8,7 @@ The probe, the checks, and the helpers a project inherits.
 | [`common/`](common/) | the checks and the helpers, and one configuration file a helper installs. ⛔ Every CHECK has a POSIX sh implementation AND a PowerShell twin; a helper and a data file have neither and the twins table below says why. |
 | [`cc_profile/`](cc_profile/README.md) | the Claude desktop app as isolated profiles, one per account, with its own suite. A Windows helper, not a check |
 | [`ag_profile/`](ag_profile/README.md) | the Antigravity desktop app as isolated profiles, one per Google account, with its own suite. A Windows helper, not a check |
+| [`stormwatch/`](stormwatch/README.md) | a resident watchdog for what keeps Microsoft Defender busy, with its own suite. A Windows helper, not a check |
 | [`../tools/windows/wsl-toolkit/`](../tools/windows/wsl-toolkit/README.md) | the native Windows product, in Go. ⛔ Not a script, so nothing in this file's check contract applies to it; [`common/check-go.sh`](common/) is what the gate runs over it. |
 | [`../LICENSES/`](../LICENSES/README.md) | the SPDX texts [`common/fill-license.sh`](common/) reads. ⛔ Not scripts, and four of them must never be edited. |
 
@@ -97,6 +98,7 @@ the language does.**
 | [`../tools/windows/wsl-toolkit/`](../tools/windows/wsl-toolkit/README.md) | ⛔ **Not a check and not a script.** It is a Go module, and the gate's `go` check is the check OVER it. Its release refusals are `repo release`, under [`../tools/repo/`](../tools/repo/). |
 | [`cc_profile/`](cc_profile/README.md) | ⛔ **No twin.** Its job is the Claude desktop app on Windows: an MSIX package, `CreateProcess`, consoles, jobs and shortcuts. A POSIX half would have no such app to start. |
 | [`ag_profile/`](ag_profile/README.md) | ⛔ **No twin.** Its job is the Antigravity desktop app on Windows: isolated user data, `CreateProcess`, consoles, jobs and shortcuts. A POSIX half has no Windows desktop app to launch. |
+| [`stormwatch/`](stormwatch/README.md) | ⛔ **No twin.** Its job is Microsoft Defender, a scheduled task, WMI process events and Windows notifications. A POSIX half would have none of them to watch. |
 
 ## The check contract
 
@@ -499,6 +501,17 @@ account, with detached launches and file-based keyring isolation.
 than the check contract.** Its test and mutation suite lives at
 `ag_profile/tests/ag_profile.tests.ps1`, and the gate's `powershell` check parses
 and analyses both scripts.
+
+### `stormwatch/stormwatch.ps1`
+
+A resident watchdog that finds what keeps Microsoft Defender busy, writes a report, and
+checks that each process it names is still safe to kill.
+[`stormwatch/README.md`](stormwatch/README.md) is the whole reference.
+
+⚠ **A helper, so it holds the header rule and the exit-code rule, and not the five-point
+check contract.** It registers a scheduled task and kills processes on request, which a
+check must never do. ⭐ Its suite is `stormwatch/tests/stormwatch.tests.ps1`, and the gate's
+`powershell` check parses and analyses both files.
 
 ### `common/text-tool.sh` and `common/text-tool.ps1`
 

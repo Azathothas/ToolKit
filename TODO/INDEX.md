@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 283  open 10  blocked 0  done 273
+total 284  open 10  blocked 0  done 274
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 4 | 0 | 131 | 135 |
+| P2 | 4 | 0 | 132 | 136 |
 | P3 | 6 | 0 | 38 | 44 |
-| **all** | **10** | **0** | **273** | **283** |
+| **all** | **10** | **0** | **274** | **284** |
 
 ---
 
@@ -113,6 +113,7 @@ total 283  open 10  blocked 0  done 273
 | TOOL-39 | P1 | L | done | CI takes 23 minutes and a push up to 44, and a mutation row can be proved by a sibling's failure | [`tooling.md`](tooling.md) |
 | TOOL-40 | P3 | L | done | Each mutation row's cost tracks the size of one 57k-line package and its serial tests | [`tooling.md`](tooling.md) |
 | TOOL-41 | P2 | S | done | One connection reset in herdr's build fails a whole release | [`tooling.md`](tooling.md) |
+| TOOL-42 | P2 | M | done | Defender holds several cores for days, and nothing names the loop behind it | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

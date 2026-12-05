@@ -21,6 +21,13 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-05
+
+### 2026-12-05T10:39:07Z: `scripts/stormwatch/` finds what keeps Defender busy, and checks a process is still safe to kill
+
+**Record:** `TOOL-42` in [`TODO/tooling.md`](TODO/tooling.md).
+**Deployed:** installed on the operator's PC as the logon task `StormWatch`. No tag and no release: it is a script, fetched by nobody.
+
 ## 2026-12-04
 
 ### 2026-12-04T17:19:50Z: `host.sh --podstat-canary MIN` runs podstat's noisy-neighbor canary
