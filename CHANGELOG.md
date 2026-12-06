@@ -23,6 +23,12 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-06
 
+### 2026-12-06T03:43:09Z: `host.sh` converges a host for someone else, and is ready for ML-DSA-87 + P-384
+
+**Record:** `HOST-18` in [`TODO/host.md`](TODO/host.md): `--ssh-password-login`, `--incus-admin-user`,
+`ssh-mldsa87-p384` where OpenSSH has it, and unit time waiting for udev.
+**Deployed:** no deploy, and no tag. The operator's fleet pins it by commit.
+
 ### 2026-12-06T02:18:35Z: `host.sh --openssh backports` makes host and account keys post-quantum
 
 **Record:** `HOST-17` in [`TODO/host.md`](TODO/host.md). The ssh unit's check of the effective

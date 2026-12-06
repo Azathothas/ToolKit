@@ -1017,3 +1017,63 @@ the server's log `Accepted publickey ... MLDSA44-ED25519`.
 ## Closing
 
 **Closed 2026-12-06.** Built as above and driven on the fleet's new host first.
+
+---
+
+## HOST-18. A host for someone else cannot be converged before its owner has a key
+
+**Source** the operator, provisioning a server for a friend
+**Category** host, **Priority** P3, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+Unit ssh turns password login off and refuses to run while root has no key: a
+host whose owner sends a key later could not be converged at all, or only with
+the operator's key in it. Its owner, who uses Incus too, would need sudo for it.
+And OpenSSH's composite ML-DSA-87 + ECDSA P-384 signature (`ssh-mldsa87-p384`,
+the CNSA 2.0 pair) landed upstream on 2026-12-05, off by default.
+
+## Premise
+
+Measured: OpenSSH portable at master (`0b7ebf7`, 2026-12-06), built on a temp
+machine. `ssh-keygen -t mldsa87-p384` makes `ssh-mldsa87-p384` keys; neither
+side has the algorithm by default; with the host key named (`HostKey`) and
+`+ssh-mldsa87-p384` in `HostKeyAlgorithms` and `PubkeyAcceptedAlgorithms`, a
+login used that host key and that user key, over `mlkem768x25519-sha256`.
+
+On a KVM guest's first run, unit time loaded `ptp_kvm` and read `/dev` before
+udev made `/dev/ptp_kvm`: it wrote `/dev/ptp0`, and the next run found drift.
+
+## Approach
+
+- `--ssh-password-login no | yes`: yes keeps password login open, root's too,
+  until the owner's key is in; everything else of unit ssh stays, and its check
+  of the effective config expects exactly that.
+- `--incus-admin-user`: the account joins `incus-admin`.
+- Where `ssh -Q key` lists `ssh-mldsa87-p384` (no Debian package yet): unit
+  openssh makes the host key, unit ssh names every host key and adds the
+  algorithm, unit account makes the account's key, and the peers list it first.
+- Unit time waits for udev (`udevadm settle`) after loading `ptp_kvm`.
+
+## Consumers
+
+The operator's fleet (`vps-setup`): its `standalone` hosts and, once Debian
+ships an OpenSSH with it, every host's ML-DSA-87 keys.
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check --saved --only ssh,incus,time
+```
+
+On a host run with `--ssh-password-login yes --incus-admin-user`: no drift,
+`sshd -T` showing `passwordauthentication yes`, the account in `incus-admin`.
+
+---
+
+## Closing
+
+**Closed 2026-12-06.** Built as above; a friend's server converged with it, and
+the ML-DSA-87 path checked against OpenSSH master as described in the premise.

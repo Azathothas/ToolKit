@@ -55,6 +55,11 @@ usage: sh host.sh [options]
                            and its home directory.
   --ssh-port PORT          the port sshd listens on. Default 22.
   --ssh-extra-port PORT    a second port kept open while moving, e.g. 22.
+  --ssh-password-login MODE
+                           no | yes. yes keeps password login open, root's
+                           too, for a host whose owner has no key in it yet;
+                           everything else of unit ssh stays. Default no: key
+                           only, and only once root has a key.
   --no-firewall            leave the firewall alone.
   --firewall-rollback MIN  turn the firewall off MIN minutes after this run
                            changes it, unless --confirm-firewall runs first.
@@ -110,6 +115,8 @@ usage: sh host.sh [options]
   --incus-pool SIZE        auto | a size such as 40GiB. auto is 40% of the
                            filesystem it lives on, from 8 to 200 GiB.
   --incus-channel NAME     Zabbly channel: stable | lts-7.0. Default stable.
+  --incus-admin-user       the account joins incus-admin, for a host whose
+                           owner uses Incus as well.
   --tailscale-key FILE     join the tailnet with the auth key in FILE.
   --tailscale-tags LIST    tags to advertise when joining, e.g. tag:server.
   --no-exit-node           do not advertise this host as an exit node.
@@ -175,6 +182,8 @@ OPT_INCUS=0
 OPT_INCUS_SUBNET=10.77.0.1/24
 OPT_INCUS_POOL=auto
 OPT_INCUS_CHANNEL=stable
+OPT_INCUS_ADMIN_USER=0
+OPT_SSH_PASSWORD_LOGIN=no
 OPT_USER_KEYPAIR=0
 OPT_PEER_KEYS=''
 OPT_SSH_PEERS=''
@@ -224,6 +233,7 @@ while [ $# -gt 0 ]; do
     --remove-other-users) OPT_REMOVE_OTHER_USERS=1 ;;
     --ssh-port) need_arg "$1" $#; OPT_SSH_PORT=$2; shift ;;
     --ssh-extra-port) need_arg "$1" $#; OPT_SSH_EXTRA_PORT=$2; shift ;;
+    --ssh-password-login) need_arg "$1" $#; OPT_SSH_PASSWORD_LOGIN=$2; shift ;;
     --no-firewall) OPT_FIREWALL=0 ;;
     --firewall-rollback) need_arg "$1" $#; OPT_FW_ROLLBACK=$2; shift ;;
     --confirm-firewall) OPT_CONFIRM_FW=1 ;;
@@ -247,6 +257,7 @@ while [ $# -gt 0 ]; do
     --incus-subnet) need_arg "$1" $#; OPT_INCUS_SUBNET=$2; shift ;;
     --incus-pool) need_arg "$1" $#; OPT_INCUS_POOL=$2; shift ;;
     --incus-channel) need_arg "$1" $#; OPT_INCUS_CHANNEL=$2; shift ;;
+    --incus-admin-user) OPT_INCUS_ADMIN_USER=1 ;;
     --user-keypair) OPT_USER_KEYPAIR=1 ;;
     --peer-keys) need_arg "$1" $#; OPT_PEER_KEYS=$2; shift ;;
     --ssh-peers) need_arg "$1" $#; OPT_SSH_PEERS=$2; shift ;;
@@ -277,6 +288,7 @@ case $OPT_DOT in yes|opportunistic|no) ;; *) die "--dot: yes | opportunistic | n
 case $OPT_KERNEL in keep|generic) ;; *) die "--kernel: keep | generic" ;; esac
 case $OPT_CLOUD_INIT in off|keep) ;; *) die "--cloud-init: off | keep" ;; esac
 case $OPT_OPENSSH in keep|backports) ;; *) die "--openssh: keep | backports" ;; esac
+case $OPT_SSH_PASSWORD_LOGIN in no|yes) ;; *) die "--ssh-password-login: no | yes" ;; esac
 case $OPT_PODSTAT_CANARY in ''|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) die "--podstat-canary takes minutes, 1 to 999" ;; esac
 case $OPT_AUDIT in full|lean|off) ;; *) die "--audit: full | lean | off" ;; esac
 for m in $(printf '%s' "$OPT_MITIGATIONS_OFF" | tr ',' ' '); do
@@ -809,6 +821,11 @@ EOF
 # It runs before unit account, which makes the account's key with this ssh-keygen.
 BACKPORTS_SOURCES=/etc/apt/sources.list.d/debian-backports.sources
 openssh_pq() { ssh -Q key 2>/dev/null | grep -qx 'ssh-mldsa44-ed25519'; }
+# ssh-mldsa87-p384 (ML-DSA-87 with ECDSA P-384, the CNSA 2.0 pair): in OpenSSH
+# since December 2026 (draft-ietf-sshm-composite-sigs), off by default there. Where
+# the installed OpenSSH has it, host.sh makes host and account keys of it, has
+# sshd load and accept it, and lists it first for the peers.
+openssh_pq87() { ssh -Q key 2>/dev/null | grep -qx 'ssh-mldsa87-p384'; }
 unit_openssh() {
   if [ "$OPT_OPENSSH" != backports ]; then
     if [ -f "$BACKPORTS_SOURCES" ]; then note "backports source left in place"; fi
@@ -842,6 +859,10 @@ EOF
       run ssh-keygen -A
     fi
     [ -s /etc/ssh/ssh_host_mldsa44_ed25519_key ] || fail_unit "no ssh-mldsa44-ed25519 host key after ssh-keygen -A"
+    if openssh_pq87 && [ ! -s /etc/ssh/ssh_host_mldsa87_p384_key ]; then
+      changed "make the host key ssh-mldsa87-p384"
+      run ssh-keygen -q -t mldsa87-p384 -N '' -C "root@${OPT_HOSTNAME:-$(hostname)}" -f /etc/ssh/ssh_host_mldsa87_p384_key
+    fi
     note "$(ssh -V 2>&1 | cut -d, -f1), host key ssh-mldsa44-ed25519"
   fi
   finish_unit
@@ -991,9 +1012,13 @@ unit_account() {
     changed "an ssh-mldsa44-ed25519 key for $ac_u"
     run runuser -u "$ac_u" -- ssh-keygen -q -t mldsa44-ed25519 -N '' -C "$ac_u@${OPT_HOSTNAME:-$(hostname)}" -f "$ac_home/.ssh/id_mldsa44_ed25519"
   fi
+  if [ "$OPT_USER_KEYPAIR" = 1 ] && openssh_pq87 && [ ! -f "$ac_home/.ssh/id_mldsa87_p384" ]; then
+    changed "an ssh-mldsa87-p384 key for $ac_u"
+    run runuser -u "$ac_u" -- ssh-keygen -q -t mldsa87-p384 -N '' -C "$ac_u@${OPT_HOSTNAME:-$(hostname)}" -f "$ac_home/.ssh/id_mldsa87_p384"
+  fi
   if [ -n "$OPT_PEER_KEYS" ]; then
     [ -r "$OPT_PEER_KEYS" ] || fail_unit "cannot read --peer-keys $OPT_PEER_KEYS"
-    ac_own=$(cat "$ac_home/.ssh/id_ed25519.pub" "$ac_home/.ssh/id_mldsa44_ed25519.pub" 2>/dev/null | cut -d' ' -f1,2 || true)
+    ac_own=$(cat "$ac_home/.ssh/id_ed25519.pub" "$ac_home/.ssh/id_mldsa44_ed25519.pub" "$ac_home/.ssh/id_mldsa87_p384.pub" 2>/dev/null | cut -d' ' -f1,2 || true)
     ac_n=0
     while IFS= read -r ac_line; do
       case $ac_line in ssh-*|ecdsa-*|sk-*) ;; *) continue ;; esac
@@ -1022,10 +1047,12 @@ pick_algos() {
 }
 
 unit_ssh() {
-  [ -s /root/.ssh/authorized_keys ] || fail_unit "root has no authorized_keys; refusing to turn password login off"
-  if [ "$OPT_NO_USER" != 1 ] && id "$OPT_USER" >/dev/null 2>&1; then
-    ss_home=$(getent passwd "$OPT_USER" | cut -d: -f6)
-    [ -s "$ss_home/.ssh/authorized_keys" ] || fail_unit "$OPT_USER has no authorized_keys; refusing to turn password login off"
+  if [ "$OPT_SSH_PASSWORD_LOGIN" = no ]; then
+    [ -s /root/.ssh/authorized_keys ] || fail_unit "root has no authorized_keys; refusing to turn password login off"
+    if [ "$OPT_NO_USER" != 1 ] && id "$OPT_USER" >/dev/null 2>&1; then
+      ss_home=$(getent passwd "$OPT_USER" | cut -d: -f6)
+      [ -s "$ss_home/.ssh/authorized_keys" ] || fail_unit "$OPT_USER has no authorized_keys; refusing to turn password login off"
+    fi
   fi
   apt_install openssh-server
   # Post-quantum key exchange first, then curve25519; AEAD ciphers; encrypt-then-
@@ -1043,11 +1070,23 @@ unit_ssh() {
     printf '%s\n' '# rest of sshd_config, so this file, read first, decides them.'
     printf 'Port %s\n' "$OPT_SSH_PORT"
     if [ -n "$OPT_SSH_EXTRA_PORT" ]; then printf 'Port %s\n' "$OPT_SSH_EXTRA_PORT"; fi
+    if [ "$OPT_SSH_PASSWORD_LOGIN" = yes ]; then
+      # Until the owner's key is in: passwords, root's too. sshd's penalties
+      # (PerSourcePenalties) and ufw's rate limit stand in front of them.
+      printf '%s\n' '# --ssh-password-login yes: passwords allowed, root too, until the owner has a key.' \
+        'PermitRootLogin yes' 'PubkeyAuthentication yes' 'AuthenticationMethods any' 'PasswordAuthentication yes'
+    else
+      printf '%s\n' 'PermitRootLogin prohibit-password' 'PubkeyAuthentication yes' 'AuthenticationMethods publickey' \
+        'PasswordAuthentication no'
+    fi
+    if openssh_pq87; then
+      # sshd loads a host key it is told of only, once one is named: name them all.
+      for ss_k in rsa ecdsa ed25519 mldsa44_ed25519 mldsa87_p384; do
+        if [ -s "/etc/ssh/ssh_host_${ss_k}_key" ]; then printf 'HostKey /etc/ssh/ssh_host_%s_key\n' "$ss_k"; fi
+      done
+      printf '%s\n' 'HostKeyAlgorithms +ssh-mldsa87-p384' 'PubkeyAcceptedAlgorithms +ssh-mldsa87-p384'
+    fi
     cat <<'EOF'
-PermitRootLogin prohibit-password
-PubkeyAuthentication yes
-AuthenticationMethods publickey
-PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitEmptyPasswords no
 HostbasedAuthentication no
@@ -1126,11 +1165,18 @@ EOF
     # name without-password: compare in lower case, and take either name.
     ss_eff=$(sshd -T -C user=root,host=check.invalid,addr=192.0.2.1 2>/dev/null | tr '[:upper:]' '[:lower:]' \
       | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) ' | sort | tr '\n' ' ')
-    case $ss_eff in
-      *'kbdinteractiveauthentication no'*'passwordauthentication no'*'permitrootlogin without-password'*) ;;
-      *'kbdinteractiveauthentication no'*'passwordauthentication no'*'permitrootlogin prohibit-password'*) ;;
-      *) fail_unit "the effective sshd config still allows passwords: $ss_eff" ;;
-    esac
+    if [ "$OPT_SSH_PASSWORD_LOGIN" = yes ]; then
+      case $ss_eff in
+        *'passwordauthentication yes'*'permitrootlogin yes'*) note "password login open (--ssh-password-login yes)" ;;
+        *) fail_unit "--ssh-password-login yes, but the effective sshd config is: $ss_eff" ;;
+      esac
+    else
+      case $ss_eff in
+        *'kbdinteractiveauthentication no'*'passwordauthentication no'*'permitrootlogin without-password'*) ;;
+        *'kbdinteractiveauthentication no'*'passwordauthentication no'*'permitrootlogin prohibit-password'*) ;;
+        *) fail_unit "the effective sshd config still allows passwords: $ss_eff" ;;
+      esac
+    fi
   fi
   # The fleet's other hosts by name, over OpenSSH on their tailnet address. It is
   # the route that stays when Tailscale SSH is off or a plan caps it.
@@ -1150,10 +1196,16 @@ EOF
         # Post-quantum end to end between hosts on --openssh backports: the key
         # exchange (KexAlgorithms of sshd), the host key and the account's key.
         # UpdateHostKeys learns a peer's new host key over the old, known one.
-        printf '%s\n' '    HostKeyAlgorithms ssh-mldsa44-ed25519,ssh-ed25519' \
-          '    UpdateHostKeys yes' \
-          '    IdentityFile ~/.ssh/id_mldsa44_ed25519' \
-          '    IdentityFile ~/.ssh/id_ed25519'
+        ss_hka=ssh-mldsa44-ed25519,ssh-ed25519
+        ss_ids='id_mldsa44_ed25519 id_ed25519'
+        if openssh_pq87; then
+          ss_hka=ssh-mldsa87-p384,$ss_hka
+          ss_ids="id_mldsa87_p384 $ss_ids"
+          printf '%s\n' '    PubkeyAcceptedAlgorithms +ssh-mldsa87-p384'
+        fi
+        printf '    HostKeyAlgorithms %s\n' "$ss_hka"
+        printf '%s\n' '    UpdateHostKeys yes'
+        for ss_i in $ss_ids; do printf '    IdentityFile ~/.ssh/%s\n' "$ss_i"; done
       fi
     } > "$RUN_DIR/peers.conf"
     put_file "$ss_peers" 644 < "$RUN_DIR/peers.conf"
@@ -1361,7 +1413,12 @@ unit_time() {
     put_file /etc/modules-load.d/ptp_kvm.conf 644 <<'EOF'
 ptp_kvm
 EOF
-    if [ "$MODE" = apply ] && [ ! -e /dev/ptp0 ]; then modprobe ptp_kvm 2>/dev/null || true; fi
+    if [ "$MODE" = apply ] && [ ! -e /dev/ptp0 ]; then
+      modprobe ptp_kvm 2>/dev/null || true
+      # udev makes the /dev/ptp_kvm link after the module loads: without the wait,
+      # a first run wrote /dev/ptp0 and the next one found drift.
+      udevadm settle --timeout=10 2>/dev/null || true
+    fi
   fi
   # udev names the KVM clock /dev/ptp_kvm; /dev/ptp0 may be another PTP device.
   tm_ptp=''
@@ -2328,6 +2385,11 @@ EOF
   if ! incus_q profile device show eph | grep -q '^tun:'; then
     changed "profile eph device tun"
     run incus profile device add eph tun unix-char path=/dev/net/tun </dev/null
+  fi
+  if [ "$OPT_INCUS_ADMIN_USER" = 1 ] && [ "$OPT_NO_USER" != 1 ] && id "$OPT_USER" >/dev/null 2>&1 \
+     && getent group incus-admin >/dev/null 2>&1 && ! id -nG "$OPT_USER" | tr ' ' '\n' | grep -qx incus-admin; then
+    changed "$OPT_USER joins incus-admin"
+    run usermod -aG incus-admin "$OPT_USER"
   fi
   note "Incus $(incus_q version | sed -n 's/^Server version: //p') ($in_pkg), pool ${in_gib}GiB, $OPT_INCUS_SUBNET"
   finish_unit
