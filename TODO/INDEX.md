@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 284  open 10  blocked 0  done 274
+total 285  open 10  blocked 0  done 275
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 4 | 0 | 132 | 136 |
+| P2 | 4 | 0 | 133 | 137 |
 | P3 | 6 | 0 | 38 | 44 |
-| **all** | **10** | **0** | **274** | **284** |
+| **all** | **10** | **0** | **275** | **285** |
 
 ---
 
@@ -72,6 +72,7 @@ total 284  open 10  blocked 0  done 274
 | HOST-14 | P3 | S | open | --check misses what another tuning script left behind | [`host.md`](host.md) |
 | HOST-15 | P2 | S | done | A provider's cloud-init rewrites what host.sh converged | [`host.md`](host.md) |
 | HOST-16 | P3 | S | done | A host has no telemetry beyond traffic counters | [`host.md`](host.md) |
+| HOST-17 | P2 | S | done | Host keys and account keys are not post-quantum | [`host.md`](host.md) |
 | TOOL-01 | P1 | M | done | A record checker, so the counts cannot disagree with the rows | [`tooling.md`](tooling.md) |
 | TOOL-02 | P1 | S | done | One command that runs the whole local gate | [`tooling.md`](tooling.md) |
 | TOOL-03 | P0 | S | done | `git-sync.ps1` bound a gate string to the author identity | [`tooling.md`](tooling.md) |

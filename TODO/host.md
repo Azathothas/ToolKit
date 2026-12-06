@@ -960,3 +960,60 @@ canary at the operator's request, from `/etc/podstat/daemon.toml` (every field
 of `[canary]`: podstat 0.1 fails on a partial table) and a drop-in that appends
 `--config` to the rendered `ExecStart`. Its first run on the new host recorded
 a baseline, regime healthy.
+
+---
+
+## HOST-17. Host keys and account keys are not post-quantum
+
+**Source** the operator, after CISA's joint statement of 2026-12-02 and Tailscale v1.106
+**Category** host, **Priority** P2, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+The key exchange of sshd is hybrid post-quantum already (`mlkem768x25519-sha256`
+first, unit ssh). Its host keys and the account's key are Ed25519: a signature
+a quantum computer could forge.
+
+## Premise
+
+Measured on Debian 13: its OpenSSH is 10.0, with no post-quantum key type.
+`trixie-backports` has 10.6p2, whose `ssh-keygen -t mldsa44-ed25519` makes the
+hybrid ML-DSA-44 + Ed25519 key `ssh-mldsa44-ed25519`, and whose package makes a
+host key of that type. A 10.6 client logged in with such a key, verifying such a
+host key, over `mlkem768x25519-sha256`. Win32-OpenSSH 10.4 (preview) still names
+the type with the vendor suffix of a draft algorithm, which 10.6 does not take.
+
+OpenSSH 10.6 prints `sshd -T` keywords in their own case
+(`KbdInteractiveAuthentication`) and `prohibit-password`: the ssh unit's check
+of the effective config failed on it, with the config right.
+
+## Approach
+
+`--openssh keep | backports`, a unit `openssh` before `account`: the backports
+source, OpenSSH from it, a check that the host key of the new type exists. With
+`--user-keypair`, the account gets an `ssh-mldsa44-ed25519` key beside its
+Ed25519 one, and the peers' `ssh_config` lists it and the new host key type
+first. Unattended upgrades follow backports. The ssh unit's check compares in
+lower case and takes either name of the root setting.
+
+## Consumers
+
+The operator's fleet (`vps-setup`).
+
+## Prove
+
+```bash
+sh scripts/common/host.sh --check --saved --only openssh,account,ssh
+ssh -v -o HostKeyAlgorithms=ssh-mldsa44-ed25519 -i id_mldsa44_ed25519 HOST true
+```
+
+No drift; the second shows `kex: host key algorithm: ssh-mldsa44-ed25519` and
+the server's log `Accepted publickey ... MLDSA44-ED25519`.
+
+---
+
+## Closing
+
+**Closed 2026-12-06.** Built as above and driven on the fleet's new host first.

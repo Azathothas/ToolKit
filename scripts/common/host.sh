@@ -41,7 +41,7 @@ step() { printf '%s:   %s\n'   "$SELF" "$*" >&2; }
 warn() { printf '%s: [!] %s\n' "$SELF" "$*" >&2; }
 die()  { printf '%s: [-] %s\n' "$SELF" "$*" >&2; exit 2; }
 
-ALL_UNITS='sources release upgrade kernel packages timezone cloudinit hostname account ssh firewall resolver time tmp swap zswap sysctl thp limits oom journal audit vnstat podstat containers incus tailscale updates ipv6 cleanup'
+ALL_UNITS='sources release upgrade kernel packages openssh timezone cloudinit hostname account ssh firewall resolver time tmp swap zswap sysctl thp limits oom journal audit vnstat podstat containers incus tailscale updates ipv6 cleanup'
 
 usage() {
   cat <<'USAGE'
@@ -78,6 +78,13 @@ usage: sh host.sh [options]
   --kernel MODE            keep | generic. generic replaces a Debian cloud
                            kernel, which is built without zswap. Default keep.
   --release-upgrade        move Debian oldstable to stable first.
+  --openssh MODE           keep | backports. backports installs OpenSSH from
+                           Debian's stable backports (10.6 on trixie), which
+                           has the post-quantum hybrid key type
+                           ssh-mldsa44-ed25519: host keys of that type, and
+                           with --user-keypair an account key of it, used
+                           first between the hosts. Unattended upgrades then
+                           follow backports for it. Default keep.
   --cloud-init MODE        off | keep. off purges cloud-init and leaves
                            /etc/cloud/cloud-init.disabled, so a provider's seed
                            (a new instance-id, a panel's reset) cannot rewrite
@@ -153,6 +160,7 @@ OPT_DATA_DIR=auto
 OPT_SWAP=auto
 OPT_KERNEL=keep
 OPT_CLOUD_INIT=off
+OPT_OPENSSH=keep
 OPT_MITIGATIONS_OFF=''
 OPT_AUDIT=lean
 OPT_RELEASE_UPGRADE=0
@@ -226,6 +234,7 @@ while [ $# -gt 0 ]; do
     --podstat) OPT_PODSTAT=1 ;;
     --podstat-canary) need_arg "$1" $#; OPT_PODSTAT_CANARY=$2; shift ;;
     --cloud-init) need_arg "$1" $#; OPT_CLOUD_INIT=$2; shift ;;
+    --openssh) need_arg "$1" $#; OPT_OPENSSH=$2; shift ;;
     --mitigations-off) need_arg "$1" $#; OPT_MITIGATIONS_OFF=$2; shift ;;
     --audit) need_arg "$1" $#; OPT_AUDIT=$2; shift ;;
     --release-upgrade) OPT_RELEASE_UPGRADE=1 ;;
@@ -267,6 +276,7 @@ case $OPT_FW_ROLLBACK in ''|*[!0-9]*) die "--firewall-rollback takes minutes" ;;
 case $OPT_DOT in yes|opportunistic|no) ;; *) die "--dot: yes | opportunistic | no" ;; esac
 case $OPT_KERNEL in keep|generic) ;; *) die "--kernel: keep | generic" ;; esac
 case $OPT_CLOUD_INIT in off|keep) ;; *) die "--cloud-init: off | keep" ;; esac
+case $OPT_OPENSSH in keep|backports) ;; *) die "--openssh: keep | backports" ;; esac
 case $OPT_PODSTAT_CANARY in ''|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) die "--podstat-canary takes minutes, 1 to 999" ;; esac
 case $OPT_AUDIT in full|lean|off) ;; *) die "--audit: full | lean | off" ;; esac
 for m in $(printf '%s' "$OPT_MITIGATIONS_OFF" | tr ',' ' '); do
@@ -791,6 +801,52 @@ EOF
   finish_unit
 }
 
+# openssh: with --openssh backports, OpenSSH from Debian's stable backports. It is
+# the first OpenSSH with the post-quantum hybrid signature key ssh-mldsa44-ed25519
+# (ML-DSA-44 with Ed25519), so host keys and account keys can be post-quantum,
+# not only the key exchange (mlkem768x25519-sha256, which unit ssh puts first).
+# Its package makes the host key of the new type; this unit checks that it did.
+# It runs before unit account, which makes the account's key with this ssh-keygen.
+BACKPORTS_SOURCES=/etc/apt/sources.list.d/debian-backports.sources
+openssh_pq() { ssh -Q key 2>/dev/null | grep -qx 'ssh-mldsa44-ed25519'; }
+unit_openssh() {
+  if [ "$OPT_OPENSSH" != backports ]; then
+    if [ -f "$BACKPORTS_SOURCES" ]; then note "backports source left in place"; fi
+    finish_unit; return 0
+  fi
+  if [ "$OS_ID" != debian ] || [ -z "$OS_CODENAME" ]; then note "--openssh backports is Debian only"; finish_unit; return 0; fi
+  put_file "$BACKPORTS_SOURCES" 644 <<EOF
+# Written by host.sh (unit openssh, --openssh backports). Backports are pinned
+# below the stable release by apt: only what is installed from them on purpose,
+# OpenSSH, comes from them.
+Types: deb
+URIs: https://deb.debian.org/debian
+Suites: ${OS_CODENAME}-backports
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+  [ "$PUT_CHANGED" = 1 ] && apt_update force
+  os_v=$(dpkg-query -W -f='${Version}' openssh-server 2>/dev/null || true)
+  case $os_v in
+    *~bpo*) ;;
+    *)
+      changed "install OpenSSH from ${OS_CODENAME}-backports (was ${os_v:-none})"
+      apt_update
+      apt_get install -t "${OS_CODENAME}-backports" openssh-server openssh-client openssh-sftp-server
+      ;;
+  esac
+  if [ "$MODE" = apply ]; then
+    openssh_pq || fail_unit "OpenSSH $(ssh -V 2>&1) has no ssh-mldsa44-ed25519 key type"
+    if [ ! -s /etc/ssh/ssh_host_mldsa44_ed25519_key ]; then
+      changed "make the host key ssh-mldsa44-ed25519"
+      run ssh-keygen -A
+    fi
+    [ -s /etc/ssh/ssh_host_mldsa44_ed25519_key ] || fail_unit "no ssh-mldsa44-ed25519 host key after ssh-keygen -A"
+    note "$(ssh -V 2>&1 | cut -d, -f1), host key ssh-mldsa44-ed25519"
+  fi
+  finish_unit
+}
+
 # cloudinit: a provider's cloud-init seed is read again whenever its
 # instance-id changes (a Proxmox panel regenerates the seed on any edit), and
 # its user-data outranks anything in cloud.cfg.d: it resets the hostname and
@@ -929,13 +985,19 @@ unit_account() {
     changed "an ed25519 key for $ac_u"
     run runuser -u "$ac_u" -- ssh-keygen -q -t ed25519 -N '' -C "$ac_u@${OPT_HOSTNAME:-$(hostname)}" -f "$ac_home/.ssh/id_ed25519"
   fi
+  # Where this ssh-keygen has it (--openssh backports), a post-quantum hybrid key
+  # too: unit ssh lists it first for the other hosts of the fleet.
+  if [ "$OPT_USER_KEYPAIR" = 1 ] && openssh_pq && [ ! -f "$ac_home/.ssh/id_mldsa44_ed25519" ]; then
+    changed "an ssh-mldsa44-ed25519 key for $ac_u"
+    run runuser -u "$ac_u" -- ssh-keygen -q -t mldsa44-ed25519 -N '' -C "$ac_u@${OPT_HOSTNAME:-$(hostname)}" -f "$ac_home/.ssh/id_mldsa44_ed25519"
+  fi
   if [ -n "$OPT_PEER_KEYS" ]; then
     [ -r "$OPT_PEER_KEYS" ] || fail_unit "cannot read --peer-keys $OPT_PEER_KEYS"
-    ac_own=$(cut -d' ' -f1,2 "$ac_home/.ssh/id_ed25519.pub" 2>/dev/null || true)
+    ac_own=$(cat "$ac_home/.ssh/id_ed25519.pub" "$ac_home/.ssh/id_mldsa44_ed25519.pub" 2>/dev/null | cut -d' ' -f1,2 || true)
     ac_n=0
     while IFS= read -r ac_line; do
       case $ac_line in ssh-*|ecdsa-*|sk-*) ;; *) continue ;; esac
-      [ "$(printf '%s' "$ac_line" | cut -d' ' -f1,2)" = "$ac_own" ] && continue
+      printf '%s\n' "$ac_own" | grep -qxF -- "$(printf '%s' "$ac_line" | cut -d' ' -f1,2)" && continue
       printf '%s %s\n' "$ac_peer" "$ac_line" >> "$RUN_DIR/keys"
       ac_n=$((ac_n + 1))
     done < "$OPT_PEER_KEYS"
@@ -1059,9 +1121,14 @@ EOF
     for ss_p in $OPT_SSH_PORT $OPT_SSH_EXTRA_PORT; do
       ss -Hltn "sport = :$ss_p" | grep -q LISTEN || fail_unit "sshd is not listening on $ss_p after the reload"
     done
-    ss_eff=$(sshd -T -C user=root,host=check.invalid,addr=192.0.2.1 2>/dev/null | grep -Ei '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) ' | sort | tr '\n' ' ')
+    # OpenSSH 10.6 prints the keywords in their own case (KbdInteractiveAuthentication)
+    # and prohibit-password, where 10.0 and older print lower case and the old
+    # name without-password: compare in lower case, and take either name.
+    ss_eff=$(sshd -T -C user=root,host=check.invalid,addr=192.0.2.1 2>/dev/null | tr '[:upper:]' '[:lower:]' \
+      | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) ' | sort | tr '\n' ' ')
     case $ss_eff in
       *'kbdinteractiveauthentication no'*'passwordauthentication no'*'permitrootlogin without-password'*) ;;
+      *'kbdinteractiveauthentication no'*'passwordauthentication no'*'permitrootlogin prohibit-password'*) ;;
       *) fail_unit "the effective sshd config still allows passwords: $ss_eff" ;;
     esac
   fi
@@ -1079,6 +1146,15 @@ EOF
       if [ "$OPT_NO_USER" != 1 ]; then printf '    User %s\n' "$OPT_USER"; fi
       printf '%s\n' '    StrictHostKeyChecking accept-new'
       printf '%s\n' '    ServerAliveInterval 30'
+      if openssh_pq; then
+        # Post-quantum end to end between hosts on --openssh backports: the key
+        # exchange (KexAlgorithms of sshd), the host key and the account's key.
+        # UpdateHostKeys learns a peer's new host key over the old, known one.
+        printf '%s\n' '    HostKeyAlgorithms ssh-mldsa44-ed25519,ssh-ed25519' \
+          '    UpdateHostKeys yes' \
+          '    IdentityFile ~/.ssh/id_mldsa44_ed25519' \
+          '    IdentityFile ~/.ssh/id_ed25519'
+      fi
     } > "$RUN_DIR/peers.conf"
     put_file "$ss_peers" 644 < "$RUN_DIR/peers.conf"
   else
@@ -2387,6 +2463,10 @@ EOF
       '// script added, and a reboot window. WithUsers: an open agent session must not' \
       '// block the reboot forever.' 'Unattended-Upgrade::Origins-Pattern {'
     printf '%s\n' "$up_origins"
+    if [ "$OPT_OPENSSH" = backports ] && [ "$OS_ID" = debian ]; then
+      # shellcheck disable=SC2016
+      printf '%s\n' '        "origin=Debian Backports,codename=${distro_codename}-backports,label=Debian Backports";'
+    fi
     third_party_origins
     printf '%s\n' '};' \
       'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";' \
@@ -2500,6 +2580,7 @@ dispatch() {
     upgrade) unit_upgrade ;;
     kernel) unit_kernel ;;
     packages) unit_packages ;;
+    openssh) unit_openssh ;;
     timezone) unit_timezone ;;
     cloudinit) unit_cloudinit ;;
     hostname) unit_hostname ;;

@@ -21,6 +21,15 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-06
+
+### 2026-12-06T02:18:35Z: `host.sh --openssh backports` makes host and account keys post-quantum
+
+**Record:** `HOST-17` in [`TODO/host.md`](TODO/host.md). The ssh unit's check of the effective
+config takes OpenSSH 10.6's spelling.
+**Deployed:** no deploy, and no tag. The operator's fleet pins it by commit and passes
+`--openssh backports`.
+
 ## 2026-12-05
 
 ### 2026-12-05T10:39:07Z: `scripts/stormwatch/` finds what keeps Defender busy, and checks a process is still safe to kill
