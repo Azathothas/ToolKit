@@ -1,12 +1,15 @@
 """A detached supervisor per runtime that keeps Colab from reclaiming it idle.
 
 Two signals, either or both (`--mode`):
+  exec - (the default) a no-op kernel execution, kept out of the kernel's
+         history. Measured: Colab reclaims a runtime about 3 h after its
+         kernel last ran something, and SSH traffic or pings do not count.
+         A kernel busy with the user's own cell counts as alive.
   ping - GET /tun/m/<endpoint>/keep-alive/ (what the Colab web UI sends);
-         tunnel backend only: the public API has no such route, so there
-         `both` runs on exec alone from the first cycle and `ping` is refused;
-  exec - a no-op kernel execution, kept out of the kernel's history, since the
-         backend judges liveness by kernel activity and SSH traffic alone
-         does not count. A kernel busy with the user's own cell counts as alive.
+         measured: answered 200 every time, yet it alone did not delay
+         reclaiming. Tunnel backend only: the public API has no such route,
+         so there `both` runs on exec alone from the first cycle and `ping`
+         is refused.
 
 The supervisor stops by itself when the runtime is gone, after repeated
 failures, or after --max-hours; `stop` asks it to exit through a stop file

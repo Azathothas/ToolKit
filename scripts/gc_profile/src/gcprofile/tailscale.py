@@ -31,6 +31,17 @@ SHA256 = {
     "arm64": "60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d",
 }
 TAILNET_API = "https://api.tailscale.com/api/v2/tailnet/-/keys"
+BASE = "/opt/gc_profile/tailscale"
+# tailscale(1)'s own default on Linux, so a plain `tailscale status` on the runtime finds the daemon.
+SOCKET = "/var/run/tailscale/tailscaled.sock"
+# Where runtimes joined by earlier versions run it; still a link to SOCKET for scripts that name it.
+LEGACY_SOCKET = "/run/gc_tailscaled.sock"
+
+
+def guest_socket(default: str = SOCKET, legacy: str = LEGACY_SOCKET) -> str:
+    """Guest code setting `sock`: the daemon's socket, a legacy one if only that runs (an earlier join)."""
+    return (f"sock = {default!r} if os.path.exists({default!r}) or not os.path.exists({legacy!r}) "
+            f"else {legacy!r}")
 
 
 def add_commands(add) -> None:
@@ -103,7 +114,7 @@ def guest_install_code(release: dict, local_tarball: str | None = None) -> str:
 import hashlib, json, os, platform, tarfile, urllib.request
 release = {json.dumps(release)}
 local = {local_tarball!r}
-base = '/opt/gc_profile/tailscale'
+base = {BASE!r}
 def result(**fields):
     print('GCP_RESULT ' + json.dumps(fields))
 arch = {{'x86_64': 'amd64', 'aarch64': 'arm64'}}.get(platform.machine())
@@ -145,16 +156,23 @@ else:
 
 
 def guest_up_code(staged_key: str, hostname: str, ssh: bool) -> str:
-    """Kernel code that starts tailscaled (userspace) and joins with the staged key file."""
+    """Kernel code that starts tailscaled (userspace) and joins with the staged key file.
+
+    The daemon listens on tailscale(1)'s default socket, the binary is linked
+    into /usr/local/bin (unless something is there already) and the legacy
+    socket path links to the default one: a plain `tailscale ...` on the
+    runtime works, and so does a script written for the old path.
+    """
     flags = ["--hostname", hostname, "--accept-dns=false", "--accept-routes=false", "--timeout=120s"]
     if ssh:
         flags.append("--ssh")
     return f"""
 import json, os, subprocess, time
-base = '/opt/gc_profile/tailscale'
+base = {BASE!r}
 binary = os.path.join(base, 'tailscale')
-sock = '/run/gc_tailscaled.sock'
+{guest_socket()}
 if not os.path.exists(sock):
+    os.makedirs(os.path.dirname(sock), exist_ok=True)
     subprocess.Popen(['setsid', os.path.join(base, 'tailscaled'), '--tun=userspace-networking', '--state=mem:',
                       '--socket', sock, '--socks5-server=localhost:1055', '--outbound-http-proxy-listen=localhost:1055'],
                      stdout=open('/var/log/gc_tailscaled.log', 'ab'), stderr=subprocess.STDOUT, start_new_session=True)
@@ -162,6 +180,12 @@ if not os.path.exists(sock):
         if os.path.exists(sock):
             break
         time.sleep(0.2)
+for target, link in ((sock, {LEGACY_SOCKET!r}), (binary, '/usr/local/bin/tailscale')):
+    if target != link and not os.path.lexists(link):
+        try:
+            os.symlink(target, link)
+        except OSError:
+            pass
 staged = {staged_key!r}
 keyfile = '/run/gc_ts.key'
 try:
@@ -182,7 +206,7 @@ s = subprocess.run([binary, '--socket', sock, 'status', '--json'], capture_outpu
 info = json.loads(s.stdout) if s.returncode == 0 else {{}}
 me = info.get('Self') or {{}}
 print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'),
-                                   'hostname': me.get('HostName'), 'reason': None if r.returncode == 0 else 'join_failed'}}))
+                                   'hostname': me.get('HostName'), 'socket': sock}}))
 raise SystemExit(r.returncode)
 """
 
@@ -213,22 +237,22 @@ def host_tarball(release: dict, arch: str) -> bytes:
     return data
 
 
-GUEST_DOWN = """
-import subprocess, json
-b = '/opt/gc_profile/tailscale/tailscale'
-r = subprocess.run([b, '--socket', '/run/gc_tailscaled.sock', 'logout'], capture_output=True, text=True)
-subprocess.run(['pkill', '-f', '/opt/gc_profile/tailscale/tailscaled'])
-print('GCP_RESULT ' + json.dumps({'ok': r.returncode == 0, 'stderr': r.stderr[-300:]}))
+GUEST_DOWN = f"""
+import json, os, subprocess
+{guest_socket()}
+r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'logout'], capture_output=True, text=True)
+subprocess.run(['pkill', '-f', {BASE + '/tailscaled'!r}])
+print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'stderr': r.stderr[-300:]}}))
 """
 
-GUEST_STATUS = """
-import subprocess, json
-r = subprocess.run(['/opt/gc_profile/tailscale/tailscale', '--socket', '/run/gc_tailscaled.sock', 'status', '--json'],
-                   capture_output=True, text=True)
-info = json.loads(r.stdout) if r.returncode == 0 else {}
-me = info.get('Self') or {}
-print('GCP_RESULT ' + json.dumps({'ok': r.returncode == 0, 'backend': info.get('BackendState'),
-                                  'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName')}))
+GUEST_STATUS = f"""
+import json, os, subprocess
+{guest_socket()}
+r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'status', '--json'], capture_output=True, text=True)
+info = json.loads(r.stdout) if r.returncode == 0 else {{}}
+me = info.get('Self') or {{}}
+print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'backend': info.get('BackendState'),
+                                  'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'), 'socket': sock}}))
 """
 
 
@@ -307,7 +331,7 @@ def cmd_tailscale(args, out: Output):
 
         release = pin()
         installed = parse_result(_exec_capture(profile, name, guest_install_code(release), 600,
-                                               history=False).stdout or "") or {"ok": False, "reason": "no_result"}
+                                               history=False).stdout or "") or {"ok": False}
         if not installed.get("ok") and installed.get("reason") == "pin_unavailable":
             # The runtime cannot reach the release host: fetch it here and push it over.
             out.info("The runtime cannot download tailscale; sending it from this machine...")

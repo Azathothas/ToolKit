@@ -1552,3 +1552,139 @@ def test_a_labelled_sweep_fails_only_over_assigns_with_its_labels(colab, run_cli
     code, _, _, data = run_cli("down", "--all", "--label", "pool=ephemeral", json_out=True)
     assert code == 1 and data["error"]["reason"] == "assign_in_doubt"
     assert [p["nbh"] for p in data["pendingAssigns"]] == ["N2"]
+
+
+# ---- E2: only the API knows whether nothing can land under a failed assign ------------------------------------
+
+def test_a_refusal_after_an_attempt_of_unknown_outcome_leaves_the_intent_open(two_profiles, monkeypatch):  # E2
+    """Attempt 1 is a 502 (may still land under the nbh), attempt 2 is refused: the outcome stays unknown."""
+    from test_colab import FakeResponse, api_with
+
+    from gcprofile import colab as colab_module
+
+    monkeypatch.setattr(colab_module.time, "sleep", lambda s: None)
+    api = api_with([FakeResponse(200, {"token": "x"}), FakeResponse(502, ""), FakeResponse(200, {"token": "y"}),
+                    FakeResponse(200, {"token": "z"}), FakeResponse(412, {}), FakeResponse(200, {"token": "w"})])
+    with pytest.raises(GcError) as caught:
+        runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up", force=True)
+    assert caught.value.reason == "too_many_assignments" and caught.value.details["assignOutcome"] == "unknown"
+    assert not events("runtime.create_failed") and [i["event"] for i in ledger.open_items()] == ["runtime.assigning"]
+
+
+@pytest.mark.parametrize("status, closed", [(408, False), (409, False), (403, True)])
+def test_a_stand_in_api_closes_an_intent_only_on_a_real_refusal(colab, status, closed):  # E2
+    """409 says the assign was carried out, 408 that its outcome is unknown: neither closes the intent."""
+    api = colab["alpha"]
+
+    def assign(**kwargs):
+        raise ColabApiError("POST", "https://colab.research.google.com/tun/m/assign", status, "{}", context="assign")
+
+    api.assign = assign
+    with pytest.raises(GcError):
+        runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up", force=True)
+    assert bool(events("runtime.create_failed")) is closed and bool(ledger.open_items()) is not closed
+
+
+# ---- E3: down NAME of a runtime the ledger already saw go is done, not an error ------------------------------
+
+def test_down_of_a_runtime_already_pruned_succeeds(colab, run_cli):  # E3
+    created("m-s-1", name="dev", at=ago(200))
+    ledger.record("runtime.gone", profile="alpha", name="dev", endpoint="m-s-1", key="m-s-1",
+                  note="confirmed gone at ps")
+    for target in ("dev", "m-s-1"):
+        code, _, _, data = run_cli("down", target, json_out=True)
+        assert code == 0 and data["runtimes"] == [{"profile": "alpha", "name": "dev", "endpoint": "m-s-1",
+                                                   "released": False, "verifiedGone": True, "alreadyGone": True,
+                                                   "error": None}]
+    assert colab["alpha"].unassigned == []
+    code, _, _, data = run_cli("down", "never", json_out=True)  # never known: still an error
+    assert code == 1 and data["error"]["reason"] == "session_not_found"
+
+
+def test_down_of_a_name_reused_since_it_went_is_not_settled_by_the_old_record(colab, run_cli):  # E3
+    created("m-s-1", name="dev")
+    ledger.record("runtime.gone", profile="alpha", name="dev", endpoint="m-s-1", key="m-s-1")
+    ledger.record("runtime.assigning", profile="alpha", name="dev", nbh="N1", shape="standard", backend="tunnel")
+    code, _, _, data = run_cli("down", "dev", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "session_not_found"
+    colab["alpha"].live = [listing("m-s-2")]  # a live runtime is released as usual
+    session("dev", "m-s-2")
+    created("m-s-2", name="dev")
+    code, _, _, data = run_cli("down", "dev", json_out=True)
+    assert code == 0 and data["runtimes"][0]["alreadyGone"] is False and colab["alpha"].unassigned == ["m-s-2"]
+
+
+# ---- V2, E1: up and ps say when a runtime was assigned and when Colab is expected to reclaim it ---------------
+
+def test_up_reports_when_the_runtime_was_assigned(colab, run_cli):  # V2
+    from gcprofile.ledger import parse_at
+
+    code, _, _, data = run_cli("up", "w1", json_out=True)
+    assert code == 0 and data["changed"] is True and data["createdAt"] == events("runtime.create")[-1]["at"]
+    assert data["ageMinutes"] < 1
+    assert parse_at(data["expectedReclaimAt"]) - parse_at(data["createdAt"]) == runtimes.IDLE_RECLAIM
+    session("w2", "m-s-old")
+    colab["alpha"].live.append(listing("m-s-old"))
+    at = ago(100)
+    created("m-s-old", name="w2", at=at)
+    code, _, _, data = run_cli("up", "w2", json_out=True)  # a repeat: the original time, not now
+    assert code == 0 and data["changed"] is False and data["createdAt"] == at
+    assert 99 <= data["ageMinutes"] <= 101
+
+
+def test_ps_shows_the_expected_reclaim_time(colab, run_cli):  # E1
+    colab["alpha"].live = [listing("m-s-1")]
+    session("dev", "m-s-1")
+    created("m-s-1", name="dev", at=ago(150))
+    code, _, _, data = run_cli("ps", json_out=True)
+    row = data["runtimes"][0]
+    assert code == 0 and 149 <= row["ageMinutes"] <= 151 and row["expectedReclaimAt"] > row["createdAt"]
+    code, out, _, _ = run_cli("ps")
+    assert "RECLAIM" in out and ("~0h29m" in out or "~0h30m" in out)
+
+
+# ---- V3: tailscale on the runtime uses tailscale(1)'s default socket -----------------------------------------
+
+def test_the_guest_finds_the_tailscaled_socket_new_or_legacy(tmp_path):  # V3
+    from gcprofile import tailscale
+
+    default, legacy = tmp_path / "default.sock", tmp_path / "legacy.sock"
+
+    def pick():
+        scope = {"os": __import__("os")}
+        exec(tailscale.guest_socket(str(default), str(legacy)), scope)
+        return scope["sock"]
+
+    assert pick() == str(default)  # nothing runs yet: start it on the default socket
+    legacy.touch()
+    assert pick() == str(legacy)  # joined by an earlier version: keep using its daemon
+    default.touch()
+    assert pick() == str(default)
+    for code in (tailscale.guest_up_code("/tmp/k", "h", True), tailscale.GUEST_DOWN, tailscale.GUEST_STATUS):
+        compile(code, "guest", "exec")
+        assert tailscale.guest_socket() in code
+    up = tailscale.guest_up_code("/tmp/k", "h", True)
+    assert "'/usr/local/bin/tailscale'" in up and repr(tailscale.LEGACY_SOCKET) in up
+    assert tailscale.SOCKET == "/var/run/tailscale/tailscaled.sock"
+
+
+def test_kernel_activity_moves_the_expected_reclaim_time(colab, run_cli, monkeypatch):  # E1
+    """Colab reclaims a runtime ~3 h after its kernel last ran something; ping traffic does not count."""
+    from gcprofile.ledger import parse_at
+
+    fake_kernel(monkeypatch, lambda runtime, code, hook: (_ for _ in ()).throw(TimeoutError("queued")))
+    with pytest.raises(GcError):
+        kernel.execute(profile(), "dev", "x")  # never ran on the kernel: not activity
+    assert kernel.last_activity(profile(), "m-s-1") is None
+    fake_kernel(monkeypatch, lambda runtime, code, hook: [])
+    kernel.execute(profile(), "dev", "x")
+    assert kernel.last_activity(profile(), "m-s-1") is not None
+
+    colab["alpha"].live = [listing("m-s-1")]
+    session("dev", "m-s-1")
+    created("m-s-1", name="dev", at=ago(150))
+    code, _, _, data = run_cli("ps", json_out=True)
+    row = data["runtimes"][0]
+    assert row["lastKernelActivityAt"] == kernel.last_activity(profile(), "m-s-1")
+    assert parse_at(row["expectedReclaimAt"]) - parse_at(row["lastKernelActivityAt"]) == runtimes.IDLE_RECLAIM
+    assert kernel.last_activity(profile(), "../x") is None  # never a path outside the profile

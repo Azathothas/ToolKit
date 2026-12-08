@@ -11,15 +11,20 @@ if (-not $uv) {
 }
 # Sync separately: a running gc_profile (a keep-alive, a long measurement) can
 # hold files uv wants to replace. Then run what is installed. A failed sync is
-# always reported, -q or not (new source on old packages fails at import with
-# nothing else saying why); with --json or GC_PROFILE_JSON=1 as a JSON line.
+# reported, -q or not, only when the installed packages differ from uv.lock (new
+# source on old packages fails at import with nothing else saying why): one that
+# failed over the project's own editable reinstall alone changes nothing that
+# runs. With --json or GC_PROFILE_JSON=1 the notice is a JSON line.
 # From here on native commands decide by exit code: Windows PowerShell 5.1
 # turns a native command's redirected stderr into an error record, which
 # 'Stop' would throw (NativeCommandError) before the fallback below runs.
 $ErrorActionPreference = 'Continue'
 & $uv.Source sync --frozen --quiet --project $PSScriptRoot 2>$null
 if ($LASTEXITCODE -ne 0) {
-    $notice = 'could not update the environment (files in use?); running the installed version'
+    & $uv.Source sync --frozen --check --no-install-project --inexact --quiet --project $PSScriptRoot *>$null
+}
+if ($LASTEXITCODE -ne 0) {
+    $notice = 'could not install the packages uv.lock asks for (files in use?); running the installed ones'
     $words = if ($args -contains '--') { $args[0..([Array]::IndexOf($args, '--'))] } else { $args }
     if ($env:GC_PROFILE_JSON -eq '1' -or $words -contains '--json') {
         [Console]::Error.WriteLine('{"event": "env_sync_failed", "message": "' + $notice + '"}')

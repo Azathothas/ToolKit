@@ -110,11 +110,17 @@ The runsc failure is worth reporting to PodUtils/podvm with `podutils.json`.
 | billing of concurrent runtimes | linear: 0.08, 0.16, 0.24 CU/h |
 | allocation rate limit | **per account**. After a burst of 6-10 assigns in about 20 min, POST assign returns HTTP 503 (Google's generic HTML error page) for 9 and then 27 minutes on both shapes, while the second account assigned normally at the same time. The pattern fits a slowly refilling quota. gc_profile reconciles and ledgers each failure; see `experiments/throttle-recovery-acct1.jsonl` |
 | unassign | HTTP 204; a second unassign is 404. A 404 alone proves nothing (the runtime may be gone, or the route may have moved): gc_profile closes the ledger entry only when the listing and a second signal agree it is gone |
-| keep-alive route | `GET /tun/m/<endpoint>/keep-alive/` answers 200 |
+| keep-alive route | `GET /tun/m/<endpoint>/keep-alive/` answers 200, but does not count as activity (below) |
 | native SSH on Windows | works with Git's OpenSSH and Windows' OpenSSH, about 7-10 s to a shell; no Tailscale needed |
 | file transfer (contents API) | 20 MB up in 15 s, down in 7 s, checksums equal |
-| idle lifetime, no keep-alive | *running* |
-| idle lifetime, ping keep-alive only | *running* |
+| idle lifetime, no keep-alive (`acct2`, clean) | reclaimed between minute **181.2 and 186.3** after assignment (the account's rate had already dropped at minute ~183.8); one warm-up exec at assignment, nothing after |
+| idle lifetime, no keep-alive (`acct1`) | reclaimed between minute **176.3 and 181.4**; one `doctor` keep-alive ping hit it at about minute 70 (`NOTE.json`), which evidently did not reset anything |
+| idle lifetime, ping keep-alive only (every 20 min) | reclaimed between minute **181.4 and 186.4**, every ping answered 200: the route does not keep a runtime alive. One stray exec reached it at about minute 182 (`NOTE.json`), probably too late |
+| lifetime, exec keep-alive (a no-op cell every 20 min) | still up at minute **206.5** (13:18Z), past all three idle twins; the run continues to its 8 h cap (`experiments/20261208T095212Z-acct2-lifetime-standard-exec/`) |
+
+So Colab reclaims a CPU runtime about **3 h after its kernel last ran
+something**; keep-alive pings and SSH traffic do not count, kernel executions
+do. How long an exec-kept runtime lasts at most is not measured yet.
 
 ## Reproduce
 
@@ -123,5 +129,6 @@ gc_profile measure run --shape all --count 2 --repeats 3 --only probe,bench,podu
 gc_profile -p ACCOUNT measure run --shape standard --count 5 --only probe --out measurements/lottery  # one account's whole assign budget (5 per 20 min): repeat per account or later
 gc_profile measure concurrency --max 8 --out measurements/experiments
 gc_profile measure lifetime --keepalive none --warmup --max-hours 6 --out measurements/experiments
+gc_profile measure lifetime --keepalive exec --warmup --max-hours 8 --out measurements/experiments
 gc_profile measure summarize measurements/runs --markdown measurements/summary.md
 ```

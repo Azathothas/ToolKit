@@ -248,3 +248,71 @@ def test_up_cpu_reroll_gives_up(two_profiles, monkeypatch):
         runtimes._assign_matching(None, profile, "dev", "standard", Namespace(cpu="EPYC", max_tries=2),
                                   Output(quiet=True))
     assert caught.value.reason == "cpu_not_matched" and len(caught.value.details["attempts"]) == 2
+
+
+# ---- E3: README's catalogue of error reasons matches the code -------------------------------------------------
+
+SLUG = r"[a-z][a-z0-9_]*"
+
+
+def _reasons_in_code() -> set[str]:
+    """Every error.reason the code can emit, read from its source (no import-time registry to keep in step)."""
+    import ast
+    import re
+
+    from gcprofile import colab
+
+    src = Path(__file__).resolve().parents[1] / "src" / "gcprofile"
+    found = {info[0] for info in colab.ERROR_INFO.values()} | set(colab.LRO_CODES.values())
+
+    def constants(node) -> set[str]:
+        """The strings an expression can evaluate to: "a", x or "b", "a" if c else "b", {..}.get(k, "d")."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return {node.value}
+        if isinstance(node, ast.BoolOp):
+            return set().union(*(constants(value) for value in node.values))
+        if isinstance(node, ast.IfExp):
+            return constants(node.body) | constants(node.orelse)
+        if isinstance(node, ast.Dict):
+            return set().union(set(), *(constants(value) for value in node.values))
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "get":
+            return constants(node.func.value).union(*(constants(arg) for arg in node.args[1:]))
+        return set()
+
+    for path in src.glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        found |= set(re.findall(rf"reason='({SLUG})'", text))  # results of guest code (tailscale)
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("GcError", "AuthRequired"):
+                if node.func.id == "GcError" and node.args:
+                    found |= constants(node.args[0])
+                found |= {c for k in node.keywords if k.arg == "reason" for c in constants(k.value)}
+            elif isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "__init__" and node.args:
+                found |= constants(node.args[0])  # UsageError, AuthRequired: super().__init__("usage", ...)
+            elif isinstance(node, ast.Dict):
+                found |= {c for k, v in zip(node.keys, node.values)
+                          if isinstance(k, ast.Constant) and k.value == "reason" for c in constants(v)}
+            elif isinstance(node, ast.arguments):
+                names = [a.arg for a in node.args + node.kwonlyargs]
+                defaults = [None] * (len(node.args) - len(node.defaults)) + node.defaults + node.kw_defaults
+                found |= {c for n, d in zip(names, defaults) if n == "reason" and d is not None for c in constants(d)}
+            elif (isinstance(node, ast.Assign) and path.name in ("colab.py", "tailscale.py")
+                  and any(getattr(t, "id", None) in ("reason", "failure") for t in node.targets)):
+                found |= constants(node.value)  # ColabApiError's status map, tailscale's per-step failures
+    return {r for r in found if re.fullmatch(SLUG, r)}
+
+
+def test_readme_lists_every_error_reason_and_no_other():  # E3
+    import re
+
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("### Error reasons", 1)[1].split("\n#", 1)[0]
+    documented = set()
+    for line in section.splitlines():
+        cells = line.split("|")
+        if len(cells) > 3 and not set(cells[2].strip()) <= set("-"):
+            documented |= set(re.findall(rf"`({SLUG})`", cells[2]))
+    code = _reasons_in_code()
+    assert len(code) > 100
+    assert code - documented == set(), "undocumented reasons"
+    assert documented - code == set(), "documented reasons the code never emits"

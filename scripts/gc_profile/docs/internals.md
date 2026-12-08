@@ -98,7 +98,7 @@ edges answer 411.
 | list | `GET /tun/m/assignments` | `assignments[]`: `endpoint`, `variant` (0 CPU), `machineShape` (0 standard, 1 high-RAM), `accelerator`, `runtimeProxyInfo{url, token, tokenExpiresInSeconds}`; an empty listing may be `{}` |
 | assign | `GET /tun/m/assign?nbh=…&variant=DEFAULT&accelerator=NONE[&shape=hm]`, then the same URL as POST with `X-Goog-Colab-Token: <token from the GET>` | the GET returns either an XSRF `token` or an existing assignment; the POST returns `endpoint` and `runtimeProxyInfo` |
 | unassign | `GET /tun/m/unassign/<endpoint>`, then POST with its token | **observed**: HTTP 204, no body; a second unassign of the same endpoint is a 404 |
-| keep-alive | `GET /tun/m/<endpoint>/keep-alive/` with `X-Colab-Tunnel: Google` | **observed**: HTTP 200; what the web UI pings, the official CLI removed its pinger in 2026-09 |
+| keep-alive | `GET /tun/m/<endpoint>/keep-alive/` with `X-Colab-Tunnel: Google` | **observed**: HTTP 200, yet pinging it every 20 min did not delay reclaiming (kernel executions do, see the measurements); what the web UI pings, the official CLI removed its pinger in 2026-09 |
 
 - `nbh` is the UUID's text with `-` replaced by `_`, padded with `.` to 44
   characters. It binds an assignment, so `assign` re-GETs with the **same**
@@ -188,12 +188,17 @@ detail, and the CLI's error printer runs it again.
 
 The launchers run `uv sync` as its own step and then `uv run --no-sync python
 -m gcprofile`. A running gc_profile (a measurement, a keep-alive) can hold
-files uv would replace; the sync then fails with a warning and the installed
-version runs, instead of every call failing until those processes exit. The
-warning is printed even with `-q` (as `{"event": "env_sync_failed", ...}`
-with `--json` / `GC_PROFILE_JSON=1`, which every launcher looks for among
-gc_profile's own words, before `--`): after a pull that adds a dependency,
-new source on old packages fails at import, and this line is the only clue.
+files uv would replace; the sync then fails and the installed version runs,
+instead of every call failing until those processes exit. Most such failures
+are uv reinstalling the project itself (editable, so nothing that runs
+changes; any touch of `pyproject.toml` triggers it), so after a failed sync
+the launcher asks `uv sync --frozen --check --no-install-project --inexact`
+whether every locked package is installed at its locked version. Only when
+it is not is a warning printed, even with `-q` (as
+`{"event": "env_sync_failed", ...}` with `--json` / `GC_PROFILE_JSON=1`,
+which every launcher looks for among gc_profile's own words, before `--`):
+after a pull that adds a dependency, new source on old packages fails at
+import, and this line is the only clue.
 `gc_profile.ps1` runs its native commands with `$ErrorActionPreference =
 'Continue'`: Windows PowerShell 5.1 turns a native command's redirected
 stderr into an error record, which `'Stop'` would throw before the fallback
@@ -231,8 +236,9 @@ supervisor write `runtime.gone` when Colab reclaims a runtime on its own.
   land: the request never reached the POST (`posted: false`), its only
   allocating request was answered with a refusal (a 4xx but 408/409, a
   throttle, a finished public-API operation's error: the API's
-  `assign_refused`), or Colab refused it and `GET assign?nbh=` confirms
-  nothing is there. A network error, a 5xx or
+  `assign_refused`, which alone decides). A refusal after an earlier POST of
+  unknown outcome under the same nbh (a 502, a network error) settles
+  nothing, since that one may still land. A network error, a 5xx or
   an interruption leaves it open (`error.details.assignOutcome: "unknown"`).
   `ps`, `down --all` and `up NAME` (for that name) ask Colab for an open
   intent once its process is gone (or 30 minutes passed): a runtime that

@@ -148,6 +148,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     result = ExecResult(exit_code=0)
     out_parts: list[str] = []
     err_parts: list[str] = []
+    ran = False
 
     def hook(output: dict) -> None:
         kind = output.get("output_type")
@@ -200,6 +201,8 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
                 raise GcError("runtime_gone", f"Runtime '{name}' is gone from the server.",
                               hint="Start a new one: gc_profile up") from None
             raise GcError("kernel_unreachable", f"Could not reach the kernel of '{name}': {error}") from None
+        ran = True  # the kernel ran our first cell: that is activity, and so is everything until we leave
+        note_activity(profile, state.endpoint)
         _update(store, name, running="gc_profile exec")
         try:
             outputs = runtime.execute_code(code, output_hook=hook, timeout=timeout or None)
@@ -221,6 +224,8 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         result.exit_code = _exit_code_from_outputs(outputs)
     finally:
         try:
+            if ran:
+                note_activity(profile, state.endpoint)
             _update(store, name, running=None)
         finally:
             runtime.stop()
@@ -255,6 +260,41 @@ def _gone(profile: Profile, endpoint: str, url: str | None = None, token: str | 
             return api.confirm_gone(endpoint=endpoint, url=url, token=token) is True
     except GcError:
         return False
+
+
+def _activity_path(profile: Profile, endpoint: str):
+    import re
+
+    from .config import profile_dir
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", endpoint or "") or endpoint.startswith("."):
+        return None
+    return profile_dir(profile.name) / "activity" / endpoint
+
+
+def note_activity(profile: Profile, endpoint: str) -> None:
+    """Remember that the runtime's kernel ran something now (Colab reclaims one idle for about 3 h)."""
+    from .fsutil import atomic_write, iso
+
+    path = _activity_path(profile, endpoint)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, iso().encode("ascii"))
+    except (OSError, GcError):
+        pass  # best effort: it only refines an estimate
+
+
+def last_activity(profile: Profile, endpoint: str) -> str | None:
+    """When gc_profile last saw the runtime's kernel run something (exec, sh, keep-alive), or None."""
+    path = _activity_path(profile, endpoint)
+    if path is None:
+        return None
+    try:
+        return path.read_text(encoding="ascii").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _strip_ansi(text: str) -> str:

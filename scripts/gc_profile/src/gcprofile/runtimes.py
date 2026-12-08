@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from .config import NAME_RE, Config, Profile, config_path, profile_home, sessions_path
 from .errors import GcError, UsageError
 from .fsutil import no_window
+from .kernel import last_activity
 from .output import Output, kv, rows_error, table
 
 SHAPE_ALIASES = {"standard": "standard", "std": "standard", "highmem": "highmem", "high-mem": "highmem",
@@ -46,6 +47,10 @@ ASSIGN_GRACE = timedelta(minutes=15)
 INTENT_MAX = timedelta(minutes=45)
 # `up NAME` with an assign of NAME in doubt asks Colab this many more times, this far apart, before refusing.
 IN_DOUBT_POLLS, IN_DOUBT_POLL_SECONDS = 3, 5
+# Observed (measurements/README.md): Colab reclaims a CPU runtime about 3 h after its kernel last ran
+# something; keep-alive pings do not count, kernel executions do. `expectedReclaimAt` is this past the
+# last activity gc_profile knows of (or the assignment): for planning, not a promise.
+IDLE_RECLAIM = timedelta(minutes=180)
 # Answers after which nothing can land under the nbh, once `find` confirms nothing did.
 REFUSALS = ("throttled", "too_many_assignments", "rate_limited")
 LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,63}\Z")
@@ -59,9 +64,11 @@ def add_commands(add) -> None:
                                    "shape is refused")
     p.add_argument("--high-mem", action="store_true", help="same as --shape highmem")
     p.add_argument("--keepalive", type=float, nargs="?", const=20.0, metavar="MIN",
-                   help="start a keep-alive supervisor (default every 20 min)")
+                   help="start a keep-alive supervisor (default every 20 min, exec mode): Colab reclaims a "
+                        "runtime whose kernel ran nothing for about 3 h")
     p.add_argument("--max-hours", type=float, default=24.0,
-                   help="with --keepalive: stop it after this long (default 24, max 168)")
+                   help="with --keepalive: stop the supervisor after this long (default 24, max 168); not a "
+                        "promise that the runtime lives that long (see README: Runtimes)")
     p.add_argument("--wait", action="store_true", help="also start the kernel and wait until it answers")
     p.add_argument("--cpu", metavar="REGEX",
                    help="re-roll until /proc/cpuinfo's model matches (e.g. EPYC); rejected runtimes are released")
@@ -136,15 +143,19 @@ def add_commands(add) -> None:
     p.add_argument("remote")
     p.add_argument("local", nargs="?")
 
-    p = add("keepalive", "keep a runtime from being reclaimed while idle")
+    p = add("keepalive", "run a no-op on an idle runtime's kernel every N minutes: Colab reclaims a runtime "
+                         "whose kernel ran nothing for about 3 h")
     p.add_argument("action", choices=("start", "stop", "status", "resume", "run"),
                    help="resume restarts supervisors that died (reboot, crash) or gave up after repeated "
                         "failures, for runtimes still up")
     p.add_argument("target", nargs="?")
-    p.add_argument("--interval", type=float, default=20.0, help="minutes between pings (default 20)")
-    p.add_argument("--mode", choices=("ping", "exec", "both"), default="both",
-                   help="ping: keep-alive route (tunnel backend only); exec: no-op kernel execution; both (default)")
-    p.add_argument("--max-hours", type=float, default=24.0, help="stop after this long (default 24, max 168)")
+    p.add_argument("--interval", type=float, default=20.0, help="minutes between cycles (default 20)")
+    p.add_argument("--mode", choices=("ping", "exec", "both"), default="exec",
+                   help="exec (default): a no-op kernel execution; ping: the keep-alive route (tunnel backend "
+                        "only; measured: it alone does not keep a runtime from being reclaimed); both")
+    p.add_argument("--max-hours", type=float, default=24.0,
+                   help="stop the supervisor after this long (default 24, max 168); not a promise that the "
+                        "runtime lives that long")
 
     from . import measure, tailscale
 
@@ -247,6 +258,32 @@ def _age(at: str | None) -> str | None:
     return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
+def _timing(at: str | None, last_activity: str | None = None) -> dict:
+    """When a runtime was assigned, how old it is, its last known kernel activity, and when Colab is
+    expected to reclaim it if nothing runs on its kernel until then."""
+    from . import ledger
+
+    start, active = ledger.parse_at(at), ledger.parse_at(last_activity)
+    if start is None:
+        return {"createdAt": at, "ageMinutes": None, "lastKernelActivityAt": last_activity,
+                "expectedReclaimAt": None}
+    idle_since = max(start, active) if active else start
+    return {"createdAt": at, "ageMinutes": round((datetime.now(timezone.utc) - start).total_seconds() / 60, 1),
+            "lastKernelActivityAt": last_activity if active and active >= start else None,
+            "expectedReclaimAt": (idle_since + IDLE_RECLAIM).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def _left(reclaim_at: str | None) -> str | None:
+    """Time until expectedReclaimAt, for people ("~1h05m", or "due" once it has passed)."""
+    from . import ledger
+
+    at = ledger.parse_at(reclaim_at)
+    if at is None:
+        return None
+    seconds = int((at - datetime.now(timezone.utc)).total_seconds())
+    return f"~{seconds // 3600}h{seconds % 3600 // 60:02d}m" if seconds > 0 else "due"
+
+
 def _labels(words: list[str] | None) -> dict | None:
     labels = {}
     for word in words or []:
@@ -345,11 +382,7 @@ def assign_tracked(api, profile: Profile, *, shape: str, name: str | None, purpo
             if failure and reason == "throttled":
                 cooldown = throttle.note_throttled(profile)
                 failure.details = {**failure.details, "retryAfterSeconds": cooldown["seconds"], "perAccount": True}
-            # The API saw its only allocating request refused (a 4xx, a throttle), or Colab refused it and
-            # nothing is there.
-            refused = getattr(api, "assign_refused", False) or checked and failure is not None and (
-                reason in REFUSALS or "code" in failure.details  # a finished public-API operation's error
-                or 400 <= (failure.details.get("status") or 0) < 500)
+            refused = _assign_refused(api, failure, checked)
             if landed:
                 pass  # its runtime.create closed the intent
             elif not posted or refused:
@@ -366,6 +399,23 @@ def assign_tracked(api, profile: Profile, *, shape: str, name: str | None, purpo
         ledger.record("runtime.create", **intent, email=profile.email, endpoint=endpoint, key=endpoint,
                       serverShape=response.get("machineShape"), runtimeId=response.get("runtimeId"), seconds=seconds)
     return response, nbh, seconds
+
+
+def _assign_refused(api, failure: GcError | None, checked: bool) -> bool:
+    """Whether nothing can land under a failed assign's nbh any more.
+
+    A real API knows (`assign_refused`): only its sole allocating request was
+    refused counts, not a refusal after an attempt of unknown outcome, nor a
+    408/409 (409 says it was carried out). An object without that attribute
+    (a stand-in) gets the same rule from the error, once `find` saw nothing.
+    """
+    if hasattr(api, "assign_refused"):
+        return bool(api.assign_refused)
+    if not checked or failure is None:
+        return False
+    status = failure.details.get("status") or 0
+    return (failure.reason in REFUSALS or "code" in failure.details  # a finished public-API operation's error
+            or 400 <= status < 500 and status not in (408, 409))
 
 
 def reconcile_intents(api, profile: Profile, out: Output, *, name: str | None = None) -> list[str]:
@@ -608,7 +658,7 @@ def cmd_up(args, out: Output):
                 raise GcError("kernel_not_ready", f"The kernel of '{name}' answered with exit {result.exit_code}.",
                               details={"stderr": result.stderr[-400:]})
         if args.keepalive:
-            data["keepalive"] = _keepalive_start(profile_used, name, interval=args.keepalive, mode="both",
+            data["keepalive"] = _keepalive_start(profile_used, name, interval=args.keepalive, mode="exec",
                                                  max_hours=args.max_hours, out=out)
     except GcError as failure:
         # The runtime exists and bills: the answer still names it, so it can be released or retried.
@@ -621,6 +671,9 @@ def cmd_up(args, out: Output):
                 ("state", "assigned" if d["changed"] else "already running")]
         if d.get("secondsToAssign") is not None:
             rows.append(("assigned in", f"{d['secondsToAssign']}s"))
+        if d.get("createdAt"):
+            rows.append(("created", f"{d['createdAt']} (left idle, Colab reclaims it around {d['expectedReclaimAt']}, "
+                                    f"{_left(d['expectedReclaimAt'])})"))
         if d.get("ratePerHour") is not None:
             rows.append(("account rate", f"{d['ratePerHour']} CU/h"))
         if d.get("cpuModel"):
@@ -697,7 +750,8 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                           f"'{name}' is already up in '{profile.name}' as {live.shape}, not {shape}.",
                           hint=f"Use another name, or release it first: gc_profile -p {profile.name} down {name}",
                           details=details)
-        data = {"profile": profile.name, "name": name, "changed": False, **live.public()}
+        data = {"profile": profile.name, "name": name, "changed": False, **live.public(),
+                **_timing(_created(live.endpoint).get("at"), last_activity(profile, live.endpoint))}
         if recovered:
             data["recovered"] = True
         pattern = _cpu_pattern(args)
@@ -842,7 +896,8 @@ def _up_one(profile: Profile, name: str, shape: str, args, out: Output) -> dict:
         response, seconds, attempts = _assign_matching(api, profile, name, shape, args, out)
         meter = _safe_meter(api) or {}
     data = {"profile": profile.name, "name": name, "changed": True, "endpoint": response["endpoint"],
-            "shape": shape, "secondsToAssign": seconds, "backend": api.backend,
+            "shape": shape, **_timing(_created(response["endpoint"]).get("at")), "secondsToAssign": seconds,
+            "backend": api.backend,
             "url": (response.get("runtimeProxyInfo") or {}).get("url"), "labels": _labels(getattr(args, "label", None)),
             "ratePerHour": meter.get("consumptionRateHourly"), "balance": meter.get("currentBalance")}
     if attempts:
@@ -1067,7 +1122,7 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False) -> list[dic
         created = _created(item.endpoint, records)
         ka = keepalive.status(profile, name) if name else None
         gave_up = keepalive.gave_up(ka)
-        rows.append({"profile": profile.name, "name": name, **item.public(), "createdAt": created.get("at"),
+        rows.append({"profile": profile.name, "name": name, **item.public(), **_timing(created.get("at"), last_activity(profile, item.endpoint)),
                      "age": _age(created.get("at")), "managed": bool(created), "labels": created.get("labels"),
                      "keepalive": ka, "keepaliveDead": (ka or {}).get("state") == "dead",
                      # stopped by itself (repeated failures) while the runtime is still listed
@@ -1102,9 +1157,10 @@ def cmd_ps(args, out: Output):
             print("No runtimes.")
         else:
             print(table([[r["profile"], r["name"] or ("?" if r["managed"] else "(foreign)"), r["endpoint"], r["variant"],
-                          r["shape"], r["age"] or "-", (r["keepalive"] or {}).get("state", "-"),
+                          r["shape"], r["age"] or "-", _left(r["expectedReclaimAt"]) or "-",
+                          (r["keepalive"] or {}).get("state", "-"),
                           ",".join(f"{k}={v}" for k, v in (r["labels"] or {}).items())] for r in d["runtimes"]],
-                        ["PROFILE", "NAME", "ENDPOINT", "KIND", "SHAPE", "AGE", "KEEPALIVE", "LABELS"]))
+                        ["PROFILE", "NAME", "ENDPOINT", "KIND", "SHAPE", "AGE", "RECLAIM", "KEEPALIVE", "LABELS"]))
         for p in d["problems"]:
             print(f"{p['profile']}: {p['error']['message']}", file=sys.stderr)
         print_skipped(d["skippedProfiles"])
@@ -1199,6 +1255,24 @@ def print_pending(pending: list[dict]) -> None:
               file=sys.stderr)
 
 
+def _already_gone(profile: Profile, target: str | None, records: list[dict], live) -> dict | None:
+    """The ledger's runtime.gone / runtime.release for a name or endpoint that has nothing newer, if any.
+
+    Only when Colab does not list that endpoint: a runtime it still lists is released as usual.
+    """
+    if not target:
+        return None
+    for item in reversed(records):
+        if item.get("profile") != profile.name or target not in (item.get("name"), item.get("endpoint")):
+            continue
+        if item.get("event") in ("runtime.gone", "runtime.release"):
+            listed = any(a.endpoint == item.get("endpoint") for a in live)
+            return None if listed else item
+        if item.get("event") in ("runtime.create", "runtime.assigning"):
+            return None  # something newer under this name: not settled here
+    return None
+
+
 def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
     """Release one profile's target(s). Returns (results, skipped foreign endpoints, meter)."""
     from contextlib import ExitStack
@@ -1231,6 +1305,13 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
                 if not ours and not args.include_foreign:
                     skipped.append(item.endpoint)
         else:
+            gone = None if args.target in sessions else _already_gone(profile, args.target, records, live)
+            if gone is not None:
+                # Reclaimed and pruned (ps, keep-alive) or released before: nothing to do, and that is success.
+                out.info(f"{args.target} is already gone ({gone['event']} at {gone.get('at')}).")
+                result = {"profile": profile.name, "name": gone.get("name"), "endpoint": gone.get("endpoint"),
+                          "released": False, "verifiedGone": True, "error": None, "alreadyGone": True}
+                return [result], [], _safe_meter(api) or {}
             name, _state, endpoint = _pick(profile, args.target, assignments=live)
             targets = [(name, endpoint)]
         apis = {api.backend: api}
@@ -1248,7 +1329,7 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
                                      state=sessions.get(name) if name else None)
             if name and result["error"] is None:
                 _store(profile).remove(name)
-            results.append({"profile": profile.name, **result})
+            results.append({"profile": profile.name, **result, "alreadyGone": False})
         meter = _safe_meter(api) or {}
     return results, skipped, meter
 
@@ -1700,10 +1781,17 @@ def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str,
     from . import keepalive
 
     status = keepalive.start(profile, name, interval_minutes=interval, mode=mode, max_hours=max_hours)
+    state = _local_sessions(profile).get(name)
+    reclaim = (_timing(_created(state.endpoint).get("at"), last_activity(profile, state.endpoint))["expectedReclaimAt"]
+               if state else None)
     out.info(f"Keep-alive for '{name}': {status['state']} (pid {status.get('pid')}, every {interval:g} min, {mode}). "
              f"It does not survive a reboot, logoff or sleep; gc_profile -p {profile.name} keepalive resume "
              "restarts it.")
-    return status
+    if mode == "ping":
+        out.warn(f"ping alone does not keep '{name}' from being reclaimed (measured): Colab reclaims a runtime whose "
+                 "kernel ran nothing for about 3 h" + (f", here around {reclaim}" if reclaim else "")
+                 + ". Use --mode exec (the default) or both.")
+    return {**status, "expectedReclaimAt": reclaim}
 
 
 def cmd_keepalive(args, out: Output):

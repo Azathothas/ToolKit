@@ -1,8 +1,10 @@
 """The launchers for real (C3, B7, B11, D2, D5), with a stand-in `uv` first on PATH.
 
-The stand-in fails `sync` (as when a running gc_profile holds files), records
-every call in a marker file, and for `run` either records the stdin it was
-handed (FAKE_UV_STDIN) or runs `python -m gcprofile ...` from this checkout.
+The stand-in fails `sync` (as when a running gc_profile holds files), answers
+`sync --check` with FAKE_UV_CHECK's exit code (default 1: the installed packages
+differ from uv.lock), records every call in a marker file, and for `run` either
+records the stdin it was handed (FAKE_UV_STDIN) or runs `python -m gcprofile ...`
+from this checkout.
 Every launch gets an environment built here (PATH, GC_PROFILES_CONFIG, HOME,
 USERPROFILE all inside tmp_path), passed with env=, and every test checks the
 marker before trusting a result: a real uv must never run against the real
@@ -25,8 +27,12 @@ CODE = "print('café 中文')\nx = 1\n".encode()  # LF only, no trailing CRLF: b
 FAKE_UV = r'''
 import os, subprocess, sys
 args = sys.argv[1:]
+check = args[:1] == ["sync"] and "--check" in args
 with open(os.environ["FAKE_UV_MARKER"], "a", encoding="utf-8") as f:
-    f.write(" ".join(args[:1]) + "\n")
+    f.write(("check" if check else " ".join(args[:1])) + "\n")
+if check:  # only the dependencies, as locked: the project's own editable reinstall does not count
+    assert {"--frozen", "--no-install-project", "--inexact"} <= set(args), args
+    sys.exit(int(os.environ.get("FAKE_UV_CHECK", "1")))
 if args[:1] == ["sync"]:
     sys.exit(1)
 rest = args[args.index("-m") + 2:]
@@ -101,12 +107,22 @@ def ids(argv):
 
 @pytest.mark.parametrize("launcher", launchers(), ids=ids)
 def test_a_failed_sync_is_reported_and_the_installed_version_runs(sandbox, launcher):  # B7, B11
+    """The sync failed and the installed packages are not what uv.lock asks for: say so, -q or not."""
     result = sandbox.launch([*launcher, "version", "--json"])
     assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True
     assert json.loads(result.stderr.decode().strip().splitlines()[0])["event"] == "env_sync_failed"
     result = sandbox.launch([*launcher, "-q", "version"])
-    assert result.returncode == 0 and b"gc_profile: warning: could not update" in result.stderr
-    assert sandbox.calls() == ["sync", "run", "sync", "run"]
+    assert result.returncode == 0 and b"gc_profile: warning: could not install" in result.stderr
+    assert sandbox.calls() == ["sync", "check", "run", "sync", "check", "run"]
+
+
+@pytest.mark.parametrize("launcher", launchers(), ids=ids)
+def test_a_failed_sync_that_changes_nothing_that_runs_is_quiet(sandbox, launcher):  # V1
+    """The sync failed (files in use), yet every locked package is installed: nothing to report."""
+    result = sandbox.launch([*launcher, "-q", "version", "--json"], FAKE_UV_CHECK="0")
+    assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True
+    assert b"env_sync_failed" not in result.stderr and b"warning" not in result.stderr, result.stderr
+    assert sandbox.calls() == ["sync", "check", "run"]
 
 
 @pytest.mark.parametrize("shell", POWERSHELLS)
