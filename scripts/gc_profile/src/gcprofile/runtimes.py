@@ -52,6 +52,9 @@ IN_DOUBT_POLLS, IN_DOUBT_POLL_SECONDS = 3, 5
 # something; keep-alive pings do not count, kernel executions do. `expectedReclaimAt` is this past the
 # last activity gc_profile knows of (or the assignment): for planning, not a promise.
 IDLE_RECLAIM = timedelta(minutes=180)
+# No measurement runs longer (lifetime's --max-hours is at most 168): one whose start is older is over,
+# whatever process now has its pid.
+MEASURE_MAX = timedelta(hours=170)
 # Answers after which nothing can land under the nbh, once `find` confirms nothing did.
 REFUSALS = ("throttled", "too_many_assignments", "rate_limited")
 LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,63}\Z")
@@ -161,6 +164,7 @@ def add_commands(add) -> None:
     p.add_argument("--max-hours", type=float, default=24.0,
                    help="stop the supervisor after this long (default 24, max 168); not a promise that the "
                         "runtime lives that long")
+    p.add_argument("--endpoint", help=argparse_hidden())  # run: the runtime the supervisor keeps
 
     from . import measure, tailscale
 
@@ -219,8 +223,10 @@ def forget_gone(profile: Profile, name: str | None, endpoint: str, *, note: str)
 def _owner(profile: Profile, name: str | None, endpoint: str, records: list[dict]) -> str | None:
     """The live process that watches this runtime and records its end itself, if any.
 
-    A running keep-alive supervisor, or the measurement (run, lifetime) on this
-    host that assigned it and has not finished. `ps` leaves such a runtime to
+    A running keep-alive supervisor of this very runtime (not one left from an
+    earlier runtime of that name), or the measurement (run, lifetime) on this
+    host that assigned it and has not finished: the same process, by pid and
+    start time, and younger than MEASURE_MAX. `ps` leaves such a runtime to
     its owner: pruning it there would pull the session from under a running
     experiment or supervisor.
     """
@@ -228,14 +234,19 @@ def _owner(profile: Profile, name: str | None, endpoint: str, records: list[dict
 
     if name:
         supervisor = keepalive.status(profile, name)
-        if supervisor.get("state") == "running":
+        watched = supervisor.get("endpoint") or getattr(_local_sessions(profile).get(name), "endpoint", None)
+        if supervisor.get("state") == "running" and watched == endpoint:
             return f"its keep-alive (pid {supervisor.get('pid')})"
     created = _created(endpoint, records)
     run = created.get("run")
-    if (run and created.get("host") == socket.gethostname()
-            and keepalive.process_started(created.get("pid")) is not None
-            and any(i.get("event") == "measure.start" and i.get("run") == run for i in ledger.open_items(records))):
-        return f"{created.get('purpose') or 'measure'} run {run} (pid {created.get('pid')})"
+    if not (run and created.get("host") == socket.gethostname()
+            and keepalive.same_process(created.get("pid"), created.get("pidStarted"))):
+        return None
+    now = datetime.now(timezone.utc)
+    for item in ledger.open_items(records):
+        at = ledger.parse_at(item.get("at"))
+        if item.get("event") == "measure.start" and item.get("run") == run and at and now - at < MEASURE_MAX:
+            return f"{created.get('purpose') or 'measure'} run {run} (pid {created.get('pid')})"
     return None
 
 
@@ -325,11 +336,19 @@ def _left(reclaim_at: str | None) -> str | None:
     return f"~{seconds // 3600}h{seconds % 3600 // 60:02d}m" if seconds > 0 else "due"
 
 
-def _ping_only(profile_name: str, name: str) -> str:
-    """The warning for a keep-alive that only pings (keepalive.ping_only)."""
-    return (f"'{name}': its keep-alive only pings, which does not keep Colab from reclaiming it (about 3 h without "
-            f"kernel activity); restart it in exec mode: gc_profile -p {profile_name} keepalive stop {name}, then "
-            f"gc_profile -p {profile_name} keepalive start {name}")
+def _ineffective(profile_name: str, status: dict | None) -> str | None:
+    """The warning for a running keep-alive that does not keep its runtime (keepalive.ineffective), or None."""
+    from . import keepalive
+
+    why = keepalive.ineffective(status)
+    if why is None:
+        return None
+    name = status["name"]
+    what = ("only pings, which does not keep Colab from reclaiming it" if why == "ping" else
+            f"runs every {float(status['intervalMinutes']):g} min, too seldom to make up a failed cycle before Colab "
+            "reclaims it")
+    return (f"'{name}': its keep-alive {what} (about 3 h without kernel activity); restart it: gc_profile -p "
+            f"{profile_name} keepalive stop {name}, then gc_profile -p {profile_name} keepalive start {name}")
 
 
 def _labels(words: list[str] | None) -> dict | None:
@@ -536,10 +555,10 @@ def _intent_age(item: dict, now: datetime) -> timedelta | None:
 
 def _intent_in_progress(item: dict, age: timedelta | None) -> bool:
     """An intent of a live process on this host, younger than STALE_INTENT: its assign is still running."""
-    from .keepalive import process_started
+    from .keepalive import same_process
 
     return (age is not None and age < STALE_INTENT and item.get("host") == socket.gethostname()
-            and process_started(item.get("pid")) is not None)
+            and same_process(item.get("pid"), item.get("pidStarted")))
 
 
 def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = None,
@@ -762,7 +781,7 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
     revoked grant, an outage) is added to `skipped` and left out, unless an
     assign of NAME there is in doubt: then nothing is assigned anywhere.
     """
-    from . import ledger
+    from . import keepalive, ledger
 
     failure = None
     for profile in candidates:
@@ -797,6 +816,8 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                                   f"'{name}' ({existing.endpoint}) is missing from Colab's listing and nothing "
                                   "can confirm it is gone (its proxy cannot be asked, the meter is unavailable).",
                                   hint="Refusing to assign a duplicate; retry in a minute, or down it first.")
+                # Its keep-alive goes with it: it would otherwise hold the runtime assigned next under NAME.
+                keepalive.stop(profile, name, reason="runtime gone")
                 forget_gone(profile, name, existing.endpoint, note="confirmed gone at up")
                 continue
         details = {"profile": profile.name, "name": name, "endpoint": live.endpoint, "shape": live.shape}
@@ -1185,14 +1206,16 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         name = by_endpoint.get(item.endpoint)
         created = _created(item.endpoint, records)
         ka = keepalive.status(profile, name) if name else None
+        if ka and not keepalive.watches(ka, sessions):
+            ka = None  # left from an earlier runtime of this name: not this one's
         gave_up = keepalive.gave_up(ka)
         rows.append({"profile": profile.name, "name": name, **item.public(), **_timing(created.get("at"), last_activity(profile, item.endpoint)),
                      "age": _age(created.get("at")), "managed": bool(created), "labels": created.get("labels"),
                      "keepalive": ka, "keepaliveDead": (ka or {}).get("state") == "dead",
                      # stopped by itself (repeated failures) while the runtime is still listed
                      "keepaliveStopped": gave_up, "keepaliveStopReason": ka["stopReason"] if gave_up else None,
-                     # running, but pinging only: that does not keep Colab from reclaiming it
-                     "keepaliveIneffective": keepalive.ping_only(ka)})
+                     # running, but pinging only or too seldom: that does not keep Colab from reclaiming it
+                     "keepaliveIneffective": keepalive.ineffective(ka) is not None})
     return rows
 
 
@@ -1242,7 +1265,7 @@ def cmd_ps(args, out: Output):
                 print(f"{name}: {why}: gc_profile -p {name} keepalive resume", file=sys.stderr)
         for r in d["runtimes"]:
             if r["keepaliveIneffective"]:
-                print(f"{r['profile']}: {_ping_only(r['profile'], r['name'])}", file=sys.stderr)
+                print(f"{r['profile']}: {_ineffective(r['profile'], r['keepalive'])}", file=sys.stderr)
 
     out.result({"runtimes": rows, "pendingAssigns": pending, "problems": problems, "partial": bool(problems),
                 "skippedProfiles": skipped}, human,
@@ -1864,8 +1887,9 @@ def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str,
     if not status.get("changed") and (actual, every) != (mode, interval):
         out.warn(f"'{name}' already has a keep-alive ({actual}, every {every:g} min), left as it is; to change it: "
                  f"gc_profile -p {profile.name} keepalive stop {name}, then start it again.")
-    if keepalive.ping_only(status):
-        out.warn(_ping_only(profile.name, name) + (f" (here around {reclaim})" if reclaim else "") + ".")
+    warning = _ineffective(profile.name, {"name": name, **status})
+    if warning:
+        out.warn(warning + (f" (here around {reclaim})" if reclaim else "") + ".")
     return {**status, "expectedReclaimAt": reclaim}
 
 
@@ -1875,12 +1899,13 @@ def cmd_keepalive(args, out: Output):
     profile = _resolve_profile(args)
     if args.action == "run":  # the detached supervisor itself
         return keepalive.run(profile, args.target, interval_minutes=args.interval, mode=args.mode,
-                             max_hours=args.max_hours)
+                             max_hours=args.max_hours, endpoint=args.endpoint)
     if args.action == "resume":
         resumed = keepalive.resume(profile, out=out)
         for status in resumed:
-            if keepalive.ping_only(status):
-                out.warn(_ping_only(profile.name, status["name"]) + ".")
+            warning = _ineffective(profile.name, status)
+            if warning:
+                out.warn(warning + ".")
         out.result({"profile": profile.name, "resumed": resumed},
                    lambda d: print("\n".join(f"resumed {r['name']} (pid {r.get('pid')})" for r in d["resumed"])
                                    or "Nothing to resume."))

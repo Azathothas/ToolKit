@@ -60,11 +60,21 @@ def record(event: str, **fields: Any) -> dict:
         raise ValueError(f"unknown ledger event {event!r}")
     entry = {"event": event, "at": iso(), **{k: v for k, v in fields.items() if v is not None}}
     entry.setdefault("host", socket.gethostname())
-    entry.setdefault("pid", os.getpid())
+    if "pid" not in entry:
+        # With its start time, so a later reader can tell this process from one that reused its pid.
+        entry.update(pid=os.getpid(), pidStarted=_own_start())
     entry.setdefault("tool", f"gc_profile/{__version__}")
     append_jsonl(ledger_path(), entry)
     _maybe_compact()
     return entry
+
+
+def _own_start() -> str | None:
+    if _cache.get("pid") != os.getpid():
+        from .keepalive import process_started
+
+        _cache.update(pid=os.getpid(), started=process_started(os.getpid()))
+    return _cache["started"]
 
 
 def entries() -> list[dict]:

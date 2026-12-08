@@ -514,7 +514,7 @@ class Clock:
         self.now += seconds
 
 
-def supervise(monkeypatch, *, mode="both", max_hours=2.0, executes=None):
+def supervise(monkeypatch, *, mode="both", max_hours=2.0, executes=None, interval=20, endpoint=None):
     clock = Clock()
     monkeypatch.setattr(keepalive.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(keepalive.time, "sleep", clock.sleep)
@@ -528,7 +528,7 @@ def supervise(monkeypatch, *, mode="both", max_hours=2.0, executes=None):
         return kernel.ExecResult(0)
 
     monkeypatch.setattr(kernel, "execute", execute)
-    keepalive.run(profile(), "dev", interval_minutes=20, mode=mode, max_hours=max_hours)
+    keepalive.run(profile(), "dev", interval_minutes=interval, mode=mode, max_hours=max_hours, endpoint=endpoint)
     return keepalive.status(profile(), "dev"), calls
 
 
@@ -1168,7 +1168,7 @@ def test_a_keepalive_that_gave_up_is_flagged_and_resumed(colab, run_cli, monkeyp
     started = []
     monkeypatch.setattr(keepalive, "start", lambda p, name, **k: started.append((name, k)) or {"name": name})
     run_cli("keepalive", "resume", json_out=True)
-    assert started == [("dev", {"interval_minutes": 15.0, "mode": "exec", "max_hours": 5.0})]
+    assert started == [("dev", {"interval_minutes": 15.0, "mode": "exec", "max_hours": 5.0, "experiment": None})]
 
 
 def test_a_keepalive_stopped_on_purpose_is_not_flagged(colab, run_cli, monkeypatch):
@@ -1773,8 +1773,11 @@ def test_a_ping_only_keepalive_is_flagged_wherever_it_shows(colab, run_cli, monk
     assert code == 0 and "'dev': its keep-alive only pings" in err
 
 
-def test_keepalive_intervals_stay_well_below_the_idle_reclaim(colab, run_cli, monkeypatch):  # F3
-    assert keepalive.MAX_INTERVAL <= runtimes.IDLE_RECLAIM.total_seconds() / 60 * 2 / 3
+def test_keepalive_intervals_stay_well_below_the_idle_reclaim(colab, run_cli, monkeypatch):  # F3, H2
+    # Measured: reclaimed 176-186 min after the last kernel execution. One failed cycle (retried after
+    # RETRY_MINUTES) must leave far less; even all but the last of MAX_FAILURES in a row stay below.
+    assert keepalive.MAX_INTERVAL + keepalive.RETRY_MINUTES <= 100
+    assert keepalive.MAX_INTERVAL + (keepalive.MAX_FAILURES - 1) * keepalive.RETRY_MINUTES <= 140
     code, _, _, data = run_cli("up", "w1", "--keepalive", "200", json_out=True)
     assert code == 2 and data["error"]["reason"] == "usage" and not colab["alpha"].assigned
     with pytest.raises(GcError) as caught:
@@ -1808,14 +1811,30 @@ def test_a_long_cell_keeps_noting_activity_while_it_runs(two_profiles, monkeypat
     def long_cell(runtime, code, hook):
         if code == "x":
             path = kernel._activity_path(profile(), "m-s-1")
-            path.unlink()  # as if the start of the cell were long ago
+            path.write_text("2000-01-01T00:00:00Z")  # as if the start of the cell were long ago
             time.sleep(0.3)
-            seen.append(path.exists())
+            seen.append(path.read_text())
         return []
 
     fake_kernel(monkeypatch, long_cell)
     kernel.execute(profile(), "dev", "x")
-    assert seen == [True]
+    assert len(seen) == 1 and seen[0] > "2000-01-01T00:00:00Z"
+
+
+def test_a_cell_running_past_a_release_leaves_no_activity_file(two_profiles, monkeypatch):  # H6
+    import time
+
+    monkeypatch.setattr(kernel, "ACTIVITY_BEAT", 0.01)
+
+    def long_cell(runtime, code, hook):
+        if code == "x":
+            kernel.forget_activity(profile(), "m-s-1")  # another process's `down` released it meanwhile
+            time.sleep(0.2)
+        return []
+
+    fake_kernel(monkeypatch, long_cell)
+    kernel.execute(profile(), "dev", "x")
+    assert kernel.last_activity(profile(), "m-s-1") is None
 
 
 def test_tailscale_runs_its_proxy_only_when_asked(colab, run_cli, monkeypatch):  # G3, G8
@@ -1856,3 +1875,156 @@ def test_tailscale_runs_its_proxy_only_when_asked(colab, run_cli, monkeypatch): 
         0, 'GCP_RESULT {"ok": true, "backend": "Running", "proxy": 1055}\n'))
     code, _, _, data = run_cli("tailscale", "status", "dev", json_out=True)  # joined by an older version
     assert code == 0 and data["proxy"] == 1055
+
+
+# ---- H: round 7 -------------------------------------------------------------------------------------------
+
+class FakePopen:
+    """What keepalive.start spawns, recorded instead of run (its pid is this live process)."""
+
+    spawned: list = []
+
+    def __init__(self, argv, **kwargs):
+        FakePopen.spawned.append(argv)
+        self.pid = os.getpid()
+
+
+def test_a_supervisor_keeps_only_the_runtime_it_was_started_for(colab, monkeypatch):  # H1
+    colab["alpha"] = FakeApi("m-s-1", "m-s-2")
+    session("dev", "m-s-2")  # NAME was reclaimed and assigned again
+    state, calls = supervise(monkeypatch, mode="exec", endpoint="m-s-1")
+    assert state["stopReason"] == "session_replaced" and calls == []
+    assert events("keepalive.stop")[-1]["reason"] == "session_replaced"
+
+
+def test_a_supervisor_started_without_an_endpoint_adopts_the_first_one(colab, monkeypatch):  # H1
+    colab["alpha"] = FakeApi("m-s-1", "m-s-2")
+    session("dev", "m-s-1")
+
+    def replaced_after_first():
+        session("dev", "m-s-2")  # `up dev` after a reclaim, between two cycles
+        return kernel.ExecResult(0)
+
+    state, calls = supervise(monkeypatch, mode="exec", executes=replaced_after_first)
+    assert state["endpoint"] == "m-s-1" and state["stopReason"] == "session_replaced" and len(calls) == 1
+
+
+def test_start_replaces_a_supervisor_left_from_an_earlier_runtime(colab, monkeypatch):  # H1
+    FakePopen.spawned = []
+    monkeypatch.setattr(keepalive.subprocess, "Popen", FakePopen)
+    stopped = []
+    monkeypatch.setattr(keepalive, "stop", lambda p, name, reason=None: stopped.append((name, reason)))
+    session("dev", "m-s-1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps(
+        {"state": "running", "pid": os.getpid(), "endpoint": "m-s-1", "intervalMinutes": 20, "mode": "exec"}))
+    assert keepalive.start(profile(), "dev", interval_minutes=10, mode="exec", max_hours=1)["changed"] is False
+    session("dev", "m-s-2")
+    status = keepalive.start(profile(), "dev", interval_minutes=10, mode="exec", max_hours=1)
+    assert status["changed"] is True and status["endpoint"] == "m-s-2" and stopped == [("dev", "session replaced")]
+    argv = FakePopen.spawned[-1]
+    assert argv[argv.index("--endpoint") + 1] == "m-s-2"
+    assert events("keepalive.start")[-1]["endpoint"] == "m-s-2"
+
+
+def test_ps_does_not_leave_an_orphan_to_a_supervisor_of_another_runtime(colab, run_cli):  # H1
+    colab["alpha"].live = [listing("m-s-new")]
+    created("m-s-old", name="w1")  # reclaimed; NAME now names m-s-new
+    created("m-s-new", name="w1")
+    session("w1", "m-s-new")
+    keepalive._state_path(profile(), "w1").write_text(json.dumps(
+        {"state": "running", "pid": os.getpid(), "endpoint": "m-s-new", "intervalMinutes": 20, "mode": "exec"}))
+    code, _, _, data = run_cli("ps", json_out=True)
+    assert code == 0 and [e["endpoint"] for e in events("runtime.gone")] == ["m-s-old"]
+    assert data["runtimes"][0]["keepalive"]["endpoint"] == "m-s-new"  # its own supervisor, shown
+
+
+def test_ps_shows_no_keepalive_left_from_an_earlier_runtime(colab, run_cli):  # H1
+    colab["alpha"].live = [listing("m-s-new")]
+    session("w1", "m-s-new")
+    keepalive._state_path(profile(), "w1").write_text(json.dumps(
+        {"state": "stopped", "stopReason": "too_many_failures", "endpoint": "m-s-old", "intervalMinutes": 20}))
+    _, _, _, data = run_cli("ps", json_out=True)
+    assert data["runtimes"][0]["keepalive"] is None and data["runtimes"][0]["keepaliveStopped"] is False
+    _, _, _, data = run_cli("doctor", "--offline", json_out=True)
+    assert not any(c["check"] == "keepalive alpha/w1" for c in data["checks"])
+
+
+def test_up_after_a_reclaim_stops_the_old_runtimes_keepalive(colab, run_cli):  # H1
+    colab["alpha"].proxy = False
+    session("w1", "m-s-1")
+    created("m-s-1", name="w1")
+    keepalive._state_path(profile(), "w1").write_text(json.dumps({"state": "running", "pid": 2 ** 30}))
+    code, _, _, data = run_cli("up", "w1", json_out=True)
+    assert code == 0 and data["changed"] is True and data["endpoint"] != "m-s-1"
+    assert events("keepalive.stop")[-1]["reason"] == "runtime gone"
+
+
+def test_a_failed_cycle_is_retried_soon(colab, monkeypatch):  # H2
+    colab["alpha"] = FakeApi("m-s-1")
+    session("dev", "m-s-1")
+    times, answers = [], [None, GcError("kernel_unreachable", "blip"), None, None]
+
+    def flaky():
+        times.append(keepalive.time.monotonic())
+        answer = answers.pop(0) if answers else None
+        if answer:
+            raise answer
+        return kernel.ExecResult(0)
+
+    state, _ = supervise(monkeypatch, mode="exec", interval=keepalive.MAX_INTERVAL, max_hours=4, executes=flaky)
+    ok = [t for i, t in enumerate(times) if i != 1]
+    assert times[2] - times[1] == keepalive.RETRY_MINUTES * 60
+    assert max(b - a for a, b in zip(ok, ok[1:])) <= (keepalive.MAX_INTERVAL + keepalive.RETRY_MINUTES) * 60
+    assert state["failures"] == 0
+
+
+def test_a_keepalive_too_seldom_to_make_up_a_failure_is_flagged(colab, run_cli):  # H2
+    colab["alpha"].live = [listing("m-s-1")]
+    session("dev", "m-s-1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps(
+        {"state": "running", "pid": os.getpid(), "mode": "exec", "intervalMinutes": 120}))  # before the cap
+    code, _, err, _ = run_cli("ps")
+    assert code == 0 and "runs every 120 min, too seldom" in err
+    _, _, _, data = run_cli("ps", json_out=True)
+    assert data["runtimes"][0]["keepaliveIneffective"] is True
+    _, _, _, data = run_cli("doctor", "--offline", json_out=True)
+    assert any(c["check"] == "keepalive alpha/dev" and "every 120 min" in c["detail"] for c in data["checks"])
+
+
+def test_an_experiments_ping_keepalive_is_not_flagged(colab, run_cli):  # H6
+    colab["alpha"].live = [listing("m-s-1")]
+    session("life1", "m-s-1")
+    keepalive._state_path(profile(), "life1").write_text(json.dumps(
+        {"state": "running", "pid": os.getpid(), "mode": "ping", "intervalMinutes": 20, "experiment": "R1"}))
+    _, _, _, data = run_cli("ps", json_out=True)
+    assert data["runtimes"][0]["keepaliveIneffective"] is False
+    _, _, _, data = run_cli("doctor", "--offline", json_out=True)
+    assert not any(c["check"] == "keepalive alpha/life1" for c in data["checks"])
+
+
+def test_a_measurement_pid_reused_by_another_process_owns_nothing(colab, run_cli):  # H3
+    colab["alpha"].proxy = False
+    ledger.record("measure.start", profile="alpha", run="R1", key="R1", kind="lifetime")
+    assert events("measure.start")[-1]["pidStarted"] == keepalive.process_started(os.getpid())
+    session("life1", "m-s-1")
+    created("m-s-1", name="life1", run="R1", purpose="lifetime", pid=os.getpid(), pidStarted="another start")
+    code, _, _, _ = run_cli("ps", json_out=True)
+    assert code == 0 and runtimes._local_sessions(profile()) == {} and events("runtime.gone")
+
+
+def test_a_measurement_older_than_any_can_run_owns_nothing(colab, run_cli):  # H3
+    colab["alpha"].proxy = False
+    ledger.record("measure.start", profile="alpha", run="R1", key="R1", kind="lifetime", at=ago(171 * 60))
+    session("life1", "m-s-1")
+    created("m-s-1", name="life1", run="R1", purpose="lifetime", pid=os.getpid())  # a line without pidStarted
+    run_cli("ps", json_out=True)
+    assert runtimes._local_sessions(profile()) == {} and events("runtime.gone")
+
+
+def test_lifetime_marks_its_keepalive_as_the_experiments(colab, run_cli, monkeypatch, tmp_path):  # H6
+    started = []
+    monkeypatch.setattr(keepalive, "start", lambda p, name, **k: started.append(k) or {"name": name})
+    monkeypatch.setattr("gcprofile.measure.time.sleep", lambda s: None)
+    code, _, _, data = run_cli("measure", "lifetime", "--keepalive", "ping", "--max-hours", "0.000000001",
+                               "--out", str(tmp_path), json_out=True)
+    assert code == 0 and started[0]["experiment"] == data["run"] and started[0]["mode"] == "ping"

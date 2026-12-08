@@ -27,10 +27,13 @@ case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*)
         # Git Bash rewrites arguments that look like POSIX paths
         # (/content/x -> C:/Program Files/Git/content/x); runtime paths must
-        # reach gc_profile untouched. The Windows .venv is shared.
+        # reach gc_profile untouched. GC_PROFILE_MSYS_ARGS tells gc_profile to
+        # convert its local-path arguments (put LOCAL, -f, --out, ...) itself.
+        # The Windows .venv is shared.
         MSYS_NO_PATHCONV=1
         MSYS2_ARG_CONV_EXCL='*'
-        export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+        GC_PROFILE_MSYS_ARGS=1
+        export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL GC_PROFILE_MSYS_ARGS
         if command -v cygpath >/dev/null 2>&1; then
             here=$(cygpath -w "$here")
         fi

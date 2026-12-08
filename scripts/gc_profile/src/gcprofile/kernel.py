@@ -193,7 +193,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     def beat() -> None:
         # A long cell keeps the kernel busy: activity a later `ps` should see, not "reclaim due".
         while not done.wait(ACTIVITY_BEAT):
-            note_activity(profile, state.endpoint)
+            note_activity(profile, state.endpoint, refresh=True)
 
     try:
         try:
@@ -237,7 +237,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         done.set()
         try:
             if ran:
-                note_activity(profile, state.endpoint)
+                note_activity(profile, state.endpoint, refresh=True)
             _update(store, name, running=None)
         finally:
             runtime.stop()
@@ -290,12 +290,16 @@ def _activity_path(profile: Profile, endpoint: str):
     return profile_dir(profile.name) / "activity" / endpoint
 
 
-def note_activity(profile: Profile, endpoint: str) -> None:
-    """Remember that the runtime's kernel ran something now (Colab reclaims one idle for about 3 h)."""
+def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False) -> None:
+    """Remember that the runtime's kernel ran something now (Colab reclaims one idle for about 3 h).
+
+    `refresh`: only update a file that exists. A cell still running when another process released the
+    runtime (and dropped its file) must not leave a new one behind.
+    """
     from .fsutil import atomic_write, iso
 
     path = _activity_path(profile, endpoint)
-    if path is None:
+    if path is None or (refresh and not path.exists()):
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

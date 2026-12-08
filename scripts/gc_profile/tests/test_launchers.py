@@ -211,3 +211,15 @@ def test_the_sh_launcher_hands_runtime_paths_on_untouched(sandbox, launcher):  #
     args = json.loads(recorded.read_text(encoding="utf-8"))
     assert args[args.index("-m") + 1:] == ["gcprofile", "sh", "dev", "--", "ls", "/content/x"]
     assert Path(args[args.index("--project") + 1]).resolve() == ROOT.resolve()
+
+
+@pytest.mark.parametrize("launcher", [argv for argv in launchers() if argv[-1].endswith("gc_profile")], ids=ids)
+def test_the_sh_launcher_has_local_paths_converted(sandbox, launcher):  # H4
+    """Git Bash hands `--config /c/Users/me/x.json` (or a `~` it expanded) on unconverted; gc_profile itself
+    gives such a local path its Windows form (elsewhere the path is used as it is)."""
+    config = Path(sandbox.env["GC_PROFILES_CONFIG"])
+    given = f"/{config.drive[0].lower()}{config.as_posix()[2:]}" if git_sh() else str(config)
+    result = sandbox.launch([*launcher, "--config", given, "list", "--json"],
+                            GC_PROFILES_CONFIG=str(sandbox.root / "missing.json"))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert [p["name"] for p in json.loads(result.stdout)["profiles"]] == ["p1"]

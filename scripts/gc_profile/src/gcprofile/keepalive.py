@@ -11,8 +11,10 @@ Two signals, either or both (`--mode`):
          so there `both` runs on exec alone from the first cycle and `ping`
          is refused.
 
-The supervisor stops by itself when the runtime is gone, after repeated
-failures, or after --max-hours; `stop` asks it to exit through a stop file
+A supervisor watches one runtime: the endpoint NAME's session had when it
+started. It stops by itself when that runtime is gone, when NAME's session
+is removed or now names another runtime, after repeated failures, or after
+--max-hours; `stop` asks it to exit through a stop file
 and only force-terminates a process whose start time still matches the one
 recorded, so a reused PID is never killed. Every start and stop is in the
 ledger. State lives in <profile>/keepalive/<name>.json, its log beside it.
@@ -22,9 +24,15 @@ a logoff (Windows), sleep or hibernation, `wsl --shutdown` or WSL's idle
 shutdown, a closed SSH login without lingering (Linux). `ps` marks such a
 runtime `keepaliveDead`, `doctor` warns, and `keepalive resume` restarts
 every dead supervisor whose runtime still has a local session. A supervisor
-that gave up after MAX_FAILURES bad cycles (an outage, an expired grant) is
-treated the same way: `ps` marks it `keepaliveStopped`, `doctor` warns, and
-`resume` restarts it.
+that gave up after MAX_FAILURES bad cycles in a row (an outage, an expired
+grant) is treated the same way: `ps` marks it `keepaliveStopped`, `doctor`
+warns, and `resume` restarts it.
+
+Timing: Colab reclaims a runtime 176-186 min (measured) after its kernel last
+ran something. Cycles start every interval (at most MAX_INTERVAL); a failed
+one is retried after RETRY_MINUTES, so one failed cycle leaves at most
+MAX_INTERVAL + RETRY_MINUTES (90 min) between kernel executions, and even
+MAX_FAILURES - 1 failed cycles in a row stay under 140 min.
 """
 
 from __future__ import annotations
@@ -41,10 +49,10 @@ from .config import Profile, profile_dir
 from .errors import GcError
 from .fsutil import iso, read_json, write_json
 
-MAX_FAILURES = 4
-# Minutes between cycles at most. Colab reclaims a runtime about 180 min after its kernel last ran
-# something: an interval must stay well below that, so one failed cycle can still be made up.
-MAX_INTERVAL = 120.0
+MAX_FAILURES = 6
+# Minutes between cycles at most, and before retrying a failed one (see the module docstring).
+MAX_INTERVAL = 80.0
+RETRY_MINUTES = 10.0
 STOP_POLL = 2.0
 STOP_WAIT = 15.0
 # Stop reasons that leave a runtime that is still up without the keep-alive it was given.
@@ -114,12 +122,16 @@ def process_started(pid: int | None) -> str | None:
         return "unknown"
 
 
-def _is_ours(state: dict) -> bool:
-    started = process_started(state.get("pid"))
+def same_process(pid: int | None, recorded: str | None) -> bool:
+    """`pid` still runs the process whose start time was recorded (none recorded: the pid alone decides)."""
+    started = process_started(pid)
     if started is None:
         return False
-    recorded = state.get("pidStarted")
     return recorded in (None, "unknown") or started in ("unknown", recorded)
+
+
+def _is_ours(state: dict) -> bool:
+    return same_process(state.get("pid"), state.get("pidStarted"))
 
 
 def _terminate(pid: int) -> bool:
@@ -183,17 +195,45 @@ def gave_up(current: dict | None) -> bool:
     return bool(current) and current.get("state") == "stopped" and current.get("stopReason") in FAILED_STOPS
 
 
-def ping_only(current: dict | None) -> bool:
-    """A running supervisor that only pings: measured not to keep Colab from reclaiming the runtime."""
-    running = bool(current) and current.get("state") == "running"
-    return running and (current.get("effectiveMode") or current.get("mode")) == "ping"
+def ineffective(current: dict | None) -> str | None:
+    """Why a running supervisor does not keep its runtime from being reclaimed, or None.
+
+    "ping": it only pings, measured not to count. "interval": its interval is
+    above MAX_INTERVAL (started before the cap), too long to make up a failed
+    cycle. A measurement's supervisor does what the experiment asked: never.
+    """
+    if not current or current.get("state") != "running" or current.get("experiment"):
+        return None
+    if (current.get("effectiveMode") or current.get("mode")) == "ping":
+        return "ping"
+    if float(current.get("intervalMinutes") or 0) > MAX_INTERVAL:
+        return "interval"
+    return None
 
 
-def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float) -> dict:
+def watches(current: dict, sessions: dict) -> bool:
+    """The supervisor is (or was) the one for NAME's current session, not for an earlier runtime of that name.
+
+    One from before supervisors recorded their endpoint watches whatever NAME's session is.
+    """
+    session = sessions.get(current.get("name"))
+    return session is not None and current.get("endpoint") in (None, session.endpoint)
+
+
+def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float,
+          experiment: str | None = None) -> dict:
+    """Start NAME's supervisor for the runtime NAME's session names now.
+
+    `experiment`: the measurement run that owns it (its mode and interval are the experiment's: never flagged).
+    """
     from . import ledger
+    from .runtimes import _local_sessions
 
+    session = _local_sessions(profile).get(name)
+    endpoint = session.endpoint if session else None
     current = status(profile, name)
-    if current.get("state") == "running":
+    stale = current.get("state") == "running" and endpoint and current.get("endpoint") not in (None, endpoint)
+    if current.get("state") == "running" and not stale:
         return {**current, "changed": False}
     if not 1 <= interval_minutes <= MAX_INTERVAL or not 0 < max_hours <= 168:
         raise GcError("bad_keepalive", f"Keep-alive needs 1-{MAX_INTERVAL:g} minute intervals and at most 168 hours.",
@@ -203,10 +243,15 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
     if mode == "ping" and configured_backend(profile) == "public":
         raise GcError("bad_keepalive", "The public backend has no keep-alive route; use --mode exec or both.",
                       exit_code=2)
+    if stale:
+        # Left from an earlier runtime of this name: it would hold this one for its own --max-hours.
+        stop(profile, name, reason="session replaced")
     with contextlib.suppress(FileNotFoundError):
         _stop_path(profile, name).unlink()
     argv = [background_python(), "-m", "gcprofile", "-p", profile.name, "-q", "keepalive", "run", name,
             "--interval", str(interval_minutes), "--mode", mode, "--max-hours", str(max_hours)]
+    if endpoint:
+        argv += ["--endpoint", endpoint]
     env = dict(os.environ)
     with open(_log_path(profile, name), "a", encoding="utf-8") as log:
         kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "close_fds": True, "env": env}
@@ -225,11 +270,13 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         else:
             process = subprocess.Popen(argv, start_new_session=True, **kwargs)
     state = {"state": "running", "pid": process.pid, "pidStarted": process_started(process.pid),
-             "startedAt": iso(), "intervalMinutes": interval_minutes, "mode": mode, "maxHours": max_hours,
-             "pings": 0, "failures": 0}
+             "startedAt": iso(), "endpoint": endpoint, "intervalMinutes": interval_minutes, "mode": mode,
+             "maxHours": max_hours, "pings": 0, "failures": 0, "experiment": experiment}
+    state = {k: v for k, v in state.items() if v is not None}
     write_json(_state_path(profile, name), state)
     ledger.record("keepalive.start", profile=profile.name, name=name, key=f"{profile.name}/{name}",
-                  keepalivePid=process.pid, intervalMinutes=interval_minutes, mode=mode)
+                  keepalivePid=process.pid, endpoint=endpoint, intervalMinutes=interval_minutes, mode=mode,
+                  run=experiment)
     return {"name": name, **state, "changed": True}
 
 
@@ -265,26 +312,32 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
 
 
 def resume(profile: Profile, *, out=None) -> list[dict]:
-    """Restart supervisors that died, or gave up after failures, while their runtime still has a local session."""
+    """Restart supervisors that died, or gave up after failures, while their runtime still has a local session
+    (the same runtime: not a later one that took its name)."""
     from .runtimes import _local_sessions
 
     sessions = _local_sessions(profile)
     resumed = []
     for current in all_status(profile):
         name = current.get("name")
-        if not (current.get("state") == "dead" or gave_up(current)) or name not in sessions:
+        if not (current.get("state") == "dead" or gave_up(current)) or not watches(current, sessions):
             continue
-        # An interval from before MAX_INTERVAL existed would be refused: it never kept the runtime anyway.
+        # An interval above MAX_INTERVAL (from before the cap) would be refused: it never kept the runtime anyway.
         status_ = start(profile, name, interval_minutes=min(float(current.get("intervalMinutes") or 20), MAX_INTERVAL),
-                        mode=current.get("mode") or "both", max_hours=float(current.get("maxHours") or 24))
+                        mode=current.get("mode") or "both", max_hours=float(current.get("maxHours") or 24),
+                        experiment=current.get("experiment"))
         resumed.append(status_)
     return resumed
 
 
 # ---- the supervisor --------------------------------------------------------------------------
 
-def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float) -> int:
-    """The supervisor loop (runs detached; output goes to the .log file)."""
+def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float,
+        endpoint: str | None = None) -> int:
+    """The supervisor loop (runs detached; output goes to the .log file).
+
+    It keeps `endpoint` alive (none given: the runtime NAME's session names at the first cycle).
+    """
     from . import kernel, ledger
     from .colab import api_for
     from .runtimes import _local_sessions, forget_gone
@@ -315,8 +368,8 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     launcher = (read_json(path, default={}) or {}).get("pid")
     update(pid=os.getpid(), pidStarted=process_started(os.getpid()),
            launcherPid=launcher if launcher != os.getpid() else None)
-    log(f"keep-alive for {profile.name}/{name}: every {interval_minutes:g} min, mode={mode}, pid {os.getpid()}, "
-        f"console window: {console_attached()}")
+    log(f"keep-alive for {profile.name}/{name} ({endpoint or 'its session'}): every {interval_minutes:g} min, "
+        f"mode={mode}, pid {os.getpid()}, console window: {console_attached()}")
     while True:
         if time.monotonic() >= deadline:
             reason = "max_hours"
@@ -328,6 +381,14 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
         if session is None:
             reason = "session_removed"
             break
+        if endpoint is None:
+            endpoint = session.endpoint
+            update(endpoint=endpoint)
+        elif session.endpoint != endpoint:
+            # NAME now names a new runtime: whether that one gets a keep-alive is its own up's call.
+            reason = "session_replaced"
+            break
+        started = time.monotonic()
         ok = False
         notes = []
         fields: dict = {}
@@ -396,7 +457,8 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
         if failures >= MAX_FAILURES:
             reason = "too_many_failures"
             break
-        wake = time.monotonic() + interval_minutes * 60
+        # Paced from the cycle's start (a slow cycle does not stretch the gap); a failed one is retried soon.
+        wake = started + (interval_minutes if ok else min(interval_minutes, RETRY_MINUTES)) * 60
         while time.monotonic() < min(wake, deadline) and not stop_requested():
             time.sleep(STOP_POLL)
     log(f"stopping: {reason}")

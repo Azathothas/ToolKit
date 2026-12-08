@@ -220,8 +220,9 @@ returns to the launcher.
 
 ## Ledger
 
-`ledger.jsonl` is append-only. Each line has `event`, `at`, `host`, `pid` and
-`tool`, plus the fields for that event. Events are listed in
+`ledger.jsonl` is append-only. Each line has `event`, `at`, `host`, `pid`,
+`pidStarted` (the process's start time, so a reused pid is not taken for it)
+and `tool`, plus the fields for that event. Events are listed in
 `ledger.EVENTS`; readers ignore fields and events they do not know, so old
 lines stay valid. `ledger --open` pairs openers (`runtime.assigning`,
 `runtime.create`, `keepalive.start`, `tailscale.join`, `measure.start`) with
@@ -231,9 +232,14 @@ nbh; `runtime.release`/`runtime.gone`, `keepalive.stop`, `tailscale.leave`,
 and the keep-alive supervisor write `runtime.gone` (and drop the local
 session and `<profile>/activity/<endpoint>`) when two signals agree Colab
 reclaimed a runtime on its own. `ps` leaves a runtime whose owner is alive
-to that owner: a running keep-alive supervisor, or the unfinished
-measurement on this host whose pid recorded the runtime's `runtime.create`
-(`run`, `lifetime`); `ps --no-prune` writes nothing at all.
+to that owner: a running keep-alive supervisor of that very runtime (each
+records the endpoint it was started for, and stops with `session_replaced`
+once its NAME names another one), or the unfinished measurement on this host
+whose process (pid and start time) recorded the runtime's `runtime.create`
+(`run`, `lifetime`), at most 170 h after its `measure.start`; `ps
+--no-prune` writes nothing at all. A release whose retry is answered 404
+after a 5xx or a lost reply records `runtime.release`: the first request took
+effect.
 
 - `runtime.assigning` is written before every assign request, so a process
   killed between the POST and its `runtime.create` still leaves the nbh.

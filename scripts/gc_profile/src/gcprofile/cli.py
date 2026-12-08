@@ -189,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(head)
         if tail is not None:
             args.tail = tail
+        native_paths(args)
         if getattr(args, "config", None):
             os.environ["GC_PROFILES_CONFIG"] = os.path.abspath(os.path.expanduser(args.config))
         # A ProxyCommand's stdout is the SSH byte stream: its errors are always text on
@@ -224,6 +225,44 @@ def main(argv: list[str] | None = None) -> int:
         out.error({"reason": "internal", "message": f"{type(error).__name__}: {error}",
                    "hint": "Set GC_PROFILE_DEBUG=1 for the traceback, and report it."}, 1)
         return 1
+
+
+# Arguments that name a file or directory on this machine (never one on a runtime).
+LOCAL_PATHS = ("config", "source", "file", "local", "out", "markdown", "dirs", "authkey_file", "api_key_file")
+
+
+def native_paths(args) -> None:
+    """Git Bash: the sh launcher turns MSYS's argument conversion off, since runtime paths (/content/x) must
+    reach gc_profile untouched; it sets GC_PROFILE_MSYS_ARGS=1. Local paths then arrive in MSYS form
+    (/c/Users/me/x, /tmp/x, a ~ the shell expanded): those, and only those, get their Windows form here."""
+    if os.environ.pop("GC_PROFILE_MSYS_ARGS", None) != "1" or os.name != "nt":
+        return
+    for dest in LOCAL_PATHS:
+        value = getattr(args, dest, None)
+        if isinstance(value, str):
+            setattr(args, dest, msys_path(value))
+        elif isinstance(value, list):
+            setattr(args, dest, [msys_path(v) for v in value])
+
+
+def msys_path(value: str) -> str:
+    """/c/x -> C:\\x; another MSYS path (/tmp/x) through cygpath; anything else (C:/x, x, -) unchanged."""
+    import re
+    import subprocess
+
+    from .fsutil import no_window
+
+    if not value.startswith("/") or value.startswith("//"):
+        return value
+    drive = re.match(r"/([A-Za-z])(?:/|$)", value)
+    if drive:
+        return f"{drive[1].upper()}:\\" + value[3:].replace("/", "\\")
+    try:
+        converted = subprocess.run(["cygpath", "-w", value], capture_output=True, text=True, timeout=10,
+                                   creationflags=no_window()).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return value
+    return converted or value
 
 
 def _interrupt_on_termination() -> None:

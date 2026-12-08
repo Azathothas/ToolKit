@@ -188,3 +188,20 @@ def test_unassign_accepts_204():
     # Observed live: POST /tun/m/unassign/<endpoint> answers 204 No Content.
     api = api_with([FakeResponse(200, {"token": "t"}), FakeResponse(204, "")])
     assert api.unassign("m-s-1") is True
+
+
+def test_a_404_after_a_failed_release_request_is_released_not_gone():  # H5
+    # The first POST took effect but answered 5xx (or its reply was lost): the retry finds nothing to release.
+    api = api_with([FakeResponse(200, {"token": "t"}), FakeResponse(503, ""), FakeResponse(404, "")])
+    assert api.unassign("m-s-1") is True
+    api = api_with([FakeResponse(200, {"token": "t"}), requests.ConnectionError("reset"), FakeResponse(404, "")])
+    assert api.unassign("m-s-1") is True
+    api = api_with([FakeResponse(200, {"token": "t"}), FakeResponse(404, "")])
+    assert api.unassign("m-s-1") is None  # a first 404 stays unproven
+
+    public = colab.PublicApi.__new__(colab.PublicApi)
+    public.quota_project, public.retries = "q", 2
+    public.session = FakeSession([FakeResponse(503, ""), FakeResponse(404, "")])
+    assert public.unassign("m-s-1", runtime_id="r1") is True
+    public.session = FakeSession([FakeResponse(404, "")])
+    assert public.unassign("m-s-1", runtime_id="r1") is None

@@ -234,16 +234,22 @@ def run(args, out: Output):
 
         for profile in config.all_profiles():
             statuses = keepalive.all_status(profile)
-            sessions = _local_sessions(profile) if any(keepalive.gave_up(s) for s in statuses) else {}
+            sessions = _local_sessions(profile) if statuses else {}
             for status in statuses:
+                if not keepalive.watches(status, sessions):
+                    continue  # its runtime has no session any more (or NAME names a later one): nothing to keep
                 fix = f"gc_profile -p {profile.name} keepalive resume"
+                why = keepalive.ineffective(status)
                 if status.get("state") == "dead":
                     problem = "supervisor died"
-                elif keepalive.gave_up(status) and status["name"] in sessions:
+                elif keepalive.gave_up(status):
                     problem = f"supervisor gave up ({status['stopReason']}) while the runtime still has a session"
-                elif keepalive.ping_only(status):
-                    problem = ("supervisor runs in ping mode, which does not keep Colab from reclaiming the runtime "
-                               "(about 3 h without kernel activity)")
+                elif why:
+                    how = ("runs in ping mode, which" if why == "ping" else
+                           f"runs every {float(status['intervalMinutes']):g} min (more than "
+                           f"{keepalive.MAX_INTERVAL:g}), too seldom to make up a failed cycle; that")
+                    problem = (f"supervisor {how} does not keep Colab from reclaiming the runtime (about 3 h "
+                               "without kernel activity)")
                     fix = (f"gc_profile -p {profile.name} keepalive stop {status['name']}, then "
                            f"gc_profile -p {profile.name} keepalive start {status['name']}")
                 else:

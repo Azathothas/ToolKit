@@ -506,7 +506,7 @@ def cmd_lifetime(args, out: Output):
             manifest["warmupExit"] = _exec_capture(profile, name, "print('warm')", 600).exit_code
         if args.keepalive != "none":
             keepalive.start(profile, name, interval_minutes=args.interval, mode=args.keepalive,
-                            max_hours=args.max_hours)
+                            max_hours=args.max_hours, experiment=run_id)
         out.info(f"[{run_id}] holding {endpoint}; polling every {args.poll:g} min (keep-alive: {args.keepalive}).")
         start = time.monotonic()
         deadline = start + args.max_hours * 3600

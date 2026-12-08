@@ -466,15 +466,24 @@ class ColabApi:
                 return None
             raise
         token = probe.get("token") if isinstance(probe, dict) else None
-        headers = {"X-Goog-Colab-Token": token} if token else {}
+        return self._release("POST", url, headers={"X-Goog-Colab-Token": token} if token else {})
+
+    def _release(self, method: str, url: str, *, headers: dict | None = None,
+                 statuses=(500, 502, 503, 504)) -> bool | None:
+        """Send a release, retrying a 5xx (`statuses`) or a network error. True: released.
+
+        None: the route answered the first request 404 (see unassign). A 404 to
+        a retry is the earlier request having taken effect - it reached Colab,
+        which answered 5xx or whose reply was lost: released, not already gone.
+        """
         for attempt in range(self.retries + 1):
             try:
-                self._request("POST", url, headers=headers, retry=False)
+                self._request(method, url, headers=headers, retry=False)
                 return True
             except ColabApiError as error:
                 if error.status == 404:
-                    return None
-                if error.status not in (500, 502, 503, 504) or attempt == self.retries:
+                    return True if attempt else None
+                if error.status not in statuses or attempt == self.retries:
                     raise
             except GcError as error:
                 if error.reason != "network" or attempt == self.retries:
@@ -650,13 +659,8 @@ class PublicApi(ColabApi):
                     break
         if not runtime_id:
             return None
-        try:
-            self._request("DELETE", f"{PUBLIC_API}/runtimes/{runtime_id}", retry=True)
-        except ColabApiError as error:
-            if error.status == 404:
-                return None  # unproven, as on the tunnel: the caller confirms with the listing
-            raise
-        return True
+        # A first 404 is unproven, as on the tunnel: the caller confirms with the listing.
+        return self._release("DELETE", f"{PUBLIC_API}/runtimes/{runtime_id}", statuses=RETRYABLE)
 
     def keep_alive(self, endpoint: str) -> str:
         return "unsupported"  # no public keep-alive route; keepalive.py switches to exec
