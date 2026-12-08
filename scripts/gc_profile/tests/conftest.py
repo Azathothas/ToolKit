@@ -30,6 +30,13 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.delenv("GC_PROFILE", raising=False)
     monkeypatch.delenv("GC_PROFILE_JSON", raising=False)
     monkeypatch.setenv("NO_COLOR", "1")
+    # cli.main sets this for its whole process on Windows (round 16, R3): each test ends with this one's own.
+    name = "NoDefaultCurrentDirectoryInExePath"
+    if name in os.environ:
+        monkeypatch.setenv(name, os.environ[name])
+    else:
+        monkeypatch.setenv(name, "1")
+        monkeypatch.delenv(name)  # undone in reverse: set, then removed again
     return config
 
 

@@ -205,8 +205,12 @@ def test_a_supervisor_that_never_says_it_started_is_a_failed_start(tmp_path, sys
     monkeypatch.setattr(spawn, "READY_SECONDS", 2.0)
     result, ran, calls, _log = _spawn(tmp_path, systemd, exit_code=3, ready=lambda: False, FAKE_LINGER=linger)
     assert ran == "ran\n" and len(calls) == (1 if linger == "yes" else 0)  # never started a second time
-    # A new session's exit is seen; a service's is not, so its silence is the failure.
-    assert ("exited (code 3)" if linger == "no" else "did not say it started") in result["failed"]
+    # A new session's exit is seen; a service's is not: its silence is no failure (round 16, R5), only a
+    # warning that it is still starting.
+    if linger == "no":
+        assert "exited (code 3)" in result["failed"]
+    else:
+        assert "failed" not in result and "still starting" in result["starting"]
     readied = []
     result, _ran, _calls, _log = _spawn(tmp_path, systemd, ready=lambda: readied.append(1) or True, FAKE_LINGER=linger)
     assert "failed" not in result and readied

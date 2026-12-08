@@ -16,6 +16,7 @@ import sys
 
 from .config import Profile, ensure_profile_layout, profile_dir, profile_home
 from .errors import GcError, UsageError, redact
+from .fsutil import NO_CWD_EXE_SEARCH
 from .keyring_backend import PROFILE_DIR_ENV
 from .sessionstore import REMOVERS
 
@@ -60,6 +61,9 @@ def profile_env(profile: Profile, base: dict | None = None) -> dict[str, str]:
     # Never import from the current directory: the official CLI's ssh re-runs `python -m colab_cli.cli` as
     # its ProxyCommand, from wherever ssh was started, and -m puts that directory first on sys.path.
     env["PYTHONSAFEPATH"] = "1"
+    if os.name == "nt":
+        # Its ssh and ssh-keygen, which it runs by a bare name, never from the current directory.
+        env[NO_CWD_EXE_SEARCH] = "1"
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
     if profile.quota_project:

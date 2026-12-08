@@ -39,6 +39,26 @@ def no_window() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+# Set (Windows), the current directory is no longer searched first for a program named without a path:
+# cmd.exe, CreateProcess (a bare name given to subprocess) and shutil.which all honour it.
+NO_CWD_EXE_SEARCH = "NoDefaultCurrentDirectoryInExePath"
+
+
+def find_tool(name: str) -> str | None:
+    """NAME's absolute path, found in PATH's absolute directories alone, or None. Never the current directory,
+    which Windows (shutil.which included) searches first unless NO_CWD_EXE_SEARCH is set: a planted ssh.exe
+    there would run."""
+    import shutil
+
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if folder and os.path.isabs(folder):
+            found = shutil.which(os.path.join(folder, name))  # a path: searched in that folder alone
+            if found:
+                return os.path.abspath(found)
+    return None
+
+
 def ensure_private_dir(path: Path) -> Path:
     """Create a directory readable only by the current user (POSIX mode 0700).
 
@@ -116,12 +136,18 @@ def read_json(path: Path, default: Any = None) -> Any:
 
 def append_jsonl(path: Path, record: dict) -> None:
     """Append one JSON object per line under an exclusive lock. ASCII only (\\u escapes): a line cut short by
-    a crash never ends inside a multi-byte character."""
+    a crash never ends inside a multi-byte character. A file that does not end in a newline (an append a crash
+    cut short) gets one first: the record never joins the torn line, which read_jsonl then skips alone."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=False) + "\n"
+    line = (json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=False) + "\n").encode("ascii")
     with locked(path.with_name(path.name + ".lock")):
-        with open(path, "a", encoding="utf-8", newline="\n") as stream:
+        with open(path, "a+b") as stream:  # every write lands at the end, wherever a read left the position
+            size = stream.seek(0, os.SEEK_END)
+            if size:
+                stream.seek(size - 1)
+                if stream.read(1) != b"\n":
+                    line = b"\n" + line
             stream.write(line)
             stream.flush()
             os.fsync(stream.fileno())

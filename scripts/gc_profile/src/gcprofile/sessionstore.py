@@ -15,7 +15,8 @@ gc_profile's copy is what a profile's sessions are. The plain file can only add 
     the session `ssh` creates), unless the ledger has that endpoint released or gone
     (ledger.released_endpoints): a stale write-back of a runtime gc_profile let go never comes back. A
     name the copy already uses for another runtime (in any case) is never replaced: the entry gets a name
-    of its own (a pass-through says so). While the ledger cannot be read, no such entry is taken.
+    of its own (a pass-through says so). While the ledger cannot be read, no such entry is taken, and none
+    is lost: every mirror carries it through (carry()), and the first read that can read the ledger takes it.
   * for an endpoint both have (matched by endpoint, never by name): the token, url and expiry when the
     plain file's expiry is later and still ahead (on a tie, or with neither known, gc_profile's stay), a
     kernel id the copy lacks, and the official CLI's display fields (last_execution, running).
@@ -34,10 +35,11 @@ copies ps --repair set aside more than DAMAGED_MAX_AGE ago.
 
 Without sessions.gc.json (a profile no current gc_profile wrote yet), the plain file is read by the same
 rule, absorbed into no sessions, and the first write makes that gc_profile's copy (a one-time import; a
-sessions.json.bak is never read). A sessions.gc.json that does not parse (or, before the import, a
-sessions.json that does not) is `sessions_unreadable`, and nothing is written over it until `gc_profile ps
---repair` sets it aside (as sessions.gc.json.damaged-STAMP-ID) and rebuilds the sessions (repair(), then
-the listing and the ledger).
+sessions.json.bak is never read). While the ledger cannot be read, no copy is made (it would start without
+the plain file's entries): a write then changes the plain file alone, its entries carried through. A
+sessions.gc.json that does not parse (or, before the import, a sessions.json that does not) is
+`sessions_unreadable`, and nothing is written over it until `gc_profile ps --repair` sets it aside (as
+sessions.gc.json.damaged-STAMP-ID) and rebuilds the sessions (repair(), then the listing and the ledger).
 """
 
 from __future__ import annotations
@@ -97,10 +99,11 @@ def free_name(endpoint: str, taken, name: str | None = None) -> str:
     return candidate
 
 
-def absorb(ours: dict, theirs: dict | None, released) -> dict:
+def absorb(ours: dict, theirs: dict | None, released, untaken: dict | None = None) -> dict:
     """`ours` (gc_profile's sessions) with what `theirs` (the plain file's) adds, by the module docstring's
     rule. `released()`: the endpoints never taken back (asked only when theirs has an endpoint ours lacks);
-    when it cannot be read (the ledger), nothing new is taken on this read, with a warning."""
+    when it cannot be read (the ledger), nothing new is taken on this read, with a warning, and what was
+    not taken for that reason goes into `untaken` (when given): the answer is incomplete."""
     if not theirs:
         return ours
     result = dict(ours)
@@ -116,6 +119,8 @@ def absorb(ours: dict, theirs: dict | None, released) -> dict:
             if endpoint and refused is not False and endpoint not in refused:
                 mine = names[endpoint] = free_name(endpoint, result, name)
                 result[mine] = {**entry, "name": mine}
+            elif endpoint and refused is False and untaken is not None:
+                untaken[name] = entry
             continue
         current = result[mine]
         updated = {**current, **{key: entry.get(key) for key in DISPLAY_FIELDS}}
@@ -129,6 +134,19 @@ def absorb(ours: dict, theirs: dict | None, released) -> dict:
     return result
 
 
+def carry(sessions: dict, untaken: dict) -> dict:
+    """`sessions` with the plain file's `untaken` entries (absorb could not decide on them: the ledger could
+    not be read) carried through for the mirror, unchanged, unless a session has their endpoint by now; one
+    whose name `sessions` uses for another runtime gets a name of its own, as absorb would give it."""
+    result = dict(sessions)
+    endpoints = {entry.get("endpoint") for entry in sessions.values()}
+    for name, entry in untaken.items():
+        if entry.get("endpoint") not in endpoints:
+            mine = free_name(entry["endpoint"], result, name)
+            result[mine] = entry if mine == name else {**entry, "name": mine}
+    return result
+
+
 def _released_or_none(released):
     """released(), or False when the ledger cannot be read (said once per process)."""
     try:
@@ -137,8 +155,8 @@ def _released_or_none(released):
         if not _WARNED:
             _WARNED.append(error)
             print(f"warn: could not read the ledger ({type(error).__name__}); a session the official CLI added "
-                  "is not taken while it cannot be (gc_profile -p PROFILE ps shows such a runtime unnamed; adopt "
-                  "names it)", file=sys.stderr)
+                  "is not taken while it cannot be: it stays in sessions.json, and the first read that can read "
+                  "the ledger takes it", file=sys.stderr)
         return False
 
 
@@ -161,6 +179,7 @@ class View:
         self.gc_state = "missing"          # ok, missing, damaged
         self.plain: dict | None = None     # the plain file's sessions, when it parses
         self.plain_state = "missing"       # ok, missing, damaged (torn, blank, invalid)
+        self.untaken: dict = {}            # plain entries absorb could not decide on (the ledger unreadable)
 
 
 def store_class():
@@ -215,10 +234,10 @@ def store_class():
                 except Exception:  # noqa: BLE001 (older keys - generation, tombstones, base - are ignored)
                     view.gc_state = "damaged"
             if view.gc is not None:
-                view.sessions, view.source = absorb(view.gc, view.plain, _released), "gc"
+                view.sessions, view.source = absorb(view.gc, view.plain, _released, view.untaken), "gc"
             elif view.gc_state == "missing" and view.plain is not None:
                 # The one-time import, by repair's rule: no released runtime, no name used twice.
-                view.sessions, view.source = absorb({}, view.plain, _released), "plain"
+                view.sessions, view.source = absorb({}, view.plain, _released, view.untaken), "plain"
             elif view.gc_state == "missing" and (text is None or not text.strip()):
                 view.sessions, view.source = {}, "empty"  # nothing yet (the official CLI opens a new file a+)
             return view
@@ -275,11 +294,14 @@ def store_class():
                       "sessions, and the next write mirrors them again", file=sys.stderr)
 
         def _commit(self, view: View, sessions: dict) -> None:
-            """Make `sessions` what both files say: gc_profile's copy first, then the mirror."""
-            if view.gc != sessions:
+            """Make `sessions` what both files say: gc_profile's copy first, then the mirror. What the plain
+            file holds that absorb could not decide on (the ledger could not be read) stays in the mirror, and
+            no copy is made without it (an import, a repair): the plain file alone changes then."""
+            if view.gc != sessions and not (view.gc is None and view.untaken):
                 self._write_gc(sessions)
-            if view.plain != sessions:
-                self._write_plain(sessions)
+            mirror = carry(sessions, view.untaken) if view.untaken else sessions
+            if view.plain != mirror:
+                self._write_plain(mirror)
             self._sweep()
 
         def _sweep(self) -> None:
@@ -394,7 +416,7 @@ def store_class():
                     with contextlib.suppress(OSError):
                         os.utime(aside)
                     said.append(f"set {GC_NAME}, which does not parse, aside as {aside.name}")
-                sessions = absorb({}, view.plain, _released)
+                sessions = absorb({}, view.plain, _released, view.untaken)
                 said.append(f"started again from {Path(self.path).name} ({len(sessions)} session(s))"
                             if view.plain is not None else "started again from no sessions")
                 view.gc = None

@@ -176,8 +176,8 @@ def test_a_torn_non_ascii_line_hides_only_itself(isolated):  # Q3
     path.write_bytes(whole.encode("utf-8") + b"\n" + torn)  # what an older version left, killed mid-append
     ledger.record("runtime.create", profile="alpha", endpoint="m-3", key="m-3", note="中文")
     ledger.record("runtime.create", profile="alpha", endpoint="m-4", key="m-4")
-    # The append after the tear joins it (that line is lost); every other line reads.
-    assert [e["endpoint"] for e in ledger.entries()] == ["m-1", "m-4"]
+    # The append after the tear starts a line of its own (round 16, R2): only the torn line is lost.
+    assert [e["endpoint"] for e in ledger.entries()] == ["m-1", "m-3", "m-4"]
     assert path.read_bytes().split(b"\n")[-2].isascii()  # written ASCII-only now: no tear splits a character
     assert fsutil.read_jsonl(path)[0]["note"] == "café"
 

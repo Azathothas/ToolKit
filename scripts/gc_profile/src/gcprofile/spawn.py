@@ -49,9 +49,12 @@ logout: doctor says so). A systemd-run that fails started nothing: a new
 session then.
 
 On every path, Windows and POSIX, with `ready` (keepalive: the supervisor
-recorded itself), success is that, within READY_SECONDS; a process that
-exits first (for WMI: its bootstrap, which waits for it), or stays silent
-that long, is a failure (`failed`), never started a second time.
+recorded itself), the start waits for that up to READY_SECONDS. A process
+that exits first (for WMI: its bootstrap, which waits for it) is a failure
+(`failed`), never started a second time. One still silent then is not: a
+cold start (the first after a pull, compiling under a virus scan) can take
+longer. The answer says `starting` instead, and the caller keeps waiting
+for it in its own way.
 """
 
 from __future__ import annotations
@@ -178,7 +181,8 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
     """Start `argv` with stdin closed and stdout/stderr appended to `log_path`, detached from this process.
 
     Returns {"pid": ..., "path": DETACHED | BREAKAWAY | WMI | IN_JOB | SYSTEMD_SERVICE}; for IN_JOB a
-    `warning`, and `failed` when `ready` did not come (see the module docstring). The pid of a WMI
+    `warning`, `failed` when the process exited before `ready` came, `starting` when `ready` had not come
+    within READY_SECONDS (see the module docstring). The pid of a WMI
     start is the bootstrap's (it waits for the command), and a systemd service's is None: a supervisor
     records its own pid itself. DETACHED: this process is in no job; BREAKAWAY: it is, and the child left
     every one of them. `env` (default: this process's) is reduced to allowed_env() on every path. `cwd`
@@ -278,8 +282,9 @@ def _spawn_posix(argv: list[str], log_path: Path, kwargs: dict, *, unit: str | N
 
 
 def _started(answer: dict, ready, exited) -> dict:
-    """`answer`, with `failed` unless `ready()` (the process said it started) comes within READY_SECONDS;
-    `exited()`: the process's exit code once it ended (None while it runs, or when it cannot be told)."""
+    """`answer` once `ready()` (the process said it started); with `failed` when the process exited first, or
+    with `starting` (a warning) when it is still silent after READY_SECONDS. `exited()`: the process's exit
+    code once it ended (None while it runs, or when it cannot be told)."""
     if ready is None:
         return answer
     deadline = time.monotonic() + READY_SECONDS
@@ -293,7 +298,7 @@ def _started(answer: dict, ready, exited) -> dict:
         if code is not None:
             return {**answer, "failed": f"it exited (code {code}) before it said it started"}
         if time.monotonic() >= deadline:
-            return {**answer, "failed": f"it did not say it started within {READY_SECONDS:g}s"}
+            return {**answer, "starting": f"it did not say it started within {READY_SECONDS:g}s: still starting"}
         time.sleep(0.1)
 
 

@@ -83,9 +83,15 @@ UNKNOWN = "unknown"                    # the record does not parse
 LIVE = ("running", STARTING)           # states a supervisor may be (or be about to be) running in
 WHILE_STARTING = "while_starting"      # stop() came while its start was still spawning it
 RECORD_UNREADABLE = "record_unreadable"  # stop() found a record that does not parse (set aside)
-START_FAILED = "start_failed"          # the supervisor never said it started (POSIX: exited, or silent)
+START_FAILED = "start_failed"          # it exited before it said it started, or could not load its code
 # Stop reasons that leave a runtime that is still up without the keep-alive it was given.
 FAILED_STOPS = (TOO_MANY_FAILURES,)
+# What a cycle imports inside functions besides gc_profile's own modules (tests/test_round16.py checks this
+# against every import made inside a function): loaded with them when a supervisor starts, so a running one
+# keeps the code it started with, whatever a pull (and the sync after it) changes under it.
+CYCLE_IMPORTS = ("colab_cli.commands.execution", "colab_cli.contents", "colab_cli.runtime", "colab_cli.state",
+                 "colab_cli.utils", "filelock", "google.auth.exceptions", "google.auth.transport.requests",
+                 "google.oauth2.credentials", "jupyter_kernel_client", "requests")
 
 
 def stop_reason(reason: str | None) -> str | None:
@@ -427,28 +433,31 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         current = read_json(_state_path(profile, name), default={}) or {}
         ours = current.get("spawnToken") == token
         if spawned.get("failed") and ours:
-            # It never said it started (it exited first, or stayed silent): the record says stopped, so a
-            # supervisor that still comes up finds it not its own and exits before its first cycle.
+            # It exited before it said it started: the record says stopped (a supervisor that still comes up,
+            # through a WMI bootstrap that ended, finds it not its own and exits before its first cycle).
             current.update(state="stopped", stoppedAt=iso(), stopReason=START_FAILED, stopMethod=START_FAILED,
                            spawn=spawned["path"])
             write_json(_state_path(profile, name), current)
             raise GcError("keepalive_start_failed", f"The keep-alive supervisor for '{name}' did not start: "
                           f"{spawned['failed']}.", hint=f"Its log says why: {_log_path(profile, name)}",
                           details={"name": name, "spawn": spawned["path"]})
-        fields: dict = {"spawn": spawned["path"], **({"spawnWarning": spawned["warning"]}
-                                                       if spawned.get("warning") else {})}
+        # Still silent (a cold start): not a failure. The record stays `starting`, live while the process
+        # that started it runs (status), until the supervisor records itself.
+        slow = spawned.get("starting") if ours and current.get("pidFrom") != "supervisor" else None
+        warning = "; ".join(w for w in (spawned.get("warning"), slow) if w)
+        fields: dict = {"spawn": spawned["path"], **({"spawnWarning": warning} if warning else {})}
         if ours and current.get("pidFrom") != "supervisor":
             # Until the supervisor records itself, the process that started it stands for it.
             fields.update(pid=pid, pidStarted=process_started(pid))
-            if current.get("state") == STARTING:
+            if current.get("state") == STARTING and not slow:
                 fields["state"] = "running"
         if ours and pid is not None and (pid != current.get("pid") or current.get("pidFrom") != "supervisor"):
             fields.update(launcherPid=pid, launcherStarted=fields.get("pidStarted") or process_started(pid))
         if ours:
             current.update(fields)
             write_json(_state_path(profile, name), current)
-    if spawned.get("warning"):
-        print(f"warn: keep-alive for '{name}': {spawned['warning']}", file=sys.stderr)
+    if warning:
+        print(f"warn: keep-alive for '{name}': {warning}", file=sys.stderr)
     ledger.record("keepalive.start", profile=profile.name, name=name, key=f"{profile.name}/{name}",
                   keepalivePid=pid, endpoint=endpoint, intervalMinutes=interval_minutes, mode=mode,
                   run=experiment, spawn=spawned["path"])
@@ -460,6 +469,19 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         return {"name": name, **{k: v for k, v in current.items() if k != "name"}, **fields, "changed": True,
                 "superseded": True}
     return {"name": name, **current, "changed": True}
+
+
+def load_cycle_code() -> None:
+    """Import every gc_profile module and CYCLE_IMPORTS: what a cycle runs is then what was there at start."""
+    import importlib
+    import pkgutil
+
+    package = __name__.rpartition(".")[0]
+    for module in pkgutil.iter_modules(sys.modules[package].__path__):
+        if module.name != "__main__":
+            importlib.import_module(f"{package}.{module.name}")
+    for module_name in CYCLE_IMPORTS:
+        importlib.import_module(module_name)
 
 
 def _recorded_itself(profile: Profile, name: str, token: str) -> bool:
@@ -735,12 +757,11 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     gc_profile's copy) is unknown too, never taken for NAME's removal: the no-op then runs through the listing's
     proxy URL and token for the bound endpoint (a good cycle if it runs), and a cycle that cannot send
     it is retried after RETRY_MINUTES without counting towards giving up.
+
+    It records itself first, before it loads the code its cycles use (load_cycle_code): on a cold start
+    (the first after a pull, compiling under a virus scan) that can take longer than `start` waits.
     """
-    from . import kernel, ledger
-    from .colab import api_for
-    from .compat import read_sessions
     from .errors import redact
-    from .runtimes import _store, forget_gone
 
     path = _state_path(profile, name)
     deadline = time.monotonic() + max_hours * 3600
@@ -809,6 +830,23 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     if record_self(profile, name, *me, token=spawn_token) is None:
         log(f"not starting: {_why_not_mine(profile, name, me[0], spawn_token)}")
         return 0
+    try:
+        load_cycle_code()
+    except Exception as error:  # noqa: BLE001 (a dependency a pull added, not synced yet: said, and recorded)
+        log(f"stopping: {START_FAILED}: could not load its code ({type(error).__name__}: {error}); run any "
+            "launcher once (it syncs), then keepalive start again")
+        update(state="stopped", stoppedAt=iso(), stopReason=START_FAILED, stopMethod="supervisor")
+        with contextlib.suppress(Exception):
+            from . import ledger
+
+            ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}",
+                          reason=START_FAILED)
+        return 2
+    from . import kernel, ledger
+    from .colab import api_for
+    from .compat import read_sessions
+    from .runtimes import _store, forget_gone
+
     log(f"keep-alive for {profile.name}/{name} ({endpoint or 'its session'}): every {interval_minutes:g} min, "
         f"mode={mode}, pid {os.getpid()}, console window: {console_attached()}")
     while True:

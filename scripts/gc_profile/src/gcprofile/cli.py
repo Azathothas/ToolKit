@@ -177,6 +177,12 @@ exit codes: 0 done, 1 refused or failed, 2 could not run
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if os.name == "nt":
+        from .fsutil import NO_CWD_EXE_SEARCH
+
+        # No program from the current directory, for anything this process or its children (the official
+        # CLI's ssh and ssh-keygen) start by a bare name: Windows looks there before PATH otherwise.
+        os.environ[NO_CWD_EXE_SEARCH] = "1"
     # gc_profile.ps1's command line for uv under Legacy argument passing: already used, and it may hold
     # code or paths that a child (a keep-alive supervisor, the official CLI) has no business inheriting.
     os.environ.pop("GC_PROFILE_UV_ARGS", None)
@@ -256,15 +262,18 @@ def msys_path(value: str) -> str:
     import re
     import subprocess
 
-    from .fsutil import no_window
+    from .fsutil import find_tool, no_window
 
     if not value.startswith("/") or value.startswith("//"):
         return value
     drive = re.match(r"/([A-Za-z])(?:/|$)", value)
     if drive:
         return f"{drive[1].upper()}:\\" + value[3:].replace("/", "\\")
+    cygpath = find_tool("cygpath")  # never one from the current directory
+    if cygpath is None:
+        return value
     try:
-        converted = subprocess.run(["cygpath", "-w", value], capture_output=True, text=True, timeout=10,
+        converted = subprocess.run([cygpath, "-w", value], capture_output=True, text=True, timeout=10,
                                    creationflags=no_window()).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return value

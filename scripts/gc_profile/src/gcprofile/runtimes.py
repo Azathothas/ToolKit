@@ -16,7 +16,6 @@ import contextlib
 import os
 import re
 import shlex
-import shutil
 import socket
 import subprocess
 import sys
@@ -26,7 +25,7 @@ from pathlib import Path, PurePosixPath
 
 from .config import NAME_RE, Config, Profile, config_path, device_name, profile_home, sessions_path
 from .errors import GcError, UsageError
-from .fsutil import no_window
+from .fsutil import find_tool, no_window
 from .kernel import forget_activity, last_activity
 from .keepalive import MAX_INTERVAL
 from .output import Output, kv, rows_error, table
@@ -1322,10 +1321,12 @@ def _safe_meter(api) -> dict | None:
         return None
 
 
-def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool = True) -> list[dict]:
+def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool = True,
+             warnings: list | None = None) -> list[dict]:
     """The profile's listed runtimes. Unless `prune` is off, also settle what is known to be over:
     assign intents (reconcile_intents) and runtimes two signals agree are gone, except those a live
-    owner (a keep-alive, a measurement) watches and records itself."""
+    owner (a keep-alive, a measurement) watches and records itself. With `repair`, a listing that fails
+    leaves the local repair done: no rows, and its warning appended to `warnings`."""
     from . import keepalive, ledger
 
     if repair:  # local: before Colab is asked anything, so a listing that fails leaves it done
@@ -1341,9 +1342,12 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         except GcError as error:
             if not repair:
                 raise
-            out.warn(f"{profile.name}: could not list its runtimes ({error.message}); the local sessions are "
-                     "repaired, but restoring lost ones from the ledger needs the listing and was skipped: retry "
-                     "ps --repair.")
+            warning = (f"{profile.name}: could not list its runtimes ({error.message}); the local sessions are "
+                       "repaired, but restoring lost ones from the ledger needs the listing and was skipped: retry "
+                       "ps --repair.")
+            out.warn(warning)
+            if warnings is not None:
+                warnings.append(warning)
             return []
         sessions = _local_sessions(profile)
         readable = sessions_readable(profile)
@@ -1438,19 +1442,19 @@ def cmd_ps(args, out: Output):
         raise UsageError("--repair writes local sessions; --no-prune changes nothing. Give one.")
     prune = not args.no_prune
     config = Config.load()
-    rows, problems, skipped, pending = [], [], [], []
+    rows, problems, skipped, pending, warnings = [], [], [], [], []
     if args.all:
         targets, skipped = signed_in_profiles(config)
         for profile in targets:
             try:
-                rows.extend(_ps_rows(profile, out, repair=args.repair, prune=prune))
+                rows.extend(_ps_rows(profile, out, repair=args.repair, prune=prune, warnings=warnings))
                 pending += _pending_assigns(profile.name)
             except GcError as error:
                 problems.append({"profile": profile.name, "error": error.as_dict()})
     else:
         # One profile: its failure is the answer (never "ok, no runtimes").
         targets = [config.resolve(getattr(args, "profile", None))]
-        rows = _ps_rows(targets[0], out, repair=args.repair, prune=prune)
+        rows = _ps_rows(targets[0], out, repair=args.repair, prune=prune, warnings=warnings)
         pending = _pending_assigns(targets[0].name)
     # A skipped profile the ledger says holds runtimes: they may bill unseen.
     unchecked = unchecked_problems(skipped)
@@ -1479,8 +1483,10 @@ def cmd_ps(args, out: Output):
             if r["keepaliveIneffective"]:
                 print(f"{r['profile']}: {_ineffective(r['profile'], r['keepalive'])}", file=sys.stderr)
 
+    # ps --repair whose listing failed: ok (the local repair stands), but its rows are not the runtimes.
     out.result({"runtimes": rows, "pendingAssigns": pending, "problems": problems, "partial": bool(problems),
-                "skippedProfiles": skipped}, human,
+                "skippedProfiles": skipped, "listingFailed": bool(warnings),
+                **({"warnings": warnings} if warnings else {})}, human,
                error=rows_error(problems, total=len(targets) + len(unchecked), what="profiles"))
 
 
@@ -1820,22 +1826,12 @@ def cmd_sh(args, out: Output):
 
 # ---- ssh ------------------------------------------------------------------------------------------
 
-def _system_tool(name: str) -> str | None:
-    """Find a tool on PATH without ever picking one from the current directory."""
-    path = os.environ.get("PATH", "")
-    if os.name == "nt":
-        cwd = os.path.normcase(os.path.abspath(os.getcwd()))
-        path = os.pathsep.join(p for p in path.split(os.pathsep)
-                               if p and os.path.normcase(os.path.abspath(p)) != cwd)
-    return shutil.which(name, path=path)
-
-
 def ssh_key(profile: Profile) -> Path:
     """A per-profile ed25519 key (Colab refuses RSA), made on first use."""
     key = profile_home(profile.name) / ".ssh" / "id_ed25519"
     if not key.exists():
         key.parent.mkdir(parents=True, exist_ok=True)
-        keygen = _system_tool("ssh-keygen")
+        keygen = find_tool("ssh-keygen")
         if not keygen:
             raise GcError("ssh_missing", "ssh-keygen is not on PATH.",
                           hint="Install the OpenSSH client (Windows: Settings > Optional features > OpenSSH Client).",

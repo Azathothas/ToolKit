@@ -59,10 +59,12 @@ if os.environ.get("FAKE_UV_STDIN"):  # record what the launcher handed on, byte 
     with open(os.environ["FAKE_UV_STDIN"], "wb") as f:
         f.write(sys.stdin.buffer.read())
     os._exit(0)
+# The test's own interpreter (a uv.exe stand-in runs on the base Python, which lacks gc_profile's packages).
+interpreter = os.environ.get("FAKE_UV_PYTHON", sys.executable)
 if os.environ.get("FAKE_UV_PROBE"):  # a Python the launcher's uv starts, in its environment: is it offline?
-    python = [sys.executable, "-c", os.environ["FAKE_UV_PROBE"]]
+    python = [interpreter, "-c", os.environ["FAKE_UV_PROBE"]]
 else:  # `uv run python ARGS...`: the interpreter's own options (-P) as the launcher gave them
-    python = [sys.executable, *args[args.index("python") + 1:]]
+    python = [interpreter, *args[args.index("python") + 1:]]
 try:
     code = subprocess.call(python, timeout=limit - 10)
 except subprocess.TimeoutExpired:
@@ -116,7 +118,10 @@ def sandbox(tmp_path):
     home.mkdir()
     (bin_dir / "fake_uv.py").write_text(FAKE_UV, encoding="utf-8")
     if sys.platform == "win32":
+        # A shim for the shim tests (each removes uv.exe first), and uv.exe, which every launcher prefers.
         (bin_dir / "uv.cmd").write_bytes(f'@"{sys.executable}" "%~dp0fake_uv.py" %*\r\n'.encode())
+        if _distlib_launcher() is not None:
+            exe_stand_in(bin_dir / "uv.exe")
     # What a POSIX sh finds, Git for Windows' sh included (MSYS runs a file with a #! line). Absolute
     # paths: under the launcher's MSYS2_ARG_CONV_EXCL a /tmp/... argument would reach Python unconverted.
     script = bin_dir / "uv"
@@ -132,7 +137,7 @@ def sandbox(tmp_path):
     env.update(PATH=str(bin_dir) + os.pathsep + without_uv(os.environ["PATH"]),
                PYTHONPATH=os.pathsep.join([str(OFFLINE), str(ROOT / "src")]),
                GC_PROFILES_CONFIG=str(config), HOME=str(home), USERPROFILE=str(home),
-               FAKE_UV_MARKER=str(box.marker), NO_COLOR="1")
+               FAKE_UV_MARKER=str(box.marker), FAKE_UV_PYTHON=sys.executable, NO_COLOR="1")
     box.env = env
     return box
 
@@ -158,10 +163,35 @@ def git_sh() -> str | None:
     return None
 
 
+def _distlib_launcher() -> Path | None:
+    """distlib's console launcher (t64.exe, shipped in pip): a real .exe that runs the script appended to it."""
+    for root in {Path(sys.base_prefix), Path(getattr(sys, "_base_executable", sys.executable)).parent}:
+        for candidate in root.glob("Lib/site-packages/pip/_vendor/distlib/t64.exe"):
+            return candidate
+    return None
+
+
+def exe_stand_in(path: Path) -> Path:
+    """FAKE_UV as a real uv.exe at `path`: distlib's launcher with FAKE_UV appended, run by the base interpreter,
+    which parses its command line as uv.exe would (the MSVC rules). It also writes FAKE_UV_EXE when set."""
+    import io
+    import zipfile
+
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("__main__.py", 'import os\nif os.environ.get("FAKE_UV_EXE"):\n'
+                                        '    open(os.environ["FAKE_UV_EXE"], "a").write("exe\\n")\n' + FAKE_UV)
+    python = getattr(sys, "_base_executable", sys.executable)
+    path.write_bytes(_distlib_launcher().read_bytes() + f'#!"{python}"\r\n'.encode() + payload.getvalue())
+    return path
+
+
 def launchers() -> list[list[str]]:
     found = [powershell(shell) for shell in POWERSHELLS]
-    if sys.platform == "win32":
+    # gc_profile.cmd takes uv.exe alone (R4, round 16): it is tested with a uv.exe stand-in.
+    if sys.platform == "win32" and _distlib_launcher() is not None:
         found.append(["cmd.exe", "/d", "/c", str(ROOT / "gc_profile.cmd")])
+    if sys.platform == "win32":
         if git_sh():
             found.append([git_sh(), str(ROOT / "gc_profile")])
     else:
@@ -279,14 +309,6 @@ ARGS_THAT_NEED_QUOTING = ['print("hi")', 'echo "a b"', "", "C:\\a b\\", 'x\\"y',
                           'tail\\', '"', "-c", "--json"]
 
 
-def _distlib_launcher() -> Path | None:
-    """distlib's console launcher (t64.exe, shipped in pip): a real .exe that runs the script appended to it."""
-    for root in {Path(sys.base_prefix), Path(getattr(sys, "_base_executable", sys.executable)).parent}:
-        for candidate in root.glob("Lib/site-packages/pip/_vendor/distlib/t64.exe"):
-            return candidate
-    return None
-
-
 @pytest.fixture
 def exe_uv(sandbox):
     """A real uv.exe stand-in (first on PATH, no uv.cmd beside it) that records the argv it was given.
@@ -294,19 +316,11 @@ def exe_uv(sandbox):
     It is distlib's launcher with FAKE_UV appended: the launcher hands its command line on verbatim to
     the base interpreter, which parses it as uv.exe would (the MSVC rules). It also writes FAKE_UV_EXE.
     """
-    import io
-    import zipfile
-
     if sys.platform != "win32" or _distlib_launcher() is None:
         pytest.skip("needs Windows and distlib's t64.exe (from pip)")
     exe_dir = sandbox.root / "exe"
     exe_dir.mkdir()
-    payload = io.BytesIO()
-    with zipfile.ZipFile(payload, "w") as archive:
-        archive.writestr("__main__.py", 'import os\nopen(os.environ["FAKE_UV_EXE"], "a").write("exe\\n")\n' + FAKE_UV)
-    python = getattr(sys, "_base_executable", sys.executable)
-    (exe_dir / "uv.exe").write_bytes(_distlib_launcher().read_bytes() + f'#!"{python}"\r\n'.encode()
-                                     + payload.getvalue())
+    exe_stand_in(exe_dir / "uv.exe")
     path = [p for p in sandbox.env["PATH"].split(os.pathsep) if Path(p) != sandbox.root / "bin"]
     sandbox.env.update(PATH=os.pathsep.join([str(exe_dir), *path]), FAKE_UV_EXE=str(sandbox.root / "exe-calls.txt"))
     return sandbox
@@ -389,6 +403,7 @@ def test_powershell_refuses_what_a_shim_alone_would_split(sandbox, shell):  # K1
     """Only a batch shim: an argument cmd.exe would act on is refused before anything runs; others pass."""
     if sys.platform != "win32":
         pytest.skip("batch shims are a Windows matter")
+    (sandbox.root / "bin" / "uv.exe").unlink(missing_ok=True)
     recorded = sandbox.root / "argv.json"
     for word in SPLITS_IN_CMD:
         result = _drive_with_args(sandbox, shell, ["exec", "dev", "--", word], FAKE_UV_ARGV=str(recorded))
@@ -509,6 +524,7 @@ def test_the_readme_powershell_forms_hand_arguments_on_as_typed(exe_uv, shell, f
 def test_powershell_refuses_a_shim_for_a_checkout_path_cmd_would_split(sandbox, shell):  # L15
     if sys.platform != "win32":
         pytest.skip("batch shims are a Windows matter")
+    (sandbox.root / "bin" / "uv.exe").unlink(missing_ok=True)
     checkout = sandbox.root / "A&B"
     checkout.mkdir()
     (checkout / "gc_profile.ps1").write_bytes((ROOT / "gc_profile.ps1").read_bytes())
@@ -600,3 +616,50 @@ def test_a_uv_planted_in_the_working_directory_never_runs(exe_uv, launcher):  # 
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert not planted.exists(), planted.read_text()
     assert exe_uv.calls() == ["sync", "check", "run"]  # the stand-in on PATH did all three
+
+
+# ---- R4 (round 16): gc_profile.cmd never runs uv through a batch shim -----------------------------------------------
+
+CMD = ["cmd.exe", "/d", "/c", str(ROOT / "gc_profile.cmd")]
+ESCAPED = "-c print(1)^^^&zzsplit"  # typed for one cmd.exe parse: gc_profile.cmd gets print(1)^&zzsplit
+
+
+def _escaped_drive(box) -> tuple[subprocess.CompletedProcess, Path]:
+    """gc_profile.cmd from a batch line with an escaped & (as at a cmd.exe prompt), and a zzsplit command on
+    PATH that leaves a marker if the & ever splits the command line."""
+    split_dir, ran = box.root / "split", box.root / "split-ran.txt"
+    split_dir.mkdir(exist_ok=True)
+    (split_dir / "zzsplit.cmd").write_bytes(f'@echo split>>"{ran}"\r\n'.encode())
+    box.env["PATH"] = os.pathsep.join([box.env["PATH"], str(split_dir)])
+    driver = box.root / "drive.cmd"
+    driver.write_bytes(f'@"{ROOT / "gc_profile.cmd"}" exec dev -- {ESCAPED}\r\n'.encode())
+    return bounded(["cmd.exe", "/d", "/c", str(driver)], box.root, capture_output=True, env=box.env,
+                   cwd=box.root), ran
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe is Windows'")
+def test_the_cmd_launcher_refuses_a_shim_alone(sandbox):  # R4
+    (sandbox.root / "bin" / "uv.exe").unlink(missing_ok=True)
+    result = bounded([*CMD, "version"], sandbox.root, capture_output=True, env=sandbox.env, cwd=sandbox.root)
+    assert result.returncode == 2 and b"batch shim" in result.stderr and b"uv.exe" in result.stderr, result.stderr
+    assert sandbox.calls() == []  # neither the sync nor the run
+    result, ran = _escaped_drive(sandbox)
+    assert result.returncode == 2 and sandbox.calls() == [] and not ran.exists()
+
+
+def test_the_cmd_launcher_takes_uv_exe_off_path_over_a_shim_on_it(exe_uv):  # R4
+    """A uv.cmd on PATH (scoop, a wrapper) and uv.exe where its installer puts it: uv.exe runs, so an escaped &
+    reaches gc_profile whole instead of splitting the shim's command line."""
+    local = Path(exe_uv.env["USERPROFILE"]) / ".local" / "bin"
+    local.mkdir(parents=True)
+    shutil.move(exe_uv.root / "exe" / "uv.exe", local / "uv.exe")
+    (exe_uv.root / "bin" / "uv.exe").unlink(missing_ok=True)
+    exe_uv.env["PATH"] = os.pathsep.join([str(exe_uv.root / "bin"), exe_uv.env["PATH"]])  # only the shim on PATH
+    recorded = exe_uv.root / "argv.json"
+    exe_uv.env["FAKE_UV_ARGV"] = str(recorded)
+    result, ran = _escaped_drive(exe_uv)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert not ran.exists()
+    assert "run" in exe_uv.calls() and "exe" in (exe_uv.root / "exe-calls.txt").read_text().split()
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 2:] == ["exec", "dev", "--", "-c", "print(1)&zzsplit"]

@@ -18,6 +18,7 @@ import sys
 from . import CONFIG_SCHEMA, __version__
 from .config import Config, config_path, data_dir
 from .errors import GcError
+from .fsutil import find_tool
 from .output import Output
 
 NOTICES_URL = "https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json"
@@ -53,14 +54,19 @@ def _host_checks() -> list[dict]:
     checks.append(_check("oauth client", True, "own client (GC_PROFILE_OAUTH_CLIENT)" if using_own_client()
                          else "the official CLI's bundled client"))
     uv, where = find_uv()
-    checks.append(_check("uv", bool(uv), (uv + ("" if where == "PATH" else " (not on PATH; every launcher finds it "
-                                                "there)")) if uv else
-                         "not on PATH, $XDG_BIN_HOME, ~/.local/bin or ~/.cargo/bin", level="warn",
-                         fix="Install uv (https://docs.astral.sh/uv/) to use the launchers."))
+    if where == "shim":
+        checks.append(_check("uv", False, f"{uv} is only a batch shim: gc_profile.cmd refuses it, and gc_profile.ps1 "
+                             "an argument cmd.exe would split", level="warn",
+                             fix="Put uv.exe on PATH or in %USERPROFILE%\\.local\\bin (uv's installers ship it)."))
+    else:
+        checks.append(_check("uv", bool(uv), (uv + ("" if where == "PATH" else " (not on PATH; every launcher finds "
+                                                    "it there)")) if uv else
+                             "not on PATH, $XDG_BIN_HOME, ~/.local/bin or ~/.cargo/bin", level="warn",
+                             fix="Install uv (https://docs.astral.sh/uv/) to use the launchers."))
     linger = _logout_check()
     if linger is not None:
         checks.append(linger)
-    ssh = shutil.which("ssh")
+    ssh = find_tool("ssh")  # never one from the current directory, which it would run
     if ssh:
         from .fsutil import no_window
 
@@ -73,9 +79,9 @@ def _host_checks() -> list[dict]:
     else:
         checks.append(_check("ssh", False, "no ssh client on PATH", level="warn",
                              fix="Install the OpenSSH client; gc_profile sh/exec work without it."))
-    keygen = shutil.which("ssh-keygen")
+    keygen = find_tool("ssh-keygen")
     checks.append(_check("ssh-keygen", bool(keygen), keygen or "not on PATH", level="warn"))
-    tailscale = shutil.which("tailscale")
+    tailscale = find_tool("tailscale")
     checks.append(_check("tailscale (local)", True if tailscale else None,
                          tailscale or "not installed (only needed for the tailscale fallback)"))
     return checks
@@ -83,8 +89,9 @@ def _host_checks() -> list[dict]:
 
 def find_uv() -> tuple[str | None, str | None]:
     """uv as every launcher finds it: on PATH, else $XDG_BIN_HOME, ~/.local/bin, ~/.cargo/bin (where its
-    installer puts it; ~ is %USERPROFILE% for the Windows ones). (path, "PATH" or "fallback"), or (None, None)."""
-    found = shutil.which("uv")
+    installer puts it; ~ is %USERPROFILE% for the Windows ones). (path, "PATH" or "fallback"), or (None, None);
+    on Windows uv.exe (a uv.cmd/uv.bat shim alone on PATH: (path, "shim"), which gc_profile.cmd refuses)."""
+    found = find_tool("uv.exe" if os.name == "nt" else "uv")
     if found:
         return found, "PATH"
     folders = [os.environ.get("XDG_BIN_HOME")] if os.environ.get("XDG_BIN_HOME") else []
@@ -98,7 +105,8 @@ def find_uv() -> tuple[str | None, str | None]:
             candidate = os.path.join(folder, name)
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate, "fallback"
-    return None, None
+    shim = find_tool("uv") if os.name == "nt" else None
+    return (shim, "shim") if shim else (None, None)
 
 
 def _logout_check() -> dict | None:

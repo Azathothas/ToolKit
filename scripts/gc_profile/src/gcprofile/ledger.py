@@ -157,7 +157,9 @@ def _maybe_compact() -> None:
         archive_path = path.with_name("ledger.archive.jsonl")
         rows = read_jsonl(path)
         lines = [_jsonl([item]) for item in rows]
-        moving = Counter(_lines(pending))
+        # As parsed objects, in this version's spelling: an older version wrote its pending lines with
+        # ensure_ascii=False, which never match the live file's lines as text.
+        moving = Counter(_jsonl([item]) for item in read_jsonl(pending))
         if moving and not moving.keys() & set(lines):
             _commit_archive(pending, archive_path)  # its live replace went through; only the append was left
             moving = Counter()
@@ -176,15 +178,6 @@ def _maybe_compact() -> None:
         atomic_write(pending, held + _jsonl(archive).encode("utf-8"))
         atomic_write(path, _jsonl(keep).encode("utf-8"))
         _commit_archive(pending, archive_path)
-
-
-def _lines(path) -> list[str]:
-    try:
-        # split on LF only, not splitlines(): a JSON string may hold U+2028 and the like unescaped.
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
-    return [line + "\n" for line in text.split("\n") if line.strip()]
 
 
 def _commit_archive(pending, archive_path) -> None:

@@ -88,8 +88,13 @@ rule (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   digits, as `adopt --all-unnamed` names; a pass-through reports it as
   `renamed`, with an `info:` line). While the ledger cannot be read (a
   sharing violation), nothing new is taken on that read, with one warning
-  per process: the safe direction (a write meanwhile mirrors without it;
-  `ps` then lists that runtime unnamed, and `adopt` names it). For an
+  per process, and nothing is lost either: `absorb()` hands back what it
+  could not decide on, and every write meanwhile carries those entries
+  through to `sessions.json` unchanged (`carry()`; one whose name the copy
+  uses for another runtime under the name `absorb()` would give it), so the
+  official CLI still sees them and the first read that can read the ledger
+  takes them (or leaves out the ones it has released). Until round 16 such a
+  write mirrored without them and erased them for good. For an
   endpoint both have (matched
   by endpoint, never by name): the token, URL and expiry when the official
   CLI's expiry is later and still ahead (on a tie, or with neither known,
@@ -134,7 +139,11 @@ rule (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   `repair()` does: released endpoints left out, a name that differs only in
   case from one already taken gets one of its own), and the first write
   makes that gc_profile's copy (a one-time import); a `sessions.json.bak` is
-  never read, and that write removes it. A `sessions.gc.json` that does not
+  never read, and that write removes it. While the ledger cannot be read, no
+  copy is made (nor by `repair()`): it would start without the entries not
+  yet taken. A write then changes `sessions.json` alone, with them carried
+  through, and the import happens at the first write that can read the
+  ledger. A `sessions.gc.json` that does not
   parse is `sessions_unreadable` (as is a `sessions.json` that does not
   parse before the import; the message says which), and nothing is written
   over it: `compat.read_sessions()` returns None (unknown, not "no
@@ -393,10 +402,21 @@ after a pull that adds a dependency, new source on old packages fails at
 import, and this line is the only clue. uv itself never comes from the
 current directory: cmd.exe (and `where`) look there before PATH, so
 `gc_profile.cmd` sets `NoDefaultCurrentDirectoryInExePath=1`, resolves
-`uv.exe` (else a `uv.cmd`/`uv.bat` shim) with `%~$PATH:I`, which searches
-PATH alone, and runs it by its full path; PowerShell's `Get-Command` and a
-POSIX `command -v` never search it (tested with a planted `uv.exe`,
-`uv.cmd` and `uv` in the working directory).
+`uv.exe` with `%~$PATH:I`, which searches PATH alone (else `%XDG_BIN_HOME%`,
+`%USERPROFILE%\.local\bin`, `%USERPROFILE%\.cargo\bin`), and runs it by its
+full path; PowerShell's `Get-Command` and a POSIX `command -v` never search
+it (tested with a planted `uv.exe`, `uv.cmd` and `uv` in the working
+directory). gc_profile itself is no different: Windows' own search
+(CreateProcess for a bare program name, and `shutil.which`, which puts the
+current directory first even when given a `path=`) looks in the current
+directory first unless that variable is set. So `cli.main` sets it for its
+process, `upstream.profile_env` for the official CLI it runs (whose ssh and
+ssh-keygen it starts by bare name, from `gc_profile ssh` and `proxy`), and
+gc_profile's own lookups (`fsutil.find_tool`: ssh, ssh-keygen, tailscale,
+cygpath, uv) search `PATH`'s absolute directories one by one and run what
+they find by full path. Until round 16, `doctor` ran a planted `ssh.exe`
+(`ssh -V`), and every converted path argument under Git Bash a planted
+`cygpath.exe`.
 `gc_profile.ps1` runs its native commands with `$ErrorActionPreference =
 'Continue'`: Windows PowerShell 5.1 turns a native command's redirected
 stderr into an error record, which `'Stop'` would throw before the fallback
@@ -444,10 +464,16 @@ under Windows PowerShell 5.1 and pwsh in its default, Legacy and Standard
 modes, and the README's PATH forms: the cmd.exe shim without `call` (a
 `call` would parse `%*` once more and double every `^` inside quotes) and
 PowerShell's `Set-Alias` or function, which run `gc_profile.ps1` itself.
-`gc_profile.cmd` runs `call uv sync`, so a `uv` that is itself a batch shim
-returns to the launcher; as a batch file it is itself subject to cmd.exe's
-parsing of its arguments (quote `&`, `|`, `<`, `>`, `^`; `%` in a batch
-file is `%%`).
+`gc_profile.cmd` runs `uv.exe` alone, and refuses (exit 2, before
+anything runs) when `PATH` has only a `uv.cmd`/`uv.bat` shim and none of
+the folders uv's installer uses has `uv.exe` (until round 16 it took the
+shim, even over `%USERPROFILE%\.local\bin\uv.exe`): cmd.exe runs a shim
+with its arguments parsed a second time, so an `&` escaped for the first
+parse (`print(1)^^^&calc` typed at a prompt reaches the launcher as
+`print(1)^&calc`) would split the shim's command line and run what follows.
+As a batch file it is itself subject to cmd.exe's parsing of its arguments
+(quote `&`, `|`, `<`, `>`, `^`; `%` in a batch file is `%%`).
+`tests/test_launchers.py` runs it with a `uv.exe` stand-in only.
 
 A process without a console at all (started detached: a background job of a
 console-less shell, Task Scheduler, an agent's tool) that starts a console
@@ -572,12 +598,17 @@ keep-alive would keep it billing until the experiment's deadline.
   file is removed. A pending file whose lines are
   still in the live file is from a compaction whose replace failed: the next
   one merges it and moves those lines once; one whose lines are gone from it
-  only lacked the append, which comes first.
+  only lacked the append, which comes first. Lines are matched as parsed
+  objects, not as text: an older version wrote its pending lines without
+  `\uXXXX` escapes.
 - Lines are written ASCII-only (`\uXXXX` escapes; every `.jsonl` gc_profile
   appends to) and read from bytes, line by line, each decoded on its own: a
   torn line, even one an older version wrote and a crash cut inside a
-  multi-byte character, is skipped, never the history around it.
-- The ledger is per host. Past 4 MiB, closed items older than two days move
+  multi-byte character, is skipped, never the history around it. Every
+  append (`fsutil.append_jsonl`, under the file's lock) first ends a file
+  whose last byte is not a newline with one, so the next record never joins
+  a torn line (until round 16 it did, and was lost with it).
+- The ledger is per host. Past 4 MiB, closed items older than seven days move
   to `ledger.archive.jsonl` (append-only too); open items and recent lines
   (the budget window) stay. `usage.jsonl` rolls over to
   `usage-<stamp>.jsonl` at the same size. The live ledger is parsed once per
@@ -605,12 +636,14 @@ and a service with it, so a new session is used; with
 `systemd-run` that fails started nothing: a new session then (`detached`,
 with why in its log); one that does not answer within 30 s may have
 started it, so nothing is started a second time. On both paths success is
-the supervisor's own record (`pidFrom: supervisor`, within 30 s), not
+the supervisor's own record (`pidFrom: supervisor`, waited for 30 s), not
 systemd-run's exit or a wall clock: a supervisor that exits first (a new
-session's exit is seen) or stays silent that long (a service's is not) is
-`keepalive_start_failed` (exit 1), its record left `stopped` with
-`stopReason: start_failed`, so one that still comes up finds it not its own
-and exits. `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` pass the spawn
+session's exit is seen) is `keepalive_start_failed` (exit 1), its record
+left `stopped` with `stopReason: start_failed`, so one that still comes up
+finds it not its own and exits. One still silent after 30 s (a service's
+exit is not seen) is a `still starting` warning, its record left
+`starting` (a service has no pid of its own to watch: `status` reads it
+`dead` once `start` has returned, until the supervisor records itself). `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` pass the spawn
 allowlist for `systemd-run --user` and `loginctl`. Verified only against
 stand-ins (`tests/test_round13.py`: `systemd-run` and `loginctl` scripts on
 PATH, linger yes/no/unknown, an early and a late `systemd-run` failure, a
@@ -685,10 +718,21 @@ gone. After the spawn `start` merges the spawned pid in as `launcherPid`
 (and as `pid`, state `running`, until the supervisor has recorded itself),
 only while the record still carries its token. The supervisor gets the token
 (`--spawn-token`) and records itself (`record_self`, `pidFrom: supervisor`,
-state `running`; `start` waits for that within 30 s on every path: for a
+state `running`; `start` waits for that up to 30 s on every path: for a
 detached, breakaway or in-job child its exit is seen through its handle,
 for WMI through its bootstrap, which waits for the supervisor; one that
-ends first, or stays silent, is `keepalive_start_failed`) under the same lock only when the record is `starting` or
+ends first is `keepalive_start_failed`; one still silent is not (until
+round 16 it was, and a cold Windows start, compiling under Defender, failed
+a supervisor that would have run): `start` answers with a `still starting`
+warning (`spawnWarning`), leaves the record `starting` with the spawned pid,
+which `status` reads as live while that process runs, and the supervisor
+turns it `running` when it records itself; it does that first, before it
+loads anything heavy: `colab`, `compat` and the official CLI's modules come
+after, through `keepalive.load_cycle_code()`, which imports every gc_profile
+module and `CYCLE_IMPORTS`, every third-party module a cycle imports inside
+a function (a test checks that list against the source), so a running
+supervisor keeps the code it started with after a pull; one it cannot load
+stops it, `stopReason: start_failed`) under the same lock only when the record is `starting` or
 `running`, carries its token, has no stop file waiting, and names no other
 live supervisor; otherwise it exits before its first cycle without writing
 anything. It checks that again before every cycle (a record stopped, or
