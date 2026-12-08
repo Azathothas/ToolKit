@@ -26,6 +26,8 @@ CONNECT_TIMEOUT = 120
 PARTIAL_CHARS = 256 * 1024
 # While our cell runs, the kernel is busy, which is activity: noted this often (seconds).
 ACTIVITY_BEAT = 60.0
+# The activity files' lock (a note against a take-back) is given up after this long: they only refine an estimate.
+ACTIVITY_LOCK_SECONDS = 5.0
 
 
 @dataclass
@@ -47,7 +49,7 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
     two signals agree is gone (`runtime_gone`) ends it here.
     """
     from .colab import api_for
-    from .runtimes import _store, no_second_signal
+    from .runtimes import UNCONFIRMED, _liveness, _store, judge_gone, no_second_signal
 
     store = _store(profile)
     state = store.get(name)
@@ -67,9 +69,13 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
         with api_for(profile) as api:
             live = api.refresh_proxy(state.endpoint, url=state.url)
             if live is None:
-                # Forget a session only when a second signal agrees it is gone.
-                gone = api.confirm_gone(endpoint=state.endpoint, url=state.url, token=state.token,
-                                        expires=state.token_expires_at)
+                # Forget a session only when a second signal agrees it is gone (the meter: at two checks).
+                gone = judge_gone(api, profile, _liveness(state))
+                if gone == UNCONFIRMED:
+                    raise GcError("gone_unconfirmed", f"'{name}' ({state.endpoint}) is missing (unconfirmed): not "
+                                  "listed and the meter agrees, but its proxy cannot be asked, and one check is "
+                                  "not enough.", hint="Retry in 3 min (a second miss confirms it gone); nothing "
+                                                      "was pruned.")
                 if gone:
                     _forget_gone(profile, name, state.endpoint)
                     raise GcError("runtime_gone", f"Runtime '{name}' ({state.endpoint}) is gone from the server.",
@@ -428,10 +434,11 @@ def interrupt(profile: Profile, name: str) -> bool:
 def _gone(profile: Profile, endpoint: str, url: str | None = None, token: str | None = None) -> bool:
     """Two signals before forgetting a session: a 404 from the kernel proxy alone can be transient."""
     from .colab import api_for
+    from .runtimes import judge_gone
 
     try:
         with api_for(profile) as api:
-            return api.confirm_gone(endpoint=endpoint, url=url, token=token) is True
+            return judge_gone(api, profile, {"endpoint": endpoint, "url": url, "token": token}) is True
     except GcError:
         return False
 
@@ -469,15 +476,15 @@ def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False, sou
     """
     import uuid
 
-    from .fsutil import atomic_write, iso
+    from .fsutil import atomic_write, iso, locked
 
     path = _activity_path(profile, endpoint)
     if path is None or (refresh and not path.exists()):
         return None
     text = f"{iso()} {source}" + (f" {uuid.uuid4().hex[:8]}" if nonce else "")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(path, text.encode("ascii"))
+        with locked(path.with_name(".lock"), timeout=ACTIVITY_LOCK_SECONDS):
+            atomic_write(path, text.encode("ascii"))
     except (OSError, GcError):
         return None  # best effort: it only refines an estimate
     return text
@@ -485,15 +492,18 @@ def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False, sou
 
 def take_back_activity(profile: Profile, endpoint: str, noted: str | None, previous: str | None) -> None:
     """Undo a note_activity that turned out not to be activity (an SSH session that never connected): the file
-    goes back to `previous` (its raw text, or no file), unless something else noted activity since."""
+    goes back to `previous` (its raw text, or no file), unless something else noted activity since: compared and
+    written under the lock note_activity writes under, so a note made in between is never undone."""
     import contextlib
 
-    from .fsutil import atomic_write
+    from .fsutil import atomic_write, locked
 
     path = _activity_path(profile, endpoint)
-    if path is None or noted is None or _raw_activity(profile, endpoint) != noted:
+    if path is None or noted is None:
         return
-    with contextlib.suppress(OSError, GcError):
+    with contextlib.suppress(OSError, GcError), locked(path.with_name(".lock"), timeout=ACTIVITY_LOCK_SECONDS):
+        if _raw_activity(profile, endpoint) != noted:
+            return
         if previous is None:
             path.unlink()
         else:

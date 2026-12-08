@@ -58,9 +58,14 @@ IDLE_RECLAIM = timedelta(minutes=175)
 # No measurement runs longer (lifetime's --max-hours is at most 168): one whose start is older is over,
 # whatever process now has its pid.
 MEASURE_MAX = timedelta(hours=170)
-# `ps` closes a ledger runtime with no session (no proxy to ask) only when the listing missed it at a check this
-# much earlier too: about the proxy's measured linger after an unassign, past one glitch of the listing and meter.
+# A runtime whose only "gone" signal is the meter (no session, so no proxy to ask, or a proxy that cannot be asked) is
+# taken for gone only when the listing missed it, the meter agreeing, at a check this much earlier too: about the
+# proxy's measured linger after an unassign, past one glitch of the listing and meter (one Colab service).
 ORPHAN_DEBOUNCE = timedelta(minutes=3)
+# A first miss older than this says nothing about now: the next one starts the wait again.
+MISS_STALE = timedelta(minutes=30)
+# judge_gone's answer for a runtime missing at one check only: reported "missing (unconfirmed)", nothing pruned.
+UNCONFIRMED = "unconfirmed"
 # Answers after which nothing can land under the nbh, once `find` confirms nothing did.
 REFUSALS = ("throttled", "too_many_assignments", "rate_limited")
 LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,63}\Z")
@@ -294,15 +299,36 @@ def _liveness(state) -> dict:
     return {"endpoint": state.endpoint, "url": state.url, "token": state.token, "expires": state.token_expires_at}
 
 
-def forget_gone(profile: Profile, name: str | None, endpoint: str, *, note: str) -> None:
+def forget_gone(profile: Profile, name: str | None, endpoint: str, *, note: str, **fields) -> str | None:
     """A runtime two signals agree is gone: record runtime.gone (first: a sessions file that still names it
-    never brings it back), then drop its local session (if NAME is still that runtime) and activity file."""
+    never brings it back), then drop its local session (if NAME is still that runtime), activity file and first
+    miss. Its tailnet join is closed too when its key was a minted ephemeral one (tailscale.close_gone_join);
+    returns what to add to the caller's warning about a join left open, or None. `fields` go into the record."""
     from . import ledger
+    from .tailscale import close_gone_join
 
-    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, note=note)
+    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, note=note,
+                  **fields)
     if name:
         _store(profile).remove_if(name, endpoint)
     forget_activity(profile, endpoint)
+    _missed(profile, found=[endpoint])
+    return close_gone_join(profile, name, endpoint)
+
+
+def judge_gone(api, profile: Profile, liveness: dict):
+    """confirm_gone, with a meter verdict debounced like ps's orphans: True (its proxy answered 404/410, or the meter
+    agreed at this check and at one at least ORPHAN_DEBOUNCE earlier), UNCONFIRMED (the meter agreed, but no such
+    earlier check did: "missing (unconfirmed)", nothing to prune yet), False (listed, answering, or the meter
+    counts more) or None (no second signal). `liveness`: endpoint, url, token, expires (_liveness)."""
+    signal = api.gone_signal(**liveness)
+    endpoint = liveness["endpoint"]
+    if signal == "meter":
+        first = _missed(profile, missing=[endpoint]).get(endpoint)
+        return True if first and datetime.now(timezone.utc) - first >= ORPHAN_DEBOUNCE else UNCONFIRMED
+    if signal is False:
+        _missed(profile, found=[endpoint])
+    return None if signal is None else bool(signal)
 
 
 def stop_bound_supervisor(profile: Profile, name: str | None, endpoint: str, *, reason: str) -> dict | None:
@@ -1002,7 +1028,13 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
             if live is not None:
                 remember_proxy(_store(profile), name, existing, live)
             else:
-                gone = api.confirm_gone(**_liveness(existing))
+                gone = judge_gone(api, profile, _liveness(existing))
+                if gone == UNCONFIRMED:
+                    raise GcError("gone_unconfirmed",
+                                  f"'{name}' ({existing.endpoint}) is missing (unconfirmed): not listed and the meter "
+                                  "agrees, but its proxy cannot be asked, and one check is not enough.",
+                                  hint="Refusing to assign a duplicate; retry in 3 min (a second miss confirms it "
+                                       "gone), or down it first.")
                 if gone is False:
                     raise GcError("listing_inconsistent",
                                   f"'{name}' ({existing.endpoint}) is missing from Colab's listing but still answers.",
@@ -1015,7 +1047,9 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                                        f"(gc_profile -p {profile.name} down {name}; --forget drops it unverified).")
                 # Its keep-alive goes with it: it would otherwise hold the runtime assigned next under NAME.
                 stop_bound_supervisor(profile, name, existing.endpoint, reason=keepalive.RUNTIME_GONE)
-                forget_gone(profile, name, existing.endpoint, note="confirmed gone at up")
+                tailnet = forget_gone(profile, name, existing.endpoint, note="confirmed gone at up")
+                if tailnet:
+                    out.warn(f"'{name}' ({existing.endpoint}) is gone: {tailnet}")
                 continue
         details = {"profile": profile.name, "name": name, "endpoint": live.endpoint, "shape": live.shape}
         if shape and live.shape != shape:
@@ -1365,29 +1399,38 @@ def no_second_signal(api) -> str:
             if api.backend == "public" else "the meter is unavailable")
 
 
-def _orphans_missed(profile: Profile, orphans: list[str]) -> dict:
-    """endpoint -> when `ps` first found each of `orphans` (ledger runtimes with no session) missing from the
-    listing, kept in <profile>/orphans-missed.json: this check's own time for one not seen missing before; one
-    not among `orphans` any more (listed again, closed) is forgotten."""
+def _missed(profile: Profile, *, missing=(), found=()) -> dict:
+    """endpoint -> when a check first found it missing from the listing with the meter agreeing (the only second
+    signal there was), kept in <profile>/missed.json: each of `missing` not on record (or on record from over
+    MISS_STALE ago) gets this check's time; each of `found` (listed again, answering, the meter disagreeing, gone)
+    is forgotten, and so is every record older than MISS_STALE. Returns the record for `missing`."""
     from . import ledger
     from .config import profile_dir
-    from .fsutil import iso, read_json, write_json
+    from .fsutil import iso, locked, read_json, write_json
 
-    path = profile_dir(profile.name) / "orphans-missed.json"
+    path = profile_dir(profile.name) / "missed.json"
+    if not missing and not path.exists():
+        return {}
+    now = datetime.now(timezone.utc)
     try:
-        known = read_json(path, default={})
+        with locked(path.with_name(path.name + ".lock"), timeout=10):
+            try:
+                known = read_json(path, default={})
+            except (GcError, OSError):
+                known = None  # unreadable: every miss starts again from now, the safe direction
+            known = known if isinstance(known, dict) else {}
+            kept = {e: at for e, at in known.items() if e not in found
+                    and (when := ledger.parse_at(at)) is not None and now - when < MISS_STALE}
+            kept.update({e: iso(now) for e in missing if e not in kept})
+            if kept != known:
+                with contextlib.suppress(GcError, OSError):
+                    if kept:
+                        write_json(path, kept)
+                    else:
+                        path.unlink(missing_ok=True)
     except (GcError, OSError):
-        known = None  # unreadable: every orphan starts again from now, the safe direction
-    known = known if isinstance(known, dict) else {}
-    now = iso()
-    missed = {e: known[e] if ledger.parse_at(known.get(e)) else now for e in orphans}
-    if missed != known:
-        with contextlib.suppress(GcError, OSError):
-            if missed:
-                write_json(path, missed)
-            else:
-                path.unlink(missing_ok=True)
-    return {e: ledger.parse_at(at) for e, at in missed.items()}
+        kept = {e: iso(now) for e in missing}  # the lock is held too long: no earlier miss counts
+    return {e: ledger.parse_at(kept[e]) for e in missing}
 
 
 def _safe_meter(api) -> dict | None:
@@ -1432,6 +1475,8 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                      f"(not removed), and no session is written until it is fixed: {sessions_path(profile.name)}")
         records = ledger.entries()
         ended = _ended(records)
+        if prune:  # a first miss of a runtime listed again is forgotten
+            _missed(profile, found=[item.endpoint for item in live])
         for name, state in sessions.items():
             listed = next((item for item in live if item.matches(state.endpoint, state.url)), None)
             if listed is not None:
@@ -1456,14 +1501,18 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                 out.info(f"'{name}' ({state.endpoint}) is missing from Colab's listing; left "
                          + (f"to {owner}, which records its end." if owner else "as is (--no-prune)."))
                 continue
-            # Missing from the listing: prune only when a second signal agrees.
-            gone = api.confirm_gone(**_liveness(state))
-            if gone:
+            # Missing from the listing: prune only when a second signal agrees (the meter: at two checks).
+            gone = judge_gone(api, profile, _liveness(state))
+            if gone == UNCONFIRMED:
+                out.warn(f"'{name}' ({state.endpoint}) is missing (unconfirmed): not listed and the meter agrees, "
+                         "but its proxy cannot be asked; pruned once a check at least 3 min later still misses it.")
+            elif gone:
                 # Only a supervisor bound to this very runtime: NAME may name a later one by now.
                 stop_bound_supervisor(profile, name, state.endpoint, reason=keepalive.RUNTIME_GONE)
-                forget_gone(profile, name, state.endpoint,
-                            note="confirmed gone at ps (reclaimed or released elsewhere)")
-                out.warn(f"'{name}' ({state.endpoint}) is gone from the server; pruned it locally.")
+                tailnet = forget_gone(profile, name, state.endpoint,
+                                      note="confirmed gone at ps (reclaimed or released elsewhere)")
+                out.warn(f"'{name}' ({state.endpoint}) is gone from the server; pruned it locally."
+                         + (f" {tailnet}" if tailnet else ""))
             elif gone is None:
                 out.warn(f"'{name}' ({state.endpoint}) is missing from Colab's listing and {no_second_signal(api)} "
                          f"to confirm it is gone; kept (gc_profile -p {profile.name} down {name} --forget drops it).")
@@ -1476,23 +1525,26 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         orphans = [e for e in open_runtimes if prune and e and e not in live_endpoints
                    and e not in {s.endpoint for s in sessions.values()}
                    and not _owner(profile, open_runtimes[e].get("name"), e, records)]
-        if prune:
+        if orphans:
             # No session, so no proxy to ask: the meter is the second signal (on the tunnel, whose meter it is),
-            # and only for one also missing at a check ORPHAN_DEBOUNCE earlier (one glitch can fool both).
-            missed = _orphans_missed(profile, orphans)
-            agrees = api.meter_agrees(len(live)) if orphans else None
-            if orphans and agrees is None:
+            # and only for one also missing, the meter agreeing, at a check ORPHAN_DEBOUNCE earlier (one glitch
+            # can fool both): the same first-miss record as judge_gone's.
+            agrees = api.meter_agrees(len(live))
+            if agrees is None:
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed and {no_second_signal(api)}; kept open.")
-            elif orphans and not agrees:
+            elif not agrees:
+                _missed(profile, found=orphans)
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed but the meter disagrees; kept open.")
-            elif orphans:
+            else:
+                missed = _missed(profile, missing=orphans)
                 now = datetime.now(timezone.utc)
                 due = [e for e in orphans if now - missed[e] >= ORPHAN_DEBOUNCE]
                 for endpoint in due:
-                    forget_gone(profile, open_runtimes[endpoint].get("name"), endpoint,
-                                note="not listed and the meter agrees, twice at least 3 min apart "
-                                     "(reclaimed or released elsewhere)")
-                _orphans_missed(profile, [e for e in orphans if e not in due])
+                    tailnet = forget_gone(profile, open_runtimes[endpoint].get("name"), endpoint,
+                                          note="not listed and the meter agrees, twice at least 3 min apart "
+                                               "(reclaimed or released elsewhere)")
+                    if tailnet:
+                        out.warn(f"{endpoint}: {tailnet}")
                 if len(due) < len(orphans):
                     out.info(f"{len(orphans) - len(due)} ledger runtime(s) are not listed and the meter agrees; "
                              "closed once a check at least 3 min later still misses them.")
@@ -1740,13 +1792,14 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
                 result = {"profile": profile.name, "name": gone.get("name"), "endpoint": gone.get("endpoint"),
                           "released": False, "verifiedGone": True, "error": None, "alreadyGone": True}
                 return [result], [], _safe_meter(api) or {}
-            name, _state, endpoint = _pick(profile, args.target, assignments=live)
+            name, state, endpoint = _pick(profile, args.target, assignments=live)
             if args.forget:
                 # Listed by the backend that created it: still there, so released as usual, never forgotten.
                 origin = _origin(_created(endpoint, records)) or api.backend
-                listing = (live if origin == api.backend
-                           else stack.enter_context(_api(profile, backend=origin)).assignments())
-                return [_forget(profile, name, endpoint, records, listing, out)], [], _safe_meter(api) or {}
+                origin_api = api if origin == api.backend else stack.enter_context(_api(profile, backend=origin))
+                listing = live if origin_api is api else origin_api.assignments()
+                return ([_forget(profile, name, state, endpoint, records, listing, origin_api, out)], [],
+                        _safe_meter(api) or {})
             targets = [(name, endpoint)]
         apis = {api.backend: api}
         results = []
@@ -1782,26 +1835,39 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
     return results, skipped, meter
 
 
-def _forget(profile: Profile, name: str | None, endpoint: str, records: list[dict], live, out: Output) -> dict:
+def _forget(profile: Profile, name: str | None, state, endpoint: str, records: list[dict], live, api,
+            out: Output) -> dict:
     """down --forget: the escape hatch for a runtime missing from the listing that nothing can confirm gone (no
     second signal: the public backend, an expired proxy token). Drops its session, stops its keep-alive and
-    records runtime.gone with `verified: false`, `forgotten: true`. Refused while Colab still lists it."""
-    from . import keepalive, ledger
+    records runtime.gone with `verified: false`, `forgotten: true` (and closes a minted key's tailnet join, as
+    forget_gone does). Refused for an endpoint with neither a session nor a runtime.create here
+    (session_not_found), while Colab still lists it (by endpoint, the session's URL or the runtime ID:
+    still_listed), and while its proxy still answers (still_answers)."""
+    from . import keepalive
 
-    known = name or _created(endpoint, records).get("name")
-    if any(item.endpoint == endpoint for item in live):
+    created = next((i for i in reversed(records) if i.get("event") == "runtime.create"
+                    and i.get("profile") == profile.name and i.get("endpoint") == endpoint), {})
+    if state is None and not created:
+        raise GcError("session_not_found", f"{endpoint} has neither a session nor a ledger record in profile "
+                      f"'{profile.name}'; nothing was forgotten.", hint="See: gc_profile ps")
+    known = name or created.get("name")
+    url = state.url if state is not None else None
+    if any(item.matches(endpoint, url, created.get("runtimeId")) for item in live):
         raise GcError("still_listed",
                       f"{known or endpoint} ({endpoint}) is still listed by Colab; nothing was forgotten.",
                       hint=f"Release it instead: gc_profile -p {profile.name} down {known or endpoint}")
+    if state is not None and api.proxy_alive(state.url, state.token, state.token_expires_at) is True:
+        raise GcError("still_answers",
+                      f"{known or endpoint} ({endpoint}) is not listed, but its proxy still answers; nothing was "
+                      "forgotten.", hint=f"Release it instead: gc_profile -p {profile.name} down {known or endpoint}")
     out.warn(f"Forgetting {known or endpoint} ({endpoint}) WITHOUT proof that it is gone: if it still runs, it "
              "bills untracked until Colab reclaims it (about 3 h without activity). Check Colab's web UI "
              "(Runtime > Manage sessions) if in doubt.")
     stop_bound_supervisor(profile, known, endpoint, reason=keepalive.RUNTIME_GONE)
-    ledger.record("runtime.gone", profile=profile.name, name=known, endpoint=endpoint, key=endpoint,
-                  verified=False, forgotten=True, note="down --forget: not listed, not verified gone")
-    if name:
-        _store(profile).remove_if(name, endpoint)
-    forget_activity(profile, endpoint)
+    tailnet = forget_gone(profile, known, endpoint, note="down --forget: not listed, not verified gone",
+                          verified=False, forgotten=True)
+    if tailnet:
+        out.warn(tailnet)
     return {"profile": profile.name, "name": known, "endpoint": endpoint, "released": False, "verifiedGone": None,
             "error": None, "alreadyGone": False, "forgotten": True}
 

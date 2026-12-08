@@ -31,6 +31,7 @@ class FakeApi:
     """Colab as gc_profile sees it: a listing, a meter, assign/unassign/find, keep-alive."""
 
     confirm_gone = ColabApi.confirm_gone
+    gone_signal = ColabApi.gone_signal
     meter_agrees = ColabApi.meter_agrees
     refresh_proxy = ColabApi.refresh_proxy
 
@@ -123,9 +124,9 @@ def events(kind):
 
 
 def age_orphan_misses(who="alpha", minutes=4):
-    """ps closes a ledger runtime with no session only once a check at least 3 min earlier missed it too (round 19,
+    """A runtime the meter alone says is gone is closed only once a check at least 3 min earlier missed it too (round 19,
     U6): move the checks so far back."""
-    path = profile_dir(who) / "orphans-missed.json"
+    path = profile_dir(who) / "missed.json"
     path.write_text(json.dumps({e: ago(minutes) for e in json.loads(path.read_text(encoding="utf-8"))}),
                     encoding="utf-8")
 
@@ -639,6 +640,9 @@ def test_ps_prunes_only_with_a_second_signal(colab, run_cli):
     run_cli("ps", json_out=True)
     assert set(runtimes._local_sessions(profile())) == {"one", "two"}
     colab["alpha"].meter = 1
+    run_cli("ps", json_out=True)
+    assert set(runtimes._local_sessions(profile())) == {"one", "two"}  # one check: not yet (round 20, V1)
+    age_orphan_misses()
     run_cli("ps", json_out=True)
     assert runtimes._local_sessions(profile()) == {}
 

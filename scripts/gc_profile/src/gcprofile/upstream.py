@@ -262,14 +262,18 @@ class SessionsGuard:
         if not dropped:
             return
         from .colab import api_for
-        from .runtimes import forget_gone
+        from .runtimes import forget_gone, judge_gone
 
         gone = []
         with _suppressed():
             with api_for(self.profile) as api:
                 for name, entry in dropped.items():
-                    if api.confirm_gone(endpoint=entry["endpoint"], url=entry.get("url"), token=entry.get("token"),
-                                        expires=entry.get("token_expires_at")):
+                    liveness = {"endpoint": entry["endpoint"], "url": entry.get("url"), "token": entry.get("token"),
+                                "expires": entry.get("token_expires_at")}
+                    # `colab stop` released it (as `down` does): one check settles it. A session the official
+                    # CLI pruned after one listing missed it waits for a second miss when only the meter agrees.
+                    if (api.confirm_gone(**liveness) if self.command in REMOVERS
+                            else judge_gone(api, self.profile, liveness) is True):
                         gone.append(name)
         for name in gone:
             with _suppressed():

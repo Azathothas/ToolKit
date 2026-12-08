@@ -519,6 +519,25 @@ def _join_record(endpoint: str) -> dict | None:
     return None
 
 
+def close_gone_join(profile, name: str | None, endpoint: str) -> str | None:
+    """A runtime gone without a leave (reclaimed, or forgotten): close its open tailscale.join when its key was a
+    minted ephemeral one (tailscale.leave, ok false, reason runtime_gone: the tailnet drops such a node by
+    itself). Any other join stays open; returns what to add to the caller's warning then, else None."""
+    from . import ledger
+
+    joined = _join_record(endpoint)
+    if joined is None:
+        return None
+    hostname = joined.get("hostname")
+    if joined.get("keySource") != "minted":
+        return (f"Its tailnet node {hostname} was joined with a key gc_profile did not mint (--authkey-file), which "
+                "may not be ephemeral: remove the node in the Tailscale admin console (its join stays open in "
+                "gc_profile ledger --open).")
+    ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
+                  hostname=hostname, ok=False, reason="runtime_gone", note="ephemeral node; the tailnet drops it")
+    return None
+
+
 def joined_hostname(endpoint: str) -> str | None:
     """The hostname a runtime joined with, if the ledger has it as still joined."""
     joined = _join_record(endpoint)

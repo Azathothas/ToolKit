@@ -76,16 +76,16 @@ def test_ps_never_stops_the_supervisor_of_the_runtime_that_took_the_name(colab, 
         # Between ps's read and its prune: `up dev` replaced the runtime, and its supervisor watches the new one.
         session("dev", "m-s-2")
         bound["endpoint"] = "m-s-2"
-        return True
+        return "proxy"
 
-    colab["alpha"].confirm_gone = gone
+    colab["alpha"].gone_signal = gone
     run_cli("ps", json_out=True)
     assert stopped == [] and _endpoints() == {"dev": "m-s-2"}
     # Bound to the gone runtime (or to none, while NAME still names it): stopped (a dead one: a live one
     # watching it is its owner, which records the end itself).
     session("w2", "m-s-3")
     session("w3", "m-s-4")
-    colab["alpha"].confirm_gone = lambda **kwargs: True
+    colab["alpha"].gone_signal = lambda **kwargs: "proxy"
     monkeypatch.setattr(keepalive, "status", lambda p, name: {"name": name, "state": "dead", "endpoint":
                                                                 {"w2": "m-s-3", "dev": "m-s-2"}.get(name)})
     colab["alpha"].live = [listing("m-s-2")]

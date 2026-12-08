@@ -221,7 +221,7 @@ def test_ps_closes_an_orphan_only_when_an_earlier_check_missed_it_too(colab, run
     age_orphan_misses()
     run_cli("ps")
     assert not any(i.get("endpoint") == "m-s-orphan" for i in ledger.open_items())
-    assert not (profile_dir("alpha") / "orphans-missed.json").exists()  # nothing left to remember
+    assert not (profile_dir("alpha") / "missed.json").exists()  # nothing left to remember
 
 
 # ---- U7: an SSH session takes back only its own start note ---------------------------------------------------------

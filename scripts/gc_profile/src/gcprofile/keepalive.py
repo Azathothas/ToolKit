@@ -897,7 +897,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     from . import kernel, ledger
     from .colab import api_for
     from .compat import read_sessions
-    from .runtimes import _store, forget_gone, no_second_signal
+    from .runtimes import UNCONFIRMED, _liveness, _store, forget_gone, judge_gone, no_second_signal
 
     log(f"keep-alive for {profile.name}/{name} ({endpoint or 'its session'}): every {interval_minutes:g} min, "
         f"mode={mode}, pid {os.getpid()}, console window: {console_attached()}")
@@ -951,10 +951,12 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
                         # Kept fresh without an exec (--mode ping): the proxy check needs a live token.
                         kernel.remember_proxy(_store(profile), name, session, listed)
                     else:
-                        verdict = api.confirm_gone(endpoint=session.endpoint, url=session.url, token=session.token,
-                                                   expires=session.token_expires_at)
-                        gone = bool(verdict)
-                        if not gone:
+                        verdict = judge_gone(api, profile, _liveness(session))
+                        gone = verdict is True
+                        if verdict == UNCONFIRMED:
+                            notes.append("missing (unconfirmed): listing lacks the runtime and the meter agrees, "
+                                         "once; gone if a check at least 3 min later still misses it")
+                        elif not gone:
                             notes.append("listing lacks the runtime but it still answers" if verdict is False
                                          else f"listing lacks the runtime and {no_second_signal(api)}")
                 except GcError as error:

@@ -356,7 +356,7 @@ by design:
   `meter_unavailable`). A runtime that stays unknown can be dropped with
   `down NAME --forget`: `runtime.gone` with `verified: false`,
   `forgotten: true`, after a warning, refused (`still_listed`) while it is
-  listed;
+  listed and (`still_answers`) while its proxy answers;
 - keep-alive runs on kernel activity alone (`--mode ping` is refused);
 - a runtime is released and verified only through the backend recorded with
   it, so switching a profile's backend never "releases" a runtime the other
@@ -553,16 +553,35 @@ nbh; `runtime.release`/`runtime.gone`, `keepalive.stop`, `tailscale.leave`,
 `measure.finish`, keyed by endpoint or run ID). `ps`, `up`, `exec`/`sh`
 and the keep-alive supervisor write `runtime.gone` (and drop the local
 session and `<profile>/activity/<endpoint>`) when two signals agree Colab
-reclaimed a runtime on its own. A ledger runtime with no session (no proxy
-to ask, so the meter is the second signal) is closed by `ps` only when the
-listing also missed it at a check at least 3 min earlier
-(`runtimes.ORPHAN_DEBOUNCE`; the first miss is kept in
-`<profile>/orphans-missed.json`, and forgotten once it is listed again or
-closed): one glitch of the listing and the meter, one Colab service, cannot
-close it. `measure lifetime` does the same for its runtime
+reclaimed a runtime on its own. Only the runtime's proxy answering 404/410
+acts at once (`ColabApi.gone_signal` says which signal agreed). When the
+meter is the second signal - a ledger runtime with no session (no proxy to
+ask), or a session whose proxy cannot be asked (an expired token, a 401, a
+5xx) - `runtimes.judge_gone` takes it for gone only when the listing also
+missed it, the meter agreeing, at a check at least 3 min earlier
+(`runtimes.ORPHAN_DEBOUNCE`): one glitch of the listing and the meter, one
+Colab service, cannot end it. The first miss is kept per endpoint in
+`<profile>/missed.json` (under `missed.json.lock`), written only when the
+meter agrees, forgotten once the runtime is listed again, answers, the meter
+disagrees or it is gone, and taken for a fresh first miss once it is over
+30 min old (`MISS_STALE`). Until the second miss the runtime is "missing
+(unconfirmed)" (`UNCONFIRMED`): `ps` warns, `up NAME` and `exec`/`sh`
+refuse with `gone_unconfirmed`, a keep-alive cycle notes it, and nothing is
+pruned. `ps` (sessions and orphans), `exec`/`sh` (`_fresh_state`, and a
+kernel 401/404), `up NAME`, the keep-alive supervisor and a session the
+official CLI pruned all go through it (one `colab stop` dropped was
+released, as by `down`: one check settles it). `runtimes.forget_gone` (and
+`down --forget`) also closes the runtime's open `tailscale.join` with a
+`tailscale.leave` (`ok: false`, `reason: runtime_gone`, note "ephemeral
+node; the tailnet drops it") when its `keySource` is `minted`; any other
+join stays open, and the warning says to remove the node
+(`tailscale.close_gone_join`). `measure lifetime` does the same for its runtime
 (`GONE_CONFIRM_SECONDS`, `firstMissAt` in its polls), asking its proxy first.
 `down NAME --forget` writes `runtime.gone` with `verified: false`,
-`forgotten: true`. `ps` leaves a runtime whose owner is alive
+`forgotten: true`; it is refused for an endpoint with neither a session nor
+a `runtime.create` in the profile (`session_not_found`), while the listing
+names it by endpoint, the session's URL or the recorded `runtimeId`
+(`still_listed`), and while its proxy answers (`still_answers`). `ps` leaves a runtime whose owner is alive
 to that owner: a running keep-alive supervisor of that very runtime (each
 records the endpoint it was started for, and stops with `session_replaced`
 once its NAME names another one), or the unfinished measurement on this host
@@ -607,7 +626,9 @@ does not see its bytes), and with ssh-config's `ServerAliveInterval 30` bytes
 flow every 30 s anyway, so a byte count could not tell idle from busy. A
 session that never connected takes its start note back (only if nothing else
 noted activity since: the start note ends with a nonce, `... ssh 1f2e3d4c`,
-so another session's note in the same second is never taken for it) and notes nothing at its end: `colab ssh` exits with
+so another session's note in the same second is never taken for it; the
+check and the take-back run under `<profile>/activity/.lock`, which every
+note is written under too, so a note made in between is never undone) and notes nothing at its end: `colab ssh` exits with
 ssh's 255, the bridge (`ssh --proxy-mode`) with 1 (handshake failed) or 2 (no
 key or session), or the call was refused before the official CLI ran. A
 session ended by a signal (ssh ends its ProxyCommand with SIGHUP: 130 here)
@@ -1003,7 +1024,9 @@ join's socket when there is none), `reason` (only when it did not log out:
 listing's proxy, no local session). It is written when the node left, or
 when its key was a minted ephemeral one (the leave stops tailscaled either
 way, and the tailnet drops such a node once it is offline); a node with an
-`--authkey-file` key that did not log out stays open in `ledger --open`.
+`--authkey-file` key that did not log out stays open in `ledger --open`. A
+runtime that is gone without a leave (reclaimed, or `down --forget`) closes
+a minted key's join the same way (`ok: false`, `reason: runtime_gone`).
 
 ### Tailnet policy for fleet workers
 

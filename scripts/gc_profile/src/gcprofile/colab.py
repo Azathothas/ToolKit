@@ -606,13 +606,22 @@ class ColabApi:
         answering, or the meter counts more. None: missing from the listing
         but no second signal is available.
         """
+        signal = self.gone_signal(endpoint=endpoint, url=url, token=token, runtime_id=runtime_id, expires=expires)
+        return signal if signal in (False, None) else True
+
+    def gone_signal(self, *, endpoint: str, url: str | None = None, token: str | None = None,
+                    runtime_id: str | None = None, expires: datetime | None = None) -> str | bool | None:
+        """confirm_gone, saying which second signal agreed: "proxy" (its 404/410: gone, at once) or "meter" (one
+        check only: the listing and the meter are one Colab service, so callers wait for a second miss,
+        runtimes.judge_gone). False and None as in confirm_gone."""
         live = self.assignments()
         if any(item.matches(endpoint, url, runtime_id) for item in live):
             return False
         alive = self.proxy_alive(url, token, expires)
         if alive is not None:
-            return not alive
-        return self.meter_agrees(len(live))
+            return False if alive else "proxy"
+        agrees = self.meter_agrees(len(live))
+        return "meter" if agrees else agrees
 
     def meter_agrees(self, listed: int) -> bool | None:
         """Whether the meter counts no more runtimes than the `listed` ones (a second signal that one missing
