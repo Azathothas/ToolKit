@@ -1,0 +1,6 @@
+| RUN | SHAPE | CU/h | MIN | ACCOUNT CU SPENT | CPU | GCE TYPE | ZONE | vCPU | RAM GiB | KERNEL | VIRT | KVM | SHA256 1c MB/s | SHA256 all MB/s | PY SCALE EFF | MEMCPY GB/s | DISK W MB/s | DISK R MB/s | NET Mbps | getppid ns | fork+exec us | STEAL % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 20261208T090514Z-acct1-standard-1 | standard | 0.08 | 3.8 | 0.0 | Intel(R) Xeon(R) CPU @ 2.20GHz |  |  | 2 | 12.7 | 6.6.159+ | docker | no /dev/kvm | 225.8793 | 264.0555 | 0.3733 | 9.999 | 245.9576 | 2582.0434 | 951.0961 | 166.612 | 816.116 | 0.1276 |
+| 20261208T090903Z-acct1-standard-2 | standard | 0.08 | 3.5 | 0.0181 | Intel(R) Xeon(R) CPU @ 2.20GHz |  |  | 2 | 12.7 | 6.6.159+ | docker | no /dev/kvm | 324.058 | 273.7166 | 0.7726 | 4.873 | 245.6163 | 2870.8807 | 2143.9227 | 126.64 | 876.084 | 0.1505 |
+| 20261208T091232Z-acct1-highmem-1 | highmem | 0.26 | 3.7 | 0.0229 | Intel(R) Xeon(R) CPU @ 2.20GHz |  |  | 8 | 51.0 | 6.6.159+ | docker | no /dev/kvm | 330.9568 | 1303.451 | 0.4939 | 5.091 | 288.7375 | 2608.5128 | 1000.4917 | 117.653 | 926.735 | 0.6612 |
+| 20261208T091612Z-acct1-highmem-2 | highmem | 0.26 | 2.6 | 0.0 | AMD EPYC 7B12 |  |  | 8 | 51.0 | 6.6.159+ | docker | no /dev/kvm | 1560.4637 | 11671.055 | 0.594 | 17.72 | 315.8751 | 6740.3026 | 1603.9172 | 77.854 | 547.388 | 0.0519 |

@@ -1,0 +1,127 @@
+# Measurements: Colab Pro CPU runtimes (2026-12-08)
+
+Live runs made with `gc_profile` 1.0.0 (official `google-colab-cli` 0.8.1)
+on one Colab **Pro** account. Every runtime was created and released through
+the ledger (`~/.gc_profiles.d/ledger.jsonl`). Raw data sits next to this file:
+
+| directory | what |
+| --- | --- |
+| [`runs/`](runs/) | `measure run --shape all --count 2 --only probe,bench,podutils`: 4 full runs |
+| [`lottery/`](lottery/) | `measure run --shape all --count 8 --only probe`: which hardware an allocation gets |
+| [`experiments/`](experiments/) | `measure concurrency`, `measure lifetime`, `up --cpu` |
+| [`summary.md`](summary.md) | `measure summarize --markdown` over `runs/` |
+
+Each run directory has `manifest.json` (timings, meter samples, release
+proof), `probe.json`, `bench.json`, `podutils.json` and the raw guest logs.
+Medians of 3 repeats unless noted.
+
+---
+
+## What you get
+
+| | standard | high-RAM |
+| --- | --- | --- |
+| price (account meter delta) | **0.08 CU/h** | **0.26 CU/h** |
+| vCPUs (cgroup v2 `cpu.max`: none) | 2 (1 core x 2 threads) | 8 (4 cores x 2 threads) |
+| RAM | 12.7 GiB | 51 GiB |
+| disk (`/` overlay, also `/content`) | 226 GiB, ~1% used | same |
+| OS / kernel | Ubuntu 24.04.5, 6.6.159+ | same |
+| CPU model (lottery) | Intel Xeon @ 2.20GHz or AMD EPYC 7B12 | same two |
+| time to assign | ~4 s | ~4 s |
+| kernel up + 4 guest files uploaded | ~5 s | ~5 s |
+
+At 0.08 CU/h, the 200 CU in this account would keep a standard runtime up for
+about 2,500 hours. The meter itself is account-wide: the price above is the
+step in `consumptionRateHourly` when a runtime is added, and three standard
+runtimes show 0.24 CU/h (linear).
+
+⚠ **Hardware lottery.** The same shape lands on two very different machines.
+Of 6 lottery allocations, 2 were AMD EPYC 7B12 (Zen 2, SHA-NI) and 4 Intel
+Xeon @ 2.20GHz (no SHA-NI, no AVX-512), across Iowa, South Carolina, Oregon,
+Washington DC, Nevada, Singapore and Groningen egress. Colab picks the region.
+`gc_profile up --cpu EPYC` re-rolls until it gets the one you want.
+
+## Host environment (probe)
+
+- **A Docker container on a GCE VM.** `systemd-detect-virt` = `docker`, DMI =
+  Google Compute Engine, hypervisor flag set, KVM hypervisor (lscpu). Not gVisor.
+- **No nested virtualization.** No `/dev/kvm`, no `vmx`/`svm` flag, no kvm
+  modules. VMs only run under emulation (QEMU TCG); see podvm below.
+- **Root with `CAP_SYS_ADMIN`.** Capabilities include `SYS_ADMIN`, `SYS_PTRACE`,
+  `NET_RAW` and `MKNOD`. `unshare -Ur`, `-m`, `-n` and `-p -f` all work, so user,
+  mount, net and pid namespaces are available. Rootless containers and
+  podvm's namespace rung work. Docker and podman are not installed.
+- **perf.** `perf_event_open` works for software events (task-clock) but
+  returns `ENOENT` for hardware cycles and instructions: no virtual PMU.
+  `perf_event_paranoid` = 2. No `perf` binary.
+- **GCE metadata server answers 404** for zone, machine-type and instance id:
+  the container cannot see which VM it is on.
+- **Limits.** `nofile` 1,048,576; cgroup v2 with no CPU quota and no memory limit
+  inside the container (the VM size is the limit).
+- **Toolchain present.** gcc/g++ 13.3, make, cmake, git, Python 3 (the kernel
+  runs 3.13), node/npm, java, curl, wget, openssl 3.0.13, ssh/sshd, rsync, tmux.
+
+## Benchmarks (`bench.py`, medians)
+
+| | std #1 Xeon | std #2 Xeon | hm #1 Xeon | hm #2 EPYC |
+| --- | --- | --- | --- | --- |
+| openssl sha256, 1 process (MB/s) | 226 | 324 | 331 | **1,560** |
+| openssl sha256, all vCPUs (MB/s) | 264 | 274 | 1,303 | **11,671** |
+| openssl aes-256-gcm, 1 process (MB/s) | 1,837 | 2,842 | 2,797 | 3,891 |
+| Python scaling, all vCPUs vs 1 (x) | 0.75 | 1.55 | 3.95 (4.03 at 4) | 4.75 |
+| C compile throughput (functions/s) | 110 | 125 | 134 | 224 |
+| memcpy (GB/s) | 10.0 | 4.9 | 5.1 | **17.7** |
+| memory latency, pointer chase (ns) | 150 | 144 | 147 | 139 |
+| disk seq write, O_DIRECT+fsync (MB/s) | 246 | 246 | 289 | 316 |
+| disk seq read, O_DIRECT (MB/s) | 2,582 | 2,871 | 2,609 | 6,740 |
+| 4 KiB write+fsync p50 / p99 (ms) | 6.9 / 10.8 | 5.0 / 7.0 | 6.2 / 9.5 | 3.6 / 4.8 |
+| download, speed.cloudflare.com 50 MB (Mbps) | 951 | 2,144 | 1,000 | 1,604 |
+| `getppid` (ns) | 167 | 127 | 118 | 78 |
+| fork+exec (us) | 816 | 876 | 927 | 547 |
+| page fault, 4 KiB touch (ns) | 1,929 | 2,299 | 1,879 | 895 |
+| CPU steal over the run (%) | 0.13 | 0.15 | 0.66 | 0.05 |
+
+Readings:
+- The 2 vCPUs of a standard runtime are one core's two hyperthreads: all-core
+  openssl gains only 1.17x. Python multi-process scaling is 0.75-1.55x.
+- High-RAM's 8 vCPUs scale like 4 cores: about 4x at 4 workers, little more at 8.
+- Syscalls and page faults cost 2-4x native: VM, container and mitigations
+  together (compare `vps-setup/experiments` bare-metal numbers). EPYC hosts
+  roughly halve every one of these.
+- Disk is network-backed persistent disk (about 250-300 MB/s write, ms-scale
+  fsync), and reads mostly come from cache.
+
+## PodUtils (podvm v0.2.0-beta.43, podos-20261203)
+
+| tier | result |
+| --- | --- |
+| default ladder | `namespace` rung (pid+mount namespaces), `alpine` echo in **2 s** |
+| `--podvm-tier=machine` | QEMU 11.1.3 TCG booting podos `pvm-guest-bzimage`: works, **14-15 s** cold (no KVM) |
+| `--podvm-tier=runsc` | ⛔ fails on both shapes: `starting sandbox: creating process: out of memory` (not RAM size: 12 and 51 GiB alike) |
+| `doctor` | exit 1: machine profile "refused" until QEMU is fetched; `store_exec` ok |
+
+The runsc failure is worth reporting to PodUtils/podvm with `podutils.json`.
+
+## Colab behaviour (experiments)
+
+| question | observed |
+| --- | --- |
+| concurrent CPU runtimes per account | **3**. The 4th assign gets HTTP 412 (`too_many_assignments`) |
+| billing of concurrent runtimes | linear: 0.08, 0.16, 0.24 CU/h |
+| allocation rate limit | after about 10 assigns in 20 min, assigns get HTTP 503 for about 10 min (both shapes), then a burst of about 6 succeeds, then 503 again |
+| unassign | HTTP 204; a second unassign is 404 (gc_profile treats both as released) |
+| keep-alive route | `GET /tun/m/<endpoint>/keep-alive/` answers 200 |
+| native SSH on Windows | works with Git's OpenSSH and Windows' OpenSSH, about 7-10 s to a shell; no Tailscale needed |
+| file transfer (contents API) | 20 MB up in 15 s, down in 7 s, checksums equal |
+| idle lifetime, no keep-alive | *running* |
+| idle lifetime, ping keep-alive only | *running* |
+
+## Reproduce
+
+```bash
+gc_profile measure run --shape all --count 2 --repeats 3 --only probe,bench,podutils --out measurements/runs
+gc_profile measure run --shape all --count 8 --only probe --out measurements/lottery
+gc_profile measure concurrency --max 8 --out measurements/experiments
+gc_profile measure lifetime --keepalive none --warmup --max-hours 6 --out measurements/experiments
+gc_profile measure summarize measurements/runs --markdown measurements/summary.md
+```
