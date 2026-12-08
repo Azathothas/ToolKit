@@ -258,8 +258,11 @@ Nothing revokes implicitly.
   `gc_profile proxy`): measured, a runtime that got only an SSH command every
   20 min after its warm-up, no kernel execution, was never reclaimed idle up
   to its 6 h cap. SSH over a runtime's tailnet node (`tailscale`), which never
-  passes Colab's proxy, is not measured yet, and neither is whether an open
-  SSH connection with nothing on it counts. `up` and `ps` therefore report
+  passes Colab's proxy, does **not** count (measured: a runtime that got only
+  tailnet SSH every 20 min was reclaimed like an idle one, and so was a
+  tailnet-joined control with no SSH), so a worker reached only over the
+  tailnet needs an exec keep-alive. Whether an open Colab SSH connection with
+  nothing on it counts is not measured. `up` and `ps` therefore report
   `expectedReclaimAt`: the last activity gc_profile knows of (its own
   `exec`/`sh`/keep-alive, and its `ssh`/`proxy` sessions, noted as each
   starts and as it ends, not in between; one that never connected, ssh's
@@ -470,7 +473,7 @@ Results from this repository's own runs are in
 | --- | --- |
 | 3 CPU runtimes per account at once (HTTP 412) | `too_many_assignments`; `up --profiles a,b` uses the next account. `up` skips the request at the cap (an account's own: `set NAME --max-runtimes N`, or `GC_PROFILE_MAX_RUNTIMES`; 0 turns the local check off), and Colab's 412 decides either way |
 | a burst of 6-10 assigns in about 20 min gets that account HTTP 503 for 9-27 min | refuses locally before calling Google (`assign_budget_exhausted`, default 5 per 20 min, `GC_PROFILE_ASSIGN_BUDGET` / `GC_PROFILE_ASSIGN_WINDOW_MIN`), one assign at a time per account (so parallel `up`s cannot burst), skips the request at the runtime cap, honours a per-account cooldown (30 min, then 60) after a `throttled` reply (503, or 429 should Google move it, whatever ErrorInfo it carries: `RATE_LIMIT_EXCEEDED` stays in `details.errorInfo`; on the public backend, a create operation failing `RESOURCE_EXHAUSTED`), never repeats a throttled POST |
-| a runtime with no activity for about 3 h is reclaimed; kernel executions are activity, and so is SSH through Colab's proxy (measured); keep-alive pings are not (SSH over a tailnet node: not measured yet) | `keepalive` runs a no-op on the kernel (`--mode exec`, the default); `up` and `ps` report `expectedReclaimAt`, counting gc_profile's own `ssh` and `proxy` sessions |
+| a runtime with no activity for about 3 h is reclaimed; kernel executions are activity, and so is SSH through Colab's proxy (measured); keep-alive pings are not, and neither is SSH over a tailnet node or tailscaled's own traffic (measured) | `keepalive` runs a no-op on the kernel (`--mode exec`, the default); `up` and `ps` report `expectedReclaimAt`, counting gc_profile's own `ssh` and `proxy` sessions |
 | the tunnel API is announced to go away (google-colab-cli#289) | a public-API backend: `gc_profile set NAME --quota-project P --backend public` (or `auto`); `doctor` probes both. ⚠ **Unverified**: no account here has reached it yet, its replies are read from the announcement, and it has no meter and no keep-alive route. It is the one fallback, so it is a single point of failure; `doctor` warns for every profile that uses it |
 
 Every assignment is announced in the ledger before it is requested and

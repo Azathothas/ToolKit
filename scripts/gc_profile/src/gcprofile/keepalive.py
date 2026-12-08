@@ -6,7 +6,7 @@ Two signals, either or both (`--mode`):
          last activity; a kernel execution is activity, and so is SSH
          through Colab's proxy (`gc_profile ssh`/`proxy`, which note it),
          while pings are not. SSH over a runtime's tailnet node, which never
-         passes that proxy, is not measured yet. A kernel busy with the
+         passes that proxy, is not (measured), nor is tailscaled's own traffic. A kernel busy with the
          user's own cell counts as alive.
   ping - GET /tun/m/<endpoint>/keep-alive/ (what the Colab web UI sends);
          measured: answered 200 every time, yet it alone did not delay

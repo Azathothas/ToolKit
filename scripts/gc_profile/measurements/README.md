@@ -119,14 +119,19 @@ The runsc failure is worth reporting to PodUtils/podvm with `podutils.json`.
 | idle lifetime, ping keep-alive only (every 20 min) | reclaimed between minute **181.4 and 186.4**, every ping answered 200: the route does not keep a runtime alive. One stray exec reached it at about minute 182 (`NOTE.json`), probably too late |
 | lifetime, exec keep-alive (a no-op cell every 20 min) | **never reclaimed**: present at all 96 polls up to its 8 h cap (minute 483.4), then released and verified gone; 0.08 CU/h throughout (`experiments/20261208T095212Z-acct2-lifetime-standard-exec/`) |
 | lifetime, Colab SSH only (`gc_profile ssh NAME -- CMD` every 20 min, no kernel execution after the warm-up) | **never reclaimed**: present at all 72 polls up to its 6 h cap (minute 362.4), then released and verified gone; each SSH call was proven to reach the runtime (`NOTE.json`) (`experiments/20261208T144605Z-acct1-lifetime-standard-none-d2b1/`) |
+| lifetime, tailnet SSH only (warm-up, `tailscale up` with a minted tagged key, then plain `ssh root@<tailnet ip>` every 20 min; never through Colab's proxy) | reclaimed between minute **176.3 and 181.3** (gone 22:42:24Z), like the idle twins; every SSH call had succeeded, the last at minute ~162 (`experiments/20261208T194054Z-acct2-lifetime-standard-none-2dd5/`) |
+| lifetime, tailnet joined, no SSH (control for the row above) | reclaimed between minute **181.2 and 186.3**: tailscaled's own DERP traffic does not count either (`experiments/20261208T194151Z-acct2-lifetime-standard-none-2972/`) |
+| after a reclaim | the reclaimed VM still answered tailnet SSH ~25 s after Colab stopped listing and billing it (22:42:49Z), and timed out from 22:43:39Z on (`after-reclaim.jsonl` in the tailnet run) |
+| after a release (`down`) | the runtime's proxy still answered `/api/kernels` with real kernels 81 s after the unassign, and 404 from about 2.3 min (`after-release.jsonl` in the Colab-SSH run): 'still answering' is not 'still assigned' |
 
 So Colab reclaims a CPU runtime about **3 h after its kernel last ran
 something** (the earliest at minute 176.3: gc_profile's `expectedReclaimAt`
 uses 175); keep-alive pings do not count, kernel executions do, and so does
 **Colab's own SSH** (`gc_profile ssh`, which goes through Colab's proxy): a
 runtime that got only SSH commands every 20 min outlived its 6 h cap.
-SSH over a runtime's tailnet node (which never passes Colab's proxy) is being
-measured separately. How long an
+SSH over a runtime's tailnet node does **not** count (it never passes Colab's
+proxy), and neither does tailscaled's own traffic: a worker reached only over
+the tailnet needs an exec keep-alive to live past about 3 h. How long an
 exec-kept runtime lasts at most is not measured beyond 8 h (the cap of the one run, which Colab never reclaimed).
 
 ## Fleet probe (`fleet/`)
