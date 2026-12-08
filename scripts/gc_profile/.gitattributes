@@ -1,0 +1,7 @@
+# LF everywhere: the sh launcher and guest scripts run on Linux; Python and
+# PowerShell 7 read LF fine. cmd.exe batch files are the one CRLF exception.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.zip binary
+*.png binary
