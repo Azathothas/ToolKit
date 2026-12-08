@@ -188,7 +188,12 @@ agree the runtime is gone (`runtime.gone`), kept otherwise, with an `info:`
 line; the sessions it created are recorded in the ledger
 (`runtime.create`, `purpose: colab`, the backend `upstream.PASSTHROUGH_BACKEND`,
 the one `profile_env` sets: `colab ssh` and `proxy`'s auto-created runtimes
-too). A gc_profile killed mid-run needs no marker: what the official CLI
+too). What counts is the ledger, not what the official CLI was handed: every
+session whose endpoint has no open `runtime.create` (and that gc_profile did
+not release or see gone) is recorded, so one whose record failed (a ledger
+that could not be read or written at the end of an earlier pass-through)
+is recorded by the next pass-through, or by `ps` (for a listed one), as
+`purpose: reconciled`. A gc_profile killed mid-run needs no marker: what the official CLI
 added is absorbed by the next read, and nothing it removed is taken. A torn
 `sessions.json` afterwards (the official CLI killed mid-write) adds nothing,
 with a warning; after `colab stop` the sessions it named are checked with
@@ -336,7 +341,7 @@ by design:
 | answers an empty listing the meter contradicts (or cannot confirm, on the tunnel) | `listing_unverified`; `down --all` releases nothing and fails instead of "nothing to release" |
 | answers the meter with neither `consumptionRateHourly` nor `assignmentsCount` (a literal `{}`) | no information: never "0 runtimes", so never the second signal that a runtime is gone, nor a confirmation of an empty listing (a real meter sends its rate, 0 included; JSON omits only a zero count) |
 | cannot be asked (an OAuth refresh, a listing error, a changed schema) during a keep-alive cycle | the cycle's listing check is "unknown", not a failure: the no-op still runs (on the stored proxy token if needed) and only its own failure counts; a listing that shows the runtime gone (two signals) or replaced still stops the supervisor |
-| drops a runtime from the listing that still answers | keeps it (`listing_inconsistent`; `meter_unavailable` when no second signal exists), never assigns a duplicate |
+| drops a runtime from the listing that still answers | keeps it while the meter counts more runtimes than the listing shows (a listing lagging behind an assign) or cannot say (`listing_inconsistent`; `meter_unavailable` when no second signal exists), never assigns a duplicate; one the meter does not count either is gone (`confirm_gone`): observed live, Colab's proxy kept answering 200 with a real `/api/kernels` list for at least 1-2 min after an unassign (204, the listing empty, the meter at rate 0 and 0 assignments). A session whose runtime the ledger records as released or gone is pruned by `ps` without asking the proxy at all |
 | answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call) |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
 | throttles an account (503 HTML, or 429, on POST assign; on the public backend a create operation failing with code 8, RESOURCE_EXHAUSTED) | `throttled` + per-account cooldown file (30 min, doubling to 60), whatever ErrorInfo comes with it (`RATE_LIMIT_EXCEEDED` stays in `details.errorInfo`); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the runtime cap; `up --profiles` fails over, but never over an assign whose outcome is unknown (`details.assignOutcome: "unknown"`): that one may still land, so it ends in `assign_in_doubt` |
@@ -414,7 +419,10 @@ process, `upstream.profile_env` for the official CLI it runs (whose ssh and
 ssh-keygen it starts by bare name, from `gc_profile ssh` and `proxy`), and
 gc_profile's own lookups (`fsutil.find_tool`: ssh, ssh-keygen, tailscale,
 cygpath, uv) search `PATH`'s absolute directories one by one and run what
-they find by full path. Until round 16, `doctor` ran a planted `ssh.exe`
+they find by full path; on Windows they take only an `.exe` or `.com`, never
+the `.cmd` or `.bat` that `PATHEXT` (and `shutil.which`) would take as well,
+which cmd.exe would run, parsing every argument a second time (`doctor`
+looks for a `uv.cmd`/`uv.bat` shim by name, to warn about it). Until round 16, `doctor` ran a planted `ssh.exe`
 (`ssh -V`), and every converted path argument under Git Bash a planted
 `cygpath.exe`.
 `gc_profile.ps1` runs its native commands with `$ErrorActionPreference =
@@ -472,7 +480,11 @@ with its arguments parsed a second time, so an `&` escaped for the first
 parse (`print(1)^^^&calc` typed at a prompt reaches the launcher as
 `print(1)^&calc`) would split the shim's command line and run what follows.
 As a batch file it is itself subject to cmd.exe's parsing of its arguments
-(quote `&`, `|`, `<`, `>`, `^`; `%` in a batch file is `%%`).
+(quote `&`, `|`, `<`, `>`, `^`; `%` in a batch file is `%%`). It scans its
+own words for `--json` once, at the top, with SHIFT and GOTO: until round
+17 that scan ran in `call :sync_failed %*`, and CALL parses its line a
+second time, so an argument holding an escaped `&` or `|` aborted the call
+silently and a failed sync went unreported.
 `tests/test_launchers.py` runs it with a `uv.exe` stand-in only.
 
 A process without a console at all (started detached: a background job of a
@@ -514,7 +526,7 @@ reason the supervisor stopped, the same as `stopReason` in its state file
 (`keepalive.py` defines them): `max_hours`, `requested` (a plain `stop`, a
 SIGTERM), `session_removed`, `session_replaced`, `runtime_gone`,
 `runtime_released` (`down`), `measurement_finished`, `too_many_failures`,
-`ping_unsupported`; `dead` / `terminated` when `stop` found it dead or had to
+`ping_unsupported`, `start_failed`; `dead` / `terminated` when `stop` found it dead or had to
 terminate it and was given no reason. The supervisor records it on its way
 out; `stop` records it for one that was dead or had to be terminated, with
 `method` (`stopMethod` in the state file) saying which. Lines and files from
@@ -552,7 +564,7 @@ keep-alive would keep it billing until the experiment's deadline.
   the others `inProgress`.
 - `runtime.create` records the `backend` (tunnel when absent: older lines),
   optional `labels` (`up --label`), and `purpose` (`up`, `measure`, `adopt`,
-  `colab`, ...). Labels are identifiers, stored and shown as given: the
+  `colab`, `reconciled`: a session found with no open `runtime.create`, ...). Labels are identifiers, stored and shown as given: the
   redaction that scrubs every value under a secret-named key (`token`,
   `password`, ...) does not apply to the keys inside a `labels` map, which
   are the user's names (`--label token=fleet7` stays selectable with
@@ -584,7 +596,15 @@ keep-alive would keep it billing until the experiment's deadline.
   gone: NAME's supervisor is stopped only when it is bound to that endpoint
   (or records none while NAME still names it), so a prune of an old
   runtime never stops the supervisor of the one `up` put under the name
-  since (`runtimes.stop_bound_supervisor`).
+  since (`runtimes.stop_bound_supervisor`). A session Colab no longer lists
+  whose endpoint's latest ledger line is a `runtime.release` or
+  `runtime.gone` (no later `runtime.create`) is pruned by `ps` without
+  asking Colab, live owner or not, and its bound supervisor stopped
+  (`runtime_released` / `runtime_gone`): the ledger is the authority for
+  "gc_profile released it", and the proxy is not (it can answer for a
+  minute or more after an unassign). Such a session is one an older
+  process left (a release from before round 14, whose sessions.json
+  removal the store never takes).
   `tailscale.join` also records `networking` (`tun` or `userspace`) and,
   after `up --tun`, `tunRequested` and `tunFallback` (why TUN was not used).
 - A failed compaction (Windows refusing the replace while a reader holds the
@@ -636,22 +656,38 @@ and a service with it, so a new session is used; with
 `systemd-run` that fails started nothing: a new session then (`detached`,
 with why in its log); one that does not answer within 30 s may have
 started it, so nothing is started a second time. On both paths success is
-the supervisor's own record (`pidFrom: supervisor`, waited for 30 s), not
-systemd-run's exit or a wall clock: a supervisor that exits first (a new
-session's exit is seen) is `keepalive_start_failed` (exit 1), its record
-left `stopped` with `stopReason: start_failed`, so one that still comes up
-finds it not its own and exits. One still silent after 30 s (a service's
-exit is not seen) is a `still starting` warning, its record left
-`starting` (a service has no pid of its own to watch: `status` reads it
-`dead` once `start` has returned, until the supervisor records itself). `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` pass the spawn
+the supervisor's own record (`pidFrom: supervisor`, then `codeLoaded`,
+waited for 30 s), not systemd-run's exit or a wall clock: a supervisor that
+exits first is `keepalive_start_failed` (exit 1), its record left `stopped`
+with `stopReason: start_failed`, so one that still comes up finds it not
+its own and exits. A new session's exit is seen through its handle, a
+service's through `systemctl --user show -p
+ActiveState,Result,ExecMainStatus,LoadState UNIT`: `inactive`, `failed` or a
+unit no longer loaded (`--collect` unloads it once it ends) has exited; a
+systemd-run that timed out counts the unit only once it has been seen up.
+One still silent after 30 s, its unit still `active` or `activating`, is a
+`still starting` warning, its record left `starting` with the unit's name
+(`unit`): a service has no pid of its own to watch, so `status` reads it
+live while that unit is active or activating (and `dead` once it is not),
+a parallel `start` or `resume` leaves it alone, and `doctor` does not call
+it dead. `stop` waits for that unit as for a pid, and when the supervisor
+does not exit runs `systemctl --user stop --no-block UNIT` (and keeps
+waiting for the unit); a `starting` record whose
+`start` has returned (its `spawn` written) is closed in the ledger by
+`stop` itself (`method: dead` or `terminated`), not left to that start. `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` pass the spawn
 allowlist for `systemd-run --user` and `loginctl`. Verified only against
 stand-ins (`tests/test_round13.py`: `systemd-run` and `loginctl` scripts on
 PATH, linger yes/no/unknown, an early and a late `systemd-run` failure, a
-supervisor that exits or stays silent): the commands, their arguments and
-the decisions. Not verified on a real systemd here: that it takes a bare
+supervisor that exits or stays silent; `tests/test_round17.py`: a
+`systemd-run` that keeps a state file per unit and a `systemctl` that
+answers `show` and `stop` from it, a service that exits before it records
+itself, a slow one, and `stop`): the commands, their arguments and the
+decisions. Not verified on a real systemd here: that it takes a bare
 `--setenv=NAME` and `StandardOutput=append:` (an older systemd that does
-not fails systemd-run, and the supervisor starts in a new session), and
-that a real service's supervisor survives a logout with lingering. On Windows it must also leave the job object of whatever
+not fails systemd-run, and the supervisor starts in a new session), what
+a real `systemctl --user show` prints for a unit that `--collect` has
+unloaded (read as ended: `LoadState=not-found` or `ActiveState=inactive`),
+and that a real service's supervisor survives a logout with lingering. On Windows it must also leave the job object of whatever
 started it: terminals, agents' sandboxes, CI runners and Task Scheduler run
 their processes in jobs, often with kill-on-close. `CREATE_BREAKAWAY_FROM_JOB`
 alone is not enough: a job without `JOB_OBJECT_LIMIT_BREAKAWAY_OK` refuses it,
@@ -713,15 +749,20 @@ that is `starting` or `running` (and alive) is left as it is, so a parallel
 writes a `starting` record with a fresh spawn token and its own pid, and
 lets the lock go for the spawn itself (up to a minute through WMI), so
 `status` and `stop` are never held up by it. `status` reads `starting` as
-live while that `start` (or what it spawned) runs, and as `dead` once it is
-gone. After the spawn `start` merges the spawned pid in as `launcherPid`
+live while that `start` (or what it spawned, or its systemd unit) runs, and
+as `dead` once it is gone. After the spawn `start` merges the spawned pid in as `launcherPid`
 (and as `pid`, state `running`, until the supervisor has recorded itself),
 only while the record still carries its token. The supervisor gets the token
 (`--spawn-token`) and records itself (`record_self`, `pidFrom: supervisor`,
 state `running`; `start` waits for that up to 30 s on every path: for a
 detached, breakaway or in-job child its exit is seen through its handle,
-for WMI through its bootstrap, which waits for the supervisor; one that
-ends first is `keepalive_start_failed`; one still silent is not (until
+for WMI through its bootstrap, which waits for the supervisor, for a
+systemd service through its unit; and then for the supervisor's
+`codeLoaded: true`, which it writes once `load_cycle_code()` has run (it
+records itself with `codeLoaded: false`; a record without the field, from a
+stand-in or an older supervisor, is ready at once); one that ends first, or
+stops its own record because it could not load its code (`start_failed`,
+seen while `start` waits), is `keepalive_start_failed`; one still silent is not (until
 round 16 it was, and a cold Windows start, compiling under Defender, failed
 a supervisor that would have run): `start` answers with a `still starting`
 warning (`spawnWarning`), leaves the record `starting` with the spawned pid,
@@ -732,7 +773,13 @@ after, through `keepalive.load_cycle_code()`, which imports every gc_profile
 module and `CYCLE_IMPORTS`, every third-party module a cycle imports inside
 a function (a test checks that list against the source), so a running
 supervisor keeps the code it started with after a pull; one it cannot load
-stops it, `stopReason: start_failed`) under the same lock only when the record is `starting` or
+stops it, `stopReason: start_failed`, which is in `FAILED_STOPS` with
+`too_many_failures`: `ps` (`keepaliveStopped`), `doctor` and `resume` treat
+it as one that gave up. The eager import is best effort: a third-party
+package may still import a submodule of its own lazily, on first use, from
+whatever is installed then, so after a pull and its sync the running
+supervisors are to be restarted, `keepalive stop` then `start`; nothing
+snapshots the venv) under the same lock only when the record is `starting` or
 `running`, carries its token, has no stop file waiting, and names no other
 live supervisor; otherwise it exits before its first cycle without writing
 anything. It checks that again before every cycle (a record stopped, or

@@ -3,9 +3,11 @@
 Two signals, either or both (`--mode`):
   exec - (the default) a no-op kernel execution, kept out of the kernel's
          history. Measured: Colab reclaims a runtime about 3 h after its
-         kernel last ran something, and pings do not count. That SSH
-         traffic does not count either is an assumption, not measured yet.
-         A kernel busy with the user's own cell counts as alive.
+         last activity; a kernel execution is activity, and so is SSH
+         through Colab's proxy (`gc_profile ssh`/`proxy`, which note it),
+         while pings are not. SSH over a runtime's tailnet node, which never
+         passes that proxy, is not measured yet. A kernel busy with the
+         user's own cell counts as alive.
   ping - GET /tun/m/<endpoint>/keep-alive/ (what the Colab web UI sends);
          measured: answered 200 every time, yet it alone did not delay
          reclaiming. Tunnel backend only: the public API has no such route,
@@ -84,11 +86,13 @@ LIVE = ("running", STARTING)           # states a supervisor may be (or be about
 WHILE_STARTING = "while_starting"      # stop() came while its start was still spawning it
 RECORD_UNREADABLE = "record_unreadable"  # stop() found a record that does not parse (set aside)
 START_FAILED = "start_failed"          # it exited before it said it started, or could not load its code
-# Stop reasons that leave a runtime that is still up without the keep-alive it was given.
-FAILED_STOPS = (TOO_MANY_FAILURES,)
+# Stop reasons that leave a runtime that is still up without the keep-alive it was given (ps, doctor, resume).
+FAILED_STOPS = (TOO_MANY_FAILURES, START_FAILED)
 # What a cycle imports inside functions besides gc_profile's own modules (tests/test_round16.py checks this
 # against every import made inside a function): loaded with them when a supervisor starts, so a running one
-# keeps the code it started with, whatever a pull (and the sync after it) changes under it.
+# keeps the code it started with, whatever a pull (and the sync after it) changes under it. Best effort: a
+# third-party package may still import a submodule of its own lazily, on first use, from what is installed
+# then; after a pull and its sync, restart running supervisors (keepalive stop, then start).
 CYCLE_IMPORTS = ("colab_cli.commands.execution", "colab_cli.contents", "colab_cli.runtime", "colab_cli.state",
                  "colab_cli.utils", "filelock", "google.auth.exceptions", "google.auth.transport.requests",
                  "google.oauth2.credentials", "jupyter_kernel_client", "requests")
@@ -158,10 +162,12 @@ def not_mine(current: dict | None, pid: int, token: str | None, *, stop_file: bo
     return None
 
 
-def record_self(profile: Profile, name: str, pid: int, started: str | None, token: str | None = None) -> dict | None:
+def record_self(profile: Profile, name: str, pid: int, started: str | None, token: str | None = None, *,
+                loading: bool = False) -> dict | None:
     """The supervisor's own pid, merged into the record `start` wrote (state running): status and stop act on
     this process, not on a venv trampoline or WMI bootstrap in front of it. None (and nothing written) when the
-    record is not this supervisor's to run (not_mine): it must exit."""
+    record is not this supervisor's to run (not_mine): it must exit. `loading`: it loads its code next
+    (`codeLoaded: false` until it says it did), which `start` waits for too."""
     path = _state_path(profile, name)
     with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
         try:
@@ -174,6 +180,8 @@ def record_self(profile: Profile, name: str, pid: int, started: str | None, toke
             current.setdefault("launcherPid", current["pid"])
             current.setdefault("launcherStarted", current.get("pidStarted"))
         current.update(state="running", pid=pid, pidStarted=started, pidFrom="supervisor")
+        if loading:
+            current["codeLoaded"] = False
         write_json(path, current)
     return current
 
@@ -275,10 +283,22 @@ def console_attached() -> bool | None:
 # ---- status / start / stop ----------------------------------------------------------------
 
 def _starting_alive(data: dict) -> bool:
-    """A `starting` record's start is still under way: the process that wrote it, or what it started, runs."""
+    """A `starting` record's start is still under way: the process that wrote it, or what it started, runs
+    (a systemd service, which has no pid of its own here: while its unit is active or activating)."""
     return any(pid and same_process(pid, started) for pid, started in (
         (data.get("startingPid"), data.get("startingPidStarted")), (data.get("pid"), data.get("pidStarted")),
-        (data.get("launcherPid"), data.get("launcherStarted"))))
+        (data.get("launcherPid"), data.get("launcherStarted")))) or _unit_up(data)
+
+
+def _unit_up(data: dict | None) -> bool:
+    """The record's systemd unit (`unit`, a SYSTEMD_SERVICE start) is active or activating."""
+    unit = (data or {}).get("unit")
+    if not unit:
+        return False
+    from .spawn import UNIT_UP, unit_state
+
+    state = unit_state(unit)
+    return state is not None and state["ActiveState"] in UNIT_UP
 
 
 def status(profile: Profile, name: str | None) -> dict:
@@ -317,7 +337,8 @@ def all_status(profile: Profile) -> list[dict]:
 
 
 def gave_up(current: dict | None) -> bool:
-    """The supervisor stopped by itself after repeated failures (not asked to, not at --max-hours)."""
+    """The supervisor stopped by itself after repeated failures, or did not start (FAILED_STOPS: not asked to,
+    not at --max-hours)."""
     return (bool(current) and current.get("state") == "stopped"
             and stop_reason(current.get("stopReason")) in FAILED_STOPS)
 
@@ -415,7 +436,7 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         # sandbox must not take the supervisor with it): see spawn.py for how, and `spawn` for which way.
         spawned = spawn_detached(argv, log_path=_log_path(profile, name), cwd=str(profile_dir(profile.name)),
                                  handoff_dir=_spawn_dir(profile), unit=f"gc-ka-{profile.name}-{name}-{token[:8]}",
-                                 ready=lambda: _recorded_itself(profile, name, token))
+                                 ready=lambda: _ready(profile, name, token))
     except BaseException:
         # Nothing started: the record goes back to what it was, if it is still this start's.
         with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
@@ -432,21 +453,29 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
     with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
         current = read_json(_state_path(profile, name), default={}) or {}
         ours = current.get("spawnToken") == token
-        if spawned.get("failed") and ours:
-            # It exited before it said it started: the record says stopped (a supervisor that still comes up,
-            # through a WMI bootstrap that ended, finds it not its own and exits before its first cycle).
-            current.update(state="stopped", stoppedAt=iso(), stopReason=START_FAILED, stopMethod=START_FAILED,
-                           spawn=spawned["path"])
+        # It recorded itself, then could not load its code (and stopped its record) while this start waited.
+        unloaded = ours and not spawned.get("failed") and current.get("state") == "stopped" \
+            and stop_reason(current.get("stopReason")) == START_FAILED
+        if ours and (spawned.get("failed") or unloaded):
+            if not unloaded:
+                # It exited before it said it started: the record says stopped (a supervisor that still comes
+                # up, through a WMI bootstrap that ended, finds it not its own and exits before its first cycle).
+                current.update(state="stopped", stoppedAt=iso(), stopReason=START_FAILED, stopMethod=START_FAILED)
+            current["spawn"] = spawned["path"]
             write_json(_state_path(profile, name), current)
             raise GcError("keepalive_start_failed", f"The keep-alive supervisor for '{name}' did not start: "
-                          f"{spawned['failed']}.", hint=f"Its log says why: {_log_path(profile, name)}",
+                          f"{spawned.get('failed') or 'it could not load its code'}.",
+                          hint=f"Its log says why: {_log_path(profile, name)}",
                           details={"name": name, "spawn": spawned["path"]})
-        # Still silent (a cold start): not a failure. The record stays `starting`, live while the process
-        # that started it runs (status), until the supervisor records itself.
-        slow = spawned.get("starting") if ours and current.get("pidFrom") != "supervisor" else None
+        recorded = current.get("pidFrom") == "supervisor"
+        # Still silent, or still loading its code (a cold start): not a failure. The record stays `starting`,
+        # live while the process that started it (or its unit) runs (status), until the supervisor records itself.
+        slow = spawned.get("starting") if ours and not (recorded and current.get("codeLoaded") is not False) \
+            else None
         warning = "; ".join(w for w in (spawned.get("warning"), slow) if w)
-        fields: dict = {"spawn": spawned["path"], **({"spawnWarning": warning} if warning else {})}
-        if ours and current.get("pidFrom") != "supervisor":
+        fields: dict = {"spawn": spawned["path"], **({"unit": spawned["unit"]} if spawned.get("unit") else {}),
+                        **({"spawnWarning": warning} if warning else {})}
+        if ours and not recorded:
             # Until the supervisor records itself, the process that started it stands for it.
             fields.update(pid=pid, pidStarted=process_started(pid))
             if current.get("state") == STARTING and not slow:
@@ -484,16 +513,17 @@ def load_cycle_code() -> None:
         importlib.import_module(module_name)
 
 
-def _recorded_itself(profile: Profile, name: str, token: str) -> bool:
-    """The supervisor of this start (its spawn token) has recorded its own pid (record_self), or the record
-    is no longer this start's to wait for (a stop or a later start took it)."""
+def _ready(profile: Profile, name: str, token: str) -> bool:
+    """The supervisor of this start (its spawn token) has recorded its own pid (record_self) and loaded its
+    code (`codeLoaded` no longer false), or the record is no longer this start's to wait for (a stop or a later
+    start took it, or the supervisor stopped it: it could not load its code)."""
     try:
         current = read_json(_state_path(profile, name), default={}) or {}
     except GcError:
         return False
     if current.get("spawnToken") != token or current.get("state") not in LIVE:
         return True
-    return current.get("pidFrom") == "supervisor"
+    return current.get("pidFrom") == "supervisor" and current.get("codeLoaded") is not False
 
 
 def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
@@ -543,26 +573,38 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
         return {"name": name, "state": current.get("state", "none"), "changed": False, "exited": True}
     terminated = False
 
-    def alive() -> list[tuple[int, str | None]]:
+    def record() -> dict:
         # Re-read each time: a supervisor that started only now records its own pid (record_self).
         try:
             data = read_json(_state_path(profile, name), default=None)
         except GcError:
             data = None
-        return _alive_processes(data if isinstance(data, dict) else current)
+        return data if isinstance(data, dict) else current
+
+    def alive() -> list[tuple[int, str | None]]:
+        return _alive_processes(record())
+
+    def running() -> bool:
+        # A systemd service that has not recorded its pid yet is its unit.
+        data = record()
+        return bool(_alive_processes(data)) or _unit_up(data)
 
     def wait_for_exit() -> bool:
         deadline = time.monotonic() + STOP_WAIT
-        while time.monotonic() < deadline and alive():
+        while time.monotonic() < deadline and running():
             time.sleep(0.25)
-        return not alive()
+        return not running()
 
     if current["state"] in LIVE:
         if not wait_for_exit():
             # The supervisor's own pid first: terminating only a trampoline or bootstrap in front of it
-            # would leave it running. Its launcher too, until it has recorded itself.
+            # would leave it running. Its launcher too, until it has recorded itself; and its systemd unit.
             for pid, _started in alive():
                 terminated = _terminate(pid) or terminated
+            if _unit_up(record()):
+                from .spawn import stop_unit
+
+                terminated = stop_unit(record()["unit"]) or terminated
             if not wait_for_exit():
                 # One that recorded itself only while its launcher was being terminated; on POSIX, one still
                 # in a cycle (an exec waits up to minutes; SIGTERM is handled between cycles): it is provably
@@ -574,13 +616,14 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
                         with contextlib.suppress(OSError):
                             os.kill(int(pid), signal.SIGKILL)
                 wait_for_exit()
-    exited: bool | None = not alive()
+    exited: bool | None = not running()
     method = TERMINATED if terminated else DEAD
     with locked(_lock_path(profile, name)):  # the supervisor may be writing its own stop right now
         final = read_json(_state_path(profile, name), default={}) or {}
-        if final.get("state") == STARTING and not terminated:
+        if final.get("state") == STARTING and not terminated and not final.get("spawn"):
             # Its spawn is still under way (or its start died): the supervisor, if it ever runs, finds this
             # record stopped and exits. The start records itself and this stop in the ledger once it returns.
+            # (A start that has returned, `spawn` written, already recorded keepalive.start: closed here.)
             method = WHILE_STARTING
         recorded_here = final.get("state") != "stopped"
         if recorded_here:
@@ -827,7 +870,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     # A venv launcher (or a WMI bootstrap) may sit between `start` and this process: record the pid that
     # actually runs the loop, so status and stop act on it. It waits for `start` to finish its record.
     me = (os.getpid(), process_started(os.getpid()))
-    if record_self(profile, name, *me, token=spawn_token) is None:
+    if record_self(profile, name, *me, token=spawn_token, loading=True) is None:
         log(f"not starting: {_why_not_mine(profile, name, me[0], spawn_token)}")
         return 0
     try:
@@ -842,6 +885,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
             ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}",
                           reason=START_FAILED)
         return 2
+    update(codeLoaded=True)  # what `start` waits for (with its record): it has started
     from . import kernel, ledger
     from .colab import api_for
     from .compat import read_sessions

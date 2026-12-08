@@ -663,3 +663,29 @@ def test_the_cmd_launcher_takes_uv_exe_off_path_over_a_shim_on_it(exe_uv):  # R4
     assert "run" in exe_uv.calls() and "exe" in (exe_uv.root / "exe-calls.txt").read_text().split()
     args = json.loads(recorded.read_text(encoding="utf-8"))
     assert args[args.index("-m") + 2:] == ["exec", "dev", "--", "-c", "print(1)&zzsplit"]
+
+
+# ---- S5 (round 17): gc_profile.cmd reports a failed sync whatever the arguments hold ---------------------------------
+
+@pytest.mark.parametrize("json_flag", [False, True], ids=["text", "json"])
+def test_the_cmd_launcher_reports_a_failed_sync_with_an_escaped_operator(exe_uv, json_flag):  # S5
+    """An escaped | among gc_profile's own words and an escaped & after --: `call :label` with every argument
+    parsed them a second time and aborted silently, so the failed sync went unreported. Every argument still
+    reaches uv whole, and neither operator splits the command line."""
+    split_dir, ran = exe_uv.root / "split", exe_uv.root / "split-ran.txt"
+    split_dir.mkdir()
+    (split_dir / "zzsplit.cmd").write_bytes(f'@echo split>>"{ran}"\r\n'.encode())
+    exe_uv.env["PATH"] = os.pathsep.join([exe_uv.env["PATH"], str(split_dir)])
+    driver, recorded = exe_uv.root / "drive.cmd", exe_uv.root / "argv.json"
+    flag = " --json" if json_flag else ""
+    driver.write_bytes(f'@"{ROOT / "gc_profile.cmd"}" exec dev{flag} a^^^|zzsplit -- {ESCAPED}\r\n'.encode())
+    result = exe_uv.launch(["cmd.exe", "/d", "/c", str(driver)], FAKE_UV_ARGV=str(recorded))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert exe_uv.calls() == ["sync", "check", "run"] and not ran.exists()
+    if json_flag:
+        assert json.loads(result.stderr.decode().strip().splitlines()[0])["event"] == "env_sync_failed"
+    else:
+        assert b"gc_profile: warning: could not install" in result.stderr, result.stderr
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 2:] == ["exec", "dev", *(["--json"] if json_flag else []), "a|zzsplit", "--",
+                                           "-c", "print(1)&zzsplit"]

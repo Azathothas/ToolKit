@@ -44,18 +44,28 @@ def no_window() -> int:
 NO_CWD_EXE_SEARCH = "NoDefaultCurrentDirectoryInExePath"
 
 
-def find_tool(name: str) -> str | None:
+def find_tool(name: str, *, kinds: tuple[str, ...] = (".exe", ".com")) -> str | None:
     """NAME's absolute path, found in PATH's absolute directories alone, or None. Never the current directory,
     which Windows (shutil.which included) searches first unless NO_CWD_EXE_SEARCH is set: a planted ssh.exe
-    there would run."""
+    there would run. On Windows only a file of `kinds` (a program, by default), never what PATHEXT would take
+    as well: a .cmd or .bat named ssh would run through cmd.exe, which parses every argument again."""
     import shutil
 
+    if os.name == "nt":
+        kind = os.path.splitext(name)[1]
+        names = [name] if kind.lower() in kinds else [name + k for k in kinds]
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         folder = folder.strip().strip('"')
-        if folder and os.path.isabs(folder):
-            found = shutil.which(os.path.join(folder, name))  # a path: searched in that folder alone
-            if found:
-                return os.path.abspath(found)
+        if not folder or not os.path.isabs(folder):
+            continue
+        if os.name == "nt":
+            for candidate in names:
+                if os.path.isfile(os.path.join(folder, candidate)):
+                    return os.path.abspath(os.path.join(folder, candidate))
+            continue
+        found = shutil.which(os.path.join(folder, name))  # a path: searched in that folder alone
+        if found:
+            return os.path.abspath(found)
     return None
 
 

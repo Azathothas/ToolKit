@@ -142,6 +142,9 @@ def systemd(tmp_path):
     bin_dir.mkdir()
     _stand_in(bin_dir, "systemd-run", FAKE_SYSTEMD_RUN)
     _stand_in(bin_dir, "loginctl", FAKE_LOGINCTL)
+    # A systemctl that cannot say (as where the user manager is not reached): a service's exit is unknown here,
+    # on any host (round 17's stand-in answers for its units: tests/test_round17.py).
+    _stand_in(bin_dir, "systemctl", "import sys; sys.exit(1)\n")
     return {"bin": bin_dir, "marker": tmp_path / "systemd-run.jsonl"}
 
 
@@ -205,8 +208,8 @@ def test_a_supervisor_that_never_says_it_started_is_a_failed_start(tmp_path, sys
     monkeypatch.setattr(spawn, "READY_SECONDS", 2.0)
     result, ran, calls, _log = _spawn(tmp_path, systemd, exit_code=3, ready=lambda: False, FAKE_LINGER=linger)
     assert ran == "ran\n" and len(calls) == (1 if linger == "yes" else 0)  # never started a second time
-    # A new session's exit is seen; a service's is not: its silence is no failure (round 16, R5), only a
-    # warning that it is still starting.
+    # A new session's exit is seen; a service's only through systemctl (round 17), which cannot say here: its
+    # silence is no failure (round 16, R5), only a warning that it is still starting.
     if linger == "no":
         assert "exited (code 3)" in result["failed"]
     else:
@@ -441,6 +444,8 @@ def test_doctor_finds_uv_where_the_sh_launcher_does(tmp_path, monkeypatch):  # N
     uv.write_bytes(b"#!/bin/sh\n")
     uv.chmod(0o755)
     monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **k: None)
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))  # no uv on PATH (find_tool looks there itself)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("XDG_BIN_HOME", raising=False)

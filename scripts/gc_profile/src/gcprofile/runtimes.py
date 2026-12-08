@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from .config import NAME_RE, Config, Profile, config_path, device_name, profile_home, sessions_path
 from .errors import GcError, UsageError
 from .fsutil import find_tool, no_window
-from .kernel import forget_activity, last_activity
+from .kernel import forget_activity, last_activity, note_activity
 from .keepalive import MAX_INTERVAL
 from .output import Output, kv, rows_error, table
 
@@ -228,23 +228,48 @@ def require_sessions(profile: Profile) -> None:
                            "the listing and the ledger), then retry.")
 
 
-def ledger_new_sessions(profile: Profile, before: set, command: str) -> list[str]:
-    """Record the sessions the official CLI created (endpoints not in `before`, nor open in the ledger: a
-    parallel `up` records its own; nor one gc_profile released: never new); returns their endpoints."""
+def ledger_new_sessions(profile: Profile, before: set, command: str, *, listed: set | None = None,
+                        backend: str | None = None) -> list[str]:
+    """Record every session whose endpoint has no open runtime.create in the ledger (a parallel `up` records
+    its own; one gc_profile released or saw gone is never new); returns their endpoints. One not in `before`
+    (what the official CLI was handed) is the official CLI's (`purpose: colab`); one that was is a session
+    whose record was lost, e.g. a pass-through that ended while the ledger could not be read
+    (`purpose: reconciled`). `listed`: only these endpoints (ps: what Colab lists)."""
     from . import ledger
     from .upstream import PASSTHROUGH_BACKEND
 
-    known = {i.get("endpoint") for i in ledger.open_items()} | ledger.released_endpoints()
+    known = {i.get("endpoint") for i in ledger.open_items() if i.get("event") == "runtime.create"} \
+        | ledger.released_endpoints()
     created = []
     for name, state in _local_sessions(profile).items():
-        if state.endpoint in before or state.endpoint in known:
+        if not state.endpoint or state.endpoint in known or (listed is not None and state.endpoint not in listed):
             continue
+        new = state.endpoint not in before
         ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
-                      endpoint=state.endpoint, key=state.endpoint, backend=PASSTHROUGH_BACKEND, purpose="colab",
+                      endpoint=state.endpoint, key=state.endpoint, backend=backend or PASSTHROUGH_BACKEND,
+                      purpose="colab" if new else "reconciled",
                       shape="highmem" if state.machine_shape == "HIGH_RAM" else "standard",
-                      accelerator=state.accelerator, note=f"created by the official CLI (colab {command})")
+                      accelerator=state.accelerator,
+                      note=f"created by the official CLI (colab {command})" if new else
+                      f"a session the ledger had no open runtime.create for (found at {command})")
         created.append(state.endpoint)
     return created
+
+
+def _ended(records: list[dict]) -> dict:
+    """endpoint -> the ledger's runtime.release or runtime.gone for it, unless a later runtime.create names it
+    again: the ledger is the authority for "gc_profile released it" (Colab's proxy can answer for a minute or
+    more after an unassign)."""
+    ended: dict = {}
+    for item in records:
+        endpoint = item.get("endpoint")
+        if not endpoint:
+            continue
+        if item.get("event") in ("runtime.release", "runtime.gone"):
+            ended[endpoint] = item
+        elif item.get("event") == "runtime.create":
+            ended.pop(endpoint, None)
+    return ended
 
 
 def missing_sessions(profile: Profile, live, sessions: dict, records: list[dict] | None = None) -> list[dict]:
@@ -713,8 +738,10 @@ def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = 
                 token: str | None = None, runtime_id: str | None = None, expires=None,
                 wait: float = 30.0) -> bool | None:
     """True only with two signals: a successful unassign (or the runtime's own
-    proxy answering 404/410, or the meter agreeing) AND absence from the
-    listing. None when the signals disagree after `wait` seconds."""
+    proxy answering 404/410, or the meter agreeing, even while that proxy
+    still answers 200: it does for a minute or more after an unassign) AND
+    absence from the listing. None when the signals disagree after `wait`
+    seconds."""
     import time as _time
 
     deadline = _time.monotonic() + wait
@@ -735,15 +762,14 @@ def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = 
             alive = api.proxy_alive(url, token, expires)
             if alive is False:
                 return True
-            if alive is None:
-                from .colab import meter_count
+            from .colab import meter_count
 
-                try:
-                    count = meter_count(api.ccu_info())
-                except GcError:
-                    count = None
-                if count is not None and count <= len(live):
-                    return True
+            try:
+                count = meter_count(api.ccu_info())
+            except GcError:
+                count = None
+            if count is not None and count <= len(live):
+                return True
         if _time.monotonic() >= deadline:
             return False if present else None
         _time.sleep(5)
@@ -1355,8 +1381,22 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
             out.warn(f"{profile.name}: sessions.json (and gc_profile's copy of it) does not parse: its local names are unknown "
                      f"(not removed), and no session is written until it is fixed: {sessions_path(profile.name)}")
         records = ledger.entries()
+        ended = _ended(records)
         for name, state in sessions.items():
             if any(item.matches(state.endpoint, state.url) for item in live):
+                continue
+            end = ended.get(state.endpoint)
+            if prune and end:
+                # Released (or seen gone) by gc_profile, yet a session still names it (one an older process left):
+                # the ledger decides, not the proxy, which may answer for a minute or more after an unassign.
+                stop_bound_supervisor(profile, name, state.endpoint,
+                                      reason=keepalive.RUNTIME_RELEASED if end["event"] == "runtime.release"
+                                      else keepalive.RUNTIME_GONE)
+                _store(profile).remove_if(name, state.endpoint)
+                forget_activity(profile, state.endpoint)
+                how = "released" if end["event"] == "runtime.release" else "gone"
+                out.warn(f"'{name}' ({state.endpoint}) is recorded in the ledger as {how} ({end.get('at')}); pruned "
+                         "its stale local session.")
                 continue
             owner = _owner(profile, name, state.endpoint, records)
             if not prune or owner:
@@ -1395,6 +1435,11 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                                 note="not listed and the meter agrees (reclaimed or released elsewhere)")
             else:
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed but the meter disagrees; kept open.")
+        if prune and readable:
+            # A listed session the ledger has no open runtime.create for (a pass-through's record lost while
+            # the ledger could not be read): recorded now, so it is tracked like every other.
+            ledger_new_sessions(profile, {s.endpoint for s in sessions.values()}, "ps", listed=live_endpoints,
+                                backend=api.backend)
         records = ledger.entries()
         if repair:
             # Only a runtime with no session, never one released, by this profile's latest record naming it.
@@ -1475,8 +1520,8 @@ def cmd_ps(args, out: Output):
         print_pending(d["pendingAssigns"])
         # keepalive resume works on one profile: one hint per profile that needs it.
         for key, why in (("keepaliveDead", "a keep-alive supervisor died (reboot, logoff, sleep?)"),
-                         ("keepaliveStopped", "a keep-alive gave up after repeated failures while its runtime is "
-                                              "still up")):
+                         ("keepaliveStopped", "a keep-alive gave up after repeated failures (or failed to start) "
+                                              "while its runtime is still up")):
             for name in dict.fromkeys(r["profile"] for r in d["runtimes"] if r[key]):
                 print(f"{name}: {why}: gc_profile -p {name} keepalive resume", file=sys.stderr)
         for r in d["runtimes"]:
@@ -1853,11 +1898,9 @@ def _ready_for_upstream(profile: Profile) -> None:
 
 
 def cmd_ssh(args, out: Output):
-    from . import upstream
-
     profile = _resolve_profile(args)
     require_sessions(profile)  # unreadable: the official CLI would create a runtime for the session it lacks
-    name, _state, _endpoint = _named(profile, args.target)
+    name, _state, endpoint = _named(profile, args.target)
     _ready_for_upstream(profile)
     command = _words(args, "cmd")
     argv = ["ssh", "-s", name, "-i", str(ssh_key(profile))]
@@ -1865,7 +1908,20 @@ def cmd_ssh(args, out: Output):
         argv.append("--force")
     if command:
         argv += ["--", *command]
-    return upstream.exec_passthrough(profile, argv, command="ssh")
+    return _ssh_session(profile, endpoint, argv)
+
+
+def _ssh_session(profile: Profile, endpoint: str, argv: list[str]) -> int:
+    """The official CLI's ssh, through Colab's proxy: measured to count as activity (a runtime that got only
+    SSH commands was never reclaimed idle), so it is noted as such when it starts and when it ends (a long
+    session counts throughout)."""
+    from . import upstream
+
+    note_activity(profile, endpoint)
+    try:
+        return upstream.exec_passthrough(profile, argv, command="ssh")
+    finally:
+        note_activity(profile, endpoint, refresh=True)  # not for a runtime released meanwhile
 
 
 def cmd_proxy(args, out: Output):
@@ -1874,8 +1930,6 @@ def cmd_proxy(args, out: Output):
     Refuses rather than letting the official bridge auto-create a runtime for a
     session that is gone (it would, silently, and outside the ledger).
     """
-    from . import upstream
-
     profile = _resolve_profile(args)
     require_sessions(profile)  # unreadable: the official CLI would create a runtime for the session it lacks
     sessions = _local_sessions(profile)
@@ -1888,8 +1942,8 @@ def cmd_proxy(args, out: Output):
         raise GcError("session_replaced", f"'{args.target}' is now {state.endpoint}, not {args.endpoint}.",
                       hint=f"Rerun: gc_profile -p {profile.name} ssh-config {args.target} --write")
     _ready_for_upstream(profile)
-    return upstream.exec_passthrough(profile, ["ssh", "--proxy-mode", "-s", args.target, "-i", str(ssh_key(profile))],
-                                     command="ssh")
+    return _ssh_session(profile, state.endpoint, ["ssh", "--proxy-mode", "-s", args.target, "-i",
+                                                  str(ssh_key(profile))])
 
 
 def _launcher_argv() -> list[str]:

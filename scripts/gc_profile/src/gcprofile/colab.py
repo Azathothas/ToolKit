@@ -591,23 +591,29 @@ class ColabApi:
         """Whether two independent signals agree the runtime is gone.
 
         Signal 1: it is missing from the listing. Signal 2: its own proxy
-        answers 404/410, or - when the proxy cannot be asked - the meter's
-        runtime count is not higher than what the listing shows. True: gone.
-        False: listed, answering, or the meter counts more. None: missing from
-        the listing but no second signal is available (meter unavailable).
+        answers 404/410, or the meter's runtime count is not higher than what
+        the listing shows. The proxy answering 200 is no proof of life on its
+        own: after an unassign it was seen answering (a real /api/kernels
+        list) for a minute or more while the listing was empty and the meter
+        counted nothing. So an answering runtime the meter does not count
+        either is gone (lingering, no longer assigned); one the meter counts
+        (a listing lagging behind an assign) is not. True: gone. False: listed, or
+        answering while the meter counts more (or cannot say). None: missing
+        from the listing but no second signal is available (meter unavailable).
         """
         live = self.assignments()
         if any(item.matches(endpoint, url, runtime_id) for item in live):
             return False
         alive = self.proxy_alive(url, token, expires)
-        if alive is not None:
-            return not alive
+        if alive is False:
+            return True
         try:
             count = meter_count(self.ccu_info())
         except GcError:
-            return None
+            count = None
         if count is None:
-            return None  # a reply without a rate or a count (`{}`) says nothing about this runtime
+            # A reply without a rate or a count (`{}`) says nothing about this runtime.
+            return False if alive else None
         return count <= len(live)
 
 

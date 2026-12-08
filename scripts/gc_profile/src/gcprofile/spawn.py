@@ -50,8 +50,10 @@ session then.
 
 On every path, Windows and POSIX, with `ready` (keepalive: the supervisor
 recorded itself), the start waits for that up to READY_SECONDS. A process
-that exits first (for WMI: its bootstrap, which waits for it) is a failure
-(`failed`), never started a second time. One still silent then is not: a
+that exits first (for WMI: its bootstrap, which waits for it; for a
+systemd service: its unit, which `systemctl --user show` then says is
+inactive, failed or not loaded) is a failure (`failed`), never started a
+second time. One still silent then is not: a
 cold start (the first after a pull, compiling under a virus scan) can take
 longer. The answer says `starting` instead, and the caller keeps waiting
 for it in its own way.
@@ -183,9 +185,9 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
     Returns {"pid": ..., "path": DETACHED | BREAKAWAY | WMI | IN_JOB | SYSTEMD_SERVICE}; for IN_JOB a
     `warning`, `failed` when the process exited before `ready` came, `starting` when `ready` had not come
     within READY_SECONDS (see the module docstring). The pid of a WMI
-    start is the bootstrap's (it waits for the command), and a systemd service's is None: a supervisor
-    records its own pid itself. DETACHED: this process is in no job; BREAKAWAY: it is, and the child left
-    every one of them. `env` (default: this process's) is reduced to allowed_env() on every path. `cwd`
+    start is the bootstrap's (it waits for the command), and a systemd service's is None (its answer names
+    its `unit` instead): a supervisor records its own pid itself. DETACHED: this process is in no job;
+    BREAKAWAY: it is, and the child left every one of them. `env` (default: this process's) is reduced to allowed_env() on every path. `cwd`
     (default: the log's directory) is where the process runs. `handoff_dir` (default: `spawn` beside the
     log) holds the WMI path's handoff file. `unit` (POSIX): the systemd unit name, used when lingering is
     on. `ready`: a callable that says the process has started (keepalive: the supervisor recorded
@@ -256,6 +258,48 @@ def lingering(env: dict | None = None) -> bool | None:
     return {"yes": True, "no": False}.get(value)
 
 
+# A unit in one of these ActiveStates still runs (or is about to); inactive, failed or not loaded has ended.
+UNIT_UP = ("active", "activating", "reloading", "deactivating")
+
+
+def unit_state(unit: str | None, env: dict | None = None) -> dict | None:
+    """A systemd user unit's ActiveState, Result and ExecMainStatus (`systemctl --user show`), None when
+    systemctl cannot say. A unit the manager does not know (one --collect unloaded once it ended) reads as
+    `inactive`, as systemctl shows it."""
+    env = dict(os.environ if env is None else env)
+    systemctl = shutil.which("systemctl", path=env.get("PATH")) if unit else None
+    if not systemctl:
+        return None
+    try:
+        result = subprocess.run([systemctl, "--user", "show", "-p", "ActiveState,Result,ExecMainStatus,LoadState",
+                                 "--", unit], capture_output=True, text=True, timeout=LOGINCTL_TIMEOUT,
+                                stdin=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    fields = dict(line.partition("=")[::2] for line in result.stdout.splitlines() if "=" in line)
+    if result.returncode != 0 or not fields.get("ActiveState"):
+        return None
+    if fields.get("LoadState") == "not-found":
+        fields["ActiveState"] = "inactive"
+    if fields.get("ExecMainStatus") in ("", "0"):
+        fields.pop("ExecMainStatus", None)  # 0 is also what a unit that never ran shows: no code to report
+    return fields
+
+
+def stop_unit(unit: str, env: dict | None = None) -> bool:
+    """`systemctl --user stop --no-block UNIT` (the stop job queued, not waited for: the caller watches the
+    unit itself): whether it answered success."""
+    env = dict(os.environ if env is None else env)
+    systemctl = shutil.which("systemctl", path=env.get("PATH"))
+    if not systemctl:
+        return False
+    try:
+        return subprocess.run([systemctl, "--user", "stop", "--no-block", "--", unit], capture_output=True,
+                              timeout=LOGINCTL_TIMEOUT, stdin=subprocess.DEVNULL, env=env).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _spawn_posix(argv: list[str], log_path: Path, kwargs: dict, *, unit: str | None = None, ready=None) -> dict:
     """POSIX: a transient systemd user service when lingering is on and `unit` is named, else a new session
     (see the module docstring). Both leave the caller's process group and terminal."""
@@ -267,14 +311,29 @@ def _spawn_posix(argv: list[str], log_path: Path, kwargs: dict, *, unit: str | N
                        f"--property=StandardOutput=append:{log_path}", f"--property=StandardError=append:{log_path}",
                        f"--working-directory={kwargs['cwd']}", *(f"--setenv={key}" for key in sorted(env)),
                        "--", *argv]
+            timed_out = False
             try:
                 code = subprocess.run(command, stdout=log, stderr=log, timeout=READY_SECONDS, **kwargs).returncode
             except subprocess.TimeoutExpired:
-                code = 0  # it may have started the service: `ready` decides, and nothing is started twice
+                code, timed_out = 0, True  # it may have started the service: `ready` decides, nothing starts twice
             except OSError as error:
                 code = type(error).__name__
             if code == 0:
-                return _started({"pid": None, "path": SYSTEMD_SERVICE}, ready, lambda: None)
+                # A systemd-run that timed out may not have loaded the unit yet: only one seen up can end.
+                seen = {"up": not timed_out}
+
+                def exited():
+                    state = unit_state(unit, env)
+                    if state is None:
+                        return None
+                    if state["ActiveState"] in UNIT_UP:
+                        seen["up"] = True
+                        return None
+                    if not seen["up"]:
+                        return None
+                    return state.get("ExecMainStatus") or f"unit {state['ActiveState']}"
+
+                return _started({"pid": None, "path": SYSTEMD_SERVICE, "unit": unit}, ready, exited)
             log.write(f"systemd-run --user failed (exit {code}); starting in a new session instead\n")
             log.flush()
         process = subprocess.Popen(argv, start_new_session=True, stdout=log, stderr=log, **kwargs)

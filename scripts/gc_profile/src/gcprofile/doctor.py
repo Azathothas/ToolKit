@@ -105,7 +105,7 @@ def find_uv() -> tuple[str | None, str | None]:
             candidate = os.path.join(folder, name)
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate, "fallback"
-    shim = find_tool("uv") if os.name == "nt" else None
+    shim = find_tool("uv", kinds=(".cmd", ".bat")) if os.name == "nt" else None
     return (shim, "shim") if shim else (None, None)
 
 
