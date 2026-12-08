@@ -162,7 +162,7 @@ by design:
 | answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
 | throttles an account (503 HTML, or 429, on POST assign) | `throttled` + per-account cooldown file (30 min, doubling to 60); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the 3-runtime cap; `up --profiles` fails over |
-| kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate |
+| kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate; while nothing has landed and the intent is younger than 15 minutes, `up NAME` refuses (`assign_in_doubt`), `ps` lists it as `pendingAssigns` and `down --all` fails |
 | leaves a kernel busy (an exec that timed out, Ctrl-C) | the cell is interrupted (`POST /api/kernels/<id>/interrupt`) if it was ours and had started; a command that finds the kernel busy fails `kernel_busy` |
 | redirects an API call (to sign-in or elsewhere) | `auth_redirect` / `redirected`, never parsed as data |
 | returns a google.rpc ErrorInfo | its own slug: `public_api_disabled`, `quota_project_denied`, `scope_insufficient` |
@@ -197,7 +197,15 @@ new source on old packages fails at import, and this line is the only clue.
 `gc_profile.ps1` runs its native commands with `$ErrorActionPreference =
 'Continue'`: Windows PowerShell 5.1 turns a native command's redirected
 stderr into an error record, which `'Stop'` would throw before the fallback
-runs.
+runs. Output a script's native command writes reaches its caller as strings,
+decoded with `[Console]::OutputEncoding` (an OEM code page), and pipeline
+input is encoded with `$OutputEncoding` (ASCII in 5.1); the launcher sets
+both to UTF-8 for the call and restores them, and forwards `$input`, which a
+script does not do by itself. `--json` output is ASCII (`\uXXXX`), so it
+survives any decoding. Re-joined lines still end in CRLF and `>` in 5.1
+writes UTF-16: byte-exact files need cmd.exe, a POSIX shell or `get`.
+`gc_profile.cmd` runs `call uv sync`, so a `uv` that is itself a batch shim
+returns to the launcher.
 
 ## Ledger
 

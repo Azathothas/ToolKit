@@ -41,6 +41,8 @@ STALE_INTENT = timedelta(minutes=30)
 # Colab's side (the public API's operation runs up to 10 min): until its intent is this old, an
 # empty `find` does not close it.
 ASSIGN_GRACE = timedelta(minutes=15)
+# `up NAME` with an assign of NAME in doubt asks Colab this many more times, this far apart, before refusing.
+IN_DOUBT_POLLS, IN_DOUBT_POLL_SECONDS = 3, 5
 # Answers after which nothing can land under the nbh, once `find` confirms nothing did.
 REFUSALS = ("throttled", "too_many_assignments", "rate_limited")
 LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,63}\Z")
@@ -67,7 +69,9 @@ def add_commands(add) -> None:
                                       "(not throttled, under budget and the 3-runtime cap) gets the runtime")
     p.add_argument("--label", action="append", default=[], metavar="K=V",
                    help="tag the runtime in the ledger (repeatable); shown by ps, selectable by down --all --label")
-    p.add_argument("--force", action="store_true", help="ignore the local assign budget, cooldown and cap check")
+    p.add_argument("--force", action="store_true",
+                   help="ignore the local assign budget, cooldown and cap check, and an earlier assign of NAME whose "
+                        "outcome is unknown")
 
     p = add("adopt", "give a runtime gc_profile did not start a local name (e.g. one opened in a browser)")
     p.add_argument("endpoint", nargs="?", help="endpoint from gc_profile ps")
@@ -549,7 +553,12 @@ def cmd_up(args, out: Output):
     with ExitStack() as stack:
         for profile in sorted(candidates, key=lambda p: p.name):
             stack.enter_context(locked(profile_dir(profile.name) / "locks" / f"up-{name}.lock", timeout=600))
-        data = _up_existing(candidates, name, wanted, args, out) or _up_failover(candidates, name, shape, args, out)
+        skipped: list[dict] = []
+        data = _up_existing(candidates, name, wanted, args, out, skipped)
+        if data is None:
+            # An account that could not be checked for NAME is not assigned NAME either (a duplicate).
+            unchecked = {s["profile"] for s in skipped}
+            data = _up_failover([p for p in candidates if p.name not in unchecked], name, shape, args, out, skipped)
     profile_used = config.resolve(data["profile"])
     error, error_code = None, 1
     try:
@@ -596,19 +605,35 @@ def cmd_up(args, out: Output):
     out.result(data, human, error=error, exit_code=error_code)
 
 
-def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, out: Output) -> dict | None:
+def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, out: Output,
+                 skipped: list[dict]) -> dict | None:
     """The live runtime already called NAME in any candidate account, or None.
 
     A session missing from the listing is forgotten only when a second signal
-    agrees it is gone; otherwise assigning would make a duplicate.
+    agrees it is gone; otherwise assigning would make a duplicate. With
+    several candidates, an account whose ledger records cannot be checked (a
+    revoked grant, an outage) is added to `skipped` and left out, unless an
+    assign of NAME there is in doubt: then nothing is assigned anywhere.
     """
     from . import ledger
 
+    failure = None
     for profile in candidates:
         existing = _local_sessions(profile).get(name)
         recovered = False
         if existing is None:
-            existing = _recover_session(profile, name, out)
+            try:
+                existing = _recover_session(profile, name, out, force=getattr(args, "force", False))
+            except GcError as error:
+                if len(candidates) == 1 or error.reason == "assign_in_doubt":
+                    raise
+                pending = _pending_assigns(profile.name, name=name)
+                if pending:
+                    raise _assign_in_doubt(profile, name, pending, cause=error) from None
+                skipped.append({"profile": profile.name, "reason": "recovery_failed", "cause": error.reason})
+                out.warn(f"{profile.name}: cannot check it for an earlier '{name}' ({error.reason}); leaving it out.")
+                failure = error
+                continue
             if existing is None:
                 continue
             recovered = True
@@ -648,17 +673,28 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                               details={**details, "cpuModel": model})
             data["cpuModel"] = model
         out.info(f"'{name}' is already up in '{profile.name}' ({live.endpoint}, {live.shape}).")
+        if skipped:
+            data["skippedProfiles"] = skipped
         return data
+    if failure is not None and len(skipped) == len(candidates):
+        failure.details = {**failure.details, "skippedProfiles": skipped}
+        raise failure
     return None
 
 
-def _recover_session(profile: Profile, name: str, out: Output):
+def _recover_session(profile: Profile, name: str, out: Output, *, force: bool = False):
     """The runtime an earlier `up NAME` got but never wrote a session for (killed mid-assign).
 
     Open intents under NAME are reconciled first (by nbh), then the newest
     open runtime.create under NAME that Colab still lists gets its session
-    back. Without this, a retried `up NAME` would assign a duplicate.
+    back. Without this, a retried `up NAME` would assign a duplicate. An
+    intent that is still in doubt (nothing landed yet, younger than
+    ASSIGN_GRACE) is asked about for a few more seconds; if it stays in
+    doubt, `assign_in_doubt` (unless `force`): assigning now would leave the
+    first one, should it land, billing without a name.
     """
+    import time
+
     from . import ledger
 
     def ours(item: dict, event: str) -> bool:
@@ -668,6 +704,17 @@ def _recover_session(profile: Profile, name: str, out: Output):
         return None
     with _api(profile) as api:
         reconcile_intents(api, profile, out, name=name)
+        pending = _pending_assigns(profile.name, name=name)
+        if pending and not force:
+            out.info(f"An earlier assign of '{name}' in '{profile.name}' is in doubt; asking Colab again...")
+            for _ in range(IN_DOUBT_POLLS):
+                time.sleep(IN_DOUBT_POLL_SECONDS)
+                reconcile_intents(api, profile, out, name=name)
+                pending = _pending_assigns(profile.name, name=name)
+                if not pending:
+                    break
+            if pending:
+                raise _assign_in_doubt(profile, name, pending)
         endpoints = [i.get("endpoint") for i in ledger.open_items() if ours(i, "runtime.create")]
         if not endpoints:
             return None
@@ -681,17 +728,57 @@ def _recover_session(profile: Profile, name: str, out: Output):
     return None
 
 
+def _pending_assigns(profile_name: str, *, name: str | None = None) -> list[dict]:
+    """A profile's assigns whose outcome is not known yet (open intents): Colab may still complete them."""
+    from . import ledger
+
+    now = datetime.now(timezone.utc)
+    rows = []
+    for item in ledger.open_items():
+        if (item.get("event") != "runtime.assigning" or item.get("profile") != profile_name
+                or (name is not None and item.get("name") != name)):
+            continue
+        at = ledger.parse_at(item.get("at"))
+        left = int((at + ASSIGN_GRACE - now).total_seconds()) if at else 0
+        rows.append({"profile": profile_name, "name": item.get("name"), "nbh": item.get("nbh"), "at": item.get("at"),
+                     "age": _age(item.get("at")), "settlesInSeconds": max(left, 0)})
+    return rows
+
+
+def _assign_in_doubt(profile: Profile, name: str | None, pending: list[dict], cause: GcError | None = None) -> GcError:
+    """The refusal while assigns are in doubt: `up NAME` would duplicate, a sweep would miss one that lands."""
+    retry = max([p["settlesInSeconds"] for p in pending] + [0]) or 60
+    what = f"An earlier assign of '{name}'" if name else f"{len(pending)} assign(s)"
+    if cause is not None:
+        hint = (f"'{profile.name}' cannot be asked about it ({cause.reason}); fix that first "
+                f"(gc_profile -p {profile.name} whoami), then retry.")
+    elif name:
+        hint = (f"Retry in {retry}s (what landed is then taken over, an empty one closed as failed), use another "
+                "name, or add --force to assign anyway (if the first lands too, it bills without a name until "
+                "down --all).")
+    else:
+        hint = f"Retry in {retry}s: what landed is then released, an empty one closed as failed."
+    return GcError("assign_in_doubt",
+                   f"{what} in '{profile.name}' has an unknown outcome (a network error, a 5xx or a killed process); "
+                   "Colab may still complete it.",
+                   hint=hint,
+                   details={"profile": profile.name, "name": name, "pendingAssigns": pending,
+                            "retryAfterSeconds": retry, **({"cause": cause.as_dict()} if cause else {})})
+
+
 FAILOVER = ("throttled", "assign_budget_exhausted", "too_many_assignments", "unavailable", "auth_required",
             "token_revoked", "account_mismatch")
+# The refusals that mean the account's assign budget (local or Colab's) is spent for now.
+BUDGET = ("throttled", "assign_budget_exhausted")
 
 
-def _up_failover(candidates: list[Profile], name: str, shape: str, args, out: Output) -> dict:
-    skipped: list[dict] = []
+def _up_failover(candidates: list[Profile], name: str, shape: str, args, out: Output, skipped: list[dict]) -> dict:
     for index, profile in enumerate(candidates):
         try:
             data = _up_one(profile, name, shape, args, out)
         except GcError as error:
-            if error.reason not in FAILOVER or index == len(candidates) - 1:
+            # A --cpu re-roll that has begun ends in this account (see _assign_matching).
+            if error.reason not in FAILOVER or index == len(candidates) - 1 or "attempts" in error.details:
                 if skipped:
                     error.details = {**error.details, "skippedProfiles": skipped}
                 raise
@@ -737,9 +824,11 @@ def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Ou
     A rejected runtime's session is removed only after its release is
     verified; if it is not, re-rolling stops (with the session kept) rather
     than leave a nameless runtime billing. Every try is an assign, so the
-    tries stop at the account's remaining assign budget: a refusal once
-    re-rolling has begun ends it with `cpu_not_matched` (budgetLimited), not
-    a failover that would spend the next account's budget too.
+    tries stop at the account's remaining assign budget. Once re-rolling has
+    begun, a budget refusal (throttled, assign_budget_exhausted) ends it with
+    `cpu_not_matched` (budgetLimited), and any other error is raised as
+    itself with the attempts so far; neither fails over, which would spend
+    the next account's budget too.
     """
     from . import throttle
 
@@ -763,7 +852,12 @@ def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Ou
             response, _nbh, seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="up",
                                                      force=force, labels=labels)
         except GcError as error:
-            if not attempts or error.reason not in FAILOVER:
+            if not attempts:
+                raise
+            if error.reason not in BUDGET:
+                # Not the budget (a revoked grant, an outage, the cap): that error is the answer, with
+                # the tries so far; `attempts` also keeps _up_failover from spending another account.
+                error.details = {**error.details, "attempts": attempts}
                 raise
             budget_limited, cause = True, error.as_dict()
             break
@@ -936,21 +1030,26 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False) -> list[dic
 
 
 def cmd_ps(args, out: Output):
-    from .cli import print_skipped, signed_in_profiles
+    from .cli import print_skipped, signed_in_profiles, unchecked_problems
 
     config = Config.load()
-    rows, problems, skipped = [], [], []
+    rows, problems, skipped, pending = [], [], [], []
     if args.all:
         targets, skipped = signed_in_profiles(config)
         for profile in targets:
             try:
                 rows.extend(_ps_rows(profile, out, repair=args.repair))
+                pending += _pending_assigns(profile.name)
             except GcError as error:
                 problems.append({"profile": profile.name, "error": error.as_dict()})
     else:
         # One profile: its failure is the answer (never "ok, no runtimes").
         targets = [config.resolve(getattr(args, "profile", None))]
         rows = _ps_rows(targets[0], out, repair=args.repair)
+        pending = _pending_assigns(targets[0].name)
+    # A skipped profile the ledger says holds runtimes: they may bill unseen.
+    unchecked = unchecked_problems(skipped)
+    problems += unchecked
 
     def human(d):
         if not d["runtimes"]:
@@ -963,18 +1062,21 @@ def cmd_ps(args, out: Output):
         for p in d["problems"]:
             print(f"{p['profile']}: {p['error']['message']}", file=sys.stderr)
         print_skipped(d["skippedProfiles"])
-        if any(r["keepaliveDead"] for r in d["runtimes"]):
-            print("A keep-alive supervisor died (reboot, logoff, sleep?): gc_profile keepalive resume", file=sys.stderr)
-        if any(r["keepaliveStopped"] for r in d["runtimes"]):
-            print("A keep-alive gave up after repeated failures while its runtime is still up: "
-                  "gc_profile keepalive resume", file=sys.stderr)
+        print_pending(d["pendingAssigns"])
+        # keepalive resume works on one profile: one hint per profile that needs it.
+        for key, why in (("keepaliveDead", "a keep-alive supervisor died (reboot, logoff, sleep?)"),
+                         ("keepaliveStopped", "a keep-alive gave up after repeated failures while its runtime is "
+                                              "still up")):
+            for name in dict.fromkeys(r["profile"] for r in d["runtimes"] if r[key]):
+                print(f"{name}: {why}: gc_profile -p {name} keepalive resume", file=sys.stderr)
 
-    out.result({"runtimes": rows, "problems": problems, "partial": bool(problems), "skippedProfiles": skipped}, human,
-               error=rows_error(problems, total=len(targets), what="profiles"))
+    out.result({"runtimes": rows, "pendingAssigns": pending, "problems": problems, "partial": bool(problems),
+                "skippedProfiles": skipped}, human,
+               error=rows_error(problems, total=len(targets) + len(unchecked), what="profiles"))
 
 
 def cmd_down(args, out: Output):
-    from .cli import print_skipped, signed_in_profiles
+    from .cli import print_skipped, signed_in_profiles, unchecked_problems
 
     sweep = args.all or args.all_profiles
     if args.include_foreign and not sweep:
@@ -989,7 +1091,7 @@ def cmd_down(args, out: Output):
     config = Config.load()
     profiles, skipped_profiles = (signed_in_profiles(config) if args.all_profiles
                                   else ([config.resolve(getattr(args, "profile", None))], []))
-    results, skipped, problems, meter = [], [], [], {}
+    results, skipped, problems, pending, in_doubt, meter = [], [], [], [], [], {}
     for profile in profiles:
         try:
             released, foreign, meter = _down_profile(profile, args, labels, out)
@@ -1000,12 +1102,19 @@ def cmd_down(args, out: Output):
             continue
         results += released
         skipped += foreign
+        if sweep:
+            # Assigns of unknown outcome left after reconciling: one may still land and bill.
+            mine = _pending_assigns(profile.name)
+            if mine:
+                pending += mine
+                in_doubt.append({"profile": profile.name, "error": _assign_in_doubt(profile, None, mine).as_dict()})
+    problems += unchecked_problems(skipped_profiles)
     single = not args.all_profiles
     data = {"profile": profiles[0].name if single else None, "runtimes": results, "skippedForeign": skipped,
-            "problems": problems, "skippedProfiles": skipped_profiles,
+            "pendingAssigns": pending, "problems": problems, "skippedProfiles": skipped_profiles,
             "ratePerHour": meter.get("consumptionRateHourly") if single else None,
             "balance": meter.get("currentBalance") if single else None}
-    failed = [r for r in results if r["error"] is not None or r["verifiedGone"] is not True] + problems
+    failed = [r for r in results if r["error"] is not None or r["verifiedGone"] is not True] + problems + in_doubt
 
     def human(d):
         if not d["runtimes"]:
@@ -1023,10 +1132,19 @@ def cmd_down(args, out: Output):
         for p in d["problems"]:
             print(f"{p['profile']}: {p['error']['message']}", file=sys.stderr)
         print_skipped(d["skippedProfiles"])
+        print_pending(d["pendingAssigns"])
         if d["balance"] is not None:
             print(f"balance {d['balance']} CU, account rate now {d['ratePerHour']} CU/h")
 
-    out.result(data, human, error=rows_error(failed, total=len(results) + len(problems), what="releases"))
+    out.result(data, human, error=rows_error(failed, total=len(results) + len(problems) + len(in_doubt),
+                                             what="releases"))
+
+
+def print_pending(pending: list[dict]) -> None:
+    for p in pending:
+        when = f"in {p['settlesInSeconds']}s or sooner" if p["settlesInSeconds"] else "once Colab answers"
+        print(f"{p['profile']}: an assign of {p['name'] or 'an unnamed runtime'} ({p['nbh']}, {p['age'] or '?'} old) "
+              f"has an unknown outcome and may still land; ps or down --all settles it {when}", file=sys.stderr)
 
 
 def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
@@ -1103,11 +1221,12 @@ def _code_from(args) -> str:
         if words:
             raise UsageError("Give code either with -f FILE or after --, not both.")
         try:
+            # UTF-8, stdin as bytes: sys.stdin's own decoding follows the console code page on
+            # Windows (cp1252 turns "é" into "Ã©"). utf-8-sig drops the BOM that Windows PowerShell
+            # 5.1 writes (Out-File, Set-Content -Encoding UTF8); on the kernel it is a SyntaxError.
             if args.file == "-":
-                # Bytes, decoded as UTF-8 like -f FILE: sys.stdin's own decoding follows the
-                # console code page on Windows (cp1252 turns "é" into "Ã©").
-                return sys.stdin.buffer.read().decode("utf-8")
-            return Path(args.file).read_text(encoding="utf-8")
+                return sys.stdin.buffer.read().decode("utf-8-sig")
+            return Path(args.file).read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError) as error:
             raise UsageError(f"Cannot read {args.file}: {error}", hint="Code must be UTF-8 text.") from None
     if words:
@@ -1118,53 +1237,79 @@ def _code_from(args) -> str:
 
 
 def _shell_wrapper(command: str) -> str:
-    """Kernel code that runs `command` under bash and streams it back.
+    """Kernel code that runs `command` under bash and streams it back; its exit status becomes SystemExit."""
+    return child_cell(["bash", "-lc", command], epilogue="if _rc:\n    raise SystemExit(_rc)\n")
+
+
+# After the child exits, how long its pipes may still deliver what it wrote. A background job it
+# left inherited them and holds them open, so waiting for EOF would wait for that job.
+DRAIN_SECONDS = 1.0
+
+
+def child_cell(argv: list[str], *, cwd: str | None = None, merge_stderr: bool = False, epilogue: str = "") -> str:
+    """Kernel code that runs `argv` as a child process and streams its output into the cell.
 
     A child writes to the kernel process's own fd 1/2, which never reaches the
-    cell's output, so both pipes are pumped (by threads, into a queue drained
+    cell's output, so its pipes are pumped (by threads, into a queue drained
     on the kernel's main thread) into sys.stdout/sys.stderr as they arrive.
-    The exit status becomes SystemExit, which gc_profile turns into its own.
-    The command runs in its own process group: when the cell is interrupted
-    (--timeout, Ctrl-C) the whole group is killed, whatever the kernel's
-    SIGINT reached; a command that finishes leaves its background jobs alone.
+    The cell ends when the child exits (plus DRAIN_SECONDS for output still in
+    the pipes), not at EOF: a background job (`server &`, `nohup x &`) keeps
+    the pipes open. The pumps keep reading and discard what comes later, so
+    such a job never blocks on a full pipe and never gets SIGPIPE. The child
+    runs in its own process group: when the cell is interrupted (--timeout,
+    Ctrl-C) while it still runs, the whole group is killed, whatever the
+    kernel's SIGINT reached; a child that has exited leaves its background
+    jobs alone. `epilogue` runs after it with the exit status in `_rc`.
     """
-    return f"""import codecs as _cd, os as _os, queue as _q, signal as _sg, subprocess as _sp, sys as _sys, threading as _th
-_p = _sp.Popen(['bash', '-lc', {command!r}], stdin=_sp.DEVNULL, stdout=_sp.PIPE, stderr=_sp.PIPE,
-               start_new_session=True)
-try:
-    _box = _q.Queue()
-    def _pump(_src, _name):
+    stderr, streams = ("_sp.STDOUT", "('out',)") if merge_stderr else ("_sp.PIPE", "('out', 'err')")
+    return f"""import codecs as _cd, os as _os, queue as _q, signal as _sg, subprocess as _sp, sys as _sys
+import threading as _th, time as _tm
+def _pump(_src, _name, _box, _done):
+    try:
         for _chunk in iter(lambda: _src.read1(65536), b''):
-            _box.put((_name, _chunk))
-        _box.put((_name, None))
-    for _src, _name in ((_p.stdout, 'out'), (_p.stderr, 'err')):
-        _th.Thread(target=_pump, args=(_src, _name), daemon=True).start()
-    _dec = {{'out': _cd.getincrementaldecoder('utf-8')('replace'), 'err': _cd.getincrementaldecoder('utf-8')('replace')}}
-    _open = 2
+            if not _done.is_set():
+                _box.put((_name, _chunk))
+    except (OSError, ValueError):
+        pass
+    _box.put((_name, None))
+_p = _sp.Popen({argv!r}, cwd={cwd!r}, stdin=_sp.DEVNULL, stdout=_sp.PIPE, stderr={stderr}, start_new_session=True)
+_box, _done, _dec = _q.Queue(), _th.Event(), {{}}
+try:
+    for _name in {streams}:
+        _dec[_name] = _cd.getincrementaldecoder('utf-8')('replace')
+        _th.Thread(target=_pump, args=(_p.stdout if _name == 'out' else _p.stderr, _name, _box, _done),
+                   daemon=True).start()
+    _open, _end = len(_dec), None
     while _open:
-        _name, _chunk = _box.get()
-        _dst = _sys.stdout if _name == 'out' else _sys.stderr
+        if _end is None and _p.poll() is not None:
+            _end = _tm.monotonic() + {DRAIN_SECONDS!r}
+        _wait = 0.2 if _end is None else _end - _tm.monotonic()
+        if _wait <= 0:
+            break  # the child has exited; what still holds its pipes is a background job
+        try:
+            _name, _chunk = _box.get(timeout=_wait)
+        except _q.Empty:
+            continue
         if _chunk is None:
             _open -= 1
-            _dst.write(_dec[_name].decode(b'', final=True))
             continue
+        _dst = _sys.stdout if _name == 'out' else _sys.stderr
         _dst.write(_dec[_name].decode(_chunk))
         _dst.flush()
+    _done.set()
+    for _name, _d in _dec.items():
+        (_sys.stdout if _name == 'out' else _sys.stderr).write(_d.decode(b'', final=True))
     _rc = _p.wait()
 except BaseException:
-{_KILL_GROUP}    raise
-if _rc:
-    raise SystemExit(_rc)
-"""
-
-
-# Kernel-side cleanup for an interrupted cell: kill the child's whole process group, then reap it.
-_KILL_GROUP = """    try:
-        _os.killpg(_p.pid, _sg.SIGKILL)
-    except OSError:
-        pass
-    _p.wait()
-"""
+    _done.set()
+    if _p.poll() is None:  # still running: kill it and everything it started
+        try:
+            _os.killpg(_p.pid, _sg.SIGKILL)
+        except OSError:
+            pass
+        _p.wait()
+    raise
+{epilogue}"""
 
 
 def _run_code(args, out: Output, code: str):
@@ -1480,7 +1625,8 @@ def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str,
 
     status = keepalive.start(profile, name, interval_minutes=interval, mode=mode, max_hours=max_hours)
     out.info(f"Keep-alive for '{name}': {status['state']} (pid {status.get('pid')}, every {interval:g} min, {mode}). "
-             "It does not survive a reboot, logoff or sleep; gc_profile keepalive resume restarts it.")
+             f"It does not survive a reboot, logoff or sleep; gc_profile -p {profile.name} keepalive resume "
+             "restarts it.")
     return status
 
 

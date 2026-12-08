@@ -126,23 +126,14 @@ def _upload_code(files: dict[str, bytes]) -> str:
 def _run_code(script: str, args: list[str]) -> str:
     """Kernel code that runs a guest script as a child process and streams its output.
 
-    As with `sh`, an interrupted cell (the idle timeout, Ctrl-C) kills the
-    script's whole process group rather than leave it running on the kernel.
+    As with `sh` (runtimes.child_cell), an interrupted cell (the idle timeout,
+    Ctrl-C) kills the script's whole process group rather than leave it
+    running on the kernel, and a background job it leaves cannot hold the cell.
     """
-    from .runtimes import _KILL_GROUP
+    from .runtimes import child_cell
 
-    argv = ["python3", f"{GUEST_DIR}/{script}", *args]
-    return ("import os as _os, signal as _sg, subprocess, sys\n"
-            f"_p = subprocess.Popen({argv!r}, cwd='/content', stdout=subprocess.PIPE, "
-            "stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1, start_new_session=True)\n"
-            "try:\n"
-            "    for _line in _p.stdout:\n"
-            "        print(_line, end='', flush=True)\n"
-            "    _p.wait()\n"
-            "except BaseException:\n"
-            + _KILL_GROUP +
-            "    raise\n"
-            "print(f'GCP_EXIT {_p.returncode}', flush=True)\n")
+    return child_cell(["python3", f"{GUEST_DIR}/{script}", *args], cwd="/content", merge_stderr=True,
+                      epilogue="print(f'GCP_EXIT {_rc}', flush=True)\n")
 
 
 def _exec(profile: Profile, name: str, code: str, *, log: Path | None = None,

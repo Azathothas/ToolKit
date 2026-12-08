@@ -64,10 +64,11 @@ class Output:
         if error is not None:
             error = redact(error)
         if self.json:
+            # ASCII (\uXXXX escapes): survives any console code page, and PowerShell decoding with one.
             envelope: dict[str, Any] = {"ok": error is None}
             if error is not None:
                 envelope.update(exitCode=code, error=error)
-            sys.stdout.write(json.dumps({**envelope, **data}, indent=2, ensure_ascii=False, default=str) + "\n")
+            sys.stdout.write(json.dumps({**envelope, **data}, indent=2, ensure_ascii=True, default=str) + "\n")
             sys.stdout.flush()
             return code
         if human is not None:
@@ -87,7 +88,7 @@ class Output:
         error = redact(error)
         if self.json:
             sys.stdout.write(json.dumps({"ok": False, "exitCode": exit_code, "error": error},
-                                        indent=2, ensure_ascii=False, default=str) + "\n")
+                                        indent=2, ensure_ascii=True, default=str) + "\n")
             sys.stdout.flush()
             return
         self._print_error(error)

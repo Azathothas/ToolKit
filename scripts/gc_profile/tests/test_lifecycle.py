@@ -995,10 +995,141 @@ def test_retried_up_takes_over_a_recorded_runtime_without_a_session(colab, run_c
     assert code == 0 and data["recovered"] is True and colab["alpha"].assigned == []
 
 
-def test_retried_up_assigns_when_the_killed_one_got_nothing(colab, run_cli):
-    ledger.record("runtime.assigning", profile="alpha", name="w1", nbh="N1", backend="tunnel", pid=2 ** 30)
+def test_retried_up_assigns_once_the_killed_ones_grace_has_passed(colab, run_cli):
+    ledger.record("runtime.assigning", profile="alpha", name="w1", nbh="N1", backend="tunnel", pid=2 ** 30,
+                  at="2020-01-01T00:00:00Z")
     code, _, _, data = run_cli("up", "w1", json_out=True)
     assert code == 0 and data["changed"] is True and colab["alpha"].assigned == ["m-s-new0"]
+    assert events("runtime.create_failed")[-1]["reason"] == "abandoned"
+
+
+# ==== audit round 3 (C1 = round 3, finding 1) ===========================================================
+
+# ---- C4: a retried `up NAME` never assigns while the first one's outcome is unknown ------------------------
+
+def in_doubt(who="alpha", name="w1", nbh="N1"):
+    ledger.record("runtime.assigning", profile=who, name=name, nbh=nbh, shape="standard", backend="tunnel",
+                  purpose="up", pid=2 ** 30)  # its process is gone, the grace is not
+
+
+def test_retried_up_refuses_while_the_first_assign_is_in_doubt(colab, run_cli, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    in_doubt()
+    asked = []
+    colab["alpha"].find = lambda nbh, shape="standard": asked.append(nbh)
+    code, _, _, data = run_cli("up", "w1", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "assign_in_doubt" and colab["alpha"].assigned == []
+    details = data["error"]["details"]
+    assert len(asked) == 1 + runtimes.IN_DOUBT_POLLS and 0 < details["retryAfterSeconds"] <= 15 * 60
+    assert [p["nbh"] for p in details["pendingAssigns"]] == ["N1"]
+    code, _, _, data = run_cli("up", "w1", "--force", json_out=True)  # on purpose: assign anyway
+    assert code == 0 and colab["alpha"].assigned == ["m-s-new0"]
+
+
+def test_retried_up_takes_over_an_assign_that_lands_while_it_asks(colab, run_cli, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    in_doubt()
+    answers = [None, {"endpoint": "m-s-late"}]
+    colab["alpha"].live = [listing("m-s-late")]
+    colab["alpha"].find = lambda nbh, shape="standard": answers.pop(0)
+    code, _, _, data = run_cli("up", "w1", json_out=True)
+    assert code == 0 and data["recovered"] is True and data["endpoint"] == "m-s-late"
+    assert colab["alpha"].assigned == []
+
+
+# ---- C2: an account that cannot be checked for NAME is left out of --profiles, not the whole up ---------------
+
+def test_up_profiles_fails_over_past_an_account_it_cannot_check(colab, run_cli):
+    created("m-s-reclaimed", name="w1", nbh="OLD")  # open until ps runs; Colab reclaimed it
+    colab["alpha"] = GcError("token_revoked", "revoked")
+    code, _, _, data = run_cli("up", "w1", "--profiles", "alpha,beta", json_out=True)
+    assert code == 0 and data["profile"] == "beta" and colab["beta"].assigned == ["m-s-new0"]
+    assert data["skippedProfiles"] == [{"profile": "alpha", "reason": "recovery_failed", "cause": "token_revoked"}]
+
+
+def test_up_profiles_refuses_when_an_account_it_cannot_check_has_name_in_doubt(colab, run_cli):
+    in_doubt()
+    colab["alpha"] = GcError("token_revoked", "revoked")
+    code, _, _, data = run_cli("up", "w1", "--profiles", "alpha,beta", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "assign_in_doubt" and colab["beta"].assigned == []
+    assert data["error"]["details"]["cause"]["reason"] == "token_revoked"
+
+
+def test_up_profiles_with_no_account_it_can_check_fails_with_the_cause(colab, run_cli):
+    created("m-s-a", name="w1", nbh="A")
+    created("m-s-b", who="beta", name="w1", nbh="B")
+    colab["alpha"] = colab["beta"] = GcError("unavailable", "outage")
+    code, _, _, data = run_cli("up", "w1", "--profiles", "alpha,beta", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "unavailable"
+    assert len(data["error"]["details"]["skippedProfiles"]) == 2
+
+
+# ---- C5: sweeps never report success over what may still bill unseen ------------------------------------------
+
+def test_down_all_is_partial_while_an_assign_is_in_doubt(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-1")]
+    created("m-s-1", name="dev")
+    in_doubt()
+    code, _, _, data = run_cli("down", "--all", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "partial_failure" and colab["alpha"].unassigned == ["m-s-1"]
+    assert [p["nbh"] for p in data["pendingAssigns"]] == ["N1"]
+    code, _, _, data = run_cli("down", "--all", json_out=True)  # nothing left to release but the doubt
+    assert code == 1 and data["error"]["reason"] == "assign_in_doubt"
+    code, _, _, data = run_cli("ps", json_out=True)  # ps lists it, and that is not a failure
+    assert code == 0 and data["pendingAssigns"][0]["name"] == "w1"
+    code, _, err, _ = run_cli("ps")
+    assert "may still land" in err
+
+
+def test_sweeps_fail_over_a_skipped_profile_with_open_runtimes(colab, run_cli):
+    SecretStore(profile_dir("beta")).delete("token")
+    created("m-s-b", who="beta", name="w1")
+    for argv in (["down", "--all-profiles"], ["ps", "--all"]):
+        code, _, _, data = run_cli(*argv, json_out=True)
+        assert code == 1 and data["problems"][-1]["error"]["reason"] == "not_signed_in", argv
+        assert data["skippedProfiles"] == [{"profile": "beta", "reason": "not_signed_in", "openRuntimes": 1}]
+    code, _, _, data = run_cli("usage", "--all", json_out=True)  # not a runtime sweep: flagged only
+    assert data["skippedProfiles"][0]["openRuntimes"] == 1
+
+
+# ---- C6: a --cpu re-roll blames the budget only when it is the budget ------------------------------------------
+
+def test_cpu_reroll_cut_short_by_a_revoked_grant_says_so(colab, run_cli, monkeypatch):
+    monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: "Intel")
+    api = colab["alpha"]
+    original = api.assign
+
+    def assign(**kwargs):
+        if api.assigned:
+            raise GcError("token_revoked", "revoked")
+        return original(**kwargs)
+
+    api.assign = assign
+    code, _, _, data = run_cli("up", "w1", "--cpu", "EPYC", "--profiles", "a-pro,b", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "token_revoked" and colab["beta"].assigned == []
+    assert len(data["error"]["details"]["attempts"]) == 1 and "budgetLimited" not in data["error"]["details"]
+
+
+# ---- C7, C8 -------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("source", ["-", "file"])
+def test_exec_code_with_a_bom_loses_it(monkeypatch, tmp_path, source):  # what Windows PowerShell 5.1 writes
+    code = "print('\u00e9')\n"
+    raw = b"\xef\xbb\xbf" + code.encode("utf-8")
+    if source == "-":
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252"))
+    else:
+        source = tmp_path / "cell.py"
+        source.write_bytes(raw)
+    assert runtimes._code_from(Namespace(file=str(source), code=[])) == code
+
+
+def test_ps_all_names_the_profile_to_resume(colab, run_cli):
+    colab["beta"].live = [listing("m-s-1")]
+    session("dev", "m-s-1", who="beta")
+    keepalive._state_path(profile("beta"), "dev").write_text(json.dumps({"state": "running", "pid": 2 ** 30}))
+    _, _, err, _ = run_cli("ps", "--all")
+    assert "gc_profile -p beta keepalive resume" in err and "-p alpha" not in err
 
 
 # ---- B3: sweeps name the profiles they skip, and fail when they reach none --------------------------------
@@ -1111,22 +1242,20 @@ class FakeChild:
         chunks = [b"out\n"]
         self.stdout = SimpleNamespace(read1=lambda n: chunks.pop(0) if chunks else b"")
         self.stderr = SimpleNamespace(read1=lambda n: b"")
-        self.returncode = 0
+        self.returncode = None  # running until waited for
+
+    def poll(self):
+        return self.returncode
 
     def wait(self):
+        self.returncode = 0
         return 0
 
 
-class TextChild(FakeChild):
-    def __init__(self, argv, **kwargs):
-        super().__init__(argv, **kwargs)
-        self.stdout = iter(["line\n"])
-
-
-@pytest.mark.parametrize("make_code, child", [(lambda: runtimes._shell_wrapper("sleep 100"), FakeChild),
-                                               (lambda: __import__("gcprofile.measure").measure._run_code("probe.py", []),
-                                                TextChild)])
-def test_an_interrupted_cell_kills_its_child_group(monkeypatch, make_code, child):
+@pytest.mark.parametrize("make_code", [lambda: runtimes._shell_wrapper("sleep 100"),
+                                       lambda: __import__("gcprofile.measure").measure._run_code("probe.py", [])])
+def test_an_interrupted_cell_kills_its_child_group(monkeypatch, make_code):
+    child = FakeChild
     import os
     import subprocess
     import sys
@@ -1154,6 +1283,26 @@ def test_an_interrupted_cell_kills_its_child_group(monkeypatch, make_code, child
     with pytest.raises(KeyboardInterrupt):
         exec(compile(make_code(), "<cell>", "exec"), {})
     assert killed == [4242]
+
+
+def test_a_cell_ends_when_its_child_exits_not_when_a_background_job_lets_go(monkeypatch):  # C1
+    """For real: the child leaves a grandchild that holds its stdout and stderr (`server &`)."""
+    import sys
+    import time
+
+    lingering = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
+                 "'import sys, time; time.sleep(1.5); print(\"late\", flush=True); time.sleep(20)'], "
+                 "stdout=sys.stdout, stderr=sys.stderr); print('started', flush=True); sys.exit(3)")
+    code = runtimes.child_cell([sys.executable, "-c", lingering], epilogue="if _rc:\n    raise SystemExit(_rc)\n")
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    t0 = time.monotonic()
+    with pytest.raises(SystemExit) as caught:
+        exec(compile(code, "<cell>", "exec"), {})
+    assert caught.value.code == 3 and time.monotonic() - t0 < 10
+    assert stdout.getvalue().split() == ["started"]
+    time.sleep(2)  # the job writes on after the cell: read and dropped, never blocked or queued for the next cell
+    assert stdout.getvalue().split() == ["started"]
 
 
 # ---- B10, B12: what reaches stdout ------------------------------------------------------------------------------

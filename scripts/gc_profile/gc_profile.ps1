@@ -27,5 +27,22 @@ if ($LASTEXITCODE -ne 0) {
         [Console]::Error.WriteLine("gc_profile: warning: $notice")
     }
 }
-& $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
+# PowerShell decodes a native command's output with [Console]::OutputEncoding whenever it
+# captures it ($j = gc_profile ..., | ConvertFrom-Json, > file), and encodes what it pipes in
+# ("code" | gc_profile exec -f -) with $OutputEncoding (ASCII in 5.1): both UTF-8, what gc_profile
+# writes and reads, for this call only. Pipeline input is passed on; a script does not forward it.
+$saved = [Console]::OutputEncoding, $global:OutputEncoding
+$utf8 = New-Object System.Text.UTF8Encoding $false
+try { [Console]::OutputEncoding = $utf8 } catch { }  # no console to set (e.g. a service)
+$global:OutputEncoding = $utf8
+try {
+    if ($MyInvocation.ExpectingInput) {
+        $input | & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
+    } else {
+        & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
+    }
+} finally {
+    try { [Console]::OutputEncoding = $saved[0] } catch { }
+    $global:OutputEncoding = $saved[1]
+}
 exit $LASTEXITCODE

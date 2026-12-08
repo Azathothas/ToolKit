@@ -90,6 +90,9 @@ work before or after the command.
 `.\gc_profile.ps1 sh dev '--' ls -la`, or put the whole command in one quoted
 argument: `.\gc_profile.ps1 sh dev '--' 'ls -la /content'`. Everything after
 `--` goes to the runtime untouched, including words like `--json` or `-p`.
+`gc_profile.ps1` sets the console and pipe encodings to UTF-8 for the call (and
+restores them), passes pipeline input on (`'print(1)' | .\gc_profile.ps1 exec dev -f -`),
+and `--json` output is ASCII, so `| ConvertFrom-Json` keeps every character.
 
 ---
 
@@ -105,12 +108,12 @@ argument: `.\gc_profile.ps1 sh dev '--' 'ls -la /content'`. Everything after
 | `login [--paste \| --print-url \| --code CODE] [--no-browser] [--adopt-email]` | sign in; refuses a different account than the profile's email |
 | `logout [--revoke]`, `whoami [--all]` | forget (and revoke) the grant; verify it online |
 | `usage [--all] [--history] [--raw]` | compute-unit balance and burn rate; each reading is appended to `usage.jsonl` |
-| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN] [--max-hours H]] [--wait] [--cpu REGEX] [--profiles a,b] [--label K=V] [--force]` | assign a CPU runtime; repeating with the same name returns the live one, in whichever `--profiles` account holds it (an explicit `--shape` or `--cpu` it does not match is refused). `--cpu EPYC` re-rolls until the CPU matches, at most `--max-tries` (default 5) and never past the account's remaining assign budget; a refusal once re-rolling has begun ends it (`cpu_not_matched`, `budgetLimited: true`) instead of failing over. Retrying `up NAME` after an `up NAME` that was killed takes over the runtime the killed one got (`recovered: true`) instead of assigning another. `--profiles` fails over to the next account when one is throttled, over budget or at its cap; `--label` tags it in the ledger |
-| `ps [--all] [--repair]` | runtimes on the server with local names, age, labels and keep-alive state (`keepaliveDead` when its supervisor died, `keepaliveStopped` when it gave up after repeated failures while the runtime is still up); prunes a vanished one only when two signals agree; `--repair` rebuilds lost local sessions from the listing and the ledger |
+| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN] [--max-hours H]] [--wait] [--cpu REGEX] [--profiles a,b] [--label K=V] [--force]` | assign a CPU runtime; repeating with the same name returns the live one, in whichever `--profiles` account holds it (an explicit `--shape` or `--cpu` it does not match is refused). `--cpu EPYC` re-rolls until the CPU matches, at most `--max-tries` (default 5) and never past the account's remaining assign budget; once re-rolling has begun, a budget refusal ends it (`cpu_not_matched`, `budgetLimited: true`) and any other error ends it as itself (with `details.attempts`), never failing over. Retrying `up NAME` after an `up NAME` that was killed or lost its reply takes over the runtime the first one got (`recovered: true`); while that assign's outcome is still unknown (up to 15 min) it asks Colab for a few seconds more, then refuses with `assign_in_doubt` (`retryAfterSeconds`) instead of assigning a second (`--force` assigns anyway). `--profiles` fails over to the next account when one is throttled, over budget or at its cap, and leaves out one it cannot check for an earlier NAME (`skippedProfiles`, `reason: "recovery_failed"`) unless an assign of NAME there is in doubt; `--label` tags it in the ledger; `--force` skips the local budget, cooldown, cap and in-doubt checks |
+| `ps [--all] [--repair]` | runtimes on the server with local names, age, labels and keep-alive state (`keepaliveDead` when its supervisor died, `keepaliveStopped` when it gave up after repeated failures while the runtime is still up); prunes a vanished one only when two signals agree; lists assigns whose outcome is still unknown as `pendingAssigns`; `--repair` rebuilds lost local sessions from the listing and the ledger |
 | `adopt ENDPOINT --name NAME`, `adopt --all-unnamed` | give a runtime gc_profile did not start (a browser notebook, another machine's) a local name |
-| `down [NAME\|ENDPOINT] [--all\|--all-profiles [--include-foreign] [--label K=V]]` | unassign, stop keep-alive, verify it is gone (through the backend that created it); `--all` releases what gc_profile created, `--all-profiles` does that for every signed-in profile, `--label` only what `up --label` tagged, `--include-foreign` also browser/GPU runtimes |
-| `exec [NAME] [-f FILE\|-f -] [--timeout S] [-- CODE]` | run Python on the kernel (`-f FILE` and `-f -`, stdin, are read as UTF-8; stdin is never read otherwise); the exit code is the remote `SystemExit` code; on `--timeout` or Ctrl-C the cell is interrupted on the kernel. Streamed output keeps the remote bytes (no CRLF on Windows), so `> file` works as with `ssh` |
-| `sh [NAME] [--timeout S] -- COMMAND` | run a bash command through the kernel (no SSH needed); on `--timeout` or Ctrl-C the cell is interrupted and the command's whole process group killed (background jobs of a command that finished are left alone) |
+| `down [NAME\|ENDPOINT] [--all\|--all-profiles [--include-foreign] [--label K=V]]` | unassign, stop keep-alive, verify it is gone (through the backend that created it); `--all` releases what gc_profile created, `--all-profiles` does that for every signed-in profile, `--label` only what `up --label` tagged, `--include-foreign` also browser/GPU runtimes. A sweep fails (`assign_in_doubt`, or `partial_failure`) while an assign it reconciled is still of unknown outcome (`pendingAssigns`): one may land after it and bill |
+| `exec [NAME] [-f FILE\|-f -] [--timeout S] [-- CODE]` | run Python on the kernel (`-f FILE` and `-f -`, stdin, are read as UTF-8, a leading BOM dropped; stdin is never read otherwise); the exit code is the remote `SystemExit` code; on `--timeout` or Ctrl-C the cell is interrupted on the kernel. Streamed output keeps the remote bytes (no CRLF on Windows), so `> file` works as with `ssh` from cmd.exe or a POSIX shell. ⚠ PowerShell re-encodes whatever it captures or redirects (CRLF line ends; UTF-16 in 5.1): for a byte-exact copy there, use `get` |
+| `sh [NAME] [--timeout S] -- COMMAND` | run a bash command through the kernel (no SSH needed); it returns when the command exits. Background jobs it leaves (`server &`) keep running; what they print after that is dropped (redirect it to a file to keep it). On `--timeout` or Ctrl-C while the command still runs, the cell is interrupted and the command's whole process group killed |
 | `ssh [NAME] [--force] [-- COMMAND]` | Colab's own SSH (WebSocket), interactive or one command |
 | `ssh-config [NAME] [--write]` | an OpenSSH `Host` block for VS Code Remote-SSH / plain `ssh` |
 | `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer: `put` uploads in chunks through the Jupyter contents API, `get` streams from the runtime's `/files/` route to disk (any size). Relative REMOTE paths are under `/content`, where `exec`/`sh` run; default destinations `/content/NAME` and the current directory |
@@ -172,7 +175,7 @@ Nothing revokes implicitly.
   restarts it: a reboot, a Windows logoff, sleep or hibernation,
   `wsl --shutdown` (or WSL's idle shutdown), or a Linux SSH logout without
   lingering ends it. `ps` shows such a runtime as `keepaliveDead`, `doctor`
-  warns, and `gc_profile keepalive resume` restarts them. The same goes for
+  warns, and `gc_profile -p NAME keepalive resume` restarts a profile's. The same goes for
   a supervisor that gave up after 4 failed cycles (an outage, an expired
   grant) while its runtime is still up: `keepaliveStopped` with
   `keepaliveStopReason`, a `doctor` warning, and `resume`.
@@ -233,7 +236,9 @@ went out); an assign whose outcome is unknown (a network error, a 5xx, a
 killed process) stays open, counts against the budget, and is reconciled by
 its ID: `ps` and `down --all` record a runtime that landed (and `down --all`
 releases it), a retried `up NAME` takes it over, and an intent with nothing
-behind it is closed only after 15 minutes. A release goes
+behind it is closed only after 15 minutes. Until then it is in doubt: `ps` and `down --all` list it
+as `pendingAssigns` (and `down --all` fails), and a retried `up NAME` refuses
+(`assign_in_doubt`) rather than assign a second runtime under the name. A release goes
 through the backend that created the runtime and closes its ledger entry only
 when the listing **and** a second signal (a successful unassign, the
 runtime's own proxy answering 404/410, or the meter) agree it is gone. An
@@ -291,9 +296,12 @@ names the runtime; `ps --all`, `down --all`, `usage --all`, `whoami --all` and
 failed (each row has its own `error`; a single-item command reports that
 item's error itself). The sweeps over every profile (`ps --all`,
 `down --all-profiles`, `usage --all`, `whoami --all`) list the profiles they
-skipped as `skippedProfiles` (`reason: "not_signed_in"`) and fail with
+skipped as `skippedProfiles` (`reason: "not_signed_in"`, with `openRuntimes` /
+`openAssigns` when the ledger still has some open there) and fail with
 `no_signed_in_profiles` when no profile is signed in, so a cleanup run with
-the wrong `GC_PROFILES_CONFIG` or `HOME` never reports success. Branch on `error.reason`, not on the text; an
+the wrong `GC_PROFILES_CONFIG` or `HOME` never reports success. `ps --all` and
+`down --all-profiles` also fail while a skipped profile has open runtimes or
+assigns: they may bill, and the sweep could not look. Branch on `error.reason`, not on the text; an
 unexpected failure is `reason: "internal"` (set `GC_PROFILE_DEBUG=1` for the
 traceback). `colab` and `ssh` hand the terminal to the official CLI and
 return its exit code, so they print no JSON of their own.

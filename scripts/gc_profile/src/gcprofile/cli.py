@@ -123,7 +123,8 @@ def build_parser() -> Parser:
                    help="also revoke it at Google. The OAuth client is shared with gcloud and the official CLI, "
                         "so revoking may sign this account out of those too")
     p = add("whoami", "verify the stored grant online and show the account", ("auth",))
-    p.add_argument("--all", action="store_true", help="every profile")
+    p.add_argument("--all", action="store_true",
+                   help="every signed-in profile (the others are listed as skippedProfiles)")
 
     # compute units
     p = add("usage", "compute-unit balance, burn rate and runtime count")
@@ -308,12 +309,20 @@ def signed_in_profiles(config: Config) -> tuple[list, list[dict]]:
     or HOME, or after the grants were removed, "ok, nothing" would hide
     runtimes that still bill. Skipped profiles are part of the answer.
     """
+    from . import ledger
+
     targets, skipped = [], []
+    items = None
     for profile in config.all_profiles():
         if _signed_in(profile.name):
             targets.append(profile)
-        else:
-            skipped.append({"profile": profile.name, "reason": "not_signed_in"})
+            continue
+        # What the ledger still has open there: the sweep cannot see whether it bills.
+        items = ledger.open_items() if items is None else items
+        counts = {"openRuntimes": "runtime.create", "openAssigns": "runtime.assigning"}
+        found = {key: n for key, event in counts.items()
+                 if (n := sum(1 for i in items if i.get("event") == event and i.get("profile") == profile.name))}
+        skipped.append({"profile": profile.name, "reason": "not_signed_in", **found})
     if not targets:
         raise GcError("no_signed_in_profiles",
                       f"No profile in {config_path()} is signed in"
@@ -326,6 +335,26 @@ def signed_in_profiles(config: Config) -> tuple[list, list[dict]]:
 def print_skipped(skipped: list[dict]) -> None:
     if skipped:
         print("skipped (not signed in): " + ", ".join(s["profile"] for s in skipped), file=sys.stderr)
+
+
+def unchecked_problems(skipped: list[dict]) -> list[dict]:
+    """A runtime sweep's failures for skipped profiles whose ledger still has runtimes or assigns open.
+
+    Those may bill, and the sweep could not look: `ps --all` and
+    `down --all-profiles` must not report success over them.
+    """
+    problems = []
+    for s in skipped:
+        held = s.get("openRuntimes", 0) + s.get("openAssigns", 0)
+        if held:
+            name = s["profile"]
+            problems.append({"profile": name, "error": {
+                "reason": s["reason"],
+                "message": f"'{name}' is not signed in, and the ledger has {held} runtime(s) or assign(s) open there "
+                           "that may still bill.",
+                "hint": f"gc_profile login -p {name}, then gc_profile -p {name} down --all (or ps, if Colab has "
+                        "already reclaimed them)."}})
+    return problems
 
 
 def _account(name: str) -> dict | None:

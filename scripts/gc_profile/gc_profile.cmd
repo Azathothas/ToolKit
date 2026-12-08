@@ -4,8 +4,8 @@ rem SPDX-License-Identifier: 0BSD
 setlocal
 where uv >nul 2>nul || (echo gc_profile: uv is required ^(https://docs.astral.sh/uv/^). 1>&2 & exit /b 2)
 rem A failed sync is always reported (as a JSON line with --json or GC_PROFILE_JSON=1): new source on old
-rem packages fails at import otherwise unexplained.
-uv sync --frozen --quiet --project "%~dp0." 2>nul || call :sync_failed %*
+rem packages fails at import otherwise unexplained. CALL: a uv that is itself a batch shim returns here.
+call uv sync --frozen --quiet --project "%~dp0." 2>nul || call :sync_failed %*
 uv run --frozen --no-sync --quiet --project "%~dp0." python -m gcprofile %*
 exit /b %ERRORLEVEL%
 
