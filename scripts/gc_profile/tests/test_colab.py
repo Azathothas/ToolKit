@@ -181,3 +181,9 @@ def test_keep_alive_read_timeout_counts_as_ok():
 def test_error_body_is_shortened():
     error = ColabApiError("GET", colab.COLAB + "/tun/m/ccu-info", 500, "x" * 5000)
     assert len(error.details["body"]) < 700 and error.reason == "provider_error"
+
+
+def test_unassign_accepts_204():
+    # Observed live: POST /tun/m/unassign/<endpoint> answers 204 No Content.
+    api = api_with([FakeResponse(200, {"token": "t"}), FakeResponse(204, "")])
+    assert api.unassign("m-s-1") is True

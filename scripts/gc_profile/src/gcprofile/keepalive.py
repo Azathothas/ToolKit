@@ -119,6 +119,23 @@ def _terminate(pid: int) -> bool:
         return False
 
 
+def background_python() -> str:
+    """The interpreter for windowless background work: pythonw.exe on Windows."""
+    if os.name == "nt":
+        candidate = Path(sys.executable).with_name("pythonw.exe")
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+def console_attached() -> bool | None:
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    return bool(ctypes.windll.kernel32.GetConsoleWindow())
+
+
 # ---- status / start / stop ----------------------------------------------------------------
 
 def status(profile: Profile, name: str | None) -> dict:
@@ -146,13 +163,17 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         raise GcError("bad_keepalive", "Keep-alive needs 1-240 minute intervals and at most 168 hours.", exit_code=2)
     with contextlib.suppress(FileNotFoundError):
         _stop_path(profile, name).unlink()
-    argv = [sys.executable, "-m", "gcprofile", "-p", profile.name, "-q", "keepalive", "run", name,
+    argv = [background_python(), "-m", "gcprofile", "-p", profile.name, "-q", "keepalive", "run", name,
             "--interval", str(interval_minutes), "--mode", mode, "--max-hours", str(max_hours)]
     env = dict(os.environ)
     with open(_log_path(profile, name), "a", encoding="utf-8") as log:
         kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "close_fds": True, "env": env}
         if os.name == "nt":
-            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            # No window, ever: pythonw.exe has no console, and CREATE_NO_WINDOW
+            # covers a console interpreter too - including the one a venv's
+            # launcher (uv's python.exe trampoline) starts as its child, which
+            # under DETACHED_PROCESS would get a brand-new visible console.
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             try:
                 # Break away from the caller's job so closing the terminal (or
                 # an agent's sandbox job) does not take the supervisor with it.
@@ -225,7 +246,13 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
 
     with contextlib.suppress(ValueError, OSError):
         signal.signal(signal.SIGTERM, lambda *_: signalled.__setitem__("flag", True))
-    log(f"keep-alive for {profile.name}/{name}: every {interval_minutes:g} min, mode={mode}, pid {os.getpid()}")
+    # A venv launcher may sit between `start` and this process: record the
+    # pid that actually runs the loop, so status and stop act on it.
+    launcher = (read_json(path, default={}) or {}).get("pid")
+    update(pid=os.getpid(), pidStarted=process_started(os.getpid()),
+           launcherPid=launcher if launcher != os.getpid() else None)
+    log(f"keep-alive for {profile.name}/{name}: every {interval_minutes:g} min, mode={mode}, pid {os.getpid()}, "
+        f"console window: {console_attached()}")
     while True:
         if time.monotonic() >= deadline:
             reason = "max_hours"

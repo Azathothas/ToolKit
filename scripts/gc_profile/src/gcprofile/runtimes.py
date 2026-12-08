@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 
 from .config import NAME_RE, Config, Profile, config_path, profile_home, sessions_path
 from .errors import GcError, UsageError
-from .fsutil import atomic_write
+from .fsutil import atomic_write, no_window
 from .output import Output, kv, table
 
 SHAPE_ALIASES = {"standard": "standard", "std": "standard", "highmem": "highmem", "high-mem": "highmem",
@@ -264,7 +264,9 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
         gone = not any(a.endpoint == endpoint for a in api.assignments())
     except GcError:
         gone = None
-    if error is None or gone:
+    tracked = any(i.get("endpoint") == endpoint for i in ledger.open_items())
+    # Record a release always; an already-gone runtime only if the ledger had it open.
+    if (error is None or gone) and (released or tracked):
         ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
                       endpoint=endpoint, key=endpoint, verifiedGone=gone, run=run)
     return {"name": name, "endpoint": endpoint, "released": released, "verifiedGone": gone, "error": error}
@@ -482,12 +484,35 @@ def _code_from(args) -> str:
 
 
 def _shell_wrapper(command: str) -> str:
-    # Run through bash so pipes, globs and env work; propagate the exit code
-    # as SystemExit, which the kernel reports and gc_profile turns into its own.
-    return ("import subprocess, sys\n"
-            f"_r = subprocess.run(['bash', '-lc', {command!r}])\n"
-            "sys.stdout.flush(); sys.stderr.flush()\n"
-            "sys.exit(_r.returncode)\n")
+    """Kernel code that runs `command` under bash and streams it back.
+
+    A child writes to the kernel process's own fd 1/2, which never reaches the
+    cell's output, so both pipes are pumped (by threads, into a queue drained
+    on the kernel's main thread) into sys.stdout/sys.stderr as they arrive.
+    The exit status becomes SystemExit, which gc_profile turns into its own.
+    """
+    return f"""import queue as _q, subprocess as _sp, sys as _sys, threading as _th
+_p = _sp.Popen(['bash', '-lc', {command!r}], stdin=_sp.DEVNULL, stdout=_sp.PIPE, stderr=_sp.PIPE)
+_box = _q.Queue()
+def _pump(_src, _name):
+    for _chunk in iter(lambda: _src.read1(65536), b''):
+        _box.put((_name, _chunk))
+    _box.put((_name, None))
+for _src, _name in ((_p.stdout, 'out'), (_p.stderr, 'err')):
+    _th.Thread(target=_pump, args=(_src, _name), daemon=True).start()
+_open = 2
+while _open:
+    _name, _chunk = _box.get()
+    if _chunk is None:
+        _open -= 1
+        continue
+    _dst = _sys.stdout if _name == 'out' else _sys.stderr
+    _dst.write(_chunk.decode('utf-8', 'replace'))
+    _dst.flush()
+_rc = _p.wait()
+if _rc:
+    raise SystemExit(_rc)
+"""
 
 
 def _run_code(args, out: Output, code: str):
@@ -543,7 +568,7 @@ def ssh_key(profile: Profile) -> Path:
                           exit_code=2)
         try:
             subprocess.run([keygen, "-q", "-t", "ed25519", "-N", "", "-C", f"gc_profile-{profile.name}", "-f", str(key)],
-                           check=True, stdin=subprocess.DEVNULL, capture_output=True)
+                           check=True, stdin=subprocess.DEVNULL, capture_output=True, creationflags=no_window())
         except subprocess.CalledProcessError as error:
             raise GcError("ssh_keygen_failed", f"ssh-keygen failed: {(error.stderr or b'').decode(errors='replace')[-300:]}")
     return key

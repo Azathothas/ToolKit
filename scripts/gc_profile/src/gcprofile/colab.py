@@ -136,7 +136,7 @@ class ColabApi:
     # ---- transport ------------------------------------------------------------------------
 
     def _request(self, method: str, url: str, *, params: dict | None = None, headers: dict | None = None,
-                 body: Any = None, retry: bool = True, timeout=TIMEOUT, ok_statuses=(200,)) -> Any:
+                 body: Any = None, retry: bool = True, timeout=TIMEOUT) -> Any:
         headers = dict(headers or {})
         headers.setdefault("Accept", "application/json")
         params = dict(params or {})
@@ -162,7 +162,7 @@ class ColabApi:
                     time.sleep(min(2 ** attempt * 2, 20))
                     continue
                 raise GcError("network", f"{method} {url.split('?')[0]} failed: {error}") from None
-            if response.status_code in ok_statuses:
+            if 200 <= response.status_code < 300:  # unassign answers 204
                 return _decode(response.text, url)
             if retry and response.status_code in RETRYABLE and attempt + 1 < attempts:
                 delay = _retry_after(response) or min(2 ** attempt * 3, 30)

@@ -31,6 +31,14 @@ def stamp(moment: datetime | None = None) -> str:
     return (moment or utcnow()).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def no_window() -> int:
+    """creationflags for a captured child: never pop a console window on Windows,
+    even when gc_profile itself runs windowless (e.g. the keep-alive supervisor)."""
+    import subprocess
+
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def ensure_private_dir(path: Path) -> Path:
     """Create a directory readable only by the current user (POSIX mode 0700).
 

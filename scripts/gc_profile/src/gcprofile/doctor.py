@@ -49,7 +49,10 @@ def run(args, out: Output):
     keygen = shutil.which("ssh-keygen")
     if ssh:
         try:
-            banner = subprocess.run([ssh, "-V"], capture_output=True, text=True, timeout=10).stderr.strip()
+            from .fsutil import no_window
+
+            banner = subprocess.run([ssh, "-V"], capture_output=True, text=True, timeout=10,
+                                    stdin=subprocess.DEVNULL, creationflags=no_window()).stderr.strip()
         except (OSError, subprocess.TimeoutExpired):
             banner = "?"
         checks.append(_check("ssh", True, f"{banner} [{_ssh_flavor(ssh)}] {ssh}"))
