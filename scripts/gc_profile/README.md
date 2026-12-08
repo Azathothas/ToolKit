@@ -83,7 +83,13 @@ gc_profile ledger --open                     # anything created and never releas
 ```
 
 Add `--json` to any command for machine output, `-p NAME` to pick a profile
-(name, alias or email), `-q` to silence progress on stderr.
+(name, alias or email), `-q` to silence progress on stderr. Global options
+work before or after the command.
+
+⚠ **PowerShell removes a bare `--`** before a script sees it. Quote it,
+`.\gc_profile.ps1 sh dev '--' ls -la`, or put the whole command in one quoted
+argument: `.\gc_profile.ps1 sh dev '--' 'ls -la /content'`. Everything after
+`--` goes to the runtime untouched, including words like `--json` or `-p`.
 
 ---
 
@@ -94,19 +100,19 @@ Add `--json` to any command for machine output, `-p NAME` to pick a profile
 | `list`, `show [NAME]`, `path [NAME]` | profiles, their accounts and sign-in state, directories |
 | `add NAME [--email E] [--alias A,B]` | add a profile; the first becomes the default |
 | `set NAME [--email] [--alias] [--remove-alias] [--notes] [--quota-project]` | change one |
-| `rename OLD NEW`, `remove NAME [--purge]`, `use NAME` | rename (re-seals secrets), remove (purge also revokes and deletes), set default |
+| `rename OLD NEW`, `remove NAME [--purge] [--revoke]`, `use NAME` | rename (re-seals secrets), remove (purge deletes its data), set default; both refuse while runtimes or keep-alives are live |
 | `import-ag [NAMES...] [--from cc] [--default] [--dry-run]` | copy name/email/aliases from `~/.ag_profiles.json` or `~/.cc_profiles.json`; nothing else |
 | `login [--paste \| --print-url \| --code CODE] [--no-browser] [--adopt-email]` | sign in; refuses a different account than the profile's email |
 | `logout [--revoke]`, `whoami [--all]` | forget (and revoke) the grant; verify it online |
 | `usage [--all] [--history] [--raw]` | compute-unit balance and burn rate; each reading is appended to `usage.jsonl` |
 | `up [NAME] [--shape standard\|highmem] [--keepalive [MIN]] [--wait]` | assign a CPU runtime; repeating with the same name returns the live one |
 | `ps [--all]` | runtimes on the server with local names, age and keep-alive state; prunes vanished ones |
-| `down [NAME\|ENDPOINT] [--all]` | unassign, stop keep-alive, verify it is gone |
-| `exec [NAME] [-f FILE] [--timeout S] [-- CODE]` | run Python on the kernel (also from stdin); exit code is the remote `SystemExit` |
+| `down [NAME\|ENDPOINT] [--all [--include-foreign]]` | unassign, stop keep-alive, verify it is gone; `--all` releases what gc_profile created, `--include-foreign` also browser/GPU runtimes |
+| `exec [NAME] [-f FILE] [--timeout S] [-- CODE]` | run Python on the kernel (also from stdin); the exit code is the remote `SystemExit` code |
 | `sh [NAME] -- COMMAND` | run a bash command through the kernel (no SSH needed) |
 | `ssh [NAME] [--force] [-- COMMAND]` | Colab's own SSH (WebSocket), interactive or one command |
 | `ssh-config [NAME] [--write]` | an OpenSSH `Host` block for VS Code Remote-SSH / plain `ssh` |
-| `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer (Jupyter contents API) |
+| `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer through the Jupyter contents API (chunked); default destinations `/content/NAME` and the current directory |
 | `keepalive start\|stop\|status [NAME] [--interval MIN] [--mode ping\|exec\|both]` | detached supervisor that keeps an idle runtime from being reclaimed |
 | `measure run\|summarize\|lifetime\|concurrency` | probe and benchmark runtimes, record CU cost; see [Measurements](#measurements) |
 | `tailscale up\|down\|status [NAME]` | join a runtime to a tailnet (userspace, ephemeral key) when Colab SSH is unavailable |
@@ -128,8 +134,15 @@ and scopes, so `gc_profile colab -- ...` uses the same grant.
 | an agent that cannot hold a prompt | `gc_profile login --print-url --json`, then `gc_profile login --code CODE` |
 
 ⛔ **A profile with an email refuses a grant for any other account** and saves
-nothing; `--adopt-email` rebinds it on purpose. With `--json`, the loopback URL
-is announced as one JSON line on stderr so an agent can relay it while waiting.
+nothing; `--adopt-email` rebinds it on purpose. A stored grant whose account no
+longer matches the profile's email is refused at use, too. With `--json`, the
+loopback URL is announced as one JSON line on stderr so an agent can relay it
+while waiting.
+
+⚠ The OAuth client is the one the official CLI ships, shared with `gcloud`.
+`logout` forgets the grant locally; `logout --revoke` also revokes it at
+Google, which can sign that account out of `gcloud` and the official CLI too.
+Nothing revokes implicitly.
 
 ---
 
@@ -145,7 +158,9 @@ is announced as one JSON line on stderr so an agent can relay it while waiting.
   OpenSSH client from Git for Windows or Windows' own (`doctor` shows which).
   `ssh-config --write` writes `~/.gc_profiles.d/ssh_config`. Put
   `Include ~/.gc_profiles.d/ssh_config` once at the top of `~/.ssh/config` and
-  VS Code can connect to `gc-PROFILE-NAME`.
+  VS Code can connect to `gc-PROFILE-NAME`. The ProxyCommand refuses to
+  connect when that session was released or replaced (it never creates a
+  runtime behind your back); rerun `ssh-config --write` after a new `up`.
 - Colab reclaims runtimes it considers idle, and SSH traffic alone does not
   count as activity. `keepalive` pings the runtime's keep-alive route and/or
   runs a no-op on the kernel every N minutes. It stops by itself when the
@@ -190,10 +205,16 @@ Results from this repository's own runs are in
 | 2 | could not run (bad usage, missing dependency) |
 | 130 | interrupted |
 
+`exec`, `sh` and `ssh` exit with the **remote** command's code (as `ssh` does);
+their JSON carries it as `remoteExitCode` next to `"ok": true`, which means the
+command reached the runtime.
+
 With `--json`, stdout carries exactly one object: `{"ok": true, ...}` or
 `{"ok": false, "exitCode": N, "error": {"reason": "slug", "message": ...,
-"hint": ...}}`. Branch on `error.reason`, not on the text. `colab`, `ssh`,
-`put` and `get` hand the terminal to the official CLI and return its exit code.
+"hint": ...}}`. Branch on `error.reason`, not on the text; an unexpected
+failure is `reason: "internal"` (set `GC_PROFILE_DEBUG=1` for the traceback).
+`colab` and `ssh` hand the terminal to the official CLI and return its exit
+code, so they print no JSON of their own.
 
 ---
 
