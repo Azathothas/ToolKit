@@ -319,40 +319,53 @@ def summarize_run(path: Path) -> dict:
     probe = read_json(path / "probe.json", default=None) if (path / "probe.json").exists() else None
     bench = read_json(path / "bench.json", default=None) if (path / "bench.json").exists() else None
     tests = _get(bench, "tests", default={}) or {}
+    mem = _get(probe, "memory", "meminfo", "MemTotal")
+    gce = _get(probe, "gce", "values", default={}) or {}
+
+    def metadata(key: str):
+        entry = gce.get(key) or {}
+        value = entry.get("value") if entry.get("ok") else None
+        return value.rsplit("/", 1)[-1] if isinstance(value, str) else None
+
+    scaling = _get(tests, "python_cpu", "scaling", default=[]) or []
+    kvm = _get(probe, "kvm", "apiVersion")
     return {
         "run": manifest.get("run", path.name),
         "shape": manifest.get("shape"),
         "ok": "error" not in manifest,
         "ratePerHour": _get(manifest, "meterUp", "consumptionRateHourly"),
         "assignSeconds": _get(manifest, "timings", "assignSeconds"),
-        "cpuModel": _get(probe, "cpu", "model"),
-        "vcpus": _get(probe, "cpu", "count") or _get(probe, "cpu", "logicalCpus"),
+        "cpuModel": _get(probe, "cpu", "cpuinfo", "modelName"),
+        "vcpus": _get(probe, "cpu", "osCpuCount"),
         "effectiveCpus": _get(probe, "cgroup", "effectiveCpus"),
-        "memGiB": round(_get(probe, "memory", "MemTotal", default=0) / 2**30, 1)
-        if isinstance(_get(probe, "memory", "MemTotal"), (int, float)) else None,
-        "diskGiB": None,
-        "kernel": _get(probe, "os", "kernelRelease") or _get(probe, "os", "uname", "release"),
-        "virt": _get(probe, "virt", "summary") or _get(probe, "virt", "systemdDetectVirt"),
-        "kvm": _get(probe, "kvm", "apiVersion") or _get(probe, "kvm", "exists"),
-        "zone": _get(probe, "gce", "zone"),
-        "machineType": _get(probe, "gce", "machineType"),
-        "sha256_1": _median(tests, "openssl", "sha256_1core_MBps"),
-        "sha256_all": _median(tests, "openssl", "sha256_allcores_MBps"),
-        "aes_1": _median(tests, "openssl", "aes256gcm_1core_MBps"),
-        "diskWrite": _median(tests, "disk", "write_MBps"),
-        "diskRead": _median(tests, "disk", "read_MBps"),
-        "netMbps": _median(tests, "network", "download_Mbps"),
+        "memGiB": round(mem / 2**30, 1) if isinstance(mem, (int, float)) else None,
+        "kernel": _get(probe, "os", "kernelRelease"),
+        "virt": _get(probe, "virt", "systemdDetectVirt"),
+        "kvm": kvm if isinstance(kvm, int) else ("no /dev/kvm" if _get(probe, "kvm", "exists") is False else None),
+        "zone": metadata("instance/zone"),
+        "machineType": metadata("instance/machine-type"),
+        "cpuPlatform": metadata("instance/cpu-platform"),
+        "sha256_1": _median(tests, "openssl", "sha256", "single"),
+        "sha256_all": _median(tests, "openssl", "sha256", "multi"),
+        "aes_1": _median(tests, "openssl", "aes-256-gcm", "single"),
+        "pyScaling": scaling[-1].get("efficiency") if scaling and isinstance(scaling[-1], dict) else None,
+        "memcpyGBs": _median(tests, "memory", "memcpyBandwidth"),
+        "diskWrite": _median(tests, "disk", "seqWrite"),
+        "diskRead": _median(tests, "disk", "seqRead"),
+        "netMbps": _median(tests, "network", "downloadMbps"),
         "getppidNs": _median(tests, "syscalls", "syscall_getppid"),
+        "forkExecUs": _median(tests, "syscalls", "fork_exec"),
         "steal": _get(bench, "steal", "stealPercent"),
         "dir": str(path),
     }
 
 
 SUMMARY_COLUMNS = [("run", "RUN"), ("shape", "SHAPE"), ("ratePerHour", "CU/h"), ("cpuModel", "CPU"),
-                   ("vcpus", "vCPU"), ("memGiB", "RAM GiB"), ("kernel", "KERNEL"), ("virt", "VIRT"),
-                   ("sha256_1", "SHA256 1c MB/s"), ("sha256_all", "SHA256 all MB/s"),
+                   ("machineType", "GCE TYPE"), ("zone", "ZONE"), ("vcpus", "vCPU"), ("memGiB", "RAM GiB"),
+                   ("kernel", "KERNEL"), ("virt", "VIRT"), ("kvm", "KVM"), ("sha256_1", "SHA256 1c MB/s"),
+                   ("sha256_all", "SHA256 all MB/s"), ("pyScaling", "PY SCALE EFF"), ("memcpyGBs", "MEMCPY GB/s"),
                    ("diskWrite", "DISK W MB/s"), ("diskRead", "DISK R MB/s"), ("netMbps", "NET Mbps"),
-                   ("getppidNs", "getppid ns")]
+                   ("getppidNs", "getppid ns"), ("forkExecUs", "fork+exec us"), ("steal", "STEAL %")]
 
 
 def cmd_summarize(args, out: Output):

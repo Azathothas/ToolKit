@@ -1,68 +1,224 @@
 # `gc_profile`
 
-Windows-first CLI for CPU development on consumer Google Colab. The current source build is offline. It can publish a pinned release into a private state root, list and select local profiles, record and report the CCU balance you observed in Colab, and print measurement cutoffs and sanitized summaries. It does not authenticate to Google or allocate a runtime.
+Google Colab from the command line as isolated profiles, one per Google
+account: sign-in, compute units, CPU runtimes, shell/SSH, keep-alive, and a
+measurement harness. It is built for humans and AI agents: every command can
+print exactly one JSON object.
 
-## Run the offline source build
+⚠ Built for CPU development runtimes on a consumer Colab subscription (Pro).
+GPU/TPU allocation is deliberately not exposed (`gc_profile colab -- new --gpu T4`
+still works through the official CLI).
 
-Use PowerShell 7 and an explicit, trusted local CPython executable. The developer launcher takes its source relative to the script and runs from the checkout directory. Use an absolute path for a projection stored elsewhere. It is not a pinned installer or a sandbox for untrusted code.
+---
 
-```powershell
-$python = 'C:\path\to\your\python.exe'
-pwsh -NoProfile -NonInteractive -File .\gc_profile.ps1 -PythonExe $python doctor --format json
-pwsh -NoProfile -NonInteractive -File .\gc_profile.ps1 -PythonExe $python setup --bundle C:\path\to\bundle.zip --archive-sha256 <digest> --state-root C:\path\to\private-root
-pwsh -NoProfile -NonInteractive -File .\gc_profile.ps1 -PythonExe $python profile list --state-root C:\path\to\private-root --format json
-pwsh -NoProfile -NonInteractive -File .\gc_profile.ps1 -PythonExe $python measure plan --format json
-```
+## Why
 
-`auth status` reports the local binding state (never a live provider check) and `auth logout --approve-logout` forgets the local reference. Every command that needs Google exists and exits `4` with its reason rather than failing to parse.
+The official [`colab` CLI](https://github.com/googlecolab/google-colab-cli) keeps
+**one** OAuth token in **one** global keyring slot and one `~/.config/colab-cli`.
+Signing in a second Google account overwrites the first, and their sessions mix.
+It prints text only, has no compute-unit history and no keep-alive, and says it
+does not support Windows.
 
-`setup` is idempotent: repeating it with the same verified archive re-verifies the published release and profile tree and reports `changed: false`. `profile add ALIAS` and `profile use ALIAS` change one local alias and the default; a repeat is a no-op, and an unknown or conflicting alias exits `5`. Without `--state-root`, every state command uses the current user's Local AppData `gc_profile` folder.
+`gc_profile` wraps it, pinned to `google-colab-cli==0.8.1`:
 
-Use `profile import-ag acct1-pro --source <absolute-local-projection>` with a projection you prepared, not the output of `ag_profile show -Json` itself. Choose a regular local file and trust both its path and resolved target. `--dry-run` reports the matched alias and field names only and writes nothing; the real import stores only the approved fields. A minimal example is `{"schema_version":1,"name":"acct1-pro","aliases":[]}`. Nothing here reads your existing profiles automatically or establishes account identity.
+| per profile | where |
+| --- | --- |
+| Google grant (refresh token), sealed with DPAPI on Windows, mode 0600 elsewhere | `~/.gc_profiles.d/profiles/NAME/secrets/` |
+| the official CLI's whole `~` (sessions, settings, history, log) | `~/.gc_profiles.d/profiles/NAME/home/` |
+| SSH key (ed25519, made on first use) and known hosts | `.../home/.ssh/` |
+| keep-alive supervisors and their logs | `.../keepalive/` |
 
-To summarize a sanitized [trial batch](research/measurement-protocol.md#summarize-sanitized-trials-offline), redirect the UTF-8 JSON through the explicit interpreter. This does not read profile state or contact Google.
+| shared | where |
+| --- | --- |
+| profiles file (names, aliases, emails) | `~/.gc_profiles.json` (`GC_PROFILES_CONFIG` overrides) |
+| ledger of everything created and released | `~/.gc_profiles.d/ledger.jsonl` |
+| compute-unit readings | `~/.gc_profiles.d/usage.jsonl` |
+| measurement runs | `~/.gc_profiles.d/measurements/` |
 
-```powershell
-Get-Content -LiteralPath .\trial-batch.json -Raw -Encoding utf8 |
-    & $python -I -B -X utf8 .\gc_profile.py --no-input measure summarize --stdin --format json
-```
+⭐ **The real `~/.config/colab-cli` and the Windows Credential Manager are never
+touched.** The official CLI runs with `USERPROFILE`/`HOME` pointed at the
+profile's home and `PYTHON_KEYRING_BACKEND` pointed at the profile's sealed
+secrets.
 
-To convert one raw fixed-workload guest report into summary records without touching state or the network, redirect it through `measure project-workload --stdin`. It re-derives every timing value, drops PIDs, clocks and environment strings, and reports `provenance_verified: false`; it is a format conversion, not evidence.
+---
 
-Use `usage record --remaining-ccu 123.45 --observed-at 2026-12-08T00:00:00Z` to keep a local, append-only CCU ledger for the selected profile, and `usage show` to report the latest observation with its source, timestamp, display precision and staleness. The ledger stores only the number and time you typed: it is not a provider reading, it attributes no consumption, and `show` says `identity_unverified` rather than inventing a delta. An identical repeat is a no-op; an observation older than the last one is refused.
+## Install
 
-The source build emits one UTF-8 JSON object for unambiguously selected `--format json`. `doctor --online` and runtime mutations exit `4`; an approval flag does not change that. `setup` publishes or re-verifies a private state root and exits `5` on a refused archive or tree; `profile list`, `profile add`, `profile use`, `profile import-ag`, `usage record` and `usage show` read and write that root and exit `5` when it does not exist or the change conflicts. `measure plan` is informational, not a guarantee of runtime lifetime or cost.
-
-For `| ConvertFrom-Json`, use `pwsh -File` as shown above or call the Python entry point directly with the explicit interpreter (`& $python -I -B -X utf8 .\gc_profile.py doctor --format json`). Calling the `.ps1` directly with `&` writes to native stdout, not the PowerShell object pipeline. In direct calls, quote the literal separator as `'--'`; PowerShell strips a bare `--` before the script receives its arguments.
-
-```powershell
-py -B -X utf8 -m unittest discover -s tests -v
-```
-
-The PowerShell integration tests require native Windows and `pwsh`. REST projection tests use synthetic responses, and the TLS transport tests use a loopback fixture with a disposable certificate. The CLI does not dispatch these reads to Google. There is no verified OAuth binding or live entitlement test. The [measurement core](docs/superpowers/plans/2026-12-07-measurement-core.md) tests fixed work and cleanup cutoffs, displayed-balance arithmetic, and a cumulative CCU stop. It does not read or record your balance.
-
-## Build a local release fixture
-
-The [Windows release bundle proof](research/offline-bundle.md) gives the pinned CPython AMD64 artifact, offline build command, and native PowerShell smoke command. This verifies the embeddable runtime and packaged source. The same packaged launcher publishes and re-verifies a fixture state root; the archive digest remains a source-snapshot observation, not an approved install pin.
-
-## Research and next gates
-
-1. Read [SPEC.md](SPEC.md) for the implementation contract, backend decision, and acceptance gates.
-2. Read [RESEARCH.md](RESEARCH.md) for the upstream/local source ledger and positions on the reference projects.
-3. Read [research/evidence.md](research/evidence.md), [research/provider-wiring.md](research/provider-wiring.md) and [research/measurement-protocol.md](research/measurement-protocol.md) for observed Windows results, exact request and pin details, and the gated live measurement recipe.
-4. Read [research/review.md](research/review.md) for the critic decisions and outstanding live gates.
-
-From this directory in PowerShell, reproduce the local probes with Python already installed:
+Needs [uv](https://docs.astral.sh/uv/). Everything else (CPython 3.13, the
+official CLI and its dependencies) comes from `uv.lock`, frozen.
 
 ```powershell
-py -I -B -X utf8 research/probes/test_offline.py
-py -I -B -X utf8 research/probes/guest_workload.py --scratch research/probes --workers 1 --repeats 3
+git clone <this repo> google-colab
+cd google-colab
+.\gc_profile.ps1 version     # PowerShell; first run builds .venv
 ```
 
-These tests do not require account access. To repeat the separate network probe against Google's **public** discovery document:
+```bash
+./gc_profile version          # Linux, macOS, WSL, Git Bash
+```
+
+`gc_profile.cmd` does the same for cmd.exe. To put it on `PATH` anywhere:
 
 ```powershell
-py -I -B -X utf8 research/probes/discovery.py
+uv tool install --from C:\path\to\google-colab gc-profile   # then: gc_profile ...
 ```
 
-The test scripts use only Python's standard library and do not read live account config. The pinned upstream CLI passed native Windows help/version, not authenticated usage or SSH. See [the exact reproduction](research/provider-wiring.md#1-reproduce-the-two-no-auth-probes) for its workspace-local installation. The next implementation gate is persistent Windows state: Known Folder resolution, ACL and filesystem checks at use, and SQLite sidecar safety. Authenticated consumer reads follow. Automatic allocation, stop and live comparison remain gated on safe cleanup. Operator-managed smoke is a separately authorized option, not equivalent verification. Do not pass credentials to these probes.
+A checkout shared between Windows and WSL keeps a separate environment per OS
+(`.venv` and `.venv-linux`).
+
+---
+
+## Quick start
+
+```bash
+gc_profile import-ag acct1-pro --default       # name/email/aliases from ag_profile
+gc_profile login                             # browser sign-in (loopback)
+gc_profile usage --all                       # balance, CU/h, runtimes, hours left
+gc_profile up dev --keepalive 20             # CPU runtime + keep-alive every 20 min
+gc_profile sh dev -- 'nproc; free -g'        # shell command through the kernel
+gc_profile ssh dev                           # interactive shell (official Colab SSH)
+gc_profile ps                                # what is running, how old
+gc_profile down dev                          # release it (verified gone)
+gc_profile ledger --open                     # anything created and never released
+```
+
+Add `--json` to any command for machine output, `-p NAME` to pick a profile
+(name, alias or email), `-q` to silence progress on stderr.
+
+---
+
+## Commands
+
+| command | what it does |
+| --- | --- |
+| `list`, `show [NAME]`, `path [NAME]` | profiles, their accounts and sign-in state, directories |
+| `add NAME [--email E] [--alias A,B]` | add a profile; the first becomes the default |
+| `set NAME [--email] [--alias] [--remove-alias] [--notes] [--quota-project]` | change one |
+| `rename OLD NEW`, `remove NAME [--purge]`, `use NAME` | rename (re-seals secrets), remove (purge also revokes and deletes), set default |
+| `import-ag [NAMES...] [--from cc] [--default] [--dry-run]` | copy name/email/aliases from `~/.ag_profiles.json` or `~/.cc_profiles.json`; nothing else |
+| `login [--paste \| --print-url \| --code CODE] [--no-browser] [--adopt-email]` | sign in; refuses a different account than the profile's email |
+| `logout [--revoke]`, `whoami [--all]` | forget (and revoke) the grant; verify it online |
+| `usage [--all] [--history] [--raw]` | compute-unit balance and burn rate; each reading is appended to `usage.jsonl` |
+| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN]] [--wait]` | assign a CPU runtime; repeating with the same name returns the live one |
+| `ps [--all]` | runtimes on the server with local names, age and keep-alive state; prunes vanished ones |
+| `down [NAME\|ENDPOINT] [--all]` | unassign, stop keep-alive, verify it is gone |
+| `exec [NAME] [-f FILE] [--timeout S] [-- CODE]` | run Python on the kernel (also from stdin); exit code is the remote `SystemExit` |
+| `sh [NAME] -- COMMAND` | run a bash command through the kernel (no SSH needed) |
+| `ssh [NAME] [--force] [-- COMMAND]` | Colab's own SSH (WebSocket), interactive or one command |
+| `ssh-config [NAME] [--write]` | an OpenSSH `Host` block for VS Code Remote-SSH / plain `ssh` |
+| `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer (Jupyter contents API) |
+| `keepalive start\|stop\|status [NAME] [--interval MIN] [--mode ping\|exec\|both]` | detached supervisor that keeps an idle runtime from being reclaimed |
+| `measure run\|summarize\|lifetime\|concurrency` | probe and benchmark runtimes, record CU cost; see [Measurements](#measurements) |
+| `tailscale up\|down\|status [NAME]` | join a runtime to a tailnet (userspace, ephemeral key) when Colab SSH is unavailable |
+| `colab -- ARGS...` | any official `colab` command, inside the profile |
+| `ledger [--open]`, `doctor [--offline]`, `version` | audit trail, health check, versions |
+
+---
+
+## Signing in
+
+`gc_profile login` opens Google's consent page in a browser and catches the
+redirect on `http://localhost:PORT`. It uses the official CLI's OAuth client
+and scopes, so `gc_profile colab -- ...` uses the same grant.
+
+| situation | use |
+| --- | --- |
+| desktop with a browser | `gc_profile login` |
+| SSH session, no local browser | `gc_profile login --paste` (Google shows a code to paste back) |
+| an agent that cannot hold a prompt | `gc_profile login --print-url --json`, then `gc_profile login --code CODE` |
+
+⛔ **A profile with an email refuses a grant for any other account** and saves
+nothing; `--adopt-email` rebinds it on purpose. With `--json`, the loopback URL
+is announced as one JSON line on stderr so an agent can relay it while waiting.
+
+---
+
+## Runtimes, SSH and keep-alive
+
+- `up` writes the runtime into the profile's copy of the official CLI's
+  `sessions.json`, so `gc_profile colab -- exec -s dev`, `upload`, `log` and the
+  rest work on it unchanged.
+- `exec` and `sh` drive the kernel in-process and do **not** write the
+  official CLI's history log. Measurement uploads and Tailscale keys therefore
+  never land in a plain-text file.
+- `ssh` is Colab's native SSH-over-WebSocket. On Windows it works with the
+  OpenSSH client from Git for Windows or Windows' own (`doctor` shows which).
+  `ssh-config --write` writes `~/.gc_profiles.d/ssh_config`. Put
+  `Include ~/.gc_profiles.d/ssh_config` once at the top of `~/.ssh/config` and
+  VS Code can connect to `gc-PROFILE-NAME`.
+- Colab reclaims runtimes it considers idle, and SSH traffic alone does not
+  count as activity. `keepalive` pings the runtime's keep-alive route and/or
+  runs a no-op on the kernel every N minutes. It stops by itself when the
+  runtime is gone, after 4 failures in a row, or after `--max-hours`
+  (default 24).
+
+---
+
+## Measurements
+
+`gc_profile measure run --shape all --repeats 3 --only probe,bench,podutils`
+allocates fresh runtimes, uploads the guest scripts, and runs:
+
+- `probe.py`: OS and kernel, CPU model, flags and vulnerabilities,
+  cgroup limits, memory, disks, network and egress region, GCE metadata,
+  virtualization and container detection, `/dev/kvm` with a real
+  `KVM_GET_API_VERSION` ioctl, capabilities and namespaces, `perf_event_open`,
+  toolchain versions, processes and limits.
+- `bench.py`: openssl sha256/aes-gcm on one core and on all cores, Python
+  single- and multi-process scaling, compile throughput, `microbench.c`
+  (syscall, fork, exec, page-fault, pipe, memcpy, memory latency), disk
+  sequential and fsync latency, network download. Every test is repeated, and
+  CPU steal is measured over the run.
+- `podutils.py`: [PodUtils](https://github.com/PodUtils) `podvm` (pinned,
+  SHA-256 verified) probe, doctor and a container run.
+
+Each run directory has `manifest.json` with the meter before, while up and
+after. `measure summarize` tabulates runs. `measure lifetime` holds a runtime
+with a given keep-alive and records when Colab reclaims it.
+`measure concurrency` finds how many CPU runtimes one account may hold.
+Results from this repository's own runs are in
+[measurements/](measurements/README.md).
+
+---
+
+## Exit codes and JSON
+
+| code | meaning |
+| --- | --- |
+| 0 | done |
+| 1 | refused or failed (not signed in, Colab error, account mismatch, ...) |
+| 2 | could not run (bad usage, missing dependency) |
+| 130 | interrupted |
+
+With `--json`, stdout carries exactly one object: `{"ok": true, ...}` or
+`{"ok": false, "exitCode": N, "error": {"reason": "slug", "message": ...,
+"hint": ...}}`. Branch on `error.reason`, not on the text. `colab`, `ssh`,
+`put` and `get` hand the terminal to the official CLI and return its exit code.
+
+---
+
+## Tests
+
+```bash
+uv run --frozen pytest            # unit tests, offline, never touch ~ or Google
+```
+
+Live checks (sign-in, allocation, SSH, keep-alive, measurements) are recorded
+in [measurements/](measurements/README.md). How the pieces fit is in
+[docs/internals.md](docs/internals.md).
+
+---
+
+## Files in this repository
+
+| path | what |
+| --- | --- |
+| `gc_profile`, `gc_profile.ps1`, `gc_profile.cmd` | launchers (uv, frozen) |
+| `src/gcprofile/` | the CLI |
+| `src/gcprofile/guest/` | scripts that run inside a runtime (stdlib only) |
+| `tests/` | unit tests |
+| `measurements/` | recorded live runs and their summary |
+| `docs/internals.md` | Colab endpoints, auth, isolation, design notes |
+| `docs/archive/` | ⛔ the first build's research, kept for reference, stale |
+
+SPDX-License-Identifier: 0BSD

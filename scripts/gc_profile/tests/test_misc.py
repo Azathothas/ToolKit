@@ -137,10 +137,19 @@ def test_summarize_run_reads_fixture(tmp_path):
     run.mkdir()
     (run / "manifest.json").write_text(json.dumps({"run": "r1", "shape": "standard",
                                                    "meterUp": {"consumptionRateHourly": 0.07}}))
-    (run / "probe.json").write_text(json.dumps({"cpu": {"model": "Xeon"}, "memory": {"MemTotal": 13 * 2**30}}))
-    (run / "bench.json").write_text(json.dumps({"tests": {"openssl": {"sha256_1core_MBps": {"median": 900}}}}))
+    (run / "probe.json").write_text(json.dumps({
+        "cpu": {"cpuinfo": {"modelName": "Xeon"}, "osCpuCount": 2},
+        "memory": {"meminfo": {"MemTotal": 13 * 2**30}},
+        "kvm": {"exists": False},
+        "gce": {"values": {"instance/zone": {"ok": True, "value": "projects/1/zones/us-east1-b"}}}}))
+    (run / "bench.json").write_text(json.dumps({"tests": {
+        "openssl": {"sha256": {"single": {"median": 900}, "multi": {"median": 1700}}},
+        "disk": {"seqWrite": {"median": 120.5}},
+        "python_cpu": {"scaling": [{"workers": 1}, {"workers": 2, "efficiency": 0.9}]}}}))
     row = measure.summarize_run(run)
     assert row["cpuModel"] == "Xeon" and row["memGiB"] == 13.0 and row["sha256_1"] == 900
+    assert row["sha256_all"] == 1700 and row["diskWrite"] == 120.5 and row["pyScaling"] == 0.9
+    assert row["zone"] == "us-east1-b" and row["kvm"] == "no /dev/kvm" and row["vcpus"] == 2
     assert row["ratePerHour"] == 0.07
     assert measure._run_dirs([str(tmp_path)]) == [run]
 
