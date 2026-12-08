@@ -2,7 +2,9 @@
 
 Helpers come from the lifecycle tests: a fake Colab behind every code path, a fake clock for the
 keep-alive supervisor. The job-object test (K6) runs real processes: a launcher in a job object of its
-own, which starts a stand-in (a sleeping pythonw, never a supervisor) through the real spawn path.
+own, which starts a stand-in (a sleeping pythonw, never a supervisor) through the real spawn path. That
+launcher refuses WMI as the pytest process does (WMI_GUARD), so the case that needs WMI (a job without
+breakaway) runs only with GC_PROFILE_TEST_WMI=1: a process WMI creates is outside every job of the tests.
 """
 
 import json
@@ -35,7 +37,17 @@ def _bak(who="alpha") -> Path:
 
 # ---- K6: a supervisor outlives the job object of whatever started it ------------------------------------------
 
-LAUNCHER = r'''
+# What the launcher child runs first: conftest's WMI refusal, which only reaches the pytest process itself.
+WMI_GUARD = r'''
+import os
+from gcprofile import spawn
+if os.environ.get("GC_PROFILE_TEST_WMI") != "1":
+    def refused(*args, **kwargs):
+        raise OSError("tests do not create processes through WMI")
+    spawn._wmi_spawn = refused
+'''
+
+LAUNCHER = WMI_GUARD + r'''
 import json, subprocess, sys
 from pathlib import Path
 argv, log, mode = json.loads(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -127,11 +139,16 @@ class Job:
 @pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows-only")
 @pytest.mark.parametrize("breakaway_ok, mode", [(True, "spawn"), (False, "spawn"), (False, "old")],
                          ids=["breakaway-ok", "no-breakaway", "old-fallback-dies"])
-def test_a_supervisor_outlives_the_job_of_its_launcher(tmp_path, breakaway_ok, mode):  # K6
+def test_a_supervisor_outlives_the_job_of_its_launcher(tmp_path, breakaway_ok, mode):  # K6, L4
+    wmi = os.environ.get("GC_PROFILE_TEST_WMI") == "1"
+    if mode == "spawn" and not breakaway_ok and not wmi:
+        pytest.skip("creates a real process through WMI: set GC_PROFILE_TEST_WMI=1 to run it")
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     assert pythonw.is_file()
     pid_file, log = tmp_path / "standin.txt", tmp_path / "standin.log"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GC_PROFILE")}
+    if wmi:
+        env["GC_PROFILE_TEST_WMI"] = "1"
     job = Job(breakaway_ok)
     standin = None
     try:
@@ -141,6 +158,9 @@ def test_a_supervisor_outlives_the_job_of_its_launcher(tmp_path, breakaway_ok, m
         out, err = launcher.communicate(timeout=90)
         assert launcher.returncode == 0, err.decode(errors="replace")
         spawned = json.loads(out.decode().strip().splitlines()[-1])
+        if mode == "spawn" and spawned["path"] == "in_job" and "through WMI" in spawned.get("warning", ""):
+            # An outer job of this machine's (a sandbox, a CI runner) refuses breakaway: only WMI would do.
+            pytest.skip("an outer job refuses breakaway; leaving it needs WMI (GC_PROFILE_TEST_WMI=1)")
         deadline = time.monotonic() + 60
         while not (pid_file.exists() and pid_file.read_text().strip()) and time.monotonic() < deadline:
             time.sleep(0.2)
@@ -450,7 +470,7 @@ def test_execute_direct_runs_on_the_runtimes_own_kernel(monkeypatch):  # K9, K8
             made.append("stopped")
 
     monkeypatch.setattr(kernel, "_runtime_class", lambda: Runtime)
-    monkeypatch.setattr(kernel, "_first_kernel", lambda url, token: "k-1")
+    monkeypatch.setattr(kernel, "_first_kernel", lambda url, token: (kernel.KERNEL_FOUND, "k-1"))
     result = kernel.execute_direct("https://u", "T", "pass")
     assert result.exit_code == 0 and result.stdout == "out\n"
     assert made[0][:2] == ("https://u", "T") and made[0][2]["kernel_id"] == "k-1" and made[-1] == "stopped"
@@ -509,8 +529,10 @@ def test_a_compaction_stopped_before_removing_its_pending_file_is_not_appended_a
 
 # ---- K12: tailscale up --tun, with an honest fallback ------------------------------------------------------------
 
-def _run_start_daemon(tun: bool, *, mknod_error=None, daemon_exits=False):
-    """GUEST_START_DAEMON's start_tailscaled() against fake os/subprocess: what it ran, what it answered."""
+def _run_start_daemon(tun: bool, *, mknod_error=None, daemon_exits=False, interface=True, backend="NeedsLogin"):
+    """GUEST_START_DAEMON's start_tailscaled() against fake os/subprocess: what it ran, what it answered.
+
+    `interface`: /sys/class/net/tailscale0 appears with a TUN daemon; `backend`: what its status says."""
     import io
 
     popens, made = [], []
@@ -524,6 +546,8 @@ def _run_start_daemon(tun: bool, *, mknod_error=None, daemon_exits=False):
                 self.returncode = 1
             else:
                 paths.add(argv[argv.index("--socket") + 1])
+                if "--tun=tailscale0" in argv and interface:
+                    paths.add("/sys/class/net/tailscale0")
 
         def poll(self):
             return self.returncode
@@ -542,7 +566,11 @@ def _run_start_daemon(tun: bool, *, mknod_error=None, daemon_exits=False):
     fake_os = SimpleNamespace(
         path=SimpleNamespace(exists=lambda p: p in paths, dirname=os.path.dirname, getsize=lambda p: 0),
         makedirs=lambda *a, **k: None, mknod=mknod, makedev=lambda a, b: (a, b), unlink=lambda p: paths.discard(p))
-    scope = {"os": fake_os, "subprocess": SimpleNamespace(Popen=Daemon, STDOUT=-2),
+    def run(argv, **kwargs):
+        assert argv[-2:] == ["status", "--json"]
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"BackendState": backend} if backend else {}))
+
+    scope = {"os": fake_os, "subprocess": SimpleNamespace(Popen=Daemon, STDOUT=-2, run=run),
              "time": SimpleNamespace(sleep=lambda s: None),
              "open": lambda *a, **k: io.BytesIO(b"wgengine: tstun.New: operation not permitted\n")}
     exec(tailscale.GUEST_START_DAEMON, scope)
@@ -559,6 +587,12 @@ def test_tun_mode_falls_back_to_userspace_and_says_why():  # K12
     assert "--tun=userspace-networking" in popens[-1]
     (mode, why), popens, _ = _run_start_daemon(True, mknod_error="Operation not permitted")
     assert mode == "userspace" and why.startswith("mknod /dev/net/tun failed") and len(popens) == 1
+    # L12: a daemon still running with its socket is not enough: no interface, or a backend in NoState
+    (mode, why), popens, _ = _run_start_daemon(True, interface=False)
+    assert mode == "userspace" and "no tailscale0 interface, stopped" in why
+    assert "--tun=userspace-networking" in popens[-1] and len(popens) == 2
+    (mode, why), popens, _ = _run_start_daemon(True, backend="NoState")
+    assert mode == "userspace" and "backend state NoState, stopped" in why
     code = tailscale.guest_up_code("/k", "h", True, tun=True)
     compile(code, "guest", "exec")
     assert "start_tailscaled(sock, ['--state=mem:'], True)" in code and "'tunFallback': fallback" in code
@@ -717,13 +751,13 @@ def test_keepalive_start_records_how_it_spawned(colab, monkeypatch):  # K6
     assert status["spawn"] == "detached" and events("keepalive.start")[-1]["spawn"] == "detached"
 
 
-def test_the_spawn_bootstrap_starts_the_handed_off_command(tmp_path):  # K6
+def test_the_spawn_bootstrap_starts_the_handed_off_command(tmp_path):  # K6, L3
     from gcprofile import spawn
-    from gcprofile.fsutil import write_json
 
-    handoff, log, marker = tmp_path / ".spawn-1.json", tmp_path / "x.log", tmp_path / "marker"
-    code = "import os, sys; open(sys.argv[1], 'w').write(os.environ['GCP_HANDED'])"
-    write_json(handoff, {"argv": [sys.executable, "-c", code, str(marker)],
-                         "env": {**os.environ, "GCP_HANDED": "yes"}, "log": str(log), "cwd": None}, private=True)
-    assert spawn._bootstrap(str(handoff)) == 0
+    log, marker = tmp_path / "x.log", tmp_path / "marker"
+    code = "import os, sys; open(sys.argv[1], 'w').write(os.environ['GC_PROFILE_HANDED'])"
+    handoff = spawn.write_handoff(tmp_path / "spawn", {
+        "argv": [sys.executable, "-c", code, str(marker)],
+        "env": spawn.allowed_env({**os.environ, "GC_PROFILE_HANDED": "yes"}), "log": str(log), "cwd": None})
+    assert spawn._bootstrap(str(handoff), str(log)) == 0
     assert marker.read_text() == "yes" and not handoff.exists()  # the environment came along; the file is gone

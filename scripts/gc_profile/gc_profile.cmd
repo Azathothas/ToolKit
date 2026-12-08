@@ -8,7 +8,8 @@ rem A failed sync is reported (as a JSON line with --json or GC_PROFILE_JSON=1) 
 rem differ from uv.lock: new source on old packages fails at import otherwise unexplained. A sync that failed over
 rem the project's own editable reinstall alone changes nothing that runs. CALL: a uv batch shim returns here.
 call uv sync --frozen --quiet --project "%~dp0." 2>nul || call :sync_failed %*
-uv run --frozen --no-sync --quiet --project "%~dp0." python -m gcprofile %*
+rem -P: `python -m` would import a module planted in the current directory (it is first on sys.path).
+uv run --frozen --no-sync --quiet --project "%~dp0." python -P -m gcprofile %*
 exit /b %ERRORLEVEL%
 
 :sync_failed

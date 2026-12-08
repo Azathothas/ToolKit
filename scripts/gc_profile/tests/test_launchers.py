@@ -4,13 +4,19 @@ The stand-in fails `sync` (as when a running gc_profile holds files), answers
 `sync --check` with FAKE_UV_CHECK's exit code (default 1: the installed packages
 differ from uv.lock), records every call in a marker file, and for `run` either
 records the stdin it was handed (FAKE_UV_STDIN) or its arguments (FAKE_UV_ARGV),
-or runs `python -m gcprofile ...` from this checkout.
+or runs `python ...` as the launcher asked (`-P -m gcprofile ...`, from this checkout).
 Every launch gets an environment built here (PATH, GC_PROFILES_CONFIG, HOME,
 USERPROFILE all inside tmp_path), passed with env=, and every test checks the
 marker before trusting a result: a real uv must never run against the real
 profiles. Each launcher is tested with every shell found on this machine,
 including the sh launcher under Git for Windows' sh (how Git Bash users and
 scripts run it on Windows), whose MSYS branch only runs there.
+
+Nothing here outlives its test (T1): the stand-in ends itself after
+FAKE_UV_TIMEOUT seconds whatever it waits for (a stdin that never closes, a
+child), a launch that times out has every process under the test's directory
+ended, and after each test any process whose command line names that
+directory fails the test (and is ended).
 """
 
 import json
@@ -22,12 +28,20 @@ from pathlib import Path
 
 import pytest
 
+import procutil
+
 ROOT = Path(__file__).resolve().parents[1]
+OFFLINE = Path(__file__).resolve().parent / "offline"
 NOTE = "café 中文"  # survives neither cp437/cp1252 decoding nor 5.1's ASCII $OutputEncoding
 CODE = "print('café 中文')\nx = 1\n".encode()  # LF only, no trailing CRLF: byte-exact or not at all
 
 FAKE_UV = r'''
-import json, os, subprocess, sys
+import json, os, subprocess, sys, threading
+# Never outlive the test: whatever this waits for (a stdin nobody closes, a child), it ends by itself.
+limit = float(os.environ.get("FAKE_UV_TIMEOUT", "150"))
+watchdog = threading.Timer(limit, lambda: os._exit(124))
+watchdog.daemon = True
+watchdog.start()
 args = sys.argv[1:]
 check = args[:1] == ["sync"] and "--check" in args
 with open(os.environ["FAKE_UV_MARKER"], "a", encoding="utf-8") as f:
@@ -36,17 +50,25 @@ if check:  # only the dependencies, as locked: the project's own editable reinst
     assert {"--frozen", "--no-install-project", "--inexact"} <= set(args), args
     sys.exit(int(os.environ.get("FAKE_UV_CHECK", "1")))
 if args[:1] == ["sync"]:
-    sys.exit(1)
-rest = args[args.index("-m") + 2:]
+    os._exit(1)
 if os.environ.get("FAKE_UV_ARGV"):  # record what `uv run` was given
     with open(os.environ["FAKE_UV_ARGV"], "w", encoding="utf-8") as f:
         json.dump(args, f)
-    sys.exit(0)
+    os._exit(0)
 if os.environ.get("FAKE_UV_STDIN"):  # record what the launcher handed on, byte for byte
     with open(os.environ["FAKE_UV_STDIN"], "wb") as f:
         f.write(sys.stdin.buffer.read())
-    sys.exit(0)
-sys.exit(subprocess.call([sys.executable, "-m", "gcprofile", *rest]))
+    os._exit(0)
+if os.environ.get("FAKE_UV_PROBE"):  # a Python the launcher's uv starts, in its environment: is it offline?
+    python = [sys.executable, "-c", os.environ["FAKE_UV_PROBE"]]
+else:  # `uv run python ARGS...`: the interpreter's own options (-P) as the launcher gave them
+    python = [sys.executable, *args[args.index("python") + 1:]]
+try:
+    code = subprocess.call(python, timeout=limit - 10)
+except subprocess.TimeoutExpired:
+    code = 124
+sys.stdout.flush()
+os._exit(code)
 '''
 
 POWERSHELLS = [shell for shell in ("pwsh", "powershell") if shutil.which(shell)
@@ -62,11 +84,28 @@ class Sandbox:
     def calls(self) -> list[str]:
         return self.marker.read_text(encoding="utf-8").split() if self.marker.exists() else []
 
-    def launch(self, argv: list[str], *, stdin=subprocess.DEVNULL, **env) -> subprocess.CompletedProcess:
-        result = subprocess.run(argv, capture_output=True, stdin=stdin, timeout=120, env={**self.env, **env},
-                                cwd=self.root)  # with USERPROFILE moved, 5.1 caches modules under the cwd
+    def launch(self, argv: list[str], *, stdin=subprocess.DEVNULL, cwd=None, **env) -> subprocess.CompletedProcess:
+        result = bounded(argv, self.root, capture_output=True, stdin=stdin, env={**self.env, **env},
+                         cwd=cwd or self.root)  # with USERPROFILE moved, 5.1 caches modules under the cwd
         assert "run" in self.calls(), f"the stand-in uv never ran: {result.stderr.decode(errors='replace')}"
         return result
+
+
+def bounded(argv, root: Path, *, timeout: float = 120, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run, and on a timeout every process under `root` is ended too (run() ends only its child)."""
+    try:
+        return subprocess.run(argv, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        procutil.terminate_under(root)
+        raise
+
+
+@pytest.fixture(autouse=True)
+def nothing_left_running(tmp_path):
+    """T1: no process this test started (whose command line names its directory) may outlive it."""
+    yield
+    left = procutil.leftovers(tmp_path, grace=10)
+    assert not left, f"left running (ended now): {left}"
 
 
 @pytest.fixture
@@ -90,7 +129,8 @@ def sandbox(tmp_path):
                       encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GC_PROFILE", "UV_", "VIRTUAL_ENV"))}
     # No real uv anywhere on PATH: the launchers prefer uv.exe over a shim (K18), so one later on PATH would win.
-    env.update(PATH=str(bin_dir) + os.pathsep + without_uv(os.environ["PATH"]), PYTHONPATH=str(ROOT / "src"),
+    env.update(PATH=str(bin_dir) + os.pathsep + without_uv(os.environ["PATH"]),
+               PYTHONPATH=os.pathsep.join([str(OFFLINE), str(ROOT / "src")]),
                GC_PROFILES_CONFIG=str(config), HOME=str(home), USERPROFILE=str(home),
                FAKE_UV_MARKER=str(box.marker), NO_COLOR="1")
     box.env = env
@@ -185,8 +225,7 @@ def test_a_redirected_stdin_reaches_gc_profile_byte_for_byte(sandbox, launcher, 
     argv = [*launcher, "exec", "--file=-"]
     if piped:
         sandbox.env["FAKE_UV_STDIN"] = str(received)
-        result = subprocess.run(argv, input=CODE, capture_output=True, timeout=120, env=sandbox.env,
-                                cwd=sandbox.root)
+        result = bounded(argv, sandbox.root, input=CODE, capture_output=True, env=sandbox.env, cwd=sandbox.root)
         assert "run" in sandbox.calls(), result.stderr.decode(errors="replace")
     else:
         with source.open("rb") as stdin:
@@ -204,7 +243,9 @@ def test_a_stdin_that_never_closes_does_not_hold_up_a_command(sandbox, shell):  
         code = proc.wait(timeout=60)
     finally:
         proc.kill()
+        proc.stdin.close()  # the never-closing stdin closes with the test, so nothing waits on it after
         proc.communicate()
+        procutil.terminate_under(sandbox.root)
     assert code == 0 and "run" in sandbox.calls()
 
 
@@ -321,9 +362,9 @@ def _drive_with_args(box, shell: str, words: list[str], **env) -> subprocess.Com
                       "& $launcher @a\n"
                       "exit $LASTEXITCODE\n", encoding="ascii")
     given.write_text(json.dumps(words), encoding="ascii")
-    return subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver),
-                           str(ROOT / "gc_profile.ps1"), str(given)], capture_output=True, timeout=120,
-                          env={**box.env, **env}, cwd=box.root)
+    return bounded([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver),
+                    str(ROOT / "gc_profile.ps1"), str(given)], box.root, capture_output=True,
+                   env={**box.env, **env}, cwd=box.root)
 
 
 SPLITS_IN_CMD = ['a&b', 'x|y', 'echo "a & b"', '100%']
@@ -358,3 +399,121 @@ def test_powershell_refuses_what_a_shim_alone_would_split(sandbox, shell):  # K1
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     args = json.loads(recorded.read_text(encoding="utf-8"))
     assert args[args.index("-m") + 2:] == ["exec", "dev", "--", "plain", "a b"]
+
+
+# ---- L1: a module planted in the working directory is never imported ------------------------------------------
+
+@pytest.mark.parametrize("launcher", launchers(), ids=ids)
+def test_a_module_planted_in_the_working_directory_is_never_imported(sandbox, launcher):  # L1
+    """`python -m` puts the current directory first on sys.path: a filelock.py there would run as the user."""
+    work = sandbox.root / "work"
+    work.mkdir()
+    marker = work / "planted-was-imported"
+    (work / "filelock.py").write_text(f"open({str(marker)!r}, 'w').write('planted')\n", encoding="utf-8")
+    recorded = sandbox.root / "argv.json"
+    result = sandbox.launch([*launcher, "version", "--json"], cwd=work)
+    assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True, result.stderr.decode(errors="replace")
+    assert not marker.exists()
+    sandbox.launch([*launcher, "version"], cwd=work, FAKE_UV_ARGV=str(recorded))
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("python"):args.index("python") + 4] == ["python", "-P", "-m", "gcprofile"]
+
+
+# ---- L11: what the launcher's uv starts is offline too -------------------------------------------------------
+
+PROBE = r"""
+import socket, sys
+out = []
+for attempt in (lambda: socket.getaddrinfo("example.invalid", 443),
+                lambda: socket.create_connection(("192.0.2.1", 9), timeout=1)):
+    try:
+        attempt()
+        out.append("reached")
+    except OSError as error:
+        out.append("offline" if "tests are offline" in str(error) else "other:" + type(error).__name__)
+open(sys.argv[1] if len(sys.argv) > 1 else __import__("os").environ["PROBE_OUT"], "w").write(" ".join(out))
+"""
+
+
+@pytest.mark.parametrize("launcher", launchers(), ids=ids)
+def test_a_python_the_launcher_starts_is_offline(sandbox, launcher):  # L11
+    seen = sandbox.root / "probe.txt"
+    sandbox.launch([*launcher, "version"], FAKE_UV_PROBE=PROBE, PROBE_OUT=str(seen))
+    assert seen.read_text() == "offline offline"
+    standin = sandbox.root / "standin.txt"  # the stand-in itself (a Python on the same PYTHONPATH)
+    subprocess.run([sys.executable, "-c", PROBE, str(standin)], env=sandbox.env, timeout=120, check=True)
+    assert standin.read_text() == "offline offline"
+
+
+# ---- L6: PATH shims that hand arguments on as typed ----------------------------------------------------------
+
+CARETS_AND_SPACES = ["a^b", "x y", "^", "c^^d"]
+README_CHECKOUT = "C:\\path\\to\\google-colab"  # where the README's examples put the checkout
+
+
+def _cmd_shim(box, body: str) -> Path:
+    shim_dir = box.root / "shims"
+    shim_dir.mkdir(exist_ok=True)
+    shim = shim_dir / "gc_profile.cmd"
+    shim.write_bytes(body.replace("ROOT", str(ROOT)).encode() + b"\r\n")
+    return shim
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe shims are Windows'")
+@pytest.mark.parametrize("form, intact", [('@"ROOT\\gc_profile.cmd" %*', True),
+                                          ('@call "ROOT\\gc_profile.cmd" %*', False)], ids=["readme", "with-call"])
+def test_the_readme_cmd_shim_hands_carets_on_as_typed(exe_uv, form, intact):  # L6
+    """Typed at a cmd.exe prompt (here: a batch line, which cmd.exe parses the same way): "a^b" quoted stays
+    a^b. `call` in the shim would parse %* a second time and double every caret inside quotes."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    given = "'" + form.replace("ROOT", README_CHECKOUT) + "'"
+    assert (given in readme) is intact  # the README gives the shim that works, never the one that does not
+    shim = _cmd_shim(exe_uv, form)
+    driver = exe_uv.root / "drive.cmd"
+    quoted = " ".join(f'"{word}"' for word in CARETS_AND_SPACES)
+    driver.write_bytes(f'@"{shim}" exec dev -- {quoted}\r\n'.encode())
+    recorded = exe_uv.root / "argv.json"
+    result = exe_uv.launch(["cmd.exe", "/d", "/c", str(driver)], FAKE_UV_ARGV=str(recorded))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert (args[args.index("-m") + 2:] == ["exec", "dev", "--", *CARETS_AND_SPACES]) is intact, args
+
+
+@pytest.mark.parametrize("shell", POWERSHELLS)
+@pytest.mark.parametrize("form", ["alias", "function"])
+def test_the_readme_powershell_forms_hand_arguments_on_as_typed(exe_uv, shell, form):  # L6
+    """In PowerShell a .cmd shim runs through cmd.exe (which splits on " & | and expands %); the README's
+    Set-Alias (or a function) runs gc_profile.ps1 itself."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert (f"Set-Alias gc_profile {README_CHECKOUT}\\gc_profile.ps1" in readme if form == "alias" else
+            f"function gc_profile {{ & {README_CHECKOUT}\\gc_profile.ps1 @args }}" in readme)
+    define = (f"Set-Alias gc_profile '{ROOT / 'gc_profile.ps1'}'" if form == "alias"
+              else f"function gc_profile {{ & '{ROOT / 'gc_profile.ps1'}' @args }}")
+    driver, given, recorded = exe_uv.root / "drive.ps1", exe_uv.root / "args.json", exe_uv.root / "argv.json"
+    driver.write_text("param($argsFile)\n" + define + "\n"
+                      "$a = Get-Content -Raw -Encoding UTF8 $argsFile | ConvertFrom-Json\n"
+                      "gc_profile @a\n"
+                      "exit $LASTEXITCODE\n", encoding="ascii")
+    words = ["exec", "dev", "--", *SPLITS_IN_CMD, "a^b", 'say "hi"']
+    given.write_text(json.dumps(words), encoding="ascii")
+    result = exe_uv.launch([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver), str(given)],
+                           FAKE_UV_ARGV=str(recorded))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 2:] == words
+
+
+# ---- L15: a checkout path cmd.exe would split is refused with a shim alone -------------------------------------
+
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_powershell_refuses_a_shim_for_a_checkout_path_cmd_would_split(sandbox, shell):  # L15
+    if sys.platform != "win32":
+        pytest.skip("batch shims are a Windows matter")
+    checkout = sandbox.root / "A&B"
+    checkout.mkdir()
+    (checkout / "gc_profile.ps1").write_bytes((ROOT / "gc_profile.ps1").read_bytes())
+    result = bounded([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(checkout / "gc_profile.ps1"),
+                      "version"], sandbox.root, capture_output=True, env=sandbox.env, cwd=sandbox.root)
+    assert result.returncode == 2, result.stderr.decode(errors="replace")
+    assert b"batch shim" in result.stderr and b"checkout's path" in result.stderr
+    assert sandbox.calls() == []

@@ -141,22 +141,28 @@ def _safe_store_class():
     session look removed, and the next add() would write that emptiness back.
     Here every write first leaves a complete copy of what it is about to write
     in `sessions.json.bak` (atomically: a rename onto the open, locked
-    sessions.json itself is refused on Windows), so the backup is never older
-    than a complete main file. A read takes the backup instead when the main
-    file is torn or invalid, empty or blank (a forced kill between upstream's
-    truncate and its write), or `{}` while the backup still holds sessions
-    (that, or upstream's plain store writing back the `{}` it read from a
-    damaged file: a deliberate removal of the last session writes `{}` to both).
+    sessions.json itself is refused on Windows), then writes the main file, so
+    a complete main file is never older than the backup it was written with.
+    A read takes the backup instead when the main file is torn or invalid,
+    empty or blank (a forced kill between upstream's truncate and its write);
+    when the backup parses, differs from the main file and is newer than it
+    (a write killed between the backup and the main file: the main file is
+    complete but older, and the next write, built on it, would drop what the
+    backup has); or when the main file is `{}` while the backup still holds
+    sessions (an emptied file nothing explains). The official CLI's own writes
+    are not taken for damage: gc_profile runs it between `heal()` and
+    `refresh_backup(after_writer=True)`, which copies whatever it left that
+    parses, `{}` included (its removal of the last session), to the backup.
     A file of which neither copy parses is never written over
     (`sessions_unreadable`). It still reads as {} through the upstream API
     (`unreadable` says why); `read_sessions()` tells the two apart.
 
     Backup rule: the backup is replaced only by content that is about to be
     written deliberately (a write through this store, built from what the read
-    above returned) or by a main file that parses and is not empty
-    (`refresh_backup`, after the official CLI ran). A torn, empty or blank
-    main file never reaches it, so the last good copy survives until something
-    replaces it on purpose.
+    above returned) or by a main file that parses (`refresh_backup`, after the
+    official CLI ran: one that is `{}` only when gc_profile saw the official
+    CLI write it). A torn, empty or blank main file never reaches it, so the
+    last good copy survives until something replaces it on purpose.
     """
     if _SAFE_STORE:
         return _SAFE_STORE[0]
@@ -186,6 +192,13 @@ def _safe_store_class():
             except Exception:  # noqa: BLE001 (missing, torn, invalid)
                 return None
 
+        def _backup_newer(self) -> bool:
+            """The backup was written after the main file (a write of this store's cut short between them)."""
+            try:
+                return os.stat(self.path + ".bak").st_mtime_ns > os.stat(self.path).st_mtime_ns
+            except OSError:
+                return False
+
         def _choose(self, content: str) -> tuple[dict | None, str]:
             """(sessions, where from): "file", "backup", "empty" (a new or blank file with no backup) or
             "none" (neither copy parses: unknown, not "no sessions")."""
@@ -193,9 +206,11 @@ def _safe_store_class():
                 sessions = self._parse(content)
             except Exception:  # noqa: BLE001 (torn, invalid, empty, or entries upstream refuses)
                 sessions = None
+            backup = self._backup()
+            if sessions is not None and backup is not None and backup != sessions and self._backup_newer():
+                return backup, "backup"  # killed between the backup and the main file: finish that write
             if sessions:
                 return sessions, "file"
-            backup = self._backup()
             if backup:
                 return backup, "backup"  # torn or blank, or {} while the backup still has sessions
             if sessions is not None:
@@ -226,10 +241,18 @@ def _safe_store_class():
             atomic_write(Path(self.path + ".bak"), content.encode("utf-8"), private=True)
             self._write_data(f, content)
 
+        def readable(self) -> bool:
+            """The sessions can be read (from the file or its backup); no file at all counts."""
+            if not os.path.exists(self.path):
+                return True
+            with self._lock_shared() as f:
+                return f is None or self._load_checked(f) is not None
+
         def heal(self) -> str | None:
             """Before a writer that knows no backup (the official CLI) opens the file: put the backup's
-            sessions back into a main file that is torn, blank or `{}` while the backup has sessions.
-            "restored" when it did, None otherwise (nothing to heal, or no good copy to heal from)."""
+            sessions back into a main file that is torn, blank, older than a differing backup, or `{}` while
+            the backup has sessions. "restored" when it did, None otherwise (nothing to heal, or no good copy
+            to heal from)."""
             if not os.path.exists(self.path):
                 return None
             with self._lock_exclusive() as f:
@@ -242,18 +265,26 @@ def _safe_store_class():
                     self._write_data(f, backup.read())
                 return "restored"
 
-        def refresh_backup(self) -> bool:
+        def refresh_backup(self, *, after_writer: bool = False) -> bool:
             """After such a writer: copy a main file that parses (and is not blank) to the backup. A torn or
-            blank one is left alone, and so is `{}` while the backup has sessions (that is what a damaged
-            read written back looks like). True when the backup was replaced."""
+            blank one is left alone. `after_writer`: the file was readable before the writer ran, and the
+            caller watched it run, so what it left is its own deliberate write: copied when it parses, `{}`
+            (the last session removed) included. Without it, `{}` while the backup has sessions is left alone
+            (nothing explains it). True when the backup was replaced."""
             if not os.path.exists(self.path):
                 return False
             with self._lock_exclusive() as f:
                 f.seek(0)
                 content = f.read()
-                sessions, source = self._choose(content)
-                if source != "file":
-                    return False
+                if after_writer:
+                    try:
+                        self._parse(content)
+                    except Exception:  # noqa: BLE001 (torn, blank or invalid: never the backup)
+                        return False
+                else:
+                    sessions, source = self._choose(content)
+                    if source != "file":
+                        return False
                 atomic_write(Path(self.path + ".bak"), content.encode("utf-8"), private=True)
                 return True
 

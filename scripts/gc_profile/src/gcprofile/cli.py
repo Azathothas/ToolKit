@@ -904,14 +904,17 @@ def cmd_ledger(args, out: Output):
 def cmd_colab(args, out: Output):
     """The official CLI, with what it creates put in the ledger.
 
-    `colab new` (and `colab ssh`/`exec` without a session, which create one)
-    assign outside gc_profile's own path: any session that appears afterwards
-    is recorded as created, so ps, down --all and ledger --open see it.
-    `new` also goes through the assign safety net, as far as it can without
-    knowing the official CLI's nbh: see _colab_new.
+    `colab new`, `colab run`, and `colab ssh` (which creates a session it
+    does not find) assign outside gc_profile's own path: any session that
+    appears afterwards is recorded as created, so ps, down --all and ledger
+    --open see it. `new` also goes through the assign safety net, as far as it
+    can without knowing the official CLI's nbh: see _colab_new. Those, and
+    `exec`, are refused while the profile's sessions (and their backup) cannot
+    be read: the official CLI would read them as none and write a new session
+    over the file.
     """
     from . import oauth, upstream
-    from .runtimes import _local_sessions
+    from .runtimes import _local_sessions, require_sessions
 
     profile = profile_from(args)
     tail = getattr(args, "tail", None) or []
@@ -922,14 +925,38 @@ def cmd_colab(args, out: Output):
     # Fail fast here: the official CLI would otherwise run its own sign-in,
     # which checks no email and could bind the profile to another account.
     oauth.load_credentials(profile)
+    command = _colab_command_word(tail)
+    if command in _MAY_ASSIGN:
+        require_sessions(profile)
     with _sessions_guarded(profile):
-        if tail[0] == "new":
+        if command == "new":
             return _colab_new(profile, tail)
         before = {state.endpoint for state in _local_sessions(profile).values()}
         try:
             return upstream.exec_passthrough(profile, tail)
         finally:
-            _ledger_new_sessions(profile, before, tail[0])
+            _ledger_new_sessions(profile, before, command or tail[0])
+
+
+# The official CLI's commands that may assign a runtime (and so write a session): `new`, `run`, and `ssh`, which
+# creates the session it does not find. `exec` refuses without a session in 0.8.1; it is held to the same check.
+_MAY_ASSIGN = frozenset({"new", "run", "ssh", "exec"})
+# The official CLI's global options that take a value (before the command word).
+_COLAB_VALUE_OPTIONS = frozenset({"--auth", "--config"})
+
+
+def _colab_command_word(tail: list[str]) -> str | None:
+    """The official CLI's command in a pass-through's words: the first that is no global option or its value."""
+    words = iter(tail)
+    for word in words:
+        if word == "--":
+            return None
+        if word.startswith("-"):
+            if word in _COLAB_VALUE_OPTIONS:
+                next(words, None)
+            continue
+        return word
+    return None
 
 
 @contextlib.contextmanager
@@ -937,24 +964,28 @@ def _sessions_guarded(profile):
     """The official CLI's plain store around a pass-through: it reads a damaged sessions.json as {} and writes
     that back, and it never refreshes sessions.json.bak.
 
-    Before: a main file that is torn, blank, or `{}` while the backup has sessions gets the backup's
-    sessions back. After: the backup is refreshed from a main file that parses (compat's backup rule:
-    a torn or blank one never reaches it).
+    Before: a main file that is torn, blank, `{}` while the backup has sessions, or older than a differing
+    backup gets the backup's sessions back. After: the backup is refreshed from a main file that parses
+    (compat's backup rule: a torn or blank one never reaches it). When the sessions were readable before the
+    run, what the official CLI left is its own write and is copied as it is, `{}` included: its `stop` of
+    the last session must not be undone by the backup at the next read.
     """
     from .runtimes import _store
 
     store = _store(profile)
+    readable = False
     try:
         if store.heal():
             print(f"warn: {store.path} was damaged; restored it from its backup before running colab",
                   file=sys.stderr)
+        readable = store.readable()
     except (OSError, GcError):
         pass  # best effort: the official CLI runs either way
     try:
         yield
     finally:
         with contextlib.suppress(OSError, GcError):
-            store.refresh_backup()
+            store.refresh_backup(after_writer=readable)
 
 
 # What the official CLI prints when Colab throttles an allocation (503; a 429 surfaces as "Too Many Requests").

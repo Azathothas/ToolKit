@@ -82,6 +82,31 @@ class SecretStore:
         return sorted(p.name[: -len(suffix)] for p in self.root.iterdir() if p.name.endswith(suffix))
 
 
+def seal(value: bytes, context: str) -> bytes:
+    """`value` sealed for this user (DPAPI on Windows, bound to `context`); unchanged elsewhere, where the file
+    holding it must be 0600 (fsutil's private=True). For short-lived files that are not a profile's secrets."""
+    if os.name != "nt":
+        return value
+    try:
+        return bytes(_dpapi(bytearray(value), _context_entropy(context), decrypt=False))
+    except DpapiError as error:
+        raise GcError("secret_unwritable", f"Windows DPAPI refused to seal {context}: {error}") from None
+
+
+def unseal(blob: bytes, context: str) -> bytes:
+    """What seal() sealed for the same `context` (a blob sealed for another context, or user, is refused)."""
+    if os.name != "nt":
+        return blob
+    try:
+        return bytes(_dpapi(bytearray(blob), _context_entropy(context), decrypt=True))
+    except DpapiError:
+        raise GcError("secret_unreadable", f"{context} cannot be unsealed by this Windows user.") from None
+
+
+def _context_entropy(context: str) -> bytes:
+    return hashlib.sha256(f"gc_profile/sealed/v1\0{context}".encode("utf-8")).digest()
+
+
 # ---- DPAPI (CryptProtectData / CryptUnprotectData), salvaged from the first build --------
 
 class DpapiError(Exception):

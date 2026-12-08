@@ -64,4 +64,6 @@ if ! uv sync --frozen --quiet --project "$here" 2>/dev/null &&
         echo "gc_profile: warning: could not install the packages uv.lock asks for (files in use?); running the installed ones" >&2
     fi
 fi
-exec uv run --frozen --no-sync --quiet --project "$here" python -m gcprofile "$@"
+# -P (safe_path): `python -m` would put the current directory first on sys.path, so a
+# filelock.py (or any module name) planted where gc_profile is run would be imported.
+exec uv run --frozen --no-sync --quiet --project "$here" python -P -m gcprofile "$@"

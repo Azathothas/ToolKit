@@ -63,21 +63,33 @@ every session look removed, and the next write would make that so.
 `compat.state_store()` therefore returns a subclass whose every write first
 leaves a complete copy of what it is about to write in `sessions.json.bak`
 (atomically; a rename onto the locked, open `sessions.json` itself is refused
-on Windows), so the backup is never older than a complete main file. Reads
-take the backup instead when the main file is torn or invalid, when it is
-empty or blank (a forced kill between upstream's truncate and its write
-leaves exactly that), and when it is `{}` while the backup still holds
-sessions (that, or upstream's plain store writing back the `{}` it read from
-a damaged file; a deliberate removal of the last session writes `{}` to both
-copies, so it stays removed). It refuses to write over a file of which
-neither copy parses (`sessions_unreadable`). The backup rule: the backup is
-replaced only by content about to be written on purpose (a write through
-this store, built from what the read above returned) or by a main file that
-parses and is not blank; a torn, empty or blank file never reaches it.
+on Windows), then writes the main file, so a complete main file is never
+older than the backup written with it. Reads take the backup instead when
+the main file is torn or invalid, when it is empty or blank (a forced kill
+between upstream's truncate and its write leaves exactly that), when the
+backup parses, differs from the main file and is newer than it (a kill
+between this store's two writes: the main file is complete but older, and a
+write built on it would drop what the backup has; the next write, or
+`heal`, finishes it), and when it is `{}` while the backup still holds
+sessions (an emptied file nothing explains; a deliberate removal of the last
+session through this store writes `{}` to both copies, so it stays removed).
+It refuses to write over a file of which neither copy parses
+(`sessions_unreadable`). The backup rule: the backup is replaced only by
+content about to be written on purpose (a write through this store, built
+from what the read above returned) or by a main file that parses after the
+official CLI ran; a torn, empty or blank file never reaches it.
 `gc_profile colab -- ...` runs the official CLI, whose plain store knows no
-backup: before it runs, a main file that is torn, blank or `{}` while the
-backup has sessions gets the backup's content back (`heal`), and afterwards
-the backup is refreshed from a main file that parses (`refresh_backup`).
+backup: before it runs, a main file that is torn, blank, older than a
+differing backup, or `{}` while the backup has sessions gets the backup's
+content back (`heal`), and afterwards the backup is refreshed from what it
+left (`refresh_backup`). When the sessions were readable before it ran, that
+is copied whenever it parses, `{}` included: upstream's `stop` of the last
+session writes `{}` to the main file only, which the `{}` rule above would
+otherwise undo at the next read (and the next `heal` would write the session
+back). `new`, `run`, `ssh` (which creates a session it does not find) and
+`exec` are refused with `sessions_unreadable` while neither copy parses: the
+official CLI would read none, assign, and write the new session over the
+file.
 `compat.read_sessions()` tells "no sessions" from "unreadable": the
 keep-alive supervisor stops with `session_removed` only when NAME is missing
 from what that read returns (so never over an empty file whose backup has
@@ -242,7 +254,14 @@ measurement manifest, result file and row (meter, polls, steps, guest logs).
 ### Windows launcher note
 
 The launchers run `uv sync` as its own step and then `uv run --no-sync python
--m gcprofile`. A running gc_profile (a measurement, a keep-alive) can hold
+-P -m gcprofile`. `-P` (safe_path, Python 3.11+): `-m` alone puts the current
+directory first on `sys.path`, so a `filelock.py` (or any module gc_profile
+imports) planted where it is run would run as the user. Every interpreter
+gc_profile starts gets it too: the supervisor (which also runs in the
+profile's directory), the WMI bootstrap, the official CLI (`colab_command`),
+the ssh-config ProxyCommand; and `profile_env` sets `PYTHONSAFEPATH=1` for
+the official CLI's own ProxyCommand (`python -m colab_cli.cli`, which ssh
+runs from wherever it was started). A running gc_profile (a measurement, a keep-alive) can hold
 files uv would replace; the sync then fails and the installed version runs,
 instead of every call failing until those processes exit. Most such failures
 are uv reinstalling the project itself (editable, so nothing that runs
@@ -293,11 +312,29 @@ file through `cmd.exe /c`, whose quote state flips at every `"` in an
 argument, so an `&` or `|` there would split the command line (and `%VAR%`
 expand). With only a shim, an argument holding `"`, `%`, `&`, `|`, `<`, `>`,
 `^`, `!` or a line break is refused (exit 2) before anything runs.
-`tests/test_launchers.py` checks all of this with a real `uv.exe` stand-in
-(distlib's launcher with a script that records its argv), under Windows
-PowerShell 5.1 and pwsh in its default, Legacy and Standard modes.
+The checkout's own path reaches a shim too (`--project`): with only a shim,
+a `$PSScriptRoot` holding one of those characters (`C:\A&B\`) is refused
+the same way. `tests/test_launchers.py` checks all of this with a real
+`uv.exe` stand-in (distlib's launcher with a script that records its argv),
+under Windows PowerShell 5.1 and pwsh in its default, Legacy and Standard
+modes, and the README's PATH forms: the cmd.exe shim without `call` (a
+`call` would parse `%*` once more and double every `^` inside quotes) and
+PowerShell's `Set-Alias` or function, which run `gc_profile.ps1` itself.
 `gc_profile.cmd` runs `call uv sync`, so a `uv` that is itself a batch shim
-returns to the launcher.
+returns to the launcher; as a batch file it is itself subject to cmd.exe's
+parsing of its arguments (quote `&`, `|`, `<`, `>`, `^`; `%` in a batch
+file is `%%`).
+
+A process without a console at all (started detached: a background job of a
+console-less shell, Task Scheduler, an agent's tool) that starts a console
+program without naming its standard handles gives it a new console, and the
+child's stdin/stdout/stderr are that console, not the files or pipes the
+parent was given: the official CLI's output, and ssh's under it, were lost
+(`ssh NAME -- CMD` exited 0 with an empty capture). `upstream.child_io()`
+names the handles explicitly then, with `CREATE_NO_WINDOW` (a windowless
+console the official CLI's own children share, inheriting the handles);
+with a console nothing changes. `tests/test_round11.py` (S1) runs the
+pass-through from a `DETACHED_PROCESS` driver with its stdout in a file.
 
 ## Ledger
 
@@ -400,8 +437,10 @@ keep-alive would keep it billing until the experiment's deadline.
   line is written, and the next record tries again - without archiving any
   line twice. The lines to move are first written whole to
   `ledger.archive.pending.jsonl`, then the live file is replaced without
-  them, then they are appended to the archive (unless it already ends with
-  them) and the pending file is removed. A pending file whose lines are
+  them, then they are appended to the archive (not those it already ends
+  with, all or some of them; a torn last line an append cut short left is
+  cut back to the last newline first, so nothing joins it) and the pending
+  file is removed. A pending file whose lines are
   still in the live file is from a compaction whose replace failed: the next
   one merges it and moves those lines once; one whose lines are gone from it
   only lacked the append, which comes first.
@@ -431,16 +470,42 @@ terminated before it ran, and WMI (`Win32_Process.Create`, through
 provider host starts it, outside every job of the caller (measured: in a job
 of WMI's with `BREAKAWAY_OK | SILENT_BREAKAWAY_OK` and no kill-on-close). A
 WMI-created process gets the user's default environment, so a bootstrap
-(`python -m gcprofile.spawn FILE`) reads the caller's argv, environment and
-log path from a private handoff file next to the log, deletes it, and starts
-the supervisor, waiting for it (the supervisor records its own pid, as it
-does behind a venv trampoline). Only when WMI fails too does it stay in the
-caller's job (`in_job`, with a warning on stderr). The state file and
-`keepalive.start` record which (`spawn`). `tests/test_round10.py` checks it
-hermetically: a launcher in a fresh kill-on-close job (with and without
-`BREAKAWAY_OK`) starts a stand-in (a sleeping pythonw, not a supervisor)
-through the real spawn path, the job is closed, and the stand-in must still
-run, windowless; the fallback that stayed in the job dies with it.
+(`python -P -m gcprofile.spawn FILE LOG`) reads the caller's argv,
+environment and log path from a handoff file, deletes it, and starts the
+supervisor, waiting for it (the supervisor records its own pid, as it does
+behind a venv trampoline). The handoff file lives in `<profile>/spawn/`
+(never the keep-alive directory, whose `*.json` are the state records),
+DPAPI-sealed on Windows (bound to its file name; 0600 elsewhere), and holds
+only an allowlisted environment, which every spawn path passes: `GC_PROFILE*`,
+`COLAB_CLI_*`, `PATH`, the Windows system and profile variables (`SYSTEMROOT`,
+`WINDIR`, `TEMP`/`TMP`, `USERPROFILE`/`HOME`, `APPDATA`/`LOCALAPPDATA`, ...),
+proxy and certificate variables, `PYTHONPATH`/`PYTHONUTF8`/`PYTHONIOENCODING`/
+`PYTHONSAFEPATH`, `PYTHON_KEYRING_BACKEND`, `CLOUDSDK_CONFIG` and
+`GOOGLE_CLOUD_QUOTA_PROJECT` (`spawn.ENV_NAMES`): never another tool's token
+or key. `keepalive.start` sweeps handoffs older than five minutes (and the
+plaintext `.spawn-*.json` earlier versions left beside the log), and the
+bootstrap writes its own failure to the log. `keepalive status` reads only
+`NAME.json` records with a `state`. Only when WMI fails too does it stay in
+the caller's job (`in_job`, with a warning on stderr). The state file and
+`keepalive.start` record which (`spawn`).
+
+`start` writes the state record under the record's lock and holds it across
+the spawn, merging the spawned pid in as `launcherPid` (and as `pid` until
+the supervisor has recorded itself); the supervisor merges its own pid
+(`pidFrom: supervisor`) under the same lock, waiting for `start` to finish,
+so neither write is lost. `stop` re-reads the record while it waits and
+ends the supervisor's own pid (with its launcher only while the supervisor
+has not recorded itself), and says `exited` only once that process is gone.
+
+`tests/test_round10.py` checks the job-object paths hermetically: a launcher
+in a fresh kill-on-close job starts a stand-in (a sleeping pythonw, not a
+supervisor) through the real spawn path, the job is closed, and the
+stand-in must still run, windowless; the fallback that stayed in the job
+dies with it. The launcher refuses WMI as the test process does, so the
+case without `BREAKAWAY_OK` (which can only leave through WMI) runs only
+with `GC_PROFILE_TEST_WMI=1`: a process WMI creates is outside every job of
+the tests. Without it that case is skipped, and so is the `BREAKAWAY_OK`
+case when an outer job of the machine refuses breakaway.
 
 A cycle while `sessions.json` and its backup are both unreadable still
 sends the no-op: through the listing's proxy URL and token for the endpoint
@@ -448,7 +513,13 @@ the supervisor is bound to (`kernel.execute_direct`, on the kernel the
 runtime already runs, kept out of its history). It is a good cycle when that
 runs; when the listing cannot give a URL and token, or the no-op fails, the
 cycle is unknown (retried after 10 min, not counted towards giving up), as
-before. A session's proxy token whose expiry is unknown (the public
+before. Which kernel: the runtime's Jupyter API (`/api/kernels`) has three
+answers, a kernel (used), none (a list that is empty: connecting starts
+one, which then is the runtime's kernel, found and reused by the next
+call), and unknown (a timeout, an error status, anything but a JSON list):
+then nothing runs (`kernel_unknown`), since connecting without a kernel id
+starts a new kernel that nothing deletes, one more every cycle. The
+tailnet leave of a runtime without a session goes the same way. A session's proxy token whose expiry is unknown (the public
 backend's, or a listing that gave none) is refreshed from the listing like
 one about to expire, and when that refresh fails it is still tried, as a
 token that has not expired yet is; a refreshed token without an expiry
@@ -541,21 +612,31 @@ A minimal policy (HuJSON, merge it into yours):
 {
   "tagOwners": {
     "tag:colab-minter": ["autogroup:admin"],
-    "tag:colab": ["autogroup:admin", "tag:colab-minter"]
+    "tag:colab": ["autogroup:admin", "tag:colab-minter"],
+    "tag:vps": ["autogroup:admin"]
   },
   "grants": [
     // members' devices may reach the workers on every port (narrow "ip" to e.g. ["tcp:22", "tcp:8080"])
-    {"src": ["autogroup:member"], "dst": ["tag:colab"], "ip": ["*"]}
+    {"src": ["autogroup:member"], "dst": ["tag:colab"], "ip": ["*"]},
+    // a tagged server (a VPS, a CI runner) has no user: it needs a grant of its own
+    {"src": ["tag:vps"], "dst": ["tag:colab"], "ip": ["tcp:22"]}
   ],
   "ssh": [
-    {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:colab"], "users": ["root"]}
+    {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:colab"], "users": ["root"]},
+    // and an ssh rule of its own: autogroup:member never matches a tagged node
+    {"action": "accept", "src": ["tag:vps"], "dst": ["tag:colab"], "users": ["root"]}
   ]
 }
 ```
 
-With `acls` instead of `grants`, the access rule is
-`{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:colab:*"]}`.
-Workers that must reach each other need a rule with `tag:colab` as `src`
+A tagged source has no user, so `autogroup:member` (or any user or group)
+never matches it: each tagged machine that runs `ssh` to a worker needs its
+tag as `src` in both an access rule and an `ssh` rule, as `tag:vps` above
+(only `accept`: `check` needs a user to re-authenticate). With `acls`
+instead of `grants`, the access rules are
+`{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:colab:*"]}`
+and `{"action": "accept", "src": ["tag:vps"], "dst": ["tag:colab:22"]}`.
+Workers that must reach each other need rules with `tag:colab` as `src`
 too. Then: `gc_profile tailscale up NAME --api-key-file FILE --tag tag:colab`.
 
 ## Why Python and not PowerShell

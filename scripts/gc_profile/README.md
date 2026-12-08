@@ -72,11 +72,20 @@ ln -s ~/src/google-colab/gc_profile ~/.local/bin/gc_profile   # the sh launcher 
 ```
 
 ```powershell
-# a shim in any directory on PATH (cmd.exe and PowerShell both find it)
-Set-Content -Encoding ascii $HOME\bin\gc_profile.cmd '@call "C:\path\to\google-colab\gc_profile.cmd" %*'
-# or, in your PowerShell $PROFILE, keep the .ps1 launcher (pipeline input, UTF-8):
+# PowerShell: in your $PROFILE, the .ps1 launcher itself (pipeline input, UTF-8, arguments as typed)
 Set-Alias gc_profile C:\path\to\google-colab\gc_profile.ps1
+# cmd.exe: a shim in any directory on PATH (no `call`: it would double every ^ inside quotes)
+Set-Content -Encoding ascii $HOME\bin\gc_profile.cmd '@"C:\path\to\google-colab\gc_profile.cmd" %*'
 ```
+
+PowerShell finds a `.cmd` shim too, but runs it through cmd.exe, which
+splits an argument at `&` or `|` outside its quotes, drops `"`, expands
+`%VAR%` and eats `^`: in PowerShell use the alias (or a function,
+`function gc_profile { & C:\path\to\google-colab\gc_profile.ps1 @args }`).
+The same holds for `gc_profile.cmd` itself, wherever it is called from: it
+is a batch file, so cmd.exe's rules apply to its arguments (quote an
+argument holding `&`, `|`, `<`, `>` or `^`, and write `%` as `%%` in a batch
+file); code with such characters is easiest as a file (`exec dev -f x.py`).
 
 `uv tool install` makes an installed copy instead, but resolves the
 dependencies afresh and ignores `uv.lock`. To install exactly the locked
@@ -136,7 +145,12 @@ PowerShell itself turns into an array: the launcher joins it back with
 commas (so `a, b`, with a space, arrives as `a,b`). It runs `uv.exe`, never a
 `uv.cmd`/`uv.bat` shim when uv.exe is anywhere on `PATH`; with only a shim it
 refuses an argument holding `"`, `%`, `&`, `|`, `<`, `>`, `^` or `!`, which
-cmd.exe would split or rewrite (see [internals](docs/internals.md#windows-launcher-note)).
+cmd.exe would split or rewrite, and so it does when the checkout's own path
+holds one (`C:\A&B\`: it reaches the shim as `--project`); see
+[internals](docs/internals.md#windows-launcher-note). `gc_profile.cmd` is
+itself run by cmd.exe and has the same limits (see the PATH shim above).
+Every launcher runs `python -P -m gcprofile`: a module in the current
+directory (a planted `filelock.py`) is never imported.
 
 ⚠ **Windows PowerShell 5.1 `-File` rejects a lone `-`** argument before the
 script runs (`powershell.exe -File gc_profile.ps1 exec dev -f -` fails with
@@ -168,8 +182,8 @@ which every launcher accepts, or use pwsh, `-Command`, or `gc_profile.cmd`.
 | `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer: `put` uploads in chunks through the Jupyter contents API, `get` streams from the runtime's `/files/` route to disk (any size). Relative REMOTE paths are under `/content`, where `exec`/`sh` run; default destinations `/content/NAME` and the current directory |
 | `keepalive start\|stop\|status\|resume [NAME] [--interval MIN] [--mode ping\|exec\|both] [--max-hours H]`, `keepalive resume --all-profiles` | detached supervisor that runs a no-op on the runtime's kernel every N minutes (`--mode exec`, the default; 1-80 min), so Colab does not reclaim it as idle; `ping` (the keep-alive route, tunnel backend only) alone does **not** prevent that (measured), and a running or resumed supervisor that only pings, or runs less often than every 80 min (started before that cap), is warned about (`start`, `resume`, `ps`, `doctor`); `start` on a running one leaves it as it is and reports its actual mode and interval; a supervisor keeps the one runtime it was started for, so one left from an earlier runtime of that NAME stops (`session_replaced`) and `start` replaces it; `resume` restarts the ones a reboot killed and the ones that gave up after repeated failures, each until the deadline its first start was given (one past it is recorded as stopped, `max_hours`), reports every supervisor (`resumed`, or its `error`) and keeps going past one that fails; a measurement's supervisor is resumed only while that measurement still runs (otherwise `skipped: "measurement_gone"`, with a hint to `down` the runtime it would keep billing); `--all-profiles` does it for every signed-in profile (for a logon or boot task, see [Runtimes](#runtimes-ssh-and-keep-alive)) |
 | `measure run\|summarize\|lifetime\|concurrency` | probe and benchmark runtimes, record CU cost; see [Measurements](#measurements) |
-| `tailscale up\|down\|status [NAME] [--proxy [PORT]] [--tag tag:X] [--tun]` | join a runtime to a tailnet (userspace, ephemeral key) when Colab SSH is unavailable; the tailnet policy needs a `tagOwners` entry, an `ssh` rule and an access grant for the tag first (see [docs/internals.md](docs/internals.md#tailnet-policy-for-fleet-workers)). `--api-key-file` takes an API access token (`tskey-api-...`) or an OAuth client secret (`tskey-client-...`, exchanged for an access token first): either mints a single-use, ephemeral, pre-authorized key with the `--tag`s (required then, and advertised by `tailscale up`); `--authkey-file` sends an existing `tskey-auth-...` key. Userspace networking: tailnet peers reach the runtime, but the runtime's own connections to tailnet addresses need `--proxy` and a client that uses it (`ALL_PROXY=socks5h://localhost:1055`, `curl --proxy`, ssh's `ProxyCommand nc -X 5 ...`). tailscaled listens on its default socket and `tailscale` is linked into `/usr/local/bin`, so a plain `tailscale status` works on the runtime (`/run/gc_tailscaled.sock`, the old path, links to it; runtimes joined by older versions keep theirs). Its SOCKS5/HTTP proxy runs only with `up --proxy` (on `localhost:PORT`, default 1055): every process on the runtime, and a nested guest that reaches its loopback, could use the tailnet as this node through it. `up` and `status` report the running daemon's port as `proxy` (null: none; versions before `--proxy` always ran it on 1055). `up --tun` tries a TUN device first (making `/dev/net/tun` with `mknod` if missing) and falls back to userspace, saying why (`tunFallback` in the answer and the ledger's `tailscale.join`, `networking` says what runs): **unverified on Colab; falls back to userspace** - the measured runtime has `CAP_SYS_ADMIN` and `CAP_MKNOD` but not `CAP_NET_ADMIN`, which a TUN interface needs |
-| `colab -- ARGS...` | any official `colab` command, inside the profile (a damaged `sessions.json` is restored from its backup first, and the backup refreshed afterwards: the official CLI reads a damaged file as empty and would write that back); a runtime it creates (`new`, or `ssh`/`exec` without a session) is put in the ledger afterwards. `new` runs under the account's assign lock, after the budget, cooldown and runtime-cap checks (as `up`), with the official CLI's own POST retries off; a failed `new` counts against the budget and, when it reports HTTP 503/429, starts the cooldown. ⚠ A `new` killed mid-assign is found only through the session the official CLI writes (it uses its own nbh, which gc_profile cannot reconcile) |
+| `tailscale up\|down\|status [NAME] [--proxy [PORT]] [--tag tag:X] [--tun]` | join a runtime to a tailnet (userspace, ephemeral key) when Colab SSH is unavailable; the tailnet policy needs a `tagOwners` entry, an `ssh` rule and an access grant for the tag first (see [docs/internals.md](docs/internals.md#tailnet-policy-for-fleet-workers)). `--api-key-file` takes an API access token (`tskey-api-...`) or an OAuth client secret (`tskey-client-...`, exchanged for an access token first): either mints a single-use, ephemeral, pre-authorized key with the `--tag`s (required then, and advertised by `tailscale up`); `--authkey-file` sends an existing `tskey-auth-...` key. Userspace networking: tailnet peers reach the runtime, but the runtime's own connections to tailnet addresses need `--proxy` and a client that uses it (`ALL_PROXY=socks5h://localhost:1055`, `curl --proxy`, ssh's `ProxyCommand nc -X 5 ...`). tailscaled listens on its default socket and `tailscale` is linked into `/usr/local/bin`, so a plain `tailscale status` works on the runtime (`/run/gc_tailscaled.sock`, the old path, links to it; runtimes joined by older versions keep theirs). Its SOCKS5/HTTP proxy runs only with `up --proxy` (on `localhost:PORT`, default 1055): every process on the runtime, and a nested guest that reaches its loopback, could use the tailnet as this node through it. `up` and `status` report the running daemon's port as `proxy` (null: none; versions before `--proxy` always ran it on 1055). `up --tun` tries a TUN device first (making `/dev/net/tun` with `mknod` if missing) and falls back to userspace, saying why (`tunFallback` in the answer and the ledger's `tailscale.join`, `networking` says what runs; "tun" only once the `tailscale0` interface exists and the daemon's backend is past `NoState`, not for a daemon about to exit): **unverified on Colab; falls back to userspace** - the measured runtime has `CAP_SYS_ADMIN` and `CAP_MKNOD` but not `CAP_NET_ADMIN`, which a TUN interface needs |
+| `colab -- ARGS...` | any official `colab` command, inside the profile (a damaged `sessions.json` is restored from its backup first, and the backup refreshed afterwards from what the official CLI left, `{}` after its `stop` of the last session included: the official CLI reads a damaged file as empty and would write that back); `new`, `run`, `ssh` and `exec` are refused (`sessions_unreadable`) while neither copy parses; a runtime it creates (`new`, `run`, or `ssh` without a session) is put in the ledger afterwards. Its output reaches the caller's stdout/stderr also from a process with no console (a background job, Task Scheduler, an agent): without a console it gets them explicitly, and a windowless one. `new` runs under the account's assign lock, after the budget, cooldown and runtime-cap checks (as `up`), with the official CLI's own POST retries off; a failed `new` counts against the budget and, when it reports HTTP 503/429, starts the cooldown. ⚠ A `new` killed mid-assign is found only through the session the official CLI writes (it uses its own nbh, which gc_profile cannot reconcile) |
 | `ledger [--open]`, `doctor [--offline] [--probe-keepalive]`, `version` | audit trail, per-capability health check (listing, meter, public API, upstream contract, upstream notices), versions |
 
 ---
@@ -262,10 +276,14 @@ Nothing revokes implicitly.
   backend's) is used the same way when it cannot be refreshed. A
   `sessions.json` that is torn, empty, or `{}` while its backup has
   sessions (a write cut short) reads as the backup (every write leaves a
-  complete `sessions.json.bak` first), so it is never taken for NAME's
+  complete `sessions.json.bak` first, then writes the file), and so does
+  one older than a backup that differs from it (a write killed between the
+  two: the next write finishes it), so it is never taken for NAME's
   removal; while neither copy parses, the supervisor still sends its no-op,
-  through the listing's proxy URL and token for its runtime, and a cycle
-  that cannot is retried without counting towards giving up.
+  through the listing's proxy URL and token for its runtime (on the kernel
+  the runtime runs: a kernel listing that cannot be read makes the cycle
+  unknown rather than start a new kernel), and a cycle that cannot is
+  retried without counting towards giving up.
 - ⚠ A keep-alive supervisor is a process on this machine and nothing
   restarts it: a reboot, a Windows logoff, sleep or hibernation,
   `wsl --shutdown` (or WSL's idle shutdown), or a Linux SSH logout without
@@ -279,12 +297,24 @@ Nothing revokes implicitly.
 
   ```powershell
   # Windows: Task Scheduler, at logon (the supervisors run in your session, windowless). The checkout's own
-  # pythonw.exe runs it without a console window (gc_profile.cmd would flash one); `uv sync` it after a pull.
-  $run = New-ScheduledTaskAction -Execute 'C:\path\to\google-colab\.venv\Scripts\pythonw.exe' -Argument '-m gcprofile -q keepalive resume --all-profiles'
+  # pythonw.exe runs it without a console window (gc_profile.cmd would flash one). -P: nothing is imported
+  # from the task's working directory.
+  $run = New-ScheduledTaskAction -Execute 'C:\path\to\google-colab\.venv\Scripts\pythonw.exe' -Argument '-P -m gcprofile -q keepalive resume --all-profiles'
   # On battery too, and no 72-hour limit: Task Scheduler ends a task's processes when it stops it.
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
   Register-ScheduledTask -TaskName 'gc_profile keepalive resume' -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) -Action $run -Settings $settings
   ```
+
+  The task runs the checkout's interpreter directly, so nothing syncs it
+  (a sync cannot run from it: uv would replace files of the very interpreter
+  that runs it, and the launchers are console programs, a window at every
+  logon). After a `git pull`, run any launcher once: each one syncs.
+  `keepalive resume` compares the installed packages with `uv.lock` itself:
+  a difference is a warning (and `environment` in its JSON), and `doctor`
+  reports it (`packages`). Every resume appends what it did to `resume.log`
+  in the data directory (`~/.gc_profiles.d`); run windowless, its output
+  goes there too, and so does a failure to start at all (an import that
+  fails after a pull without a sync).
 
   Supervisors leave the job object of whatever starts them (Task Scheduler,
   a terminal, an agent's sandbox), so they outlive it: through
@@ -490,13 +520,13 @@ Every `error.reason` gc_profile emits, by where it comes from. A test
 | `exec`, `sh`, `put`, `get`, `keepalive`, `ssh-config` | `no_session`, `session_not_found`, `session_unnamed`, `runtime_gone`, `kernel_busy`, `kernel_unreachable`, `kernel_lost`, `exec_idle_timeout`, `bad_keepalive`; keepalive resume: `partial_failure` (each supervisor's row has its own error), and with `--all-profiles` `no_signed_in_profiles`; put and get: `upload_failed`, `upload_source_changed`, `download_failed`, `remote_not_found`, `local_write_failed` |
 | `ssh`, its ProxyCommand | `ssh_missing`, `ssh_keygen_failed`, `session_replaced`, `session_not_found` |
 | `adopt` | `session_exists`, `runtime_not_found`, `not_adoptable` |
-| `tailscale` | `tailscale_key_unreadable`, `tailscale_key_invalid`, `tailscale_oauth_failed`, `tailscale_mint_failed`, `unsupported_arch`, `pin_missing`, `pin_unavailable`, `pin_mismatch`, `tailscale_install_failed`, `upload_failed`, `tailscale_join_failed`, `tailscale_leave_failed`, `tailscale_not_running`; from tailscale down (and as tailscale.reason in a gc_profile down row): `tailscaled_gone`, `socket_missing`, `logout_failed`, `logout_timeout` |
+| `tailscale` | `tailscale_key_unreadable`, `tailscale_key_invalid`, `tailscale_oauth_failed`, `tailscale_mint_failed`, `unsupported_arch`, `pin_missing`, `pin_unavailable`, `pin_mismatch`, `tailscale_install_failed`, `upload_failed`, `tailscale_join_failed`, `tailscale_leave_failed`, `tailscale_not_running`; from tailscale down (and as tailscale.reason in a gc_profile down row): `tailscaled_gone`, `socket_missing`, `logout_failed`, `logout_timeout`, `kernel_unknown` (a runtime with no local session whose kernel listing could not be read: nothing was run, rather than start a kernel beside the one it may run) |
 | `login`, `logout`, `whoami` | `not_interactive`, `email_in_use`, `oauth_client_unreadable`, `oauth_exchange_failed`, `oauth_denied`, `oauth_timeout`, `port_unavailable`, `scope_missing`, `no_refresh_token`, `remote_flow_unsupported`, `no_pending_login`, `pending_login_expired`, `partial_failure`, `no_signed_in_profiles` |
 | `add`, `set`, `rename`, `remove`, `import-ag` | `profile_exists`, `profile_dir_exists`, `profile_busy`, `profile_dir_busy`, `rename_failed`, `purge_failed`, `import_source_missing`, `import_source_invalid`, `import_not_found`, `import_ambiguous` |
 | `measure` | `run_dir_exists`, `guest_upload_failed`, `session_not_found`, `partial_failure` |
 | `usage` | `partial_failure`, `no_signed_in_profiles` |
 | `doctor` | `checks_failed` |
-| `colab` | `blocked_command` (exit 2) |
+| `colab` | `blocked_command` (exit 2), `sessions_unreadable` (new, run, ssh and exec, while sessions.json and its backup do not parse) |
 | `skippedProfiles[].reason` (not an error) | `not_signed_in`, `recovery_failed`, and `up --profiles`' failover reasons |
 
 The launchers report a failed environment sync on stderr even with `-q`
@@ -514,6 +544,14 @@ project's own (editable) files changes nothing that runs, and is not reported.
 ```bash
 uv run --frozen --no-sync pytest  # unit tests, offline, never touch ~ or Google
 ```
+
+Offline means every Python the tests start, too: `tests/offline/` is put
+first on `PYTHONPATH`, and its `sitecustomize.py` refuses name lookups and
+connections to anything but loopback in launcher children, stand-ins and the
+`colab` pass-through, as the pytest process itself does. A test that leaves
+a process running (one whose command line names pytest's temporary
+directory) fails the session, and the process is ended. The one test that
+creates a real process through WMI runs only with `GC_PROFILE_TEST_WMI=1`.
 
 Live checks (sign-in, allocation, SSH, keep-alive, measurements) are recorded
 in [measurements/](measurements/README.md). How the pieces fit is in

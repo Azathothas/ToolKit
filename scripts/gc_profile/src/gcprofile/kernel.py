@@ -281,8 +281,15 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     return result
 
 
-def _first_kernel(url: str, token: str) -> str | None:
-    """The id of the runtime's (first) running kernel, asked from its Jupyter API; None if none or unknown."""
+# What the runtime's Jupyter API says about its kernels (_first_kernel's first value).
+KERNEL_FOUND = "found"      # it runs one: the id comes with it
+KERNEL_NONE = "none"        # it answered with an empty list: it runs none
+KERNEL_UNKNOWN = "unknown"  # no answer to go by (a timeout, an error status, not a JSON list)
+
+
+def _first_kernel(url: str, token: str) -> tuple[str, str | None]:
+    """(KERNEL_FOUND, id) of the runtime's (first) running kernel, (KERNEL_NONE, None) when its Jupyter API
+    lists none, (KERNEL_UNKNOWN, None) when the listing cannot be had or read."""
     import requests
 
     from .colab import CLIENT_AGENT
@@ -292,17 +299,26 @@ def _first_kernel(url: str, token: str) -> str | None:
                                 params={"authuser": "0", "colab-runtime-proxy-token": token},
                                 headers={"X-Colab-Runtime-Proxy-Token": token, "X-Colab-Client-Agent": CLIENT_AGENT},
                                 timeout=(10, 20), allow_redirects=False)
-        kernels = response.json() if response.status_code == 200 else []
+        if response.status_code != 200:
+            return KERNEL_UNKNOWN, None
+        kernels = response.json()
     except (requests.RequestException, ValueError):
-        return None
-    ids = [k.get("id") for k in kernels if isinstance(k, dict) and k.get("id")] if isinstance(kernels, list) else []
-    return ids[0] if ids else None
+        return KERNEL_UNKNOWN, None
+    if not isinstance(kernels, list):
+        return KERNEL_UNKNOWN, None
+    ids = [k.get("id") for k in kernels if isinstance(k, dict) and k.get("id")]
+    if ids:
+        return KERNEL_FOUND, ids[0]
+    return (KERNEL_NONE, None) if not kernels else (KERNEL_UNKNOWN, None)
 
 
 def execute_direct(url: str, token: str, code: str, *, timeout: float = 120) -> ExecResult:
     """Run `code` on a runtime known only by its proxy URL and token (from Colab's listing), with no local
-    session: kept out of the kernel's history, no prelude, on the kernel the runtime already runs (a new
-    one only if it has none). For the cases a session cannot be read or never existed: the keep-alive's
+    session: kept out of the kernel's history, no prelude, on the kernel the runtime already runs. A new
+    kernel is started only when the runtime's kernel listing positively shows none (it then is the
+    runtime's kernel, and the next call finds and reuses it); when the listing cannot be had or read,
+    nothing runs (`kernel_unknown`): connecting without an id starts a kernel that nothing would ever
+    delete, one more each time. For the cases a session cannot be read or never existed: the keep-alive's
     no-op while sessions.json is unreadable, the tailnet leave of a runtime `down --all` found by the
     ledger alone. The caller records activity; this neither reads nor writes sessions.
     """
@@ -311,7 +327,11 @@ def execute_direct(url: str, token: str, code: str, *, timeout: float = 120) -> 
     if not url or not token:
         raise GcError("kernel_unreachable", "No proxy URL and token to reach the kernel with.")
     _exit_code_from_outputs, _is_systemexit = exit_code_helpers()
-    runtime = _runtime_class()(url, token, kernel_id=_first_kernel(url, token), session_id=None,
+    listed, kernel_id = _first_kernel(url, token)
+    if listed == KERNEL_UNKNOWN:
+        raise GcError("kernel_unknown", "The runtime's kernel listing could not be read; nothing was run (a new "
+                      "kernel would be started beside the one it may well run).", hint="Retry in a minute.")
+    runtime = _runtime_class()(url, token, kernel_id=kernel_id, session_id=None,
                                on_kernel_started=None, on_session_started=None)
     runtime.store_history = False
     out_parts: list[str] = []

@@ -53,7 +53,7 @@ from pathlib import Path
 
 from .config import Profile, profile_dir
 from .errors import GcError
-from .fsutil import iso, read_json, write_json
+from .fsutil import iso, locked, read_json, write_json
 
 MAX_FAILURES = 6
 # Minutes between cycles at most, and before retrying a failed one (see the module docstring).
@@ -61,6 +61,8 @@ MAX_INTERVAL = 80.0
 RETRY_MINUTES = 10.0
 STOP_POLL = 2.0
 STOP_WAIT = 15.0
+# How long a starting supervisor waits for `start` to finish writing its record (a WMI start takes up to a minute).
+RECORD_WAIT = 300.0
 # Why a supervisor stopped: the state file's stopReason and the ledger's keepalive.stop reason, one
 # spelling. Callers of stop() name theirs; the supervisor names the ones it finds by itself.
 MAX_HOURS = "max_hours"                # --max-hours passed
@@ -103,6 +105,39 @@ def _stop_path(profile: Profile, name: str) -> Path:
 
 def _log_path(profile: Profile, name: str) -> Path:
     return _dir(profile) / f"{name}.log"
+
+
+def _lock_path(profile: Profile, name: str) -> Path:
+    return _dir(profile) / f"{name}.json.lock"
+
+
+def _spawn_dir(profile: Profile) -> Path:
+    """Where a WMI start's sealed handoff files live: a directory of their own, never the state files'."""
+    return profile_dir(profile.name) / "spawn"
+
+
+def _merge(profile: Profile, name: str, timeout: float | None = None, **fields) -> dict:
+    """Read-modify-write NAME's state file under its lock: `start` and the supervisor both write it."""
+    path = _state_path(profile, name)
+    with locked(_lock_path(profile, name), **({} if timeout is None else {"timeout": timeout})):
+        current = read_json(path, default={}) or {}
+        current.update(fields)
+        write_json(path, current)
+    return current
+
+
+def record_self(profile: Profile, name: str, pid: int, started: str | None) -> dict:
+    """The supervisor's own pid, merged into the record `start` wrote (waiting for `start` to finish it):
+    status and stop act on this process, not on a venv trampoline or WMI bootstrap in front of it."""
+    path = _state_path(profile, name)
+    with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
+        current = read_json(path, default={}) or {}
+        if current.get("pid") not in (None, pid):
+            current.setdefault("launcherPid", current["pid"])
+            current.setdefault("launcherStarted", current.get("pidStarted"))
+        current.update(pid=pid, pidStarted=started, pidFrom="supervisor")
+        write_json(path, current)
+    return current
 
 
 # ---- process identity (pid + start time, so a reused pid never matches) --------------------
@@ -215,7 +250,19 @@ def status(profile: Profile, name: str | None) -> dict:
 
 
 def all_status(profile: Profile) -> list[dict]:
-    return [status(profile, p.stem) for p in sorted(_dir(profile).glob("*.json"))]
+    """Every supervisor's status: one per state file (`NAME.json`). A dot-file (a temporary file, a handoff an
+    earlier version left here) or a JSON file that is no supervisor record (no `state`) is none."""
+    rows = []
+    for path in sorted(_dir(profile).glob("*.json")):
+        if path.name.startswith("."):
+            continue
+        try:
+            row = status(profile, path.stem)
+        except GcError:
+            continue  # a torn file: `status NAME` says so
+        if row.get("state") not in (None, "none"):
+            rows.append(row)
+    return rows
 
 
 def gave_up(current: dict | None) -> bool:
@@ -278,29 +325,58 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         stop(profile, name, reason=SESSION_REPLACED)
     with contextlib.suppress(FileNotFoundError):
         _stop_path(profile, name).unlink()
-    argv = [background_python(), "-m", "gcprofile", "-p", profile.name, "-q", "keepalive", "run", name,
+    # -P: never import from the current directory (-m alone puts it first on sys.path); and the supervisor
+    # runs in the profile's own directory, not wherever `start` was called from.
+    argv = [background_python(), "-P", "-m", "gcprofile", "-p", profile.name, "-q", "keepalive", "run", name,
             "--interval", str(interval_minutes), "--mode", mode, "--max-hours", str(max_hours)]
     if endpoint:
         argv += ["--endpoint", endpoint]
-    from .spawn import spawn_detached
+    from .spawn import spawn_detached, sweep_handoffs
 
-    # Detached and windowless, outside this process's job object (a closed terminal or an agent's sandbox
-    # must not take the supervisor with it): see spawn.py for how, and `spawn` for which way it went.
-    spawned = spawn_detached(argv, log_path=_log_path(profile, name), env=dict(os.environ))
+    sweep_handoffs(_spawn_dir(profile), _dir(profile))  # handoffs whose bootstrap never ran (and older plaintext ones)
+    deadline_at = deadline_at or datetime.now(timezone.utc) + timedelta(hours=max_hours)
+    state = {"state": "running", "startedAt": iso(), "deadlineAt": iso(deadline_at), "endpoint": endpoint,
+             "intervalMinutes": interval_minutes, "mode": mode, "maxHours": max_hours, "pings": 0, "failures": 0,
+             "experiment": experiment}
+    state = {k: v for k, v in state.items() if v is not None}
+    # Under the state lock, held until the record is complete: the supervisor merges its own pid into it
+    # (record_self) and so can only do that afterwards, never to be overwritten by this write.
+    with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
+        try:
+            previous = _state_path(profile, name).read_bytes()
+        except FileNotFoundError:
+            previous = None
+        write_json(_state_path(profile, name), state)
+        try:
+            # Detached and windowless, outside this process's job object (a closed terminal or an agent's
+            # sandbox must not take the supervisor with it): see spawn.py for how, and `spawn` for which way.
+            spawned = spawn_detached(argv, log_path=_log_path(profile, name), cwd=str(profile_dir(profile.name)),
+                                     handoff_dir=_spawn_dir(profile))
+        except BaseException:
+            # Nothing started: the record goes back to what it was (a pid-less "running" one would read as dead).
+            if previous is None:
+                _state_path(profile, name).unlink(missing_ok=True)
+            else:
+                from .fsutil import atomic_write
+
+                atomic_write(_state_path(profile, name), previous)
+            raise
+        pid = spawned["pid"]
+        current = read_json(_state_path(profile, name), default={}) or {}
+        fields: dict = {"spawn": spawned["path"]}
+        if current.get("pidFrom") != "supervisor":
+            # Until the supervisor records itself, the process that started it stands for it.
+            fields.update(pid=pid, pidStarted=process_started(pid))
+        if pid != current.get("pid") or current.get("pidFrom") != "supervisor":
+            fields.update(launcherPid=pid, launcherStarted=fields.get("pidStarted") or process_started(pid))
+        current.update(fields)
+        write_json(_state_path(profile, name), current)
     if spawned.get("warning"):
         print(f"warn: keep-alive for '{name}': {spawned['warning']}", file=sys.stderr)
-    deadline_at = deadline_at or datetime.now(timezone.utc) + timedelta(hours=max_hours)
-    pid = spawned["pid"]
-    state = {"state": "running", "pid": pid, "pidStarted": process_started(pid),
-             "startedAt": iso(), "deadlineAt": iso(deadline_at), "endpoint": endpoint,
-             "intervalMinutes": interval_minutes, "mode": mode, "maxHours": max_hours, "pings": 0, "failures": 0,
-             "experiment": experiment, "spawn": spawned["path"]}
-    state = {k: v for k, v in state.items() if v is not None}
-    write_json(_state_path(profile, name), state)
     ledger.record("keepalive.start", profile=profile.name, name=name, key=f"{profile.name}/{name}",
                   keepalivePid=pid, endpoint=endpoint, intervalMinutes=interval_minutes, mode=mode,
                   run=experiment, spawn=spawned["path"])
-    return {"name": name, **state, "changed": True}
+    return {"name": name, **current, "changed": True}
 
 
 def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
@@ -324,37 +400,70 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
     if current.get("state") not in ("running", "dead"):
         return {"name": name, "state": current.get("state", "none"), "changed": False, "exited": True}
     terminated = False
+
+    def alive() -> list[tuple[int, str | None]]:
+        # Re-read each time: a supervisor that started only now records its own pid (record_self).
+        try:
+            data = read_json(_state_path(profile, name), default=None)
+        except GcError:
+            data = None
+        return _alive_processes(data if isinstance(data, dict) else current)
+
+    def wait_for_exit() -> bool:
+        deadline = time.monotonic() + STOP_WAIT
+        while time.monotonic() < deadline and alive():
+            time.sleep(0.25)
+        return not alive()
+
     if current["state"] == "running":
         write_json(_stop_path(profile, name), {"at": iso(), "reason": reason})
-        deadline = time.monotonic() + STOP_WAIT
-        while time.monotonic() < deadline and _is_ours(current):
-            time.sleep(0.25)
-        if _is_ours(current):
-            terminated = _terminate(current["pid"])
-            # Terminating returns before the process is gone (a SIGTERM is handled between cycles).
-            deadline = time.monotonic() + STOP_WAIT
-            while terminated and time.monotonic() < deadline and _is_ours(current):
-                time.sleep(0.25)
-            if terminated and os.name != "nt" and _is_ours(current):
-                # Still in a cycle (an exec waits up to minutes): it is provably ours, so end it now.
-                with contextlib.suppress(OSError):
-                    os.kill(int(current["pid"]), signal.SIGKILL)
-                deadline = time.monotonic() + STOP_WAIT
-                while time.monotonic() < deadline and _is_ours(current):
-                    time.sleep(0.25)
-    exited = not _is_ours(current)
-    final = read_json(_state_path(profile, name), default={}) or {}
-    if final.get("state") != "stopped":
-        # The supervisor was dead or had to be terminated: record the stop here, with the same reason.
-        method = TERMINATED if terminated else DEAD
-        final.update(state="stopped", stoppedAt=iso(), stopReason=reason or method, stopMethod=method)
-        write_json(_state_path(profile, name), final)
+        if not wait_for_exit():
+            # The supervisor's own pid first: terminating only a trampoline or bootstrap in front of it
+            # would leave it running. Its launcher too, until it has recorded itself.
+            for pid, _started in alive():
+                terminated = _terminate(pid) or terminated
+            if not wait_for_exit():
+                # One that recorded itself only while its launcher was being terminated; on POSIX, one still
+                # in a cycle (an exec waits up to minutes; SIGTERM is handled between cycles): it is provably
+                # ours, so end it now.
+                for pid, _started in alive():
+                    if os.name == "nt":
+                        terminated = _terminate(pid) or terminated
+                    else:
+                        with contextlib.suppress(OSError):
+                            os.kill(int(pid), signal.SIGKILL)
+                wait_for_exit()
+    exited = not alive()
+    method = TERMINATED if terminated else DEAD
+    with locked(_lock_path(profile, name)):  # the supervisor may be writing its own stop right now
+        final = read_json(_state_path(profile, name), default={}) or {}
+        recorded_here = final.get("state") != "stopped"
+        if recorded_here:
+            # The supervisor was dead or had to be terminated: record the stop here, with the same reason.
+            final.update(state="stopped", stoppedAt=iso(), stopReason=reason or method, stopMethod=method)
+            write_json(_state_path(profile, name), final)
+    if recorded_here:
         ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}",
                       reason=final["stopReason"], method=method)
     with contextlib.suppress(FileNotFoundError):
         _stop_path(profile, name).unlink()
     return {"name": name, "state": "stopped", "terminated": terminated, "exited": exited, "changed": True,
             "stopReason": stop_reason(final.get("stopReason"))}
+
+
+def _alive_processes(record: dict) -> list[tuple[int, str | None]]:
+    """The supervisor's processes that still run, as (pid, start time): its own pid, and the process that
+    started it (a venv trampoline, a WMI bootstrap) while it has not recorded its own yet."""
+    found = []
+    candidates = [(record.get("pid"), record.get("pidStarted"))]
+    # The launcher only with its start time: a record from before this one kept its pid alone, which may
+    # name another process by now.
+    if record.get("pidFrom") != "supervisor" and record.get("launcherPid") and record.get("launcherStarted"):
+        candidates.append((record.get("launcherPid"), record.get("launcherStarted")))
+    for pid, started in candidates:
+        if pid and (pid, started) not in found and same_process(pid, started):
+            found.append((pid, started))
+    return found
 
 
 def deadline(current: dict) -> datetime | None:
@@ -473,10 +582,8 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
         print(f"{iso()} {redact(message)}", flush=True)
 
     def update(**fields) -> None:
-        # Re-read each time: `start` writes the pid record right after spawning us.
-        current = read_json(path, default={}) or {}
-        current.update(fields)
-        write_json(path, current)
+        # Re-read each time, under the state lock: `start` and `stop` write this file too.
+        _merge(profile, name, **fields)
 
     def stop_requested() -> bool:
         return signalled["flag"] or _stop_path(profile, name).exists()
@@ -525,11 +632,9 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
 
     with contextlib.suppress(ValueError, OSError):
         signal.signal(signal.SIGTERM, lambda *_: signalled.__setitem__("flag", True))
-    # A venv launcher may sit between `start` and this process: record the
-    # pid that actually runs the loop, so status and stop act on it.
-    launcher = (read_json(path, default={}) or {}).get("pid")
-    update(pid=os.getpid(), pidStarted=process_started(os.getpid()),
-           launcherPid=launcher if launcher != os.getpid() else None)
+    # A venv launcher (or a WMI bootstrap) may sit between `start` and this process: record the pid that
+    # actually runs the loop, so status and stop act on it. It waits for `start` to finish its record.
+    record_self(profile, name, os.getpid(), process_started(os.getpid()))
     log(f"keep-alive for {profile.name}/{name} ({endpoint or 'its session'}): every {interval_minutes:g} min, "
         f"mode={mode}, pid {os.getpid()}, console window: {console_attached()}")
     while True:

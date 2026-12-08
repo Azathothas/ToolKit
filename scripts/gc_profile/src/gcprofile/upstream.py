@@ -45,6 +45,9 @@ def profile_env(profile: Profile, base: dict | None = None) -> dict[str, str]:
     # 0.8.x allocates through the tunnel API; keep every profile on it until
     # the pin moves to 1.0 (public API + quota project, google-colab-cli#289).
     env["COLAB_CLI_PUBLIC_API"] = "0"
+    # Never import from the current directory: the official CLI's ssh re-runs `python -m colab_cli.cli` as
+    # its ProxyCommand, from wherever ssh was started, and -m puts that directory first on sys.path.
+    env["PYTHONSAFEPATH"] = "1"
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
     if profile.quota_project:
@@ -53,7 +56,46 @@ def profile_env(profile: Profile, base: dict | None = None) -> dict[str, str]:
 
 
 def colab_command(*args: str) -> list[str]:
-    return [sys.executable, "-m", "colab_cli.cli", *args]
+    # -P: a module planted in the current directory is never imported (profile_env sets PYTHONSAFEPATH too).
+    return [sys.executable, "-P", "-m", "colab_cli.cli", *args]
+
+
+def _console_attached() -> bool:
+    """This process has a console (Windows; elsewhere always True: nothing to work around)."""
+    if os.name != "nt":
+        return True
+    import ctypes
+
+    return bool(ctypes.windll.kernel32.GetConsoleCP())
+
+
+def child_io() -> dict:
+    """Popen arguments that hand this process's own stdin/stdout/stderr to a child, also without a console.
+
+    A Windows process with no console at all (started detached, as from a background job of a console-less
+    shell, Task Scheduler or an agent) that starts a console program without naming its standard handles
+    gets it a brand-new console, and the child's stdin/stdout/stderr are that console, not the files or
+    pipes this process was given: its output (the official CLI's, and ssh's under it) never reaches the
+    caller. So, without a console, the handles are named explicitly and the child gets a windowless one
+    (CREATE_NO_WINDOW), which the official CLI's own children (ssh) share, inheriting those handles. With
+    a console nothing changes: the child shares it and inherits the handles anyway.
+    """
+    if _console_attached():
+        return {}
+    kwargs: dict = {"creationflags": subprocess.CREATE_NO_WINDOW}
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, name)
+        try:
+            fd = stream.fileno() if stream is not None else -1
+            if fd < 0:
+                raise OSError
+            import msvcrt
+
+            msvcrt.get_osfhandle(fd)  # an fd with no handle behind it (pythonw) raises
+            kwargs[name] = fd
+        except (OSError, ValueError, AttributeError):
+            kwargs[name] = subprocess.DEVNULL
+    return kwargs
 
 
 BLOCKED = {"update": "uv.lock pins the official CLI; upgrade gc_profile instead (git pull; uv sync --frozen)."}
@@ -68,7 +110,7 @@ def exec_passthrough(profile: Profile, args: list[str]) -> int:
             raise GcError("blocked_command", f"`colab {word}` is disabled inside gc_profile.", hint=BLOCKED[word],
                           exit_code=2)
     try:
-        return subprocess.call(colab_command(*args), env=profile_env(profile))
+        return subprocess.call(colab_command(*args), env=profile_env(profile), **child_io())
     except KeyboardInterrupt:
         return 130
 
@@ -80,7 +122,7 @@ def run_teeing_stderr(profile: Profile, args: list[str], env: dict[str, str] | N
     "Backend returned HTTP 503"): gc_profile reads it to honour the throttle.
     """
     process = subprocess.Popen(colab_command(*args), env={**profile_env(profile), **(env or {})},
-                               stderr=subprocess.PIPE)
+                               **{**child_io(), "stderr": subprocess.PIPE})
     kept = []
     try:
         for raw in iter(process.stderr.readline, b""):

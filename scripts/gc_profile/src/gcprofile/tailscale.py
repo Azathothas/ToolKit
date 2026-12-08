@@ -89,8 +89,27 @@ def networking():
 # TUN mode needs /dev/net/tun (made with mknod when missing: the runtime has CAP_MKNOD) and CAP_NET_ADMIN to
 # create and configure the interface, which the measured runtime does not have (CAP_SYS_ADMIN, no
 # CAP_NET_ADMIN): there it is expected to fail, and the daemon is started with userspace networking instead,
-# with the reason recorded.
+# with the reason recorded. A daemon still running with its socket is not enough to report "tun": one that
+# could not create the device may linger a moment before it exits. "tun" needs the interface itself
+# (/sys/class/net/tailscale0) and a backend past NoState (`tailscale status --json`), within a few seconds.
 GUEST_START_DAEMON = f"""
+def tun_ready(sock, daemon):
+    import json
+    if daemon.poll() is not None or not os.path.exists(sock):
+        return 'tailscaled exited'
+    if not os.path.exists('/sys/class/net/tailscale0'):
+        return 'no tailscale0 interface'
+    try:
+        r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'status', '--json'], capture_output=True,
+                           text=True, timeout=10)
+        state = json.loads(r.stdout or '{{}}').get('BackendState')
+    except Exception as error:
+        return 'status failed: ' + type(error).__name__
+    if not state or state == 'NoState':
+        return 'backend state ' + str(state or 'unknown')
+    return None
+
+
 def start_tailscaled(sock, extra, tun):
     binary = {BASE + '/tailscaled'!r}
     logpath = '/var/log/gc_tailscaled.log'
@@ -112,9 +131,16 @@ def start_tailscaled(sock, extra, tun):
                     break
                 time.sleep(0.2)
             time.sleep(1)
-            if daemon.poll() is None and os.path.exists(sock):
-                return 'tun', None
-            if daemon.poll() is None:
+            problem = 'tailscaled exited'
+            for _ in range(10):
+                problem = tun_ready(sock, daemon)
+                if problem is None:
+                    return 'tun', None
+                if daemon.poll() is not None:
+                    break
+                time.sleep(0.5)
+            alive = daemon.poll() is None
+            if alive:
                 daemon.kill()
                 daemon.wait()
             try:
@@ -123,7 +149,8 @@ def start_tailscaled(sock, extra, tun):
                     said = log.read().decode('utf-8', 'replace').strip().splitlines()
             except OSError:
                 said = []
-            why = ('tailscaled --tun=tailscale0 did not start (exit ' + str(daemon.returncode) + ')'
+            why = ('tailscaled --tun=tailscale0 did not start ('
+                   + (problem + ', stopped' if alive else 'exit ' + str(daemon.returncode)) + ')'
                    + (': ' + said[-1][-300:] if said else ''))
             if os.path.exists(sock):
                 try:

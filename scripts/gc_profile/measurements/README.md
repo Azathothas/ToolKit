@@ -145,7 +145,9 @@ so a refused unshare no longer reads as an overlay failure. The same run
 records `capNetAdmin: false` (with `CAP_SYS_ADMIN` and `CAP_MKNOD`): a TUN
 device made with `mknod` cannot be set up without `CAP_NET_ADMIN`, so
 `tailscale up --tun` is expected to fall back to userspace there (not
-measured yet).
+measured yet). It reports `tun` only once the `tailscale0` interface exists
+and the daemon's backend is past `NoState`, so a daemon that is still up a
+moment after failing to set up the device is not taken for a working one.
 
 ## Reproduce
 

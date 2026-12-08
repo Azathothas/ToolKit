@@ -25,6 +25,13 @@ if (-not $uv -and $shims) {
             '(https://docs.astral.sh/uv/getting-started/installation/), or pass such code with -f FILE.')
         exit 2
     }
+    # The checkout's own path reaches the shim too (--project): C:\A&B\ would split it just the same.
+    if ($PSScriptRoot -match '["%&|<>^!]') {
+        [Console]::Error.WriteLine("gc_profile: uv resolves to a batch shim ($($uv.Source)), and cmd.exe, which runs it, " +
+            "would split or rewrite this checkout's path ($PSScriptRoot holds "" % & | < > ^ or !). Put uv.exe on " +
+            'PATH (https://docs.astral.sh/uv/getting-started/installation/), or move the checkout.')
+        exit 2
+    }
 }
 if (-not $uv) {
     [Console]::Error.WriteLine('gc_profile: uv is required (https://docs.astral.sh/uv/getting-started/installation/).')
@@ -76,10 +83,12 @@ function ConvertTo-NativeArgument([string]$Value) {
     $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
     return '"' + $escaped + '"'
 }
+# Every way below runs `python -P -m gcprofile`: -m alone would put the current directory first on
+# sys.path, and a module planted there (filelock.py, ...) would be imported in place of the real one.
 $passing = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
 $verbatim = -not $passing -or "$passing" -eq 'Legacy'
 if ($verbatim) {
-    $words = @('run', '--frozen', '--no-sync', '--quiet', '--project', $PSScriptRoot, 'python', '-m', 'gcprofile') + $passed
+    $words = @('run', '--frozen', '--no-sync', '--quiet', '--project', $PSScriptRoot, 'python', '-P', '-m', 'gcprofile') + $passed
     $env:GC_PROFILE_UV_ARGS = @($words | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
 }
 $saved = [Console]::OutputEncoding, $global:OutputEncoding
@@ -94,9 +103,9 @@ try {
         & $uv.Source --% %GC_PROFILE_UV_ARGS%
     } elseif ($piped) {
         $ExecutionContext.SessionState.PSVariable.GetValue('input') |
-            & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @passed
+            & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -P -m gcprofile @passed
     } else {
-        & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @passed
+        & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -P -m gcprofile @passed
     }
 } finally {
     try { [Console]::OutputEncoding = $saved[0] } catch { }

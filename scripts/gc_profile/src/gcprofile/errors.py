@@ -54,8 +54,11 @@ def redact(value):
                       if key in _NAMED_MAPS and isinstance(item, dict) else
                       redact(item))
                 for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
         return [redact(item) for item in value]
+    if isinstance(value, tuple):
+        # A tuple stays a tuple: the answer's "redacted" flag compares the scrubbed copy with the original.
+        return tuple(redact(item) for item in value)
     return value
 
 

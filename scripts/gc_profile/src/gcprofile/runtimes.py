@@ -1812,7 +1812,8 @@ def cmd_proxy(args, out: Output):
 
 
 def _launcher_argv() -> list[str]:
-    return [Path(sys.executable).as_posix(), "-m", "gcprofile"]
+    # -P: ssh runs the ProxyCommand from wherever ssh was started; -m alone would import from there first.
+    return [Path(sys.executable).as_posix(), "-P", "-m", "gcprofile"]
 
 
 def _ssh_quote(value: str) -> str:
@@ -2039,16 +2040,44 @@ def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str,
     return {**status, "expectedReclaimAt": reclaim}
 
 
+def _resume_log(line: str) -> None:
+    """One line in data_dir()/resume.log: what `keepalive resume` did, for the run nobody watched (a logon task)."""
+    from .config import data_dir
+    from .errors import redact
+    from .fsutil import iso
+
+    try:
+        data_dir().mkdir(parents=True, exist_ok=True)
+        with open(data_dir() / "resume.log", "a", encoding="utf-8") as log:
+            log.write(f"{iso()} pid {os.getpid()} {redact(line)}\n")
+    except OSError:
+        pass
+
+
 def _keepalive_resume(profile: Profile | None, out: Output) -> None:
-    """`keepalive resume` for one profile, or (None) every signed-in one: per-supervisor rows, never cut short."""
-    from . import keepalive
+    """`keepalive resume` for one profile, or (None) every signed-in one: per-supervisor rows, never cut short.
+
+    Run as a logon task it gets no launcher, so no `uv sync`: it compares the installed packages with
+    uv.lock itself (`environment` in the answer, a warning, and resume.log), and logs what it did.
+    """
+    from . import envcheck, keepalive
     from .cli import print_skipped, signed_in_profiles
 
+    mismatches = envcheck.lock_mismatches()
+    if mismatches:
+        out.warn("the installed packages differ from uv.lock (" + "; ".join(mismatches[:5])
+                 + (f"; {len(mismatches) - 5} more" if len(mismatches) > 5 else "")
+                 + "): run `uv sync --frozen` in the checkout, or any launcher, which syncs.")
+        _resume_log("warning: the installed packages differ from uv.lock: " + "; ".join(mismatches))
     skipped: list[dict] = []
-    if profile is None:
-        profiles, skipped = signed_in_profiles(Config.load())
-    else:
-        profiles = [profile]
+    try:
+        if profile is None:
+            profiles, skipped = signed_in_profiles(Config.load())
+        else:
+            profiles = [profile]
+    except Exception as error:
+        _resume_log(f"failed: {type(error).__name__}: {error}")
+        raise
     rows = []
     for each in profiles:
         try:
@@ -2062,6 +2091,13 @@ def _keepalive_resume(profile: Profile | None, out: Output) -> None:
             if warning:
                 out.warn(warning + ".")
     failed = [r for r in rows if r.get("error")]
+    for r in rows:
+        who = f"{r['profile']}/{r['name']}" if r.get("name") else r["profile"]
+        _resume_log(f"{who}: " + ("resumed, pid " + str(r.get("pid")) if r.get("resumed") else
+                                  "FAILED: " + r["error"]["message"] if r.get("error") else
+                                  "not resumed: " + str(r.get("skipped"))))
+    _resume_log(f"done: {sum(1 for r in rows if r.get('resumed'))} resumed, {len(failed)} failed, "
+                f"{len(skipped)} profiles skipped" + (", packages differ from uv.lock" if mismatches else ""))
 
     def human(d):
         for r in d["resumed"]:
@@ -2078,8 +2114,10 @@ def _keepalive_resume(profile: Profile | None, out: Output) -> None:
             print("Nothing to resume.")
         print_skipped(d["skippedProfiles"])
 
-    out.result({"profile": profile.name if profile else None, "resumed": rows, "skippedProfiles": skipped}, human,
-               error=rows_error(failed, total=len(rows), what="supervisors"))
+    data = {"profile": profile.name if profile else None, "resumed": rows, "skippedProfiles": skipped}
+    if mismatches is not None:
+        data["environment"] = {"matchesLock": not mismatches, "mismatches": mismatches}
+    out.result(data, human, error=rows_error(failed, total=len(rows), what="supervisors"))
 
 
 def cmd_keepalive(args, out: Output):

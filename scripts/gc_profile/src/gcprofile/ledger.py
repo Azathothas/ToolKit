@@ -178,24 +178,65 @@ def _lines(path) -> list[str]:
 
 
 def _commit_archive(pending, archive_path) -> None:
-    """Append the pending lines to the archive - unless it already ends with them (an earlier commit
-    stopped before removing the pending file) - then remove the pending file."""
+    """Append the pending lines to the archive, then remove the pending file.
+
+    An earlier commit may have stopped part way: after its whole append (the archive already ends with
+    the pending lines: nothing is appended), or inside it. A torn append leaves a fragment without its
+    newline, which is cut back to the last whole line first (a line appended after it would join it), and
+    the pending lines the archive already ends with are not appended again.
+    """
     data = pending.read_bytes()
-    try:
-        size = archive_path.stat().st_size
-    except FileNotFoundError:
-        size = 0
-    done = False
-    if data and size >= len(data):
-        with open(archive_path, "rb") as stream:
-            stream.seek(size - len(data))
-            done = stream.read() == data
-    if data and not done:
-        with open(archive_path, "ab") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
+    if data and not data.endswith(b"\n"):
+        data += b"\n"
+    lines = data.splitlines(keepends=True)
+    archive_path.touch(exist_ok=True)
+    with open(archive_path, "r+b") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        if size:
+            stream.seek(size - 1)
+            if stream.read(1) != b"\n":
+                size = _last_newline_end(stream, size)
+                stream.truncate(size)  # the torn fragment of an append cut short
+        # The longest run of pending lines (from the first) the archive already ends with: it can only
+        # end where the archive's last line is one of the pending lines.
+        have = 0
+        last = _last_line(stream, size)
+        for count in range(len(lines), 0, -1):
+            if lines[count - 1] != last:
+                continue
+            head = b"".join(lines[:count])
+            if size >= len(head):
+                stream.seek(size - len(head))
+                if stream.read(len(head)) == head:
+                    have = count
+                    break
+        stream.seek(size)
+        stream.write(b"".join(lines[have:]))
+        stream.flush()
+        os.fsync(stream.fileno())
     pending.unlink()
+
+
+def _last_newline_end(stream, size: int) -> int:
+    """The offset just after the last newline before `size` (0 when there is none)."""
+    end = size
+    while end > 0:
+        step = min(65536, end)
+        stream.seek(end - step)
+        found = stream.read(step).rfind(b"\n")
+        if found >= 0:
+            return end - step + found + 1
+        end -= step
+    return 0
+
+
+def _last_line(stream, size: int) -> bytes:
+    """The archive's last whole line (with its newline), b"" when it is empty."""
+    if not size:
+        return b""
+    start = _last_newline_end(stream, size - 1)
+    stream.seek(start)
+    return stream.read(size - start)
 
 
 def _jsonl(items: list[dict]) -> str:

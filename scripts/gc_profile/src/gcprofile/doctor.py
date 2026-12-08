@@ -49,6 +49,7 @@ def _host_checks() -> list[dict]:
     pinned = upstream_version()
     checks.append(_check("google-colab-cli", bool(pinned), pinned or "not installed", fix="uv sync --frozen"))
     checks.append(_contract_check())
+    checks.append(_lock_check())
     checks.append(_check("oauth client", True, "own client (GC_PROFILE_OAUTH_CLIENT)" if using_own_client()
                          else "the official CLI's bundled client"))
     uv = shutil.which("uv")
@@ -73,6 +74,18 @@ def _host_checks() -> list[dict]:
     checks.append(_check("tailscale (local)", True if tailscale else None,
                          tailscale or "not installed (only needed for the tailscale fallback)"))
     return checks
+
+
+def _lock_check() -> dict:
+    """The installed packages are uv.lock's: a process started without a launcher (a logon task running the
+    checkout's pythonw.exe) gets no `uv sync`, and new source on old packages fails at import."""
+    from .envcheck import lock_mismatches
+
+    problems = lock_mismatches()
+    if problems is None:
+        return _check("packages", None, "no uv.lock beside this copy (an installed copy): nothing to compare")
+    return _check("packages", not problems, "; ".join(problems) or "the installed packages are uv.lock's",
+                  level="warn", fix="uv sync --frozen in the checkout (any launcher syncs before it runs).")
 
 
 def _contract_check() -> dict:

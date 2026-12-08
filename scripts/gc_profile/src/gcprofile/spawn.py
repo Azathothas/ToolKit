@@ -13,11 +13,19 @@ is refused) it is terminated before it ran, and the process is created
 through WMI (Win32_Process.Create) instead: WMI's provider host starts it,
 outside every job of the caller (in a job of WMI's that allows breakaway and
 kills nothing when it closes). Its environment would be the user's default one, so the real
-command is started by a small bootstrap (`python -m gcprofile.spawn FILE`)
-that reads the caller's argv, environment and log path from a private
-handoff file (deleted as soon as it is read) and waits for the command. Only
+command is started by a small bootstrap (`python -P -m gcprofile.spawn FILE LOG`)
+that reads the caller's argv, environment and log path from a handoff file
+(deleted as soon as it is read) and waits for the command. Only
 when WMI fails too does the process stay in the caller's job ("in_job"),
 which the answer says.
+
+The handoff file lives in a directory of its own (the caller names it; never
+the keep-alive state directory), sealed for this user (DPAPI on Windows,
+0600 elsewhere), and holds only the allowlisted environment below, which
+every path passes: what gc_profile, the official CLI, Windows and TLS need,
+never the rest of the caller's (other tools' tokens and keys). A handoff
+older than HANDOFF_MAX_AGE (its bootstrap never ran) is swept away. The
+bootstrap writes its own failure to the log.
 
 Every path keeps the process windowless: pythonw.exe, CREATE_NO_WINDOW, and
 a hidden start-up window for WMI. On POSIX a new session is enough.
@@ -29,6 +37,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -47,6 +56,35 @@ _WMI_SCRIPT = (
     "ProcessStartupInformation = $startup}; "
     "[Console]::Out.Write(\"$($r.ReturnValue) $($r.ProcessId)\")"
 )
+
+
+# The environment a detached process gets, on every path: names (compared in upper case) and prefixes.
+ENV_NAMES = frozenset({
+    # Windows itself, and where things are
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "OS", "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+    "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "COMPUTERNAME", "USERNAME", "USERDOMAIN",
+    "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+    "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "LOGNAME", "SHELL",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+    # the network: proxies and certificate stores
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    # Python, gc_profile and the official CLI
+    "PYTHONPATH", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONSAFEPATH", "PYTHON_KEYRING_BACKEND", "CLOUDSDK_CONFIG",
+    "GOOGLE_CLOUD_QUOTA_PROJECT", "NO_COLOR",
+})
+ENV_PREFIXES = ("GC_PROFILE", "COLAB_CLI_")
+# A handoff file whose bootstrap never read it (seconds): swept away by the next start.
+HANDOFF_MAX_AGE = 300.0
+HANDOFF_SUFFIX = ".handoff"
+
+
+def allowed_env(env: dict | None = None) -> dict[str, str]:
+    """`env` (default: this process's) reduced to ENV_NAMES and ENV_PREFIXES."""
+    source = os.environ if env is None else env
+    return {key: value for key, value in source.items()
+            if key.upper() in ENV_NAMES or key.upper().startswith(ENV_PREFIXES)}
 
 
 def background_python() -> str:
@@ -100,14 +138,19 @@ def _resume(process) -> None:
         raise OSError(f"NtResumeProcess failed (NTSTATUS {status & 0xFFFFFFFF:#x})")
 
 
-def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, cwd: str | None = None) -> dict:
+def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, cwd: str | None = None,
+                   handoff_dir: Path | None = None) -> dict:
     """Start `argv` with stdin closed and stdout/stderr appended to `log_path`, detached from this process.
 
     Returns {"pid": ..., "path": DETACHED | BREAKAWAY | WMI | IN_JOB} and, for IN_JOB, `warning`. The pid
     of a WMI start is the bootstrap's (it waits for the command): a supervisor records its own pid itself.
     DETACHED: this process is in no job; BREAKAWAY: it is, and the child left every one of them.
+    `env` (default: this process's) is reduced to allowed_env() on every path. `cwd` (default: the log's
+    directory) is where the process runs. `handoff_dir` (default: `spawn` beside the log) holds the WMI
+    path's handoff file.
     """
-    env = dict(os.environ if env is None else env)
+    env = allowed_env(env)
+    cwd = cwd or str(Path(log_path).parent)
     kwargs: dict = {"stdin": subprocess.DEVNULL, "close_fds": True, "env": env, "cwd": cwd}
     if os.name != "nt":
         with open(log_path, "a", encoding="utf-8") as log:
@@ -134,7 +177,8 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
         process.kill()  # still in one of this process's jobs (a silent, partial breakaway): it never ran
         process.wait()
     try:
-        return {"pid": _wmi_spawn(argv, log_path=log_path, env=env, cwd=cwd), "path": WMI}
+        return {"pid": _wmi_spawn(argv, log_path=log_path, env=env, cwd=cwd,
+                                  handoff_dir=handoff_dir or Path(log_path).parent / "spawn"), "path": WMI}
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         why = f"{type(error).__name__}: {error}"
     with open(log_path, "a", encoding="utf-8") as log:
@@ -144,22 +188,60 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
                        "ends when that job does (a closed terminal, an agent's sandbox)"}
 
 
-def _wmi_spawn(argv: list[str], *, log_path: Path, env: dict, cwd: str | None) -> int:
-    """Create the bootstrap through WMI; returns its pid. The handoff file is private and short-lived."""
-    from .fsutil import write_json
+def write_handoff(directory: Path, payload: dict) -> Path:
+    """A new handoff file in `directory`, sealed for this user (its name is part of the seal)."""
+    from .fsutil import atomic_write, ensure_private_dir
+    from .secrets import seal
 
-    handoff = Path(log_path).with_name(f".spawn-{uuid.uuid4().hex}.json")
-    write_json(handoff, {"argv": list(argv), "env": env, "log": str(log_path), "cwd": cwd}, private=True)
-    command = subprocess.list2cmdline([background_python(), "-m", "gcprofile.spawn", str(handoff)])
+    ensure_private_dir(Path(directory))
+    path = Path(directory) / f"{uuid.uuid4().hex}{HANDOFF_SUFFIX}"
+    atomic_write(path, seal(json.dumps(payload).encode("utf-8"), path.name), private=True)
+    return path
+
+
+def read_handoff(path: Path) -> dict:
+    from .secrets import unseal
+
+    path = Path(path)
+    return json.loads(unseal(path.read_bytes(), path.name).decode("utf-8"))
+
+
+def sweep_handoffs(*directories: Path, max_age: float = HANDOFF_MAX_AGE) -> int:
+    """Remove handoff files older than `max_age` seconds (their bootstrap never ran), and the plaintext
+    `.spawn-*.json` handoffs that earlier versions left beside a log. Returns how many."""
+    removed = 0
+    now = time.time()
+    for directory in directories:
+        directory = Path(directory)
+        if not directory.is_dir():
+            continue
+        for path in [*directory.glob(f"*{HANDOFF_SUFFIX}"), *directory.glob(".spawn-*.json")]:
+            try:
+                if now - path.stat().st_mtime > max_age:
+                    path.unlink()
+                    removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _wmi_spawn(argv: list[str], *, log_path: Path, env: dict, cwd: str, handoff_dir: Path) -> int:
+    """Create the bootstrap through WMI; returns its pid. The handoff file is sealed and short-lived."""
+    sweep_handoffs(handoff_dir)
+    handoff = write_handoff(handoff_dir, {"argv": list(argv), "env": allowed_env(env), "log": str(log_path),
+                                          "cwd": cwd})
+    # -P: the bootstrap runs in `cwd`, and -m alone would import a module planted there first.
+    command = subprocess.list2cmdline([background_python(), "-P", "-m", "gcprofile.spawn", str(handoff),
+                                       str(log_path)])
     shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / \
         "powershell.exe"
     try:
         result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                  "-Command", _WMI_SCRIPT],
                                 capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
-                                creationflags=subprocess.CREATE_NO_WINDOW,
-                                env={**os.environ, "GC_PROFILE_SPAWN_COMMAND": command,
-                                     "GC_PROFILE_SPAWN_CWD": cwd or str(Path(log_path).parent)})
+                                creationflags=subprocess.CREATE_NO_WINDOW, cwd=cwd,
+                                env={**allowed_env(), "GC_PROFILE_SPAWN_COMMAND": command,
+                                     "GC_PROFILE_SPAWN_CWD": cwd})
         code, _, pid = result.stdout.strip().partition(" ")
         if result.returncode != 0 or code != "0" or not pid.isdigit():
             raise OSError(f"Win32_Process.Create answered {result.stdout.strip() or result.returncode}: "
@@ -170,18 +252,37 @@ def _wmi_spawn(argv: list[str], *, log_path: Path, env: dict, cwd: str | None) -
         raise
 
 
-def _bootstrap(path: str) -> int:
-    """`python -m gcprofile.spawn FILE`: start the handed-off command (outside the caller's job, as this
-    process is) with the caller's environment and log, then wait for it."""
-    handoff = Path(path)
-    data = json.loads(handoff.read_text(encoding="utf-8"))
-    handoff.unlink(missing_ok=True)
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-    with open(data["log"], "a", encoding="utf-8") as log:
-        process = subprocess.Popen(data["argv"], env=data["env"], cwd=data.get("cwd"), stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=log, close_fds=True, creationflags=flags)
-    return process.wait()
+def _bootstrap(path: str, log: str | None = None) -> int:
+    """`python -P -m gcprofile.spawn FILE LOG`: start the handed-off command (outside the caller's job, as
+    this process is) with the caller's (allowlisted) environment and log, then wait for it. Its own failure
+    (an unreadable handoff, a command that cannot start) is written to LOG: it has no console to say it on."""
+    try:
+        handoff = Path(path)
+        try:
+            data = read_handoff(handoff)
+        finally:
+            handoff.unlink(missing_ok=True)
+        log = data.get("log") or log
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        with open(log, "a", encoding="utf-8") as stream:
+            process = subprocess.Popen(data["argv"], env=data["env"], cwd=data.get("cwd"), stdin=subprocess.DEVNULL,
+                                       stdout=stream, stderr=stream, close_fds=True, creationflags=flags)
+        return process.wait()
+    except BaseException as error:  # noqa: BLE001 (said in the log, whatever it is)
+        if log:
+            import traceback
+
+            from .errors import redact
+            from .fsutil import iso
+
+            try:
+                with open(log, "a", encoding="utf-8") as stream:
+                    stream.write(f"{iso()} spawn bootstrap failed: {type(error).__name__}: {redact(str(error))}\n"
+                                 + redact("".join(traceback.format_exception(error))))
+            except OSError:
+                pass
+        return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(_bootstrap(sys.argv[1]))
+    raise SystemExit(_bootstrap(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None))
