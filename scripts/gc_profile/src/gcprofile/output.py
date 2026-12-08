@@ -33,6 +33,9 @@ class Output:
         sys.stdout.flush()
 
     def error(self, error: dict, exit_code: int) -> None:
+        from .errors import redact
+
+        error = redact(error)
         if self.json:
             sys.stdout.write(json.dumps({"ok": False, "exitCode": exit_code, "error": error},
                                         indent=2, ensure_ascii=False, default=str) + "\n")

@@ -114,7 +114,9 @@ class Config:
         data.setdefault("default", None)
         data.setdefault("settings", {})
         data.setdefault("profiles", {})
-        problems = validate(data)
+        # Reserved words are refused when a name is written, not when the file
+        # is read: a future command word must not lock users out of their file.
+        problems = validate(data, reserved=False)
         if problems:
             raise GcError("config_invalid", f"{path} is invalid: " + "; ".join(problems),
                           hint="Fix the file by hand; gc_profile never rewrites an invalid file.")
@@ -235,7 +237,7 @@ class Config:
             self.data["default"] = new
 
 
-def validate(data: dict) -> list[str]:
+def validate(data: dict, *, reserved: bool = True) -> list[str]:
     problems: list[str] = []
     profiles = data.get("profiles")
     if not isinstance(profiles, dict):
@@ -247,7 +249,7 @@ def validate(data: dict) -> list[str]:
         where = f"profile '{name}'"
         if not NAME_RE.match(name or ""):
             problems.append(f"{where}: name must match {NAME_RE.pattern}")
-        if name.casefold() in RESERVED:
+        if reserved and name.casefold() in RESERVED:
             problems.append(f"{where}: '{name}' is a reserved word")
         if not isinstance(entry, dict):
             problems.append(f"{where}: must be an object")
@@ -262,7 +264,7 @@ def validate(data: dict) -> list[str]:
             problems.append(f"{where}: 'aliases' must be a list of strings")
         else:
             for alias in aliases:
-                if not NAME_RE.match(alias) or alias.casefold() in RESERVED:
+                if not NAME_RE.match(alias) or (reserved and alias.casefold() in RESERVED):
                     problems.append(f"{where}: alias '{alias}' is not a valid, unreserved name")
         email = entry.get("email")
         if email is not None and (not isinstance(email, str) or not EMAIL_RE.match(email)):
@@ -272,6 +274,8 @@ def validate(data: dict) -> list[str]:
             if key in seen and seen[key] != name:
                 problems.append(f"{where}: email '{email}' is already used by '{seen[key]}'")
             seen[key] = name
+        if entry.get("backend") not in (None, "tunnel", "public", "auto"):
+            problems.append(f"{where}: 'backend' must be tunnel, public or auto")
         for key in ("notes", "quotaProject"):
             if entry.get(key) is not None and not isinstance(entry.get(key), str):
                 problems.append(f"{where}: '{key}' must be a string")

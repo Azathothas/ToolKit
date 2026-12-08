@@ -41,7 +41,22 @@ class ProfileKeyring(KeyringBackend):
 
     def get_password(self, service: str, username: str) -> str | None:
         value = self._store().get(_slot(service, username))
-        return None if value is None else value.decode("utf-8")
+        if value is None:
+            return None
+        text = value.decode("utf-8")
+        quota = os.environ.get("GOOGLE_CLOUD_QUOTA_PROJECT")
+        if quota and (service, username) == UPSTREAM_SLOT:
+            # google-auth sends x-goog-user-project for a token that carries
+            # quota_project_id (the env var alone only reaches ADC).
+            import json
+
+            try:
+                data = json.loads(text)
+                data.setdefault("quota_project_id", quota)
+                text = json.dumps(data)
+            except ValueError:
+                pass
+        return text
 
     def set_password(self, service: str, username: str, password: str) -> None:
         self._store().put(_slot(service, username), password.encode("utf-8"))

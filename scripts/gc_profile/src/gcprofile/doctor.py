@@ -1,4 +1,11 @@
-"""`gc_profile doctor`: what works on this host, what is signed in, what is left open."""
+"""`gc_profile doctor`: what works on this host and at Colab, per capability.
+
+Each Colab capability gc_profile relies on is probed separately, so a change
+on Google's side shows up as one named failure instead of a vague error
+later: the tunnel listing, the meter, the keep-alive route, the public API
+(with Google's ErrorInfo reason), the upstream symbols gc_profile uses, the
+OAuth client, upstream release notices, and anything left open.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +19,9 @@ from . import CONFIG_SCHEMA, __version__
 from .config import Config, config_path, data_dir
 from .errors import GcError
 from .output import Output
+
+NOTICES_URL = "https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json"
+PYPI_URL = "https://pypi.org/pypi/google-colab-cli/json"
 
 
 def _check(name: str, ok: bool | None, detail: str, *, fix: str | None = None, level: str = "error") -> dict:
@@ -29,28 +39,26 @@ def _ssh_flavor(path: str) -> str:
     return "native"
 
 
-def run(args, out: Output):
-    from importlib.metadata import version
+def _host_checks() -> list[dict]:
+    from .compat import upstream_version, using_own_client
 
-    checks: list[dict] = []
-    checks.append(_check("gc_profile", True, f"{__version__} (config schema {CONFIG_SCHEMA})"))
-    checks.append(_check("python", sys.version_info >= (3, 12), f"{platform.python_version()} at {sys.executable}",
-                         fix="Run through the launcher so uv provides Python 3.12+."))
-    try:
-        checks.append(_check("google-colab-cli", True, version("google-colab-cli")))
-    except Exception as error:  # metadata missing means a broken environment
-        checks.append(_check("google-colab-cli", False, str(error), fix="uv sync --frozen"))
-    checks.append(_check("platform", True, f"{platform.system()} {platform.release()} ({platform.machine()})"))
+    checks = [_check("gc_profile", True, f"{__version__} (config schema {CONFIG_SCHEMA})"),
+              _check("python", sys.version_info >= (3, 12), f"{platform.python_version()} at {sys.executable}",
+                     fix="Run through the launcher so uv provides Python 3.12+."),
+              _check("platform", True, f"{platform.system()} {platform.release()} ({platform.machine()})")]
+    pinned = upstream_version()
+    checks.append(_check("google-colab-cli", bool(pinned), pinned or "not installed", fix="uv sync --frozen"))
+    checks.append(_contract_check())
+    checks.append(_check("oauth client", True, "own client (GC_PROFILE_OAUTH_CLIENT)" if using_own_client()
+                         else "the official CLI's bundled client"))
     uv = shutil.which("uv")
     checks.append(_check("uv", bool(uv), uv or "not on PATH", level="warn",
                          fix="Install uv (https://docs.astral.sh/uv/) to use the launchers."))
-
     ssh = shutil.which("ssh")
-    keygen = shutil.which("ssh-keygen")
     if ssh:
-        try:
-            from .fsutil import no_window
+        from .fsutil import no_window
 
+        try:
             banner = subprocess.run([ssh, "-V"], capture_output=True, text=True, timeout=10,
                                     stdin=subprocess.DEVNULL, creationflags=no_window()).stderr.strip()
         except (OSError, subprocess.TimeoutExpired):
@@ -59,50 +67,174 @@ def run(args, out: Output):
     else:
         checks.append(_check("ssh", False, "no ssh client on PATH", level="warn",
                              fix="Install the OpenSSH client; gc_profile sh/exec work without it."))
+    keygen = shutil.which("ssh-keygen")
     checks.append(_check("ssh-keygen", bool(keygen), keygen or "not on PATH", level="warn"))
     tailscale = shutil.which("tailscale")
-    checks.append(_check("tailscale (local)", True if tailscale else None, tailscale or "not installed (only needed for the tailscale fallback)"))
+    checks.append(_check("tailscale (local)", True if tailscale else None,
+                         tailscale or "not installed (only needed for the tailscale fallback)"))
+    return checks
 
+
+def _contract_check() -> dict:
+    """The upstream internals gc_profile drives still exist with the expected shape."""
+    import inspect
+
+    problems = []
+    try:
+        from .compat import colab_runtime_class, exit_code_helpers
+
+        runtime = colab_runtime_class()
+        if list(inspect.signature(runtime._execute_streaming).parameters) != ["self", "code", "output_hook", "timeout"]:
+            problems.append("ColabRuntime._execute_streaming signature changed")
+        exit_code_helpers()
+        from colab_cli.contents import ContentsClient
+        from colab_cli.state import SessionState, StateStore  # noqa: F401
+
+        if list(inspect.signature(ContentsClient._request).parameters)[:3] != ["self", "method", "path"]:
+            problems.append("ContentsClient._request signature changed")
+        required = {n for n, f in SessionState.model_fields.items() if f.is_required()}
+        if not required <= {"name", "token", "url", "endpoint"}:
+            problems.append(f"SessionState requires new fields {sorted(required)}")
+    except Exception as error:  # noqa: BLE001 (report, never crash doctor)
+        problems.append(f"{type(error).__name__}: {error}")
+    return _check("upstream contract", not problems, "; ".join(problems) or "every internal gc_profile uses is present",
+                  fix="The pinned google-colab-cli changed under gc_profile; see compat.py's pin-bump procedure.")
+
+
+def _upstream_news() -> list[dict]:
+    """Latest upstream release and any version-gated notice (how Google would announce a turndown)."""
+    import requests
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+
+    from .compat import upstream_version
+
+    checks = []
+    pinned = upstream_version() or "0"
+    try:
+        latest = requests.get(PYPI_URL, timeout=(5, 10)).json()["info"]["version"]
+        checks.append(_check("upstream release", latest == pinned,
+                             f"pinned {pinned}, latest on PyPI {latest}", level="warn",
+                             fix="Read the release notes; bump with the procedure in compat.py."))
+    except Exception as error:  # noqa: BLE001
+        checks.append(_check("upstream release", None, f"PyPI not reachable ({type(error).__name__})"))
+    try:
+        notices = requests.get(NOTICES_URL, timeout=(5, 10)).json()
+        matching = []
+        for notice in notices if isinstance(notices, list) else notices.get("notices", []):
+            try:
+                if pinned in SpecifierSet(str(notice.get("affects", ""))):
+                    matching.append(str(notice.get("message", ""))[:200])
+            except InvalidSpecifier:
+                continue
+        checks.append(_check("upstream notices", not matching,
+                             "; ".join(matching) or f"none for {pinned}", level="warn",
+                             fix="Google posted a notice for this version; read it."))
+    except Exception as error:  # noqa: BLE001
+        checks.append(_check("upstream notices", None, f"not reachable ({type(error).__name__})"))
+    return checks
+
+
+def _profile_checks(profile, *, online: bool, probe_keepalive: bool = False) -> list[dict]:
+    from . import oauth, throttle
+    from .cli import _account, _signed_in
+
+    label = f"profile {profile.name}"
+    if not _signed_in(profile.name):
+        return [_check(label, False, "not signed in", level="warn", fix=f"gc_profile -p {profile.name} login")]
+    account = _account(profile.name) or {}
+    mismatch = profile.email and account.get("email") and profile.email.casefold() != account["email"].casefold()
+    checks = [_check(label, not mismatch, f"signed in as {account.get('email')} since {account.get('signedInAt')}"
+                     + (" (EMAIL MISMATCH)" if mismatch else ""))]
+    state = throttle.state(profile)
+    checks.append(_check(f"assign budget {profile.name}", not state["retryAfterSeconds"],
+                         f"{state['recentAssigns']}/{state['budget']} assigns in {state['windowMinutes']} min"
+                         + (f", cooling down until {state['cooldownUntil']}" if state["cooldownUntil"] else ""),
+                         level="warn", fix=f"wait {state['retryAfterSeconds']}s or use another profile"))
+    if not online:
+        return checks
+    try:
+        credentials = oauth.load_credentials(profile)
+    except GcError as error:
+        return checks + [_check(f"grant {profile.name}", False, error.message, fix=error.hint)]
+    checks += _colab_checks(profile, credentials, probe_keepalive=probe_keepalive)
+    return checks
+
+
+def _colab_checks(profile, credentials, *, probe_keepalive: bool = False) -> list[dict]:
+    from .colab import ColabApi, PublicApi
+    from .runtimes import _local_sessions
+
+    name = profile.name
+    checks = []
+    with ColabApi(credentials, quota_project=profile.quota_project) as tunnel:
+        try:
+            live = tunnel.assignments()
+            checks.append(_check(f"tunnel listing {name}", True, f"{len(live)} runtime(s), schema as expected"))
+        except GcError as error:
+            live = []
+            checks.append(_check(f"tunnel listing {name}", False, f"{error.reason}: {error.message}", fix=error.hint))
+        try:
+            info = tunnel.ccu_info()
+            checks.append(_check(f"meter {name}", True,
+                                 f"balance {info.get('currentBalance')} CU, rate {info.get('consumptionRateHourly')} "
+                                 f"CU/h, {info.get('assignmentsCount')} runtime(s)"))
+        except GcError as error:
+            checks.append(_check(f"meter {name}", False, f"{error.reason}: {error.message}", fix=error.hint,
+                                 level="warn"))
+        # The keep-alive route is an activity signal: pinging it changes what
+        # Colab sees, so doctor only does it when asked (--probe-keepalive).
+        sessions = _local_sessions(profile) if probe_keepalive else {}
+        probe = next((s for s in sessions.values() if any(a.endpoint == s.endpoint for a in live)), None)
+        if probe is not None:
+            try:
+                verdict = tunnel.keep_alive(probe.endpoint)
+            except GcError as error:
+                verdict = error.reason
+            checks.append(_check(f"keep-alive route {name}", verdict in ("ok", "unknown"), f"{probe.endpoint}: {verdict}",
+                                 level="warn", fix="Keep-alive falls back to exec mode on its own."))
+    with PublicApi(credentials, quota_project=profile.quota_project) as public:
+        try:
+            public.assignments()
+            checks.append(_check(f"public API {name}", True, "reachable (the 1.0 backend works for this profile)"))
+        except GcError as error:
+            hint = ("Set a quota project with the Colaboratory API enabled: gc_profile set "
+                    f"{name} --quota-project PROJECT") if not profile.quota_project else error.hint
+            checks.append(_check(f"public API {name}", None if not profile.quota_project else False,
+                                 f"{error.reason} (only needed when Google turns the tunnel API down)", fix=hint,
+                                 level="warn"))
+    return checks
+
+
+def run(args, out: Output):
+    from . import keepalive, ledger
+
+    offline = getattr(args, "offline", False)
+    checks = _host_checks()
+    if not offline:
+        checks += _upstream_news()
     try:
         config = Config.load()
-        checks.append(_check("profiles file", True, f"{config_path()} ({len(config.profiles)} profiles, default {config.default})"))
+        checks.append(_check("profiles file", True,
+                             f"{config_path()} ({len(config.profiles)} profiles, default {config.default})"))
     except GcError as error:
         checks.append(_check("profiles file", False, error.message, fix=error.hint))
         config = None
-
     if config is not None:
-        from .cli import _account, _signed_in
-
         for profile in config.all_profiles():
-            signed = _signed_in(profile.name)
-            account = _account(profile.name) or {}
-            label = f"profile {profile.name}"
-            if not signed:
-                checks.append(_check(label, False, "not signed in", level="warn",
-                                     fix=f"gc_profile -p {profile.name} login"))
-                continue
-            detail = f"signed in as {account.get('email')} since {account.get('signedInAt')}"
-            mismatch = profile.email and account.get("email") and profile.email.casefold() != account["email"].casefold()
-            checks.append(_check(label, not mismatch, detail + (" (EMAIL MISMATCH)" if mismatch else "")))
-            if not getattr(args, "offline", False):
-                checks.append(_online(profile))
-
-    from . import keepalive, ledger
-
+            checks += _profile_checks(profile, online=not offline,
+                                      probe_keepalive=getattr(args, "probe_keepalive", False))
     open_items = ledger.open_items()
     runtimes = [i for i in open_items if i["event"] == "runtime.create"]
     checks.append(_check("ledger", not runtimes,
                          f"{len(runtimes)} runtime(s) created and not recorded as released" if runtimes
                          else f"nothing left open ({data_dir() / 'ledger.jsonl'})",
-                         level="warn", fix="gc_profile ps --all  (closes what is gone), then gc_profile down ENDPOINT"))
+                         level="warn", fix="gc_profile ps --all  (closes what is confirmed gone), then gc_profile down ENDPOINT"))
     if config is not None:
         for profile in config.all_profiles():
             for status in keepalive.all_status(profile):
                 if status.get("state") == "dead":
-                    checks.append(_check(f"keepalive {profile.name}/{status['name']}", False,
-                                         "supervisor died", level="warn",
-                                         fix=f"gc_profile -p {profile.name} keepalive start {status['name']}"))
-
+                    checks.append(_check(f"keepalive {profile.name}/{status['name']}", False, "supervisor died",
+                                         level="warn", fix=f"gc_profile -p {profile.name} keepalive resume"))
     failed = [c for c in checks if c["state"] == "error"]
 
     def human(d):
@@ -114,17 +246,3 @@ def run(args, out: Output):
 
     out.result({"checks": checks, "failed": len(failed)}, human)
     return 1 if failed else 0
-
-
-def _online(profile) -> dict:
-    from . import oauth
-    from .colab import ColabApi
-
-    label = f"colab {profile.name}"
-    try:
-        with ColabApi(oauth.load_credentials(profile)) as api:
-            info = api.ccu_info()
-        return _check(label, True, f"balance {info.get('currentBalance')} CU, rate {info.get('consumptionRateHourly')} CU/h, "
-                                   f"{info.get('assignmentsCount')} runtime(s)")
-    except GcError as error:
-        return _check(label, False, error.message, fix=error.hint)

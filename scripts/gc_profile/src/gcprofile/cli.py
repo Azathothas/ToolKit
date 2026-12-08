@@ -87,6 +87,8 @@ def build_parser() -> Parser:
     p.add_argument("--remove-alias", action="append", default=[])
     p.add_argument("--notes")
     p.add_argument("--quota-project", help="GCP project for the public Colab API ('' clears)")
+    p.add_argument("--backend", choices=("tunnel", "public", "auto", ""),
+                   help="Colab API backend for this profile ('' clears; default tunnel)")
     p = add("remove", "remove a profile (--purge also deletes its grant and home)", ("rm",))
     p.add_argument("name")
     p.add_argument("--purge", action="store_true", help="delete the profile's directory (grant, home, logs)")
@@ -142,6 +144,8 @@ def build_parser() -> Parser:
     p.add_argument("--tail", type=int, default=30)
     p = add("doctor", "check the host, dependencies, profiles, grants and leftovers")
     p.add_argument("--offline", action="store_true", help="skip the live Colab check per profile")
+    p.add_argument("--probe-keepalive", action="store_true",
+                   help="also ping one live runtime's keep-alive route (this counts as activity)")
     add("colab", "run the official colab CLI inside the profile (everything after `colab`)")
     add("version", "print the version")
     return parser
@@ -309,7 +313,8 @@ def cmd_show(args, out: Output):
     account = _account(profile.name)
     data = {
         "name": profile.name, "aliases": profile.aliases, "email": profile.email, "notes": profile.notes,
-        "quotaProject": profile.quota_project, "keepalive": profile.keepalive,
+        "quotaProject": profile.quota_project, "backend": profile.raw.get("backend", "tunnel"),
+        "keepalive": profile.keepalive,
         "default": profile.name == config.default,
         "signedIn": _signed_in(profile.name), "account": account,
         "dir": str(profile_dir(profile.name)), "home": str(profile_home(profile.name)),
@@ -361,6 +366,11 @@ def cmd_set(args, out: Output):
             entry["quotaProject"] = args.quota_project
         else:
             entry.pop("quotaProject", None)
+    if args.backend is not None:
+        if args.backend:
+            entry["backend"] = args.backend
+        else:
+            entry.pop("backend", None)
     changed = config.save(f"set-{profile.name}")
     if changed:
         _ledger_profile("set", profile.name)
@@ -620,9 +630,9 @@ def cmd_whoami(args, out: Output):
                        scopes=sorted(credentials.granted_scopes or credentials.scopes or []))
             if profile.quota_project:
                 # The public API (needs a quota project) is the only place the tier is published.
-                from .colab import ColabApi
+                from .colab import api_for
 
-                with ColabApi(credentials, quota_project=profile.quota_project) as api:
+                with api_for(profile, credentials) as api:
                     try:
                         row["subscription"] = api.public("subscription")
                     except GcError as error:
@@ -645,12 +655,14 @@ def cmd_whoami(args, out: Output):
 
 def _usage_row(profile, *, record: bool, raw: bool) -> dict:
     from . import ledger, oauth
+    from . import throttle
     from .colab import ColabApi
 
     row = {"profile": profile.name, "email": profile.email}
     try:
         credentials = oauth.load_credentials(profile)
-        with ColabApi(credentials) as api:
+        # The meter only exists on the tunnel API, whatever the profile's backend.
+        with ColabApi(credentials, quota_project=profile.quota_project) as api:
             info = api.ccu_info()
         balance = info.get("currentBalance")
         rate = info.get("consumptionRateHourly")
@@ -662,6 +674,7 @@ def _usage_row(profile, *, record: bool, raw: bool) -> dict:
             row["extra"] = extra
         if raw:
             row["raw"] = info
+        row["assign"] = throttle.state(profile)
         if record:
             ledger.usage_sample(profile.name, info, source="usage")
     except GcError as error:

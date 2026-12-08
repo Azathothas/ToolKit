@@ -104,6 +104,41 @@ edges answer 411.
 "will likely be turned down". The `quotaProject` profile field is already
 sent as `X-Goog-User-Project` on public-API calls.
 
+## Resilience: what happens when Colab changes something
+
+| if Colab... | gc_profile |
+| --- | --- |
+| changes the listing's shape, or answers 2xx with a page | raises `schema_changed` / `unexpected_reply`; nothing is pruned |
+| drops a runtime from the listing that still answers | keeps it (`listing_inconsistent`), never assigns a duplicate |
+| answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree |
+| throttles an account (503 HTML on POST assign) | `throttled` + per-account cooldown file; budget refuses locally; `up --profiles` fails over |
+| redirects an API call (to sign-in or elsewhere) | `auth_redirect` / `redirected`, never parsed as data |
+| returns a google.rpc ErrorInfo | its own slug: `public_api_disabled`, `quota_project_denied`, `scope_insufficient` |
+| removes the keep-alive route | keep-alive records `keepalive.degraded` and continues on exec alone |
+| turns the tunnel API down | `--backend public` (or `auto`, which switches on 404/410/3xx) with a quota project |
+| blocks the borrowed OAuth client | `oauth_client_blocked` (not `token_revoked`); `GC_PROFILE_OAUTH_CLIENT` takes your own client |
+| moves an upstream internal gc_profile uses | `compat.py` holds every such import; `tests/test_upstream_contract.py` and `doctor` ("upstream contract") fail by name |
+| posts a version notice (how a turndown would be announced) | `doctor` reads upstream's `notices.json` and the latest PyPI release |
+
+Secrets never reach output: `errors.redact` scrubs runtime proxy tokens,
+bearer/refresh tokens and Tailscale keys from every error message, hint and
+detail, and the CLI's error printer runs it again.
+
+### Bumping the official CLI pin
+
+1. `uv lock --upgrade-package google-colab-cli`
+2. `uv run --frozen pytest` (the contract test must stay green)
+3. diff upstream `runtime.py`, `state.py`, `contents.py`, `client.py`, `auth.py`, `commands/ssh.py`
+4. live smoke: `up`, `sh`, `put`/`get`, `ssh`, `keepalive` for one interval, `down`; `ledger --open` empty
+5. update this file
+
+### Windows launcher note
+
+The launchers run `uv sync` as its own step and then `uv run --no-sync python
+-m gcprofile`. A running gc_profile (a measurement, a keep-alive) can hold
+files uv would replace; the sync then fails with a warning and the installed
+version runs, instead of every call failing until those processes exit.
+
 ## Ledger
 
 `ledger.jsonl` is append-only. Each line has `event`, `at`, `host`, `pid` and

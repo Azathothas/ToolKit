@@ -23,7 +23,6 @@ import secrets as pysecrets
 import time
 import urllib.parse
 from dataclasses import dataclass
-from importlib import resources
 from typing import Callable
 
 from .config import Profile, ensure_profile_layout, profile_dir
@@ -39,8 +38,9 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 HTTP_TIMEOUT = (10, 30)
 
 # The same scopes the official CLI requests, so its passthrough commands
-# (Drive mount, public API) work with a grant made here.
-from colab_cli.auth import PUBLIC_SCOPES as SCOPES, REMOTE_REDIRECT_URI  # noqa: E402
+# (Drive mount, public API) work with a grant made here. compat falls back to
+# known values if upstream ever moves them.
+from .compat import REMOTE_REDIRECT_URI, SCOPES, oauth_client_config, using_own_client  # noqa: E402
 
 REQUIRED_SCOPES = frozenset({
     "https://www.googleapis.com/auth/colaboratory",
@@ -49,8 +49,12 @@ REQUIRED_SCOPES = frozenset({
 
 
 def client_config() -> dict:
-    with resources.files("colab_cli").joinpath("oauth_config.json").open("r", encoding="utf-8") as handle:
-        return json.load(handle)
+    try:
+        return oauth_client_config()
+    except (OSError, ValueError) as error:
+        raise GcError("oauth_client_unreadable", f"The OAuth client config cannot be read: {error}",
+                      hint="Check GC_PROFILE_OAUTH_CLIENT, or unset it to use the official CLI's client.",
+                      exit_code=2) from None
 
 
 def _flow(redirect_uri: str, *, code_verifier: str | None = None, state: str | None = None):
@@ -82,6 +86,8 @@ def _exchange(flow, code: str):
     try:
         token = flow.fetch_token(code=code.strip())
     except Exception as error:  # oauthlib raises many shapes; all mean "no grant"
+        if _client_blocked(error):
+            raise _blocked_error(error) from None
         raise GcError("oauth_exchange_failed", f"Google refused the authorization code: {error}",
                       hint="Codes are single-use and expire within minutes; start the sign-in again.") from None
     flow.oauth2session.scope = token.get("scope")
@@ -110,7 +116,10 @@ def userinfo(credentials) -> Identity:
         raise GcError("network", f"Could not reach Google userinfo: {error}") from None
     if response.status_code != 200:
         raise GcError("identity_unavailable", f"Google userinfo returned HTTP {response.status_code}.")
-    body = response.json()
+    try:
+        body = response.json()
+    except ValueError:
+        raise GcError("identity_unavailable", "Google userinfo answered with non-JSON.") from None
     if not body.get("email") or not body.get("sub"):
         raise GcError("identity_unavailable", "Google userinfo returned no email for this grant.",
                       hint="Grant the email scope when signing in.")
@@ -181,12 +190,27 @@ def load_credentials(profile: Profile, *, refresh: bool = True):
         try:
             credentials.refresh(Request())
         except RefreshError as error:
+            if _client_blocked(error):
+                raise _blocked_error(error) from None
             raise AuthRequired(profile.name, f"Google refused to refresh '{profile.name}': {error}",
                                reason="token_revoked") from None
         except Exception as error:  # network: keep the token, report the cause
             raise GcError("network", f"Could not reach Google to refresh the token: {error}") from None
         store.put(TOKEN_SECRET, credentials.to_json().encode("utf-8"))
     return credentials
+
+
+def _client_blocked(error: Exception) -> bool:
+    text = str(error).lower()
+    return "invalid_client" in text or "unauthorized_client" in text or "deleted_client" in text
+
+
+def _blocked_error(error: Exception) -> GcError:
+    # Distinct from a revoked grant: signing in again with the same client
+    # would fail the same way, in a loop.
+    return GcError("oauth_client_blocked", f"Google rejected the OAuth client itself: {error}",
+                   hint="Point GC_PROFILE_OAUTH_CLIENT at a Desktop OAuth client JSON you own (publishing status "
+                        "'In production'), then sign in again with the loopback flow.")
 
 
 def _expires_within(credentials, seconds: int) -> bool:
@@ -238,7 +262,15 @@ def finish(profile: Profile, credentials, *, allow_other_email: bool = False,
 
 # ---- paste and two-step flows --------------------------------------------------------------
 
+def _remote_supported() -> None:
+    if using_own_client():
+        raise GcError("remote_flow_unsupported",
+                      "The paste/two-step sign-in uses a landing page registered only to the official CLI's client.",
+                      hint="With your own OAuth client, sign in with the loopback flow: gc_profile login", exit_code=2)
+
+
 def begin_remote(profile: Profile) -> str:
+    _remote_supported()
     flow = _flow(REMOTE_REDIRECT_URI)
     url, state = _auth_url(flow, email=profile.email, remote=True)
     pending = {"verifier": flow.code_verifier, "state": state, "created": time.time(), "redirect": REMOTE_REDIRECT_URI}

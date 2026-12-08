@@ -25,6 +25,7 @@ EVENTS = {
     "runtime.gone": "a runtime disappeared without gc_profile releasing it",
     "keepalive.start": "a keep-alive supervisor started",
     "keepalive.stop": "a keep-alive supervisor stopped",
+    "keepalive.degraded": "a keep-alive fell back to kernel activity only",
     "tailscale.join": "a runtime joined a tailnet",
     "tailscale.leave": "a runtime left a tailnet",
     "measure.start": "a measurement run started",

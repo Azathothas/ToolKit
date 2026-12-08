@@ -137,9 +137,10 @@ def test_retryable_get_then_success():
     assert api.assignments() == []
 
 
-def test_unassign_is_idempotent_on_404():
+def test_unassign_404_is_unproven_not_released():
+    # A 404 may mean "already gone" or "route moved": the caller must confirm.
     api = api_with([FakeResponse(404, "")])
-    assert api.unassign("m-s-gone") is False
+    assert api.unassign("m-s-gone") is None
 
 
 def test_unassign_retries_5xx_post():
@@ -175,7 +176,7 @@ def test_keep_alive_read_timeout_counts_as_ok():
             raise requests.ReadTimeout()
 
     api.session = Slow()
-    assert api.keep_alive("m-s-1") == 200
+    assert api.keep_alive("m-s-1") == "unknown"
 
 
 def test_error_body_is_shortened():

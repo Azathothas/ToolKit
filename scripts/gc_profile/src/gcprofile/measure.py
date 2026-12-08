@@ -194,8 +194,7 @@ def _steps(value: str) -> list[str]:
 
 def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Output, root: Path, index: int) -> dict:
     from . import ledger
-    from .colab import ColabApi
-    from .oauth import load_credentials
+    from .colab import api_for
     from .runtimes import _local_sessions, _store, _write_session, assign_tracked, release_tracked
 
     run_id = f"{stamp()}-{profile.name}-{shape}-{index}"
@@ -207,7 +206,7 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
     ledger.record("measure.start", profile=profile.name, run=run_id, key=run_id, shape=shape, steps=",".join(steps))
     name = args.reuse or f"m{uuid.uuid4().hex[:5]}"
     created = False
-    api = ColabApi(load_credentials(profile), quota_project=profile.quota_project)
+    api = api_for(profile)
     try:
         manifest["meterBefore"] = _meter(api, run_dir, "before", profile)
         if args.reuse:
@@ -222,6 +221,8 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
             created = True
             manifest["timings"]["assignSeconds"] = seconds
             manifest["endpoint"] = response["endpoint"]
+            manifest["runtimeId"] = response.get("runtimeId")
+            manifest["backend"] = api.backend
             manifest["serverShape"] = response.get("machineShape")
             _write_session(profile, name, response, shape)
         manifest["session"] = name
@@ -240,6 +241,12 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
             script_args = []
             if step == "bench":
                 script_args = ["--repeats", str(args.repeats)] + (["--quick"] if args.quick else [])
+            if step == "podutils":
+                # Pin overrides travel as arguments: GC_PROFILE_PODVM_URL/_SHA256/_IMAGE.
+                for flag, env in (("--url", "GC_PROFILE_PODVM_URL"), ("--sha256", "GC_PROFILE_PODVM_SHA256"),
+                                  ("--image", "GC_PROFILE_PODVM_IMAGE")):
+                    if os.environ.get(env):
+                        script_args += [flag, os.environ[env]]
             out.info(f"[{run_id}] {step}...")
             t0 = time.monotonic()
             code, text = _exec(profile, name, _run_code(f"{step}.py", script_args), log=run_dir / f"{step}.log")
@@ -265,7 +272,9 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
     finally:
         if created and not args.keep:
             out.info(f"[{run_id}] releasing {manifest.get('endpoint')}...")
-            released = release_tracked(api, profile, manifest["endpoint"], name=name, run=run_id)
+            released = release_tracked(api, profile, manifest["endpoint"], name=name, run=run_id,
+                                       state=_local_sessions(profile).get(name),
+                                       runtime_id=manifest.get("runtimeId"))
             if released["error"] is None:
                 _store(profile).remove(name)
             else:
@@ -441,8 +450,7 @@ def cmd_summarize(args, out: Output):
 
 def cmd_lifetime(args, out: Output):
     from . import keepalive, ledger
-    from .colab import ColabApi
-    from .oauth import load_credentials
+    from .colab import api_for
     from .runtimes import _check_interval, _exec_capture, _store, _write_session, assign_tracked, release_tracked
 
     if args.keepalive != "none":
@@ -464,7 +472,7 @@ def cmd_lifetime(args, out: Output):
     gone_at = None
     start = time.monotonic()
     try:
-        with ColabApi(load_credentials(profile)) as api:
+        with api_for(profile) as api:
             response, _nbh, _seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="lifetime",
                                                       run=run_id)
         endpoint = response["endpoint"]
@@ -482,8 +490,10 @@ def cmd_lifetime(args, out: Output):
         while time.monotonic() < deadline:
             time.sleep(args.poll * 60)
             try:
-                with ColabApi(load_credentials(profile)) as api:
+                with api_for(profile) as api:
                     present = api.refresh_proxy(endpoint) is not None
+                    if not present and not api.confirm_gone(endpoint=endpoint):
+                        present = True  # not listed, but a second signal says it is still there
                     meter = api.ccu_info()
             except GcError as error:
                 append_jsonl(run_dir / "polls.jsonl", {"at": iso(), "error": error.reason})
@@ -508,7 +518,7 @@ def cmd_lifetime(args, out: Output):
         keepalive.stop(profile, name, quiet=True)
         if endpoint is not None:
             if gone_at is None:
-                with ColabApi(load_credentials(profile)) as api:
+                with api_for(profile) as api:
                     manifest["released"] = release_tracked(api, profile, endpoint, name=name, run=run_id)
             else:
                 ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint,
@@ -526,8 +536,7 @@ def cmd_lifetime(args, out: Output):
 
 def cmd_concurrency(args, out: Output):
     from . import ledger
-    from .colab import ColabApi
-    from .oauth import load_credentials
+    from .colab import api_for
     from .runtimes import assign_tracked, release_tracked
 
     profile = Config.load().resolve(getattr(args, "profile", None))
@@ -539,17 +548,20 @@ def cmd_concurrency(args, out: Output):
     held: list[str] = []
     refusal = None
     releases: list[dict] = []
-    with ColabApi(load_credentials(profile), retries=1) as api:
+    with api_for(profile, retries=1) as api:
         try:
             for index in range(args.max):
                 try:
                     response, _nbh, _s = assign_tracked(api, profile, shape=shape, name=None, purpose="concurrency",
-                                                        run=run_id)
+                                                        run=run_id, force=True)
                 except GcError as error:
                     refusal = {"after": index, **error.as_dict()}
                     break
                 held.append(response["endpoint"])
-                meter = api.ccu_info()
+                try:
+                    meter = api.ccu_info()
+                except GcError:
+                    meter = {}
                 append_jsonl(run_dir / "steps.jsonl", {"at": iso(), "held": len(held),
                                                        "rate": meter.get("consumptionRateHourly"),
                                                        "assignments": meter.get("assignmentsCount")})

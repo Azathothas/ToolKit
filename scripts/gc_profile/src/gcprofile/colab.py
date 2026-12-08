@@ -1,21 +1,33 @@
-"""Colab's backend as JSON: balance, runtimes, assign/unassign, keep-alive.
+"""Colab's backends as JSON: balance, runtimes, assign/unassign, keep-alive.
 
-The tunnel API (`colab.research.google.com/tun/m/*`) is what the official CLI
-0.8.x uses for allocation and the compute-unit meter; the public API
-(`colaboratory.googleapis.com/v1beta`) needs a quota project with the
-Colaboratory API enabled and is read only when one is configured.
+Two backends with one interface:
 
-Every reply is kept raw (minus the XSSI prefix) so new server fields reach
-the ledger and `--json` output without a code change.
+* `ColabApi` (tunnel): `colab.research.google.com/tun/m/*`, what the official
+  CLI 0.8.x uses for allocation and the compute-unit meter. Google announced
+  (google-colab-cli#289) that it "will likely be turned down".
+* `PublicApi`: `colaboratory.googleapis.com/v1beta/runtimes`, the
+  replacement. It needs a GCP quota project with the Colaboratory API
+  enabled (`gc_profile set NAME --quota-project P`). The meter stays on the
+  tunnel API (there is no public equivalent), and so does keep-alive.
+
+`api_for(profile)` picks one: profile `backend` (tunnel|public|auto), else
+`GC_PROFILE_BACKEND`, else tunnel. `auto` uses the tunnel until it answers
+404/410/3xx on its listing route, then the public API.
+
+Every reply is decoded strictly: a listing in an unexpected shape raises
+`schema_changed` instead of reading as "no runtimes" (which would make the
+callers forget runtimes that are still running and billing).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 import requests
@@ -23,9 +35,12 @@ import requests
 from .errors import GcError
 
 COLAB = "https://colab.research.google.com"
-PUBLIC_API = "https://colaboratory.googleapis.com/v1beta"
-XSSI = ")]}'\n"
+PUBLIC_HOST = "https://colaboratory.googleapis.com"
+PUBLIC_API = f"{PUBLIC_HOST}/v1beta"
 CLIENT_AGENT = "colab-cli"
+_XSSI = re.compile(r"^\)\]\}'\s*,?\s*")
+
+
 def _read_timeout() -> float:
     # Honour the official CLI's knob, but never crash on a bad value.
     try:
@@ -38,35 +53,87 @@ def _read_timeout() -> float:
 TIMEOUT = (10, _read_timeout())
 
 SHAPES = {"standard": None, "highmem": "hm"}
-SHAPE_NAMES = {0: "standard", 1: "highmem"}
-VARIANT_NAMES = {0: "cpu", 1: "gpu", 2: "tpu"}
+PUBLIC_SHAPES = {"standard": "SHAPE_STANDARD", "highmem": "SHAPE_HIGHMEM"}
+SHAPE_NAMES = {0: "standard", 1: "highmem", "SHAPE_STANDARD": "standard", "SHAPE_HIGHMEM": "highmem"}
+VARIANT_NAMES = {0: "cpu", 1: "gpu", 2: "tpu", "VARIANT_CPU": "cpu", "VARIANT_GPU": "gpu", "VARIANT_TPU": "tpu"}
 RETRYABLE = {429, 500, 502, 503, 504}
+# google.rpc.ErrorInfo reasons that deserve their own slug and advice.
+ERROR_INFO = {
+    "SERVICE_DISABLED": ("public_api_disabled",
+                         "Enable the Colaboratory API in the quota project, or use the tunnel backend."),
+    "USER_PROJECT_DENIED": ("quota_project_denied",
+                            "The account may not bill this quota project; pick one it can use."),
+    "ACCESS_TOKEN_SCOPE_INSUFFICIENT": ("scope_insufficient",
+                                        "Sign in again and grant every requested scope: gc_profile login"),
+    "RATE_LIMIT_EXCEEDED": ("rate_limited", "Wait before retrying."),
+}
+# Long-running-operation status codes (google.rpc.Code) from the public API.
+LRO_CODES = {9: "too_many_assignments", 8: "rate_limited", 7: "forbidden", 3: "invalid_argument",
+             5: "not_found", 14: "capacity_or_unavailable"}
 
 
 class ColabApiError(GcError):
-    def __init__(self, method: str, url: str, status: int, body: str):
-        reason = {401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict",
+    def __init__(self, method: str, url: str, status: int, body: str, *, headers=None, context: str = ""):
+        content_type = (headers or {}).get("Content-Type", "") if headers is not None else ""
+        reason = {401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict", 410: "gone_route",
                   412: "too_many_assignments", 429: "rate_limited"}.get(status, "provider_error")
         if status in (502, 503, 504):
-            reason = "capacity_or_unavailable"
-        path = url.split("?", 1)[0].replace(COLAB, "").replace(PUBLIC_API, "public")
+            reason = "unavailable"
+            # Observed live: a per-account throttle answers POST assign with
+            # 503 and Google's generic HTML page, for 10-30 minutes.
+            if context == "assign" and status == 503:
+                reason = "throttled"
+        if 300 <= status < 400:
+            location = (headers or {}).get("Location", "") if headers is not None else ""
+            reason = "auth_redirect" if "accounts.google.com" in location else "redirected"
+        info = _error_info(body)
+        if info and info in ERROR_INFO:
+            reason = ERROR_INFO[info][0]
+        path = url.split("?", 1)[0].replace(COLAB, "").replace(PUBLIC_HOST, "public")
         hint = {
             "unauthorized": "Sign in again: gc_profile login",
-            "forbidden": "The account or grant lacks access (Colab terms not yet accepted in a browser, or a disabled API).",
-            "too_many_assignments": "Stop a runtime (gc_profile down) or wait; Colab caps concurrent runtimes.",
-            "capacity_or_unavailable": "No capacity, or Colab is throttling frequent allocations (observed after "
-                                       "~10 assigns in 20 min, lasting ~10 min); wait a few minutes and retry.",
+            "forbidden": "The account or grant lacks access (Colab terms not accepted in a browser yet, or a disabled API).",
+            "too_many_assignments": "Stop a runtime (gc_profile down) or use another profile; Colab caps CPU runtimes "
+                                    "at 3 per account.",
+            "throttled": "This account is throttled for new runtimes (observed: 10-30 min after a burst of 6-10 "
+                         "assigns). Use another profile (gc_profile up --profiles a,b) or wait.",
+            "unavailable": "Colab was unavailable or had no capacity; retry in a minute.",
             "rate_limited": "Colab is rate limiting this account; wait before retrying.",
+            "redirected": "Colab redirected an API call: the route may have moved. Run gc_profile doctor.",
+            "auth_redirect": "Colab sent the call to a sign-in page: sign in again (gc_profile login).",
+            "gone_route": "This Colab API route is gone; try the public backend (gc_profile set NAME --backend public).",
         }.get(reason)
-        super().__init__(reason, f"{method} {path} returned HTTP {status}.", hint=hint,
-                         details={"status": status, "body": _short(body)})
+        if info in ERROR_INFO:
+            hint = ERROR_INFO[info][1]
+        details = {"status": status, "contentType": content_type.split(";")[0] or None}
+        if info:
+            details["errorInfo"] = info
+        if "html" in content_type.lower() or (body or "").lstrip().lower().startswith("<!doctype html"):
+            title = re.search(r"<title>(.*?)</title>", body or "", re.I | re.S)
+            details["title"] = title.group(1).strip()[:120] if title else None
+        else:
+            details["body"] = _short(body)
+        super().__init__(reason, f"{method} {path} returned HTTP {status}.", hint=hint, details=details)
         self.status = status
 
 
+def _error_info(body: str) -> str | None:
+    try:
+        data = json.loads(_strip(body or ""))
+    except (ValueError, TypeError):
+        return None
+    for detail in ((data or {}).get("error") or {}).get("details") or []:
+        if isinstance(detail, dict) and detail.get("reason"):
+            return str(detail["reason"])
+    return None
+
+
+def _strip(text: str) -> str:
+    return _XSSI.sub("", text or "", count=1)
+
+
 def _short(body: str, limit: int = 600) -> str:
-    body = (body or "").strip()
-    if body.startswith(XSSI):
-        body = body[len(XSSI):]
+    body = _strip(body).strip()
     return body if len(body) <= limit else body[:limit] + "..."
 
 
@@ -75,6 +142,11 @@ def notebook_hash(value: uuid.UUID | None = None) -> str:
     the UUID's text with '-' as '_', padded with '.' to 44 characters."""
     text = str(value or uuid.uuid4())
     return text.replace("-", "_") + "." * (44 - len(text))
+
+
+def runtime_id_for(nbh: str) -> str:
+    """The public API's runtime id for the same UUID (`r-<uuid>`), kept for both backends."""
+    return "r-" + nbh.rstrip(".").replace("_", "-")
 
 
 @dataclass
@@ -87,16 +159,25 @@ class Assignment:
     token: str | None
     token_expires_in: int | None
     raw: dict
+    runtime_id: str | None = None
+    extra: dict = field(default_factory=dict)
 
     @classmethod
     def from_listing(cls, item: dict) -> "Assignment":
+        if not isinstance(item, dict):
+            raise GcError("schema_changed", "A runtime in Colab's listing is not an object.")
         proxy = item.get("runtimeProxyInfo") or {}
+        endpoint = item.get("endpoint") or ""
+        if not endpoint and not proxy.get("url"):
+            raise GcError("schema_changed", "A runtime in Colab's listing has neither an endpoint nor a URL.",
+                          hint="Colab changed its API; run gc_profile doctor and report it.",
+                          details={"keys": sorted(item)})
         variant = item.get("variant", 0)
         shape = item.get("machineShape", 0)
         return cls(
-            endpoint=item.get("endpoint", ""),
-            variant=VARIANT_NAMES.get(variant, str(variant)) if isinstance(variant, int) else str(variant).lower(),
-            shape=SHAPE_NAMES.get(shape, str(shape)) if isinstance(shape, int) else str(shape).lower(),
+            endpoint=endpoint,
+            variant=VARIANT_NAMES.get(variant, str(variant).lower()),
+            shape=SHAPE_NAMES.get(shape, str(shape).lower()),
             accelerator=str(item.get("accelerator") or "NONE"),
             url=proxy.get("url"),
             token=proxy.get("token"),
@@ -104,10 +185,53 @@ class Assignment:
             raw=item,
         )
 
+    @classmethod
+    def from_runtime(cls, runtime: dict) -> "Assignment":
+        """Map a public-API Runtime onto the same shape."""
+        if not isinstance(runtime, dict) or not runtime.get("name"):
+            raise GcError("schema_changed", "A runtime in the public API listing has no name.")
+        connection = runtime.get("connectionInfo") or {}
+        spec = runtime.get("runtimeSpec") or {}
+        runtime_id = str(runtime["name"]).rsplit("/", 1)[-1]
+        expires = None
+        if connection.get("expireTime"):
+            try:
+                moment = datetime.fromisoformat(str(connection["expireTime"]).replace("Z", "+00:00"))
+                expires = max(0, int((moment - datetime.now(timezone.utc)).total_seconds()))
+            except ValueError:
+                expires = None
+        return cls(
+            endpoint=connection.get("endpoint") or runtime_id,
+            variant=VARIANT_NAMES.get(spec.get("variant"), str(spec.get("variant", "cpu")).lower()),
+            shape=SHAPE_NAMES.get(spec.get("shape"), str(spec.get("shape", "standard")).lower()),
+            accelerator=str(spec.get("accelerator") or "NONE"),
+            url=connection.get("url"),
+            token=connection.get("token"),
+            token_expires_in=expires,
+            raw=runtime,
+            runtime_id=runtime_id,
+        )
+
+    def response(self) -> dict:
+        """The same dict an assign returns, for code that writes sessions."""
+        return {"endpoint": self.endpoint, "machineShape": 1 if self.shape == "highmem" else 0,
+                "accelerator": self.accelerator, "runtimeId": self.runtime_id,
+                "runtimeProxyInfo": {"url": self.url, "token": self.token,
+                                     "tokenExpiresInSeconds": self.token_expires_in}}
+
     def public(self) -> dict:
         """Everything except the runtime proxy token, which grants kernel access."""
         return {"endpoint": self.endpoint, "variant": self.variant, "shape": self.shape,
-                "accelerator": self.accelerator, "url": self.url, "tokenExpiresIn": self.token_expires_in}
+                "accelerator": self.accelerator, "url": self.url, "tokenExpiresIn": self.token_expires_in,
+                "runtimeId": self.runtime_id}
+
+    def matches(self, endpoint: str | None = None, url: str | None = None, runtime_id: str | None = None) -> bool:
+        return bool((endpoint and self.endpoint == endpoint) or (url and _same_url(self.url, url))
+                    or (runtime_id and self.runtime_id == runtime_id))
+
+
+def _same_url(a: str | None, b: str | None) -> bool:
+    return bool(a and b and a.rstrip("/").lower() == b.rstrip("/").lower())
 
 
 def _int(value: Any) -> int | None:
@@ -118,6 +242,10 @@ def _int(value: Any) -> int | None:
 
 
 class ColabApi:
+    """The tunnel backend."""
+
+    backend = "tunnel"
+
     def __init__(self, credentials, *, quota_project: str | None = None, retries: int = 3):
         from google.auth.transport.requests import AuthorizedSession
 
@@ -137,7 +265,8 @@ class ColabApi:
     # ---- transport ------------------------------------------------------------------------
 
     def _request(self, method: str, url: str, *, params: dict | None = None, headers: dict | None = None,
-                 body: Any = None, retry: bool = True, timeout=TIMEOUT) -> Any:
+                 body: Any = None, retry: bool = True, timeout=TIMEOUT, context: str = "",
+                 expect_json: bool = True) -> Any:
         headers = dict(headers or {})
         headers.setdefault("Accept", "application/json")
         params = dict(params or {})
@@ -164,32 +293,47 @@ class ColabApi:
                     continue
                 raise GcError("network", f"{method} {url.split('?')[0]} failed: {error}") from None
             if 200 <= response.status_code < 300:  # unassign answers 204
-                return _decode(response.text, url)
+                return _decode(response.text, url) if expect_json else response.text
             if retry and response.status_code in RETRYABLE and attempt + 1 < attempts:
                 delay = _retry_after(response) or min(2 ** attempt * 3, 30)
                 time.sleep(delay)
                 continue
-            raise ColabApiError(method, url, response.status_code, response.text)
+            raise ColabApiError(method, url, response.status_code, response.text, headers=response.headers,
+                                context=context)
         raise GcError("network", f"{method} {url} failed: {last}")
 
     # ---- meter ----------------------------------------------------------------------------
 
     def ccu_info(self) -> dict:
         """Raw `/tun/m/ccu-info`: currentBalance, consumptionRateHourly, assignmentsCount, ..."""
-        return self._request("GET", f"{COLAB}/tun/m/ccu-info") or {}
+        body = self._request("GET", f"{COLAB}/tun/m/ccu-info")
+        if not isinstance(body, dict):
+            raise GcError("schema_changed", "Colab's meter answered with something other than an object.")
+        if not ({"currentBalance", "consumptionRateHourly", "assignmentsCount"} & body.keys()) and body:
+            raise GcError("meter_schema_changed", "Colab's meter no longer has the expected fields.",
+                          hint="Colab changed its API; report it. Runtimes may still work.",
+                          details={"keys": sorted(body)})
+        return body
 
     # ---- runtimes -------------------------------------------------------------------------
 
     def assignments(self) -> list[Assignment]:
-        body = self._request("GET", f"{COLAB}/tun/m/assignments") or {}
-        return [Assignment.from_listing(item) for item in body.get("assignments") or []]
+        body = self._request("GET", f"{COLAB}/tun/m/assignments")
+        if body is None or body == {}:
+            return []
+        if not isinstance(body, dict) or ("assignments" not in body) or not isinstance(body["assignments"], list):
+            raise GcError("schema_changed", "Colab's runtime listing has an unexpected shape.",
+                          hint="Colab changed its API. Nothing was pruned; run gc_profile doctor and report it.",
+                          details={"keys": sorted(body) if isinstance(body, dict) else type(body).__name__})
+        return [Assignment.from_listing(item) for item in body["assignments"]]
 
     def assign(self, *, shape: str = "standard", nbh: str | None = None, variant: str | None = "DEFAULT",
                accelerator: str | None = "NONE") -> tuple[dict, str]:
         """Two-step assign: GET returns an XSRF token (or an existing runtime), POST allocates.
 
-        Returns (raw response, nbh). A retry after an ambiguous failure first
-        re-GETs with the same nbh, so a slow success is adopted, not doubled.
+        Returns (response, nbh). Deliberately gentle with a throttled account:
+        a throttled POST is not repeated (every attempt extends the window);
+        it only re-reads the same nbh once, in case it landed anyway.
         """
         if shape not in SHAPES:
             raise GcError("bad_shape", f"Unknown shape '{shape}'. Use: {', '.join(SHAPES)}.")
@@ -203,36 +347,52 @@ class ColabApi:
             params["shape"] = SHAPES[shape]
         url = f"{COLAB}/tun/m/assign"
         last: GcError | None = None
-        for attempt in range(self.retries + 1):
+        for attempt in range(2):
             probe = self._request("GET", url, params=params, retry=True) or {}
+            if not isinstance(probe, dict):
+                raise GcError("schema_changed", "Colab's assign preflight is not an object.")
             if probe.get("endpoint"):
-                return probe, nbh
+                return _with_id(probe, nbh), nbh
             xsrf = probe.get("token")
             if not xsrf:
                 raise GcError("assign_unexpected", "Colab's assign preflight returned no token.",
                               details={"keys": sorted(probe)})
             try:
                 result = self._request("POST", url, params=params, headers={"X-Goog-Colab-Token": xsrf},
-                                       retry=False)
-                return result or {}, nbh
+                                       retry=False, context="assign") or {}
+                if not result.get("endpoint"):
+                    # A 2xx without an endpoint: check whether it landed before giving up.
+                    landed = self._find_quietly(nbh, shape)
+                    if landed:
+                        return landed, nbh
+                    raise GcError("assign_unexpected", "Colab's assign reply had no endpoint.",
+                                  details={"keys": sorted(result)})
+                return _with_id(result, nbh), nbh
             except ColabApiError as error:
-                if error.status not in (502, 503, 504):
+                if error.reason == "throttled":
+                    landed = self._find_quietly(nbh, shape)
+                    if landed:
+                        return landed, nbh
+                    raise
+                if error.status not in (502, 504) and error.reason != "unavailable":
                     raise
                 last = error
             except GcError as error:  # network/timeout: the POST may have landed
                 if error.reason != "network":
                     raise
                 last = error
-            time.sleep(min(10 * 2 ** attempt, 60))
-        # Last word: a POST that failed ambiguously may still have landed.
-        try:
-            landed = self.find(nbh, shape=shape)
-        except GcError:
-            landed = None
-        if landed:
-            return landed, nbh
+            landed = self._find_quietly(nbh, shape)
+            if landed:
+                return landed, nbh
+            time.sleep(10 * (attempt + 1))
         assert last is not None
         raise last
+
+    def _find_quietly(self, nbh: str, shape: str) -> dict | None:
+        try:
+            return self.find(nbh, shape=shape)
+        except GcError:
+            return None
 
     def find(self, nbh: str, *, shape: str = "standard") -> dict | None:
         """Reconcile: the assignment bound to `nbh`, if an earlier POST landed."""
@@ -240,18 +400,23 @@ class ColabApi:
         if SHAPES.get(shape):
             params["shape"] = SHAPES[shape]
         probe = self._request("GET", f"{COLAB}/tun/m/assign", params=params) or {}
-        return probe if probe.get("endpoint") else None
+        return _with_id(probe, nbh) if isinstance(probe, dict) and probe.get("endpoint") else None
 
-    def unassign(self, endpoint: str) -> bool:
-        """Release a runtime. Idempotent: returns False when it was already gone."""
+    def unassign(self, endpoint: str, *, runtime_id: str | None = None) -> bool | None:
+        """Release a runtime.
+
+        True: released now. None: the route answered 404 - the runtime may be
+        gone, or the route may be; callers must confirm against the listing
+        before treating it as gone.
+        """
         url = f"{COLAB}/tun/m/unassign/{endpoint}"
         try:
             probe = self._request("GET", url) or {}
         except ColabApiError as error:
             if error.status == 404:
-                return False
+                return None
             raise
-        token = probe.get("token")
+        token = probe.get("token") if isinstance(probe, dict) else None
         headers = {"X-Goog-Colab-Token": token} if token else {}
         for attempt in range(self.retries + 1):
             try:
@@ -259,7 +424,7 @@ class ColabApi:
                 return True
             except ColabApiError as error:
                 if error.status == 404:
-                    return False
+                    return None
                 if error.status not in (500, 502, 503, 504) or attempt == self.retries:
                     raise
             except GcError as error:
@@ -268,12 +433,11 @@ class ColabApi:
             time.sleep(min(3 * 2 ** attempt, 20))
         return True
 
-    def keep_alive(self, endpoint: str) -> int:
-        """Ping the runtime's keep-alive route; returns the HTTP status.
+    def keep_alive(self, endpoint: str) -> str:
+        """Ping the runtime's keep-alive route (what the Colab web UI sends).
 
-        This is what the official CLI's (since removed) keep-alive daemon and
-        the Colab web UI call. A read timeout is how the route answers when it
-        holds the request open, so it counts as a success.
+        Returns "ok", "unknown" (the route held the request past the read
+        timeout), "redirected" or "http-NNN"; never treats a redirect as ok.
         """
         url = f"{COLAB}/tun/m/{endpoint}/keep-alive/"
         try:
@@ -281,27 +445,185 @@ class ColabApi:
                                         headers={"X-Colab-Tunnel": "Google", "X-Colab-Client-Agent": CLIENT_AGENT},
                                         timeout=(10, 20), allow_redirects=False)
         except requests.ReadTimeout:
-            return 200
+            return "unknown"
         except requests.RequestException as error:
             raise GcError("network", f"keep-alive ping failed: {error}") from None
-        return response.status_code
-
-    # ---- public API (needs a quota project) --------------------------------------------------
+        if 200 <= response.status_code < 300:
+            return "ok"
+        if 300 <= response.status_code < 400:
+            return "redirected"
+        return f"http-{response.status_code}"
 
     def public(self, path: str) -> Any:
+        """GET a public-API path (needs a quota project)."""
         return self._request("GET", f"{PUBLIC_API}/{path}", retry=False)
 
-    def refresh_proxy(self, endpoint: str) -> Assignment | None:
+    def refresh_proxy(self, endpoint: str, *, url: str | None = None, runtime_id: str | None = None) -> Assignment | None:
         for item in self.assignments():
-            if item.endpoint == endpoint:
+            if item.matches(endpoint, url, runtime_id):
                 return item
         return None
 
+    # ---- liveness, from two independent signals ---------------------------------------------
+
+    def proxy_alive(self, url: str | None, token: str | None) -> bool | None:
+        """Ask the runtime itself (its Jupyter API through Colab's proxy).
+
+        True/False when it answered; None when it could not be asked.
+        """
+        if not url or not token:
+            return None
+        try:
+            response = requests.get(url.rstrip("/") + "/api/kernels",
+                                    params={"authuser": "0", "colab-runtime-proxy-token": token},
+                                    headers={"X-Colab-Runtime-Proxy-Token": token, "X-Colab-Client-Agent": CLIENT_AGENT},
+                                    timeout=(10, 20), allow_redirects=False)
+        except requests.RequestException:
+            return None
+        if response.status_code == 200:
+            return True
+        if response.status_code in (401, 403, 404, 410, 502, 503):
+            return False
+        return None
+
+    def confirm_gone(self, *, endpoint: str, url: str | None = None, token: str | None = None,
+                     runtime_id: str | None = None) -> bool:
+        """True only when two independent signals agree the runtime is gone.
+
+        Signal 1: it is missing from the listing. Signal 2: its own proxy no
+        longer answers, or - when it cannot be asked - the meter's runtime
+        count is not higher than what the listing shows.
+        """
+        live = self.assignments()
+        if any(item.matches(endpoint, url, runtime_id) for item in live):
+            return False
+        alive = self.proxy_alive(url, token)
+        if alive is not None:
+            return not alive
+        try:
+            count = self.ccu_info().get("assignmentsCount")
+        except GcError:
+            return False
+        return isinstance(count, int) and count <= len(live)
+
+
+class PublicApi(ColabApi):
+    """The public backend (colaboratory.googleapis.com), shaped like the tunnel one."""
+
+    backend = "public"
+
+    def assignments(self) -> list[Assignment]:
+        body = self._request("GET", f"{PUBLIC_API}/runtimes")
+        if body is None or body == {}:
+            return []
+        if not isinstance(body, dict) or not isinstance(body.get("runtimes", []), list):
+            raise GcError("schema_changed", "The public API's runtime listing has an unexpected shape.",
+                          details={"keys": sorted(body) if isinstance(body, dict) else type(body).__name__})
+        return [Assignment.from_runtime(item) for item in body.get("runtimes") or []]
+
+    def get_runtime(self, runtime_id: str) -> Assignment | None:
+        try:
+            return Assignment.from_runtime(self._request("GET", f"{PUBLIC_API}/runtimes/{runtime_id}"))
+        except ColabApiError as error:
+            if error.status == 404:
+                return None
+            raise
+
+    def assign(self, *, shape: str = "standard", nbh: str | None = None, variant: str | None = None,
+               accelerator: str | None = None) -> tuple[dict, str]:
+        if shape not in PUBLIC_SHAPES:
+            raise GcError("bad_shape", f"Unknown shape '{shape}'. Use: {', '.join(PUBLIC_SHAPES)}.")
+        nbh = nbh or notebook_hash()
+        runtime_id = runtime_id_for(nbh)
+        body = {"runtimeSpec": {"variant": "VARIANT_CPU", "accelerator": "NONE", "shape": PUBLIC_SHAPES[shape]}}
+        try:
+            operation = self._request("POST", f"{PUBLIC_API}/runtimes",
+                                      params={"runtimeId": runtime_id, "requestId": str(uuid.uuid4())},
+                                      body=body, retry=False, context="assign") or {}
+        except GcError as error:
+            if error.reason == "network":
+                found = self.get_runtime(runtime_id)
+                if found:
+                    return found.response(), nbh
+            raise
+        deadline = time.monotonic() + 600
+        while not operation.get("done"):
+            if time.monotonic() > deadline or not operation.get("name"):
+                found = self.get_runtime(runtime_id)
+                if found:
+                    return found.response(), nbh
+                raise GcError("assign_timeout", "The public API's create operation did not finish in 10 minutes.",
+                              details={"operation": operation.get("name")})
+            operation = self._request("GET", f"{PUBLIC_HOST}/v1/{operation['name']}:wait",
+                                      params={"timeout": "30s"}) or {}
+        error = operation.get("error")
+        if error:
+            code = error.get("code")
+            if code == 6:  # ALREADY_EXISTS: the same id landed earlier
+                found = self.get_runtime(runtime_id)
+                if found:
+                    return found.response(), nbh
+            reason = LRO_CODES.get(code, "provider_error")
+            raise GcError(reason, f"The public API refused the runtime: {error.get('message') or code}.",
+                          details={"code": code})
+        runtime = operation.get("response") or {}
+        found = Assignment.from_runtime(runtime) if runtime.get("name") else self.get_runtime(runtime_id)
+        if not found:
+            raise GcError("assign_unexpected", "The public API's create operation returned no runtime.")
+        return found.response(), nbh
+
+    def find(self, nbh: str, *, shape: str = "standard") -> dict | None:
+        found = self.get_runtime(runtime_id_for(nbh))
+        return found.response() if found else None
+
+    def unassign(self, endpoint: str, *, runtime_id: str | None = None) -> bool | None:
+        if not runtime_id:
+            for item in self.assignments():
+                if item.endpoint == endpoint:
+                    runtime_id = item.runtime_id
+                    break
+        if not runtime_id:
+            return None
+        self._request("DELETE", f"{PUBLIC_API}/runtimes/{runtime_id}", params={"allowMissing": "true"},
+                      retry=True)
+        return True
+
+    def keep_alive(self, endpoint: str) -> str:
+        return "unsupported"
+
+
+def api_for(profile, credentials=None, *, retries: int = 3, backend: str | None = None):
+    """The backend for a profile: profile `backend`, then GC_PROFILE_BACKEND, then tunnel."""
+    from .oauth import load_credentials
+
+    credentials = credentials or load_credentials(profile)
+    choice = (backend or (profile.raw.get("backend") if getattr(profile, "raw", None) else None)
+              or os.environ.get("GC_PROFILE_BACKEND") or "tunnel").lower()
+    if choice not in ("tunnel", "public", "auto"):
+        raise GcError("bad_backend", f"Unknown backend '{choice}'. Use tunnel, public or auto.", exit_code=2)
+    if choice == "public":
+        return PublicApi(credentials, quota_project=profile.quota_project, retries=retries)
+    tunnel = ColabApi(credentials, quota_project=profile.quota_project, retries=retries)
+    if choice == "tunnel":
+        return tunnel
+    try:
+        tunnel.assignments()
+        return tunnel
+    except GcError as error:
+        if error.reason in ("not_found", "gone_route", "redirected", "schema_changed") and profile.quota_project:
+            tunnel.close()
+            return PublicApi(credentials, quota_project=profile.quota_project, retries=retries)
+        return tunnel
+
+
+def _with_id(response: dict, nbh: str) -> dict:
+    response = dict(response)
+    response.setdefault("runtimeId", runtime_id_for(nbh))
+    return response
+
 
 def _decode(text: str, url: str = "") -> Any:
-    if text.startswith(XSSI):
-        text = text[len(XSSI):]
-    text = text.strip()
+    text = _strip(text).strip()
     if not text:
         return None
     try:
@@ -309,7 +631,7 @@ def _decode(text: str, url: str = "") -> Any:
     except json.JSONDecodeError:
         # A login page or an edge error page with HTTP 200 must not read as
         # "no runtimes": callers would prune live sessions on it.
-        raise GcError("unexpected_reply", f"{url.split('?')[0] or 'Colab'} answered 200 with non-JSON.",
+        raise GcError("unexpected_reply", f"{url.split('?')[0] or 'Colab'} answered 2xx with non-JSON.",
                       details={"body": _short(text, 300)}) from None
 
 

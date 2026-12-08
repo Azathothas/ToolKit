@@ -105,19 +105,20 @@ argument: `.\gc_profile.ps1 sh dev '--' 'ls -la /content'`. Everything after
 | `login [--paste \| --print-url \| --code CODE] [--no-browser] [--adopt-email]` | sign in; refuses a different account than the profile's email |
 | `logout [--revoke]`, `whoami [--all]` | forget (and revoke) the grant; verify it online |
 | `usage [--all] [--history] [--raw]` | compute-unit balance and burn rate; each reading is appended to `usage.jsonl` |
-| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN]] [--wait]` | assign a CPU runtime; repeating with the same name returns the live one |
-| `ps [--all]` | runtimes on the server with local names, age and keep-alive state; prunes vanished ones |
+| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN]] [--wait] [--cpu REGEX] [--profiles a,b] [--force]` | assign a CPU runtime; repeating with the same name returns the live one. `--cpu EPYC` re-rolls until the CPU matches; `--profiles` fails over to the next account when one is throttled, over budget or at its cap |
+| `ps [--all] [--repair]` | runtimes on the server with local names, age and keep-alive state; prunes a vanished one only when two signals agree; `--repair` rebuilds lost local sessions from the listing and the ledger |
+| `adopt ENDPOINT --name NAME` | give a runtime gc_profile did not start (a browser notebook) a local name |
 | `down [NAME\|ENDPOINT] [--all [--include-foreign]]` | unassign, stop keep-alive, verify it is gone; `--all` releases what gc_profile created, `--include-foreign` also browser/GPU runtimes |
 | `exec [NAME] [-f FILE] [--timeout S] [-- CODE]` | run Python on the kernel (also from stdin); the exit code is the remote `SystemExit` code |
 | `sh [NAME] -- COMMAND` | run a bash command through the kernel (no SSH needed) |
 | `ssh [NAME] [--force] [-- COMMAND]` | Colab's own SSH (WebSocket), interactive or one command |
 | `ssh-config [NAME] [--write]` | an OpenSSH `Host` block for VS Code Remote-SSH / plain `ssh` |
 | `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer through the Jupyter contents API (chunked); default destinations `/content/NAME` and the current directory |
-| `keepalive start\|stop\|status [NAME] [--interval MIN] [--mode ping\|exec\|both]` | detached supervisor that keeps an idle runtime from being reclaimed |
+| `keepalive start\|stop\|status\|resume [NAME] [--interval MIN] [--mode ping\|exec\|both]` | detached supervisor that keeps an idle runtime from being reclaimed; `resume` restarts the ones a reboot killed |
 | `measure run\|summarize\|lifetime\|concurrency` | probe and benchmark runtimes, record CU cost; see [Measurements](#measurements) |
 | `tailscale up\|down\|status [NAME]` | join a runtime to a tailnet (userspace, ephemeral key) when Colab SSH is unavailable |
 | `colab -- ARGS...` | any official `colab` command, inside the profile |
-| `ledger [--open]`, `doctor [--offline]`, `version` | audit trail, health check, versions |
+| `ledger [--open]`, `doctor [--offline] [--probe-keepalive]`, `version` | audit trail, per-capability health check (listing, meter, public API, upstream contract, upstream notices), versions |
 
 ---
 
@@ -195,6 +196,37 @@ Results from this repository's own runs are in
 [measurements/](measurements/README.md).
 
 ---
+
+## Limits gc_profile works around
+
+| Colab behaviour (observed) | what gc_profile does |
+| --- | --- |
+| 3 CPU runtimes per account at once (HTTP 412) | `too_many_assignments`; `up --profiles a,b` uses the next account |
+| a burst of 6-10 assigns in about 20 min gets that account HTTP 503 for 10-30 min | refuses locally before calling Google (`assign_budget_exhausted`, default 8 per 20 min, `GC_PROFILE_ASSIGN_BUDGET` / `GC_PROFILE_ASSIGN_WINDOW_MIN`), honours a per-account cooldown after a `throttled` reply, never repeats a throttled POST |
+| idle runtimes are reclaimed, and SSH traffic is not activity | `keepalive` (ping and/or no-op exec); it falls back to exec alone when the ping route stops working |
+| the tunnel API is announced to go away (google-colab-cli#289) | a public-API backend: `gc_profile set NAME --quota-project P --backend public` (or `auto`); `doctor` probes both |
+
+Every assignment is ledgered the moment it lands, an interrupted one is
+reconciled by its ID and released, and a release closes its ledger entry only
+when the listing **and** a second signal (a successful unassign, the
+runtime's own proxy no longer answering, or the meter) agree it is gone.
+When the signals disagree nothing is pruned and the command says so.
+
+## Environment variables
+
+| variable | effect |
+| --- | --- |
+| `GC_PROFILES_CONFIG` | profiles file (data dir is beside it, `.d`) |
+| `GC_PROFILE` | default profile for this shell |
+| `GC_PROFILE_JSON=1` | `--json` everywhere |
+| `GC_PROFILE_DEBUG=1` | print the traceback of an `internal` error |
+| `GC_PROFILE_BACKEND` | `tunnel` (default), `public`, `auto` |
+| `GC_PROFILE_ASSIGN_BUDGET`, `GC_PROFILE_ASSIGN_WINDOW_MIN` | the per-account assign budget (default 8 per 20 min) |
+| `GC_PROFILE_OAUTH_CLIENT` | path to your own Desktop OAuth client JSON (loopback sign-in only), in case Google ever blocks the official CLI's |
+| `GC_PROFILE_TAILSCALE_VERSION`, `GC_PROFILE_TAILSCALE_SHA256_AMD64`/`_ARM64`, `GC_PROFILE_TAILSCALE_BASE_URL` | move or mirror the tailscale pin |
+| `GC_PROFILE_PODVM_URL`, `GC_PROFILE_PODVM_SHA256`, `GC_PROFILE_PODVM_IMAGE` | move or mirror the podvm pin used by `measure --only podutils` |
+| `TS_API_KEY_FILE`, `TS_AUTH_KEY_FILE` | defaults for `tailscale up --api-key-file` / `--authkey-file` |
+| `COLAB_CLI_REQUEST_TIMEOUT` | the official CLI's request timeout, honoured too |
 
 ## Exit codes and JSON
 

@@ -39,6 +39,9 @@ def profile_env(profile: Profile, base: dict | None = None) -> dict[str, str]:
     env["PYTHON_KEYRING_BACKEND"] = "gcprofile.keyring_backend.ProfileKeyring"
     env[PROFILE_DIR_ENV] = str(profile_dir(profile.name))
     env["GC_PROFILE"] = profile.name
+    # `--auth=adc` inside a profile must read that profile's gcloud config,
+    # never the real user's (APPDATA on Windows is otherwise shared).
+    env["CLOUDSDK_CONFIG"] = str(profile_home(profile.name) / ".gcloud")
     # 0.8.x allocates through the tunnel API; keep every profile on it until
     # the pin moves to 1.0 (public API + quota project, google-colab-cli#289).
     env["COLAB_CLI_PUBLIC_API"] = "0"
@@ -53,8 +56,17 @@ def colab_command(*args: str) -> list[str]:
     return [sys.executable, "-m", "colab_cli.cli", *args]
 
 
+BLOCKED = {"update": "uv.lock pins the official CLI; upgrade gc_profile instead (git pull; uv sync --frozen)."}
+
+
 def exec_passthrough(profile: Profile, args: list[str]) -> int:
     """Hand the terminal to the official CLI and return its exit code."""
+    from .errors import GcError
+
+    for word in args[:1]:
+        if word in BLOCKED:
+            raise GcError("blocked_command", f"`colab {word}` is disabled inside gc_profile.", hint=BLOCKED[word],
+                          exit_code=2)
     try:
         return subprocess.call(colab_command(*args), env=profile_env(profile))
     except KeyboardInterrupt:

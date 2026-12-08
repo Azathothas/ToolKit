@@ -216,7 +216,7 @@ def download_verified(url, destination, expected_sha256, expected_size, timeout=
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > expected_size + (1 << 20):
+                if expected_size is not None and total > expected_size + (1 << 20):
                     raise ValueError("download exceeds the pinned size of {} bytes".format(expected_size))
                 digest.update(chunk)
                 out.write(chunk)
@@ -229,7 +229,7 @@ def download_verified(url, destination, expected_sha256, expected_size, timeout=
     record["seconds"] = round(time.perf_counter() - began, 3)
     record["bytes"] = total
     record["sha256"] = digest.hexdigest()
-    if record["sha256"] != expected_sha256 or total != expected_size:
+    if record["sha256"] != expected_sha256 or (expected_size is not None and total != expected_size):
         os.unlink(partial)
         record["verified"] = False
         record["error"] = "sha256/size mismatch: refusing to run the download"
@@ -507,6 +507,10 @@ def parse_args(argv):
                         help="extra --podvm-tier runs after the default ladder ({}; 'none' for none)".format(
                             ",".join(KNOWN_TIERS)))
     parser.add_argument("--image", default=DEFAULT_IMAGE, help="image for the quick-start run")
+    parser.add_argument("--url", default=PODVM_URL, help="podvm binary URL (a mirror of the pinned release)")
+    parser.add_argument("--sha256", default=PODVM_SHA256, help="expected SHA-256 of the binary at --url")
+    parser.add_argument("--size", type=int, default=None,
+                        help="expected size in bytes (default: the pinned size, or unchecked with a custom --sha256)")
     parser.add_argument("--base", default=None, help="parent of the temporary work directory (default: system temp)")
     parser.add_argument("--deadline", type=float, default=1500.0,
                         help="overall seconds after which remaining podvm steps are skipped (cleanup still runs)")
@@ -527,12 +531,13 @@ def _install_signal_handlers(handler):
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    expected_size = args.size if args.size is not None else (PODVM_SIZE if args.sha256 == PODVM_SHA256 else None)
     started = time.monotonic()
     machine = platform.machine().lower()
     result = {
         "schema": SCHEMA, "kind": KIND, "version": VERSION, "startedAt": utc_now(),
-        "pin": {"tool": "podvm", "tag": PODVM_TAG, "asset": PODVM_ASSET, "url": PODVM_URL,
-                "sha256": PODVM_SHA256, "bytes": PODVM_SIZE},
+        "pin": {"tool": "podvm", "tag": PODVM_TAG if args.sha256 == PODVM_SHA256 else "custom", "asset": PODVM_ASSET,
+                "url": args.url, "sha256": args.sha256, "bytes": expected_size},
         "host": {
             "machine": machine,
             "kvmExists": os.path.exists("/dev/kvm"),
@@ -554,7 +559,7 @@ def main(argv=None):
             result["workdir"] = workdir
             session = PodvmSession(workdir, started + args.deadline)
             log("podutils: downloading {} {}".format(PODVM_ASSET, PODVM_TAG))
-            download = download_verified(PODVM_URL, session.binary, PODVM_SHA256, PODVM_SIZE)
+            download = download_verified(args.url, session.binary, args.sha256, expected_size)
             result["download"] = download
             if not download.get("verified"):
                 result["error"] = download.get("error") or "download not verified"

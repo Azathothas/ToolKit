@@ -74,7 +74,7 @@ def test_newer_schema_is_refused(isolated):
 
 
 def test_invalid_file_is_refused_not_rewritten(isolated):
-    isolated.write_text(json.dumps({"profiles": {"list": {}}}))
+    isolated.write_text(json.dumps({"profiles": {"a": {"aliases": ["b"]}, "b": {}}}))
     before = isolated.read_bytes()
     with pytest.raises(GcError):
         Config.load()

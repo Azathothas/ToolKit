@@ -86,6 +86,12 @@ def process_started(pid: int | None) -> str | None:
         stat = Path(f"/proc/{int(pid)}/stat").read_text()
         return stat.rsplit(")", 1)[1].split()[19]
     except (OSError, IndexError):
+        pass
+    try:  # macOS/BSD: no /proc, ask ps for the start time
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
+                                 timeout=5).stdout.strip()
+        return started or "unknown"
+    except (OSError, subprocess.SubprocessError):
         return "unknown"
 
 
@@ -218,17 +224,34 @@ def stop(profile: Profile, name: str, *, quiet: bool = False) -> dict:
     return {"name": name, "state": "stopped", "terminated": terminated, "changed": True}
 
 
+def resume(profile: Profile, *, out=None) -> list[dict]:
+    """Restart supervisors that died while their runtime still has a local session."""
+    from .runtimes import _local_sessions
+
+    sessions = _local_sessions(profile)
+    resumed = []
+    for current in all_status(profile):
+        name = current.get("name")
+        if current.get("state") != "dead" or name not in sessions:
+            continue
+        status_ = start(profile, name, interval_minutes=float(current.get("intervalMinutes") or 20),
+                        mode=current.get("mode") or "both", max_hours=float(current.get("maxHours") or 24))
+        resumed.append(status_)
+    return resumed
+
+
 # ---- the supervisor --------------------------------------------------------------------------
 
 def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float) -> int:
     """The supervisor loop (runs detached; output goes to the .log file)."""
-    from . import kernel, ledger, oauth
-    from .colab import ColabApi
+    from . import kernel, ledger
+    from .colab import api_for
     from .runtimes import _local_sessions
 
     path = _state_path(profile, name)
     deadline = time.monotonic() + max_hours * 3600
-    failures = pings = 0
+    failures = pings = ping_failures = 0
+    effective_mode = mode
     reason = "max_hours"
     signalled = {"flag": False}
 
@@ -266,25 +289,43 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
             break
         ok = False
         notes = []
+        fields: dict = {}
         try:
-            with ColabApi(oauth.load_credentials(profile)) as api:
-                if api.refresh_proxy(session.endpoint) is None:
-                    reason = "runtime_gone"
-                    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=session.endpoint,
-                                  key=session.endpoint, note="seen by keep-alive")
-                    break
-                if mode in ("ping", "both"):
-                    code = api.keep_alive(session.endpoint)
-                    notes.append(f"ping HTTP {code}")
-                    ok = code < 400
-            if mode in ("exec", "both"):
+            with api_for(profile) as api:
+                if api.refresh_proxy(session.endpoint, url=session.url) is None:
+                    if api.confirm_gone(endpoint=session.endpoint, url=session.url, token=session.token):
+                        reason = "runtime_gone"
+                        ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=session.endpoint,
+                                      key=session.endpoint, note="seen by keep-alive")
+                        break
+                    notes.append("listing lacks the runtime but it still answers")
+                if effective_mode in ("ping", "both"):
+                    verdict = api.keep_alive(session.endpoint)
+                    notes.append(f"ping {verdict}")
+                    fields["pingStatus"] = verdict
+                    if verdict == "ok":
+                        fields["lastPingOkAt"] = iso()
+                        ping_failures = 0
+                        ok = True
+                    elif verdict != "unknown":
+                        ping_failures += 1
+                    if ping_failures >= MAX_FAILURES and effective_mode == "both":
+                        # The route moved or vanished: keep going on kernel activity alone.
+                        effective_mode = "exec"
+                        fields["degraded"] = f"ping route failing ({verdict}); exec only"
+                        ledger.record("keepalive.degraded", profile=profile.name, name=name,
+                                      key=f"{profile.name}/{name}", note=fields["degraded"])
+            if effective_mode in ("exec", "both"):
                 try:
                     result = kernel.execute(profile, name, "pass", timeout=120, prelude=False, history=False)
                     notes.append(f"exec exit {result.exit_code}")
-                    ok = ok or result.exit_code == 0
+                    if result.exit_code == 0:
+                        fields["lastExecOkAt"] = iso()
+                        ok = True
                 except GcError as error:
                     if error.reason == "exec_idle_timeout":
                         notes.append("exec queued behind a running cell (kernel busy: alive)")
+                        fields["lastExecOkAt"] = iso()
                         ok = True
                     else:
                         raise
@@ -295,7 +336,8 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
         pings += 1
         failures = 0 if ok else failures + 1
         log("; ".join(notes) or "no signal sent")
-        update(pings=pings, failures=failures, **({"lastOkAt": iso()} if ok else {"lastErrorAt": iso()}))
+        update(pings=pings, failures=failures, effectiveMode=effective_mode, **fields,
+               **({"lastOkAt": iso()} if ok else {"lastErrorAt": iso()}))
         if failures >= MAX_FAILURES:
             reason = "too_many_failures"
             break

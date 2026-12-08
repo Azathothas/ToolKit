@@ -73,32 +73,85 @@ def mint_key(api_key: str, tags: list[str], description: str) -> str:
     return response.json()["key"]
 
 
+def pin() -> dict:
+    """The tailscale release to install: pinned here, overridable without a code change.
+
+    GC_PROFILE_TAILSCALE_VERSION with GC_PROFILE_TAILSCALE_SHA256_AMD64 / _ARM64
+    move the pin; GC_PROFILE_TAILSCALE_BASE_URL points at a mirror laid out like
+    pkgs.tailscale.com/stable.
+    """
+    version = os.environ.get("GC_PROFILE_TAILSCALE_VERSION", VERSION)
+    sha = dict(SHA256)
+    for arch in ("amd64", "arm64"):
+        override = os.environ.get(f"GC_PROFILE_TAILSCALE_SHA256_{arch.upper()}")
+        if override:
+            sha[arch] = override.lower()
+        elif version != VERSION:
+            sha.pop(arch, None)  # a moved version without its checksum is refused
+    base = os.environ.get("GC_PROFILE_TAILSCALE_BASE_URL", "https://pkgs.tailscale.com/stable").rstrip("/")
+    return {"version": version, "sha256": sha, "base": base}
+
+
+def tarball_url(release: dict, arch: str) -> str:
+    return f"{release['base']}/tailscale_{release['version']}_{arch}.tgz"
+
+
+def guest_install_code(release: dict, local_tarball: str | None = None) -> str:
+    """Kernel code that installs tailscale from the pin (or a tarball already pushed to the guest)."""
+    return f"""
+import hashlib, json, os, platform, tarfile, urllib.request
+release = {json.dumps(release)}
+local = {local_tarball!r}
+base = '/opt/gc_profile/tailscale'
+def result(**fields):
+    print('GCP_RESULT ' + json.dumps(fields))
+arch = {{'x86_64': 'amd64', 'aarch64': 'arm64'}}.get(platform.machine())
+binary = os.path.join(base, 'tailscale')
+marker = os.path.join(base, 'version')
+current = open(marker).read().strip() if os.path.exists(marker) and os.path.exists(binary) else None
+if arch is None:
+    result(ok=False, reason='unsupported_arch', machine=platform.machine())
+elif current == release['version']:
+    result(ok=True, installed='already', version=release['version'], arch=arch)
+elif arch not in release['sha256']:
+    result(ok=False, reason='pin_missing', arch=arch)
+else:
+    os.makedirs(base, exist_ok=True)
+    try:
+        if local:
+            data = open(local, 'rb').read()
+            os.unlink(local)
+        else:
+            url = release['base'] + '/tailscale_' + release['version'] + '_' + arch + '.tgz'
+            data = urllib.request.urlopen(url, timeout=120).read()
+    except Exception as error:
+        result(ok=False, reason='pin_unavailable', arch=arch, error=type(error).__name__ + ': ' + str(error)[:200])
+    else:
+        if hashlib.sha256(data).hexdigest() != release['sha256'][arch]:
+            result(ok=False, reason='pin_mismatch', arch=arch)
+        else:
+            path = os.path.join(base, 'ts.tgz')
+            open(path, 'wb').write(data)
+            with tarfile.open(path) as tar:
+                for member in tar.getmembers():
+                    if member.name.endswith(('/tailscale', '/tailscaled')):
+                        member.name = os.path.basename(member.name)
+                        tar.extract(member, base)
+            os.unlink(path)
+            open(marker, 'w').write(release['version'])
+            result(ok=True, installed='now', version=release['version'], arch=arch, source='host' if local else 'guest')
+"""
+
+
 def guest_up_code(staged_key: str, hostname: str, ssh: bool) -> str:
-    """Kernel code that installs the pinned tailscale and joins with the staged key file."""
+    """Kernel code that starts tailscaled (userspace) and joins with the staged key file."""
     flags = ["--hostname", hostname, "--accept-dns=false", "--accept-routes=false", "--timeout=120s"]
     if ssh:
         flags.append("--ssh")
     return f"""
-import hashlib, os, platform, subprocess, tarfile, time, urllib.request, json
-VERSION = {VERSION!r}
-SHA = {json.dumps(SHA256)}
-arch = {{'x86_64': 'amd64', 'aarch64': 'arm64'}}[platform.machine()]
+import json, os, subprocess, time
 base = '/opt/gc_profile/tailscale'
-os.makedirs(base, exist_ok=True)
 binary = os.path.join(base, 'tailscale')
-if not os.path.exists(binary):
-    url = f'https://pkgs.tailscale.com/stable/tailscale_{{VERSION}}_{{arch}}.tgz'
-    data = urllib.request.urlopen(url, timeout=120).read()
-    if hashlib.sha256(data).hexdigest() != SHA[arch]:
-        raise SystemExit('tailscale tarball checksum mismatch')
-    path = os.path.join(base, 'ts.tgz')
-    open(path, 'wb').write(data)
-    with tarfile.open(path) as tar:
-        for member in tar.getmembers():
-            if member.name.endswith(('/tailscale', '/tailscaled')):
-                member.name = os.path.basename(member.name)
-                tar.extract(member, base)
-    os.unlink(path)
 sock = '/run/gc_tailscaled.sock'
 if not os.path.exists(sock):
     subprocess.Popen(['setsid', os.path.join(base, 'tailscaled'), '--tun=userspace-networking', '--state=mem:',
@@ -128,9 +181,35 @@ s = subprocess.run([binary, '--socket', sock, 'status', '--json'], capture_outpu
 info = json.loads(s.stdout) if s.returncode == 0 else {{}}
 me = info.get('Self') or {{}}
 print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'),
-                                   'hostname': me.get('HostName'), 'version': VERSION}}))
+                                   'hostname': me.get('HostName'), 'reason': None if r.returncode == 0 else 'join_failed'}}))
 raise SystemExit(r.returncode)
 """
+
+
+def host_tarball(release: dict, arch: str) -> bytes:
+    """Fetch (and cache, by checksum) the pinned tarball on this machine, for a guest without egress."""
+    import hashlib
+
+    import requests
+
+    from .config import data_dir
+
+    expected = release["sha256"].get(arch)
+    if not expected:
+        raise GcError("pin_missing", f"No checksum pinned for tailscale {release['version']} on {arch}.")
+    cache = data_dir() / "cache" / f"tailscale-{expected}.tgz"
+    if cache.exists() and hashlib.sha256(cache.read_bytes()).hexdigest() == expected:
+        return cache.read_bytes()
+    try:
+        data = requests.get(tarball_url(release, arch), timeout=(10, 300)).content
+    except requests.RequestException as error:
+        raise GcError("pin_unavailable", f"tailscale {release['version']} cannot be downloaded here either: {error}",
+                      hint="Set GC_PROFILE_TAILSCALE_BASE_URL to a mirror, or move the pin.") from None
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise GcError("pin_mismatch", f"The tailscale {release['version']} tarball does not match its pinned checksum.")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(data)
+    return data
 
 
 GUEST_DOWN = """
@@ -208,17 +287,39 @@ def cmd_tailscale(args, out: Output):
         import base64
         import secrets
 
+        release = pin()
+        installed = parse_result(_exec_capture(profile, name, guest_install_code(release), 600,
+                                               history=False).stdout or "") or {"ok": False, "reason": "no_result"}
+        if not installed.get("ok") and installed.get("reason") == "pin_unavailable":
+            # The runtime cannot reach the release host: fetch it here and push it over.
+            out.info("The runtime cannot download tailscale; sending it from this machine...")
+            from .runtimes import upload_bytes
+
+            staged_tarball = f"tmp/gc_ts_{secrets.token_hex(8)}.tgz"
+            upload_bytes(profile, name, staged_tarball, host_tarball(release, installed.get("arch") or "amd64"))
+            installed = parse_result(_exec_capture(profile, name, guest_install_code(release, "/" + staged_tarball),
+                                                   600, history=False).stdout or "") or {"ok": False}
+        if not installed.get("ok"):
+            del key
+            raise GcError(installed.get("reason") or "tailscale_install_failed",
+                          f"tailscale could not be installed on '{name}'.", details=installed)
         staged = f"tmp/gc_ts_{secrets.token_hex(8)}.key"
-        _contents(profile, name)._request("PUT", staged, json_data={
-            "name": staged.rsplit("/", 1)[-1], "path": staged, "type": "file", "format": "base64",
-            "content": base64.b64encode(key.encode()).decode("ascii")})
-        del key
+        try:
+            _contents(profile, name)._request("PUT", staged, json_data={
+                "name": staged.rsplit("/", 1)[-1], "path": staged, "type": "file", "format": "base64",
+                "content": base64.b64encode(key.encode()).decode("ascii")})
+        except Exception as error:  # requests errors quote the proxy URL; GcError redacts it
+            raise GcError("upload_failed", f"Could not stage the key on '{name}': {error}") from None
+        finally:
+            del key
         result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh), 600,
                                history=False)
         data = parse_result(result.stdout or "") or {"ok": False}
+        data["version"] = installed.get("version")
         if data.get("ok"):
             ledger.record("tailscale.join", profile=profile.name, name=name, endpoint=endpoint,
-                          key=f"ts/{endpoint}", hostname=hostname, ips=data.get("ips"), keySource=source)
+                          key=f"ts/{endpoint}", hostname=hostname, ips=data.get("ips"), keySource=source,
+                          version=installed.get("version"))
         else:
             data["tail"] = (result.stdout or "")[-600:]
     elif args.action == "down":

@@ -218,7 +218,7 @@ def test_up_cpu_reroll_releases_mismatches(two_profiles, monkeypatch):
     monkeypatch.setattr(runtimes, "assign_tracked", lambda *a, **k: ({"endpoint": next(endpoints)}, "nbh", 1.0))
     monkeypatch.setattr(runtimes, "_write_session", lambda *a, **k: None)
     monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: next(models))
-    monkeypatch.setattr(runtimes, "release_tracked", lambda api, p, endpoint, name: released.append(endpoint))
+    monkeypatch.setattr(runtimes, "release_tracked", lambda api, p, endpoint, name, **kw: released.append(endpoint))
     args = Namespace(cpu="epyc", max_tries=5)
     response, _s, attempts = runtimes._assign_matching(None, profile, "dev", "highmem", args, Output(quiet=True))
     assert response["endpoint"] == "m-hm-3" and released == ["m-hm-1", "m-hm-2"]

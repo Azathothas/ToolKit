@@ -42,4 +42,13 @@ case "$(uname -s)" in
         fi
         ;;
 esac
-exec uv run --frozen --quiet --project "$here" gc_profile "$@"
+# Sync separately: on Windows a running gc_profile (a keep-alive, a long
+# measurement) can hold files uv wants to replace. Then run what is installed.
+quiet=
+for arg in "$@"; do
+    case $arg in -q | --quiet) quiet=1 ;; --) break ;; esac
+done
+if ! uv sync --frozen --quiet --project "$here" 2>/dev/null && [ -z "$quiet" ]; then
+    echo "gc_profile: warning: could not update the environment (files in use?); running the installed version" >&2
+fi
+exec uv run --frozen --no-sync --quiet --project "$here" python -m gcprofile "$@"
