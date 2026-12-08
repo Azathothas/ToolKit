@@ -47,7 +47,7 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
     two signals agree is gone (`runtime_gone`) ends it here.
     """
     from .colab import api_for
-    from .runtimes import _store
+    from .runtimes import _store, no_second_signal
 
     store = _store(profile)
     state = store.get(name)
@@ -76,7 +76,8 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
                                   hint="Start a new one: gc_profile up")
                 if gone is None:
                     raise GcError("meter_unavailable", f"'{name}' is missing from Colab's listing and nothing can "
-                                  "confirm whether it is gone.", hint="Retry in a minute; nothing was pruned.")
+                                  f"confirm whether it is gone ({no_second_signal(api)}).",
+                                  hint="Retry in a minute; nothing was pruned.")
                 raise GcError("listing_inconsistent", f"'{name}' is missing from Colab's listing but still answers.",
                               hint="Retry in a minute; nothing was pruned.")
     except GcError as error:
@@ -106,6 +107,28 @@ def _new_expiry(state, live):
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
     return expires if expires > datetime.now(timezone.utc) else None
+
+
+def remember_proxy(store, name: str, state, item):
+    """Keep NAME's session's proxy URL, token and expiry as fresh as the listing `item` (the runtime it names):
+    a session that runs no exec (SSH only, a ping keep-alive) still has a token for the proxy check once a
+    later listing misses the runtime. Written only when the token or URL changed, or the stored token is
+    within REFRESH_MARGIN of its expiry (or its expiry is unknown) and the listing moves it; best effort.
+    Returns the session as it now stands (`state` when nothing was written)."""
+    if item is None or not item.token or state is None:
+        return state
+    fields = {"token": item.token, "url": item.url or state.url, "token_expires_at": _new_expiry(state, item)}
+    expires = state.token_expires_at
+    if expires is not None and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    near = expires is None or expires - datetime.now(timezone.utc) <= REFRESH_MARGIN
+    if (item.token == state.token and fields["url"] == state.url
+            and not (near and fields["token_expires_at"] not in (None, expires))):
+        return state
+    try:
+        return store.update_if(name, state.endpoint, **fields) or state
+    except (GcError, OSError):
+        return state  # a lock or an unreadable file: the next listing tries again
 
 
 def _update(store, name: str, endpoint: str | None = None, **fields):
@@ -434,19 +457,24 @@ def _activity_path(profile: Profile, endpoint: str):
 ACTIVITY_SOURCES = ("kernel", "ssh", "proxy")
 
 
-def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False, source: str = "kernel") -> str | None:
+def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False, source: str = "kernel",
+                  nonce: bool = False) -> str | None:
     """Remember that the runtime saw activity now, and from what (ACTIVITY_SOURCES): Colab reclaims one idle
     for about 3 h. Returns what the file now holds (None when nothing was written).
 
     `refresh`: only update a file that exists. A cell still running when another process released the
-    runtime (and dropped its file) must not leave a new one behind.
+    runtime (and dropped its file) must not leave a new one behind. `nonce`: end the text with a word of its
+    own, for a note that may be taken back (take_back_activity): another session's note in the same second
+    then differs from it, and is never taken back with it.
     """
+    import uuid
+
     from .fsutil import atomic_write, iso
 
     path = _activity_path(profile, endpoint)
     if path is None or (refresh and not path.exists()):
         return None
-    text = f"{iso()} {source}"
+    text = f"{iso()} {source}" + (f" {uuid.uuid4().hex[:8]}" if nonce else "")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, text.encode("ascii"))
@@ -495,7 +523,8 @@ def _raw_activity(profile: Profile, endpoint: str) -> str | None:
 def activity(profile: Profile, endpoint: str) -> tuple[str | None, str | None]:
     """(when, source): the runtime's last activity gc_profile saw, and what it was (ACTIVITY_SOURCES; None for
     a file written before sources were recorded), or (None, None)."""
-    when, _, source = (_raw_activity(profile, endpoint) or "").partition(" ")
+    when, _, rest = (_raw_activity(profile, endpoint) or "").partition(" ")
+    source = rest.split(" ", 1)[0]  # a note that may be taken back ends with a nonce (note_activity)
     return (when or None), (source if when and source in ACTIVITY_SOURCES else None)
 
 

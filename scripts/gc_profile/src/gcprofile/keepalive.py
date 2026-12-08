@@ -897,7 +897,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     from . import kernel, ledger
     from .colab import api_for
     from .compat import read_sessions
-    from .runtimes import _store, forget_gone
+    from .runtimes import _store, forget_gone, no_second_signal
 
     log(f"keep-alive for {profile.name}/{name} ({endpoint or 'its session'}): every {interval_minutes:g} min, "
         f"mode={mode}, pid {os.getpid()}, console window: {console_attached()}")
@@ -946,13 +946,17 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
         try:
             with api_for(profile) as api:
                 try:
-                    if api.refresh_proxy(session.endpoint, url=session.url) is None:
+                    listed = api.refresh_proxy(session.endpoint, url=session.url)
+                    if listed is not None:
+                        # Kept fresh without an exec (--mode ping): the proxy check needs a live token.
+                        kernel.remember_proxy(_store(profile), name, session, listed)
+                    else:
                         verdict = api.confirm_gone(endpoint=session.endpoint, url=session.url, token=session.token,
                                                    expires=session.token_expires_at)
                         gone = bool(verdict)
                         if not gone:
                             notes.append("listing lacks the runtime but it still answers" if verdict is False
-                                         else "listing lacks the runtime and the meter is unavailable")
+                                         else f"listing lacks the runtime and {no_second_signal(api)}")
                 except GcError as error:
                     # Unknown, not a failed cycle: the stored token may still be good for the no-op.
                     notes.append(f"listing unknown ({error.reason}: {error.message})")

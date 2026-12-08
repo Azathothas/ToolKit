@@ -565,11 +565,13 @@ class ColabApi:
         the proxy), None when it could not be asked. 401/403 are what an
         expired proxy token gets (it lasts about an hour) and 5xx what a busy
         edge gets: neither says the runtime is gone. A token known to be
-        expired is not even tried.
+        expired is not even tried on the tunnel, where the meter stands in;
+        on the public backend, which has no meter, it is: a 404/410 still
+        says gone, and its 401/403 is unknown as ever.
         """
         if not url or not token:
             return None
-        if expires is not None:
+        if expires is not None and self.backend != "public":
             if expires.tzinfo is None:
                 expires = expires.replace(tzinfo=timezone.utc)
             if expires <= datetime.now(timezone.utc):

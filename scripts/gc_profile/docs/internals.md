@@ -203,7 +203,8 @@ though null): it was assigned at some unknown time before that line, so
 `createdAt` and `ageMinutes` are null for it, and `expectedReclaimAt` too
 unless its activity file says more (then it counts from that). `ps` skips
 this while the profile's assign lock is held (`throttle.assign_busy`, which
-does not wait): a `colab new` holds it for its whole run and records its own
+does not wait; a lock that fails other than by its timeout, an I/O error,
+is said in a warning and read as held): a `colab new` holds it for its whole run and records its own
 session (`purpose: colab`) as it ends, so a `ps` meanwhile no longer labels
 that session `reconciled` first. A pass-through `run`, `ssh` or `exec` that
 creates a runtime holds no such lock: a `ps` while it runs can still record
@@ -307,10 +308,16 @@ edges answer 411.
   `assignments` when it is within 5 minutes of expiry; when that refresh
   fails (an OAuth refresh or listing error, a listing without the runtime
   that nothing confirms is gone) and the stored token has not expired yet,
-  it uses the stored one. The liveness probe
+  it uses the stored one. Every other listing that names a session stores
+  its token too (`kernel.remember_proxy`: `ps`, each keep-alive cycle, `up
+  NAME`, a lifetime poll), written only when the token or URL changed or the
+  stored one is within those 5 minutes of expiry: a session that runs no
+  exec (SSH only, `--mode ping`) keeps a live token, so when a later listing
+  misses the runtime its proxy can still be asked. The liveness probe
   (`GET <proxy>/api/kernels`) treats only 404/410 as "gone": 401/403 is what
   a stale token gets and 5xx what a busy edge gets, and a token known to be
-  expired is not tried at all (the meter decides instead).
+  expired is not tried on the tunnel (the meter decides instead); on the
+  public backend, which has no meter, it is (a 404/410 still says gone).
 - Tunnel runtimes have no runtime ID. (An earlier version recorded a made-up
   `r-<nbh uuid>`; it is ignored, since releases only ever go through the
   backend recorded with the runtime.)
@@ -343,8 +350,13 @@ by design:
   The meter is never a "gone" signal for a public runtime, even while the
   tunnel still answers (`ColabApi.meter_agrees` is None unless
   `backend == "tunnel"`): it counts the tunnel's runtimes, not this
-  listing's. There a proxy 200 means alive and a missing proxy means
-  unknown;
+  listing's. There a proxy 200 means alive, a 404/410 gone (asked even with
+  an expired token) and a missing proxy unknown; messages say "no second
+  signal exists on the public backend" (the reason stays
+  `meter_unavailable`). A runtime that stays unknown can be dropped with
+  `down NAME --forget`: `runtime.gone` with `verified: false`,
+  `forgotten: true`, after a warning, refused (`still_listed`) while it is
+  listed;
 - keep-alive runs on kernel activity alone (`--mode ping` is refused);
 - a runtime is released and verified only through the backend recorded with
   it, so switching a profile's backend never "releases" a runtime the other
@@ -361,9 +373,9 @@ by design:
 | answers an empty listing the meter contradicts (or cannot confirm, on the tunnel) | `listing_unverified`; `down --all` releases nothing and fails instead of "nothing to release" |
 | answers the meter with neither `consumptionRateHourly` nor `assignmentsCount` (a literal `{}`) | no information: never "0 runtimes", so never the second signal that a runtime is gone, nor a confirmation of an empty listing (a real meter sends its rate, 0 included; JSON omits only a zero count) |
 | cannot be asked (an OAuth refresh, a listing error, a changed schema) during a keep-alive cycle | the cycle's listing check is "unknown", not a failure: the no-op still runs (on the stored proxy token if needed) and only its own failure counts; a listing that shows the runtime gone (two signals) or replaced still stops the supervisor |
-| drops a runtime from the listing that still answers | keeps it, whatever the meter says (`confirm_gone`: the listing and the meter are one Colab service, so one glitch can fool both, and the runtime's own proxy is the only independent check; round 17 took one the meter did not count as gone, and round 18 reverted that), never assigns a duplicate; the meter is the second signal only when the proxy cannot be asked, and only on the tunnel (`listing_inconsistent`; `meter_unavailable` when no second signal exists). Observed live, Colab's proxy kept answering 200 with a real `/api/kernels` list for 1-2 min after an unassign (204, the listing empty, the meter at rate 0 and 0 assignments), 404 from about 2.3 min: a runtime released elsewhere is seen gone that much later, the safe direction. A session whose runtime the ledger records as released or gone (with no later `runtime.create`) is pruned by `ps` without asking the proxy at all; `down`'s own release is verified by the listing and the meter even while the proxy lingers (`verify_gone`: its unassign, answered 2xx or 404, is the evidence `confirm_gone` lacks) |
+| drops a runtime from the listing that still answers | keeps it, whatever the meter says (`confirm_gone`: the listing and the meter are one Colab service, so one glitch can fool both, and the runtime's own proxy is the only independent check; round 17 took one the meter did not count as gone, and round 18 reverted that), never assigns a duplicate; the meter is the second signal only when the proxy cannot be asked, and only on the tunnel (`listing_inconsistent`; `meter_unavailable` when no second signal exists). Observed live, Colab's proxy kept answering 200 with a real `/api/kernels` list for 1-2 min after an unassign (204, the listing empty, the meter at rate 0 and 0 assignments), 404 from about 2.3 min: a runtime released elsewhere is seen gone that much later, the safe direction. A session whose runtime the ledger records as released or gone (with no later `runtime.create`) is pruned by `ps` without asking the proxy at all; `down`'s own release is verified by the listing and the meter even while the proxy lingers (`verify_gone`: its unassign, answered 2xx or 404, is the evidence `confirm_gone` lacks); an unassign that raised (a network error, a 5xx, a timeout) is no such evidence, so then `confirm_gone`'s rules apply (a proxy 200 is alive, the meter counts only when the proxy cannot be asked) |
 | answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call) |
-| fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
+| fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` (verifiably: missing from the listing, and its proxy answers 404/410, or cannot be asked and the meter agrees) |
 | throttles an account (503 HTML, or 429, on POST assign; on the public backend a create operation failing with code 8, RESOURCE_EXHAUSTED) | `throttled` + per-account cooldown file (30 min, doubling to 60), whatever ErrorInfo comes with it (`RATE_LIMIT_EXCEEDED` stays in `details.errorInfo`); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the runtime cap; `up --profiles` fails over, but never over an assign whose outcome is unknown (`details.assignOutcome: "unknown"`): that one may still land, so it ends in `assign_in_doubt` |
 | kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate; while nothing has landed and the intent is younger than 15 minutes (45 while Colab cannot be asked about it), `up NAME` refuses (`assign_in_doubt`), `ps` lists it as `pendingAssigns` and `down --all` fails (not over one whose process still runs, `inProgress`, nor one without the sweep's `--label`s) |
 | leaves a kernel busy (an exec that timed out, Ctrl-C) | the cell is interrupted (`POST /api/kernels/<id>/interrupt`) if it was ours and had started; a command that finds the kernel busy fails `kernel_busy` |
@@ -541,7 +553,16 @@ nbh; `runtime.release`/`runtime.gone`, `keepalive.stop`, `tailscale.leave`,
 `measure.finish`, keyed by endpoint or run ID). `ps`, `up`, `exec`/`sh`
 and the keep-alive supervisor write `runtime.gone` (and drop the local
 session and `<profile>/activity/<endpoint>`) when two signals agree Colab
-reclaimed a runtime on its own. `ps` leaves a runtime whose owner is alive
+reclaimed a runtime on its own. A ledger runtime with no session (no proxy
+to ask, so the meter is the second signal) is closed by `ps` only when the
+listing also missed it at a check at least 3 min earlier
+(`runtimes.ORPHAN_DEBOUNCE`; the first miss is kept in
+`<profile>/orphans-missed.json`, and forgotten once it is listed again or
+closed): one glitch of the listing and the meter, one Colab service, cannot
+close it. `measure lifetime` does the same for its runtime
+(`GONE_CONFIRM_SECONDS`, `firstMissAt` in its polls), asking its proxy first.
+`down NAME --forget` writes `runtime.gone` with `verified: false`,
+`forgotten: true`. `ps` leaves a runtime whose owner is alive
 to that owner: a running keep-alive supervisor of that very runtime (each
 records the endpoint it was started for, and stops with `session_replaced`
 once its NAME names another one), or the unfinished measurement on this host
@@ -585,7 +606,8 @@ between: the bridge is the official CLI's code in a child process (gc_profile
 does not see its bytes), and with ssh-config's `ServerAliveInterval 30` bytes
 flow every 30 s anyway, so a byte count could not tell idle from busy. A
 session that never connected takes its start note back (only if nothing else
-noted activity since) and notes nothing at its end: `colab ssh` exits with
+noted activity since: the start note ends with a nonce, `... ssh 1f2e3d4c`,
+so another session's note in the same second is never taken for it) and notes nothing at its end: `colab ssh` exits with
 ssh's 255, the bridge (`ssh --proxy-mode`) with 1 (handshake failed) or 2 (no
 key or session), or the call was refused before the official CLI ran. A
 session ended by a signal (ssh ends its ProxyCommand with SIGHUP: 130 here)
@@ -622,8 +644,9 @@ did connect.
   `down --all --label token=fleet7`). Their values are still scrubbed by
   pattern, and `up` refuses a label value that looks like a credential, so
   what is stored is what was given. The assign budget counts each nbh once from its intent on
-  (so an assign of unknown outcome counts), and ignores adoptions and
-  failures that never reached the POST.
+  (so an assign of unknown outcome counts), and ignores adoptions, records
+  of a runtime found later (`purpose: reconciled`, or `assignedAt: null`)
+  and failures that never reached the POST.
 - `tailscale.join` records the socket tailscaled listens on (and the key's
   `minter`, `api` or `oauth`, and its `tags`); the leave logs out through that
   socket. `tailscale.leave` is written only when the node logged out, or its

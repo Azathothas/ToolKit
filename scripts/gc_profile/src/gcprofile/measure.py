@@ -33,6 +33,9 @@ GUEST_DIR = "/content/gc_profile"
 GUEST_FILES = ("probe.py", "bench.py", "microbench.c", "podutils.py")
 STEPS = ("probe", "bench", "podutils")
 RESULT_MARK = "GCP_RESULT "
+# lifetime records a runtime reclaimed only when a check at least this long after the first that found it gone
+# still does (about the proxy's measured linger after an unassign, 404 from about 2.3 min).
+GONE_CONFIRM_SECONDS = 180
 
 
 def add_commands(add) -> None:
@@ -482,8 +485,9 @@ def cmd_lifetime(args, out: Output):
     from . import keepalive, ledger
     from .colab import api_for
     from .kernel import forget_activity
-    from .runtimes import (_check_interval, _exec_capture, _local_sessions, _store, _write_session, assign_tracked,
-                           release_tracked, require_sessions)
+    from .kernel import remember_proxy
+    from .runtimes import (_check_interval, _exec_capture, _liveness, _local_sessions, _store, _write_session,
+                           assign_tracked, release_tracked, require_sessions)
 
     if args.keepalive != "none":
         _check_interval(args.interval)
@@ -524,24 +528,40 @@ def cmd_lifetime(args, out: Output):
         out.info(f"[{run_id}] holding {endpoint}; polling every {args.poll:g} min (keep-alive: {args.keepalive}).")
         start = time.monotonic()
         deadline = start + args.max_hours * 3600
+        state = _local_sessions(profile).get(name)
+        first_miss = None  # (monotonic, minutes, iso) of the first poll that found it gone, until confirmed
         while time.monotonic() < deadline:
             time.sleep(args.poll * 60)
             try:
                 with api_for(profile) as api:
-                    present = api.refresh_proxy(endpoint) is not None
-                    if not present and not api.confirm_gone(endpoint=endpoint):
-                        present = True  # not listed, but a second signal says it is still there
+                    # The session as it now stands (its keep-alive may have refreshed the token), else the last.
+                    now_state = _local_sessions(profile).get(name)
+                    state = now_state if now_state is not None and now_state.endpoint == endpoint else state
+                    live = api.refresh_proxy(endpoint)
+                    present = live is not None
+                    if present:
+                        state = remember_proxy(_store(profile), name, state, live)  # fresh for the proxy check
+                    elif not api.confirm_gone(**(_liveness(state) if state is not None else {"endpoint": endpoint})):
+                        present = True  # not listed, but its proxy answers (or nothing confirms it is gone)
                     meter = api.ccu_info()
             except GcError as error:
                 append_jsonl(run_dir / "polls.jsonl", {"at": iso(), "error": error.reason})
                 continue
             elapsed = round((time.monotonic() - start) / 60, 1)
-            append_jsonl(run_dir / "polls.jsonl", {"at": iso(), "minutes": elapsed, "present": present,
-                                                   "balance": meter.get("currentBalance"),
-                                                   "rate": meter.get("consumptionRateHourly"),
-                                                   "keepalive": keepalive.status(profile, name).get("state")})
-            if not present:
-                gone_at = elapsed
+            if present:
+                first_miss = None
+            elif first_miss is None:
+                first_miss = (time.monotonic(), elapsed, iso())
+            poll = {"at": iso(), "minutes": elapsed, "present": present, "balance": meter.get("currentBalance"),
+                    "rate": meter.get("consumptionRateHourly"),
+                    "keepalive": keepalive.status(profile, name).get("state")}
+            if first_miss is not None:
+                poll["firstMissAt"] = first_miss[2]
+            append_jsonl(run_dir / "polls.jsonl", poll)
+            # Gone only when a second check, GONE_CONFIRM_SECONDS later, still finds it gone: one glitch of the listing
+            # and the meter (one Colab service) must not end the run while the runtime bills on untracked.
+            if first_miss is not None and time.monotonic() - first_miss[0] >= GONE_CONFIRM_SECONDS:
+                gone_at = first_miss[1]
                 break
     except BaseException as error:
         manifest["error"] = (error.as_dict() if isinstance(error, GcError)

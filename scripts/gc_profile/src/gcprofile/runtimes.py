@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from .config import NAME_RE, Config, Profile, config_path, device_name, profile_home, sessions_path
 from .errors import GcError, UsageError
 from .fsutil import find_tool, no_window
-from .kernel import _raw_activity, activity, forget_activity, note_activity, take_back_activity
+from .kernel import _raw_activity, activity, forget_activity, note_activity, remember_proxy, take_back_activity
 from .keepalive import MAX_INTERVAL
 from .output import Output, kv, rows_error, table
 
@@ -58,6 +58,9 @@ IDLE_RECLAIM = timedelta(minutes=175)
 # No measurement runs longer (lifetime's --max-hours is at most 168): one whose start is older is over,
 # whatever process now has its pid.
 MEASURE_MAX = timedelta(hours=170)
+# `ps` closes a ledger runtime with no session (no proxy to ask) only when the listing missed it at a check this
+# much earlier too: about the proxy's measured linger after an unassign, past one glitch of the listing and meter.
+ORPHAN_DEBOUNCE = timedelta(minutes=3)
 # Answers after which nothing can land under the nbh, once `find` confirms nothing did.
 REFUSALS = ("throttled", "too_many_assignments", "rate_limited")
 LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,63}\Z")
@@ -112,6 +115,9 @@ def add_commands(add) -> None:
                    help="with --all: also runtimes gc_profile did not create (browser notebooks, GPUs)")
     p.add_argument("--label", action="append", default=[], metavar="K=V",
                    help="with --all: only runtimes started with these labels")
+    p.add_argument("--forget", action="store_true",
+                   help="escape hatch for one NAME that Colab no longer lists but nothing can confirm gone: drop "
+                        "its session and close it in the ledger unverified (if it still runs, it bills untracked)")
 
     p = add("exec", "run Python on a runtime's kernel: -- CODE, -f FILE, or -f - (stdin)")
     p.add_argument("target", nargs="?", help="session name (default: the only one)")
@@ -745,16 +751,18 @@ def _intent_in_progress(item: dict, age: timedelta | None) -> bool:
 
 def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = None,
                 token: str | None = None, runtime_id: str | None = None, expires=None,
-                wait: float = 30.0) -> bool | None:
+                wait: float = 30.0, failed: bool = False) -> bool | None:
     """Whether a runtime gc_profile just tried to release is gone; True only with two signals.
 
     `released`: what its unassign answered: True (2xx: released now), else None (404, or the call failed).
     Signal 1 is always its absence from the listing. Signal 2: the 2xx itself, or its own proxy answering
     404/410, or the meter agreeing (on the tunnel, whose meter it is) even while that proxy still answers
     200: it lingers after an unassign (200 for a minute or more, 404 from about 2.3 min), and `down` waits
-    30 s, not minutes. Right after gc_profile's own unassign of this very runtime, the listing and the meter
-    agreeing are enough; confirm_gone, which has no such call behind it, takes a proxy 200 as alive. None
-    when the signals disagree after `wait` seconds."""
+    30 s, not minutes. Right after gc_profile's own unassign of this very runtime (answered 2xx or 404), the
+    listing and the meter agreeing are enough. `failed`: the unassign raised (a network error, a 5xx, a
+    timeout), so nothing says it took effect: confirm_gone's rules then, a proxy that answers is alive and
+    the meter stands in only when the proxy cannot be asked. None when the signals disagree after `wait`
+    seconds."""
     import time as _time
 
     deadline = _time.monotonic() + wait
@@ -772,9 +780,10 @@ def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = 
         if not present:
             if released is True:
                 return True
-            if api.proxy_alive(url, token, expires) is False:
+            alive = api.proxy_alive(url, token, expires)
+            if alive is False:
                 return True
-            if api.meter_agrees(len(live)):
+            if not (failed and alive) and api.meter_agrees(len(live)):
                 return True
         if _time.monotonic() >= deadline:
             return False if present else None
@@ -812,7 +821,7 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
     except GcError as failure:
         error = failure.as_dict()
     gone = verify_gone(api, endpoint=endpoint, released=released, url=url, token=token, runtime_id=runtime_id,
-                       expires=expires, wait=30 if error is None else 5)
+                       expires=expires, wait=30 if error is None else 5, failed=error is not None)
     tracked = any(i.get("endpoint") == endpoint for i in ledger.open_items())
     if gone is True and (released or tracked or name):
         ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
@@ -990,7 +999,9 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
             recovered = True
         with _api(profile) as api:
             live = api.refresh_proxy(existing.endpoint, url=existing.url)
-            if live is None:
+            if live is not None:
+                remember_proxy(_store(profile), name, existing, live)
+            else:
                 gone = api.confirm_gone(**_liveness(existing))
                 if gone is False:
                     raise GcError("listing_inconsistent",
@@ -999,8 +1010,9 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                 if gone is None:
                     raise GcError("meter_unavailable",
                                   f"'{name}' ({existing.endpoint}) is missing from Colab's listing and nothing "
-                                  "can confirm it is gone (its proxy cannot be asked, the meter is unavailable).",
-                                  hint="Refusing to assign a duplicate; retry in a minute, or down it first.")
+                                  f"can confirm it is gone ({no_second_signal(api)}).",
+                                  hint=f"Refusing to assign a duplicate; retry in a minute, or down it first "
+                                       f"(gc_profile -p {profile.name} down {name}; --forget drops it unverified).")
                 # Its keep-alive goes with it: it would otherwise hold the runtime assigned next under NAME.
                 stop_bound_supervisor(profile, name, existing.endpoint, reason=keepalive.RUNTIME_GONE)
                 forget_gone(profile, name, existing.endpoint, note="confirmed gone at up")
@@ -1346,6 +1358,38 @@ def cmd_adopt(args, out: Output):
                                or "Nothing to adopt."))
 
 
+def no_second_signal(api) -> str:
+    """Why nothing but the listing can say whether a runtime is gone: its proxy cannot be asked, and the meter is
+    unavailable (tunnel) or does not exist (the public backend, whose runtimes the tunnel's meter does not count)."""
+    return ("no second signal exists on the public backend (its proxy cannot be asked, and it has no meter)"
+            if api.backend == "public" else "the meter is unavailable")
+
+
+def _orphans_missed(profile: Profile, orphans: list[str]) -> dict:
+    """endpoint -> when `ps` first found each of `orphans` (ledger runtimes with no session) missing from the
+    listing, kept in <profile>/orphans-missed.json: this check's own time for one not seen missing before; one
+    not among `orphans` any more (listed again, closed) is forgotten."""
+    from . import ledger
+    from .config import profile_dir
+    from .fsutil import iso, read_json, write_json
+
+    path = profile_dir(profile.name) / "orphans-missed.json"
+    try:
+        known = read_json(path, default={})
+    except (GcError, OSError):
+        known = None  # unreadable: every orphan starts again from now, the safe direction
+    known = known if isinstance(known, dict) else {}
+    now = iso()
+    missed = {e: known[e] if ledger.parse_at(known.get(e)) else now for e in orphans}
+    if missed != known:
+        with contextlib.suppress(GcError, OSError):
+            if missed:
+                write_json(path, missed)
+            else:
+                path.unlink(missing_ok=True)
+    return {e: ledger.parse_at(at) for e, at in missed.items()}
+
+
 def _safe_meter(api) -> dict | None:
     try:
         return api.ccu_info()
@@ -1389,7 +1433,10 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         records = ledger.entries()
         ended = _ended(records)
         for name, state in sessions.items():
-            if any(item.matches(state.endpoint, state.url) for item in live):
+            listed = next((item for item in live if item.matches(state.endpoint, state.url)), None)
+            if listed is not None:
+                if prune:  # its token stays fresh without an exec: the proxy check needs it (remember_proxy)
+                    remember_proxy(_store(profile), name, state, listed)
                 continue
             end = ended.get(state.endpoint)
             if prune and end:
@@ -1418,8 +1465,8 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                             note="confirmed gone at ps (reclaimed or released elsewhere)")
                 out.warn(f"'{name}' ({state.endpoint}) is gone from the server; pruned it locally.")
             elif gone is None:
-                out.warn(f"'{name}' ({state.endpoint}) is missing from Colab's listing and the meter is unavailable "
-                         "to confirm it is gone; kept.")
+                out.warn(f"'{name}' ({state.endpoint}) is missing from Colab's listing and {no_second_signal(api)} "
+                         f"to confirm it is gone; kept (gc_profile -p {profile.name} down {name} --forget drops it).")
             else:
                 out.warn(f"'{name}' ({state.endpoint}) is missing from Colab's listing but still answers; kept.")
         sessions = _local_sessions(profile)
@@ -1429,18 +1476,27 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         orphans = [e for e in open_runtimes if prune and e and e not in live_endpoints
                    and e not in {s.endpoint for s in sessions.values()}
                    and not _owner(profile, open_runtimes[e].get("name"), e, records)]
-        if orphans:
-            # No session, so no proxy to ask: the meter is the second signal (on the tunnel, whose meter it is).
-            agrees = api.meter_agrees(len(live))
-            if agrees is None:
-                out.warn(f"{len(orphans)} ledger runtime(s) are not listed and the meter is unavailable; kept open.")
-            elif agrees:
-                for endpoint in orphans:
-                    forget_gone(profile, open_runtimes[endpoint].get("name"), endpoint,
-                                note="not listed and the meter agrees (reclaimed or released elsewhere)")
-            else:
+        if prune:
+            # No session, so no proxy to ask: the meter is the second signal (on the tunnel, whose meter it is),
+            # and only for one also missing at a check ORPHAN_DEBOUNCE earlier (one glitch can fool both).
+            missed = _orphans_missed(profile, orphans)
+            agrees = api.meter_agrees(len(live)) if orphans else None
+            if orphans and agrees is None:
+                out.warn(f"{len(orphans)} ledger runtime(s) are not listed and {no_second_signal(api)}; kept open.")
+            elif orphans and not agrees:
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed but the meter disagrees; kept open.")
-        if prune and readable and not throttle.assign_busy(profile):
+            elif orphans:
+                now = datetime.now(timezone.utc)
+                due = [e for e in orphans if now - missed[e] >= ORPHAN_DEBOUNCE]
+                for endpoint in due:
+                    forget_gone(profile, open_runtimes[endpoint].get("name"), endpoint,
+                                note="not listed and the meter agrees, twice at least 3 min apart "
+                                     "(reclaimed or released elsewhere)")
+                _orphans_missed(profile, [e for e in orphans if e not in due])
+                if len(due) < len(orphans):
+                    out.info(f"{len(orphans) - len(due)} ledger runtime(s) are not listed and the meter agrees; "
+                             "closed once a check at least 3 min later still misses them.")
+        if prune and readable and not throttle.assign_busy(profile, out.warn):
             # A listed session the ledger has no open runtime.create for (a pass-through's record lost while
             # the ledger could not be read): recorded now, so it is tracked like every other. Not while the
             # assign lock is held: a `colab new` running now records its own session (`purpose: colab`) when
@@ -1552,6 +1608,8 @@ def cmd_down(args, out: Output):
         raise UsageError("--label selects among --all; name one runtime or add --all.")
     if sweep and args.target:
         raise UsageError("Give a NAME or --all, not both.")
+    if args.forget and (sweep or not args.target):
+        raise UsageError("--forget takes one NAME (or ENDPOINT), never --all.")
     if args.all_profiles and getattr(args, "profile", None):
         raise UsageError("Give either -p or --all-profiles, not both.")
     labels = _labels(args.label)
@@ -1583,7 +1641,8 @@ def cmd_down(args, out: Output):
             "pendingAssigns": pending, "problems": problems, "skippedProfiles": skipped_profiles,
             "ratePerHour": meter.get("consumptionRateHourly") if single else None,
             "balance": meter.get("currentBalance") if single else None}
-    failed = [r for r in results if r["error"] is not None or r["verifiedGone"] is not True] + problems + in_doubt
+    failed = [r for r in results if r["error"] is not None or (r["verifiedGone"] is not True
+                                                               and not r.get("forgotten"))] + problems + in_doubt
 
     def human(d):
         if not d["runtimes"]:
@@ -1592,6 +1651,8 @@ def cmd_down(args, out: Output):
             label = r["name"] or r["endpoint"]
             if r["error"]:
                 print(f"{label}: FAILED: {r['error']['message']}")
+            elif r.get("forgotten"):
+                print(f"{label}: forgotten, not verified gone")
             else:
                 state = "released" if r["released"] else "was already gone"
                 print(f"{label}: {state}" + (f" (warning: {r['warning']['message']})" if r.get("warning") else ""))
@@ -1680,6 +1741,12 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
                           "released": False, "verifiedGone": True, "error": None, "alreadyGone": True}
                 return [result], [], _safe_meter(api) or {}
             name, _state, endpoint = _pick(profile, args.target, assignments=live)
+            if args.forget:
+                # Listed by the backend that created it: still there, so released as usual, never forgotten.
+                origin = _origin(_created(endpoint, records)) or api.backend
+                listing = (live if origin == api.backend
+                           else stack.enter_context(_api(profile, backend=origin)).assignments())
+                return [_forget(profile, name, endpoint, records, listing, out)], [], _safe_meter(api) or {}
             targets = [(name, endpoint)]
         apis = {api.backend: api}
         results = []
@@ -1713,6 +1780,30 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
             results.append({"profile": profile.name, **result, **({"tailscale": left} if left is not None else {})})
         meter = _safe_meter(api) or {}
     return results, skipped, meter
+
+
+def _forget(profile: Profile, name: str | None, endpoint: str, records: list[dict], live, out: Output) -> dict:
+    """down --forget: the escape hatch for a runtime missing from the listing that nothing can confirm gone (no
+    second signal: the public backend, an expired proxy token). Drops its session, stops its keep-alive and
+    records runtime.gone with `verified: false`, `forgotten: true`. Refused while Colab still lists it."""
+    from . import keepalive, ledger
+
+    known = name or _created(endpoint, records).get("name")
+    if any(item.endpoint == endpoint for item in live):
+        raise GcError("still_listed",
+                      f"{known or endpoint} ({endpoint}) is still listed by Colab; nothing was forgotten.",
+                      hint=f"Release it instead: gc_profile -p {profile.name} down {known or endpoint}")
+    out.warn(f"Forgetting {known or endpoint} ({endpoint}) WITHOUT proof that it is gone: if it still runs, it "
+             "bills untracked until Colab reclaims it (about 3 h without activity). Check Colab's web UI "
+             "(Runtime > Manage sessions) if in doubt.")
+    stop_bound_supervisor(profile, known, endpoint, reason=keepalive.RUNTIME_GONE)
+    ledger.record("runtime.gone", profile=profile.name, name=known, endpoint=endpoint, key=endpoint,
+                  verified=False, forgotten=True, note="down --forget: not listed, not verified gone")
+    if name:
+        _store(profile).remove_if(name, endpoint)
+    forget_activity(profile, endpoint)
+    return {"profile": profile.name, "name": known, "endpoint": endpoint, "released": False, "verifiedGone": None,
+            "error": None, "alreadyGone": False, "forgotten": True}
 
 
 # ---- exec / sh -----------------------------------------------------------------------------------
@@ -1934,11 +2025,11 @@ def _ssh_session(profile: Profile, endpoint: str, argv: list[str], *, source: st
     process gc_profile does not see into (and with ssh-config's ServerAliveInterval its bytes never stop, so
     a byte count could not tell an idle session from a busy one). A session that never connected (its exit
     code, SSH_NOT_CONNECTED, or refused before it ran) takes its start note back, and notes nothing at its
-    end."""
+    end. The start note carries a nonce: another session's start in the same second is never taken back with it."""
     from . import upstream
 
     previous = _raw_activity(profile, endpoint)
-    noted = note_activity(profile, endpoint, source=source)
+    noted = note_activity(profile, endpoint, source=source, nonce=True)
     code = None
     try:
         code = upstream.exec_passthrough(profile, argv, command="ssh")

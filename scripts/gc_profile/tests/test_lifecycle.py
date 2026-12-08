@@ -122,6 +122,14 @@ def events(kind):
     return [e for e in ledger.entries() if e["event"] == kind]
 
 
+def age_orphan_misses(who="alpha", minutes=4):
+    """ps closes a ledger runtime with no session only once a check at least 3 min earlier missed it too (round 19,
+    U6): move the checks so far back."""
+    path = profile_dir(who) / "orphans-missed.json"
+    path.write_text(json.dumps({e: ago(minutes) for e in json.loads(path.read_text(encoding="utf-8"))}),
+                    encoding="utf-8")
+
+
 # ---- A1: "ok" and the exit code come from one place --------------------------------------------
 
 def test_result_envelope_couples_ok_and_exit_code(capsys):
@@ -642,6 +650,9 @@ def test_ps_closes_ledger_orphans_only_when_the_meter_agrees(colab, run_cli):
     run_cli("ps")
     assert any(i.get("endpoint") == "m-s-orphan" for i in ledger.open_items())
     colab["alpha"].meter = None
+    run_cli("ps")
+    assert any(i.get("endpoint") == "m-s-orphan" for i in ledger.open_items())  # one check: not yet (U6)
+    age_orphan_misses()
     run_cli("ps")
     assert not any(i.get("endpoint") == "m-s-orphan" for i in ledger.open_items())
 
@@ -1752,6 +1763,8 @@ def test_ps_leaves_a_vanished_runtime_to_its_live_owner(colab, run_cli):  # G5
     keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "stopped"}))
     run_cli("ps", json_out=True)  # the owners are done: ps settles what is left
     assert runtimes._local_sessions(profile()) == {}
+    age_orphan_misses()  # m-s-3 has no session: closed by a second check (U6)
+    run_cli("ps", json_out=True)
     assert {e["endpoint"] for e in events("runtime.gone")} == {"m-s-1", "m-s-2", "m-s-3"}
 
 
@@ -1956,6 +1969,8 @@ def test_ps_does_not_leave_an_orphan_to_a_supervisor_of_another_runtime(colab, r
     session("w1", "m-s-new")
     keepalive._state_path(profile(), "w1").write_text(json.dumps(
         {"state": "running", "pid": os.getpid(), "endpoint": "m-s-new", "intervalMinutes": 20, "mode": "exec"}))
+    run_cli("ps", json_out=True)
+    age_orphan_misses()  # closed by a second check (U6)
     code, _, _, data = run_cli("ps", json_out=True)
     assert code == 0 and [e["endpoint"] for e in events("runtime.gone")] == ["m-s-old"]
     assert data["runtimes"][0]["keepalive"]["endpoint"] == "m-s-new"  # its own supervisor, shown

@@ -22,6 +22,7 @@ attempt during that window may extend it. So:
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 
 from .config import Profile, profile_dir
@@ -68,11 +69,15 @@ def state(profile: Profile, *, now: datetime | None = None) -> dict:
     since = now - window
     # One attempt per nbh, from its intent on: an assign whose outcome is not
     # known yet (its intent is still open) may well have reached Colab. Not
-    # counted: one that failed before its POST (posted: false) and adoptions,
-    # which assign nothing.
+    # counted: one that failed before its POST (posted: false), adoptions,
+    # which assign nothing, and records of a runtime assigned at an unknown
+    # earlier time (`reconciled`, `assignedAt: null`): written when found, not
+    # when assigned.
     events = ("runtime.assigning", "runtime.create", "runtime.create_failed")
     rows = [item for item in ledger.entries()
-            if item.get("profile") == profile.name and item.get("event") in events and item.get("purpose") != "adopt"]
+            if item.get("profile") == profile.name and item.get("event") in events
+            and item.get("purpose") not in ("adopt", "reconciled")
+            and not ("assignedAt" in item and item["assignedAt"] is None)]
     unposted = {item.get("nbh") for item in rows
                 if item.get("event") == "runtime.create_failed" and item.get("posted") is False and item.get("nbh")}
     attempts: dict = {}
@@ -116,14 +121,23 @@ def assign_lock(profile: Profile):
     return locked(profile_dir(profile.name) / "locks" / "assign.lock", timeout=ASSIGN_LOCK_SECONDS)
 
 
-def assign_busy(profile: Profile) -> bool:
+def assign_busy(profile: Profile, warn=None) -> bool:
     """Whether another process holds the profile's assign lock right now (an `up`, or a pass-through `colab new`,
-    which records the session it creates once it ends). Not waited for: a lock that cannot be had at once."""
+    which records the session it creates once it ends). Not waited for: a lock that cannot be had at once.
+    A lock that cannot be taken for another reason (an I/O error) is said through `warn` and read as busy:
+    what the caller skips is retried by its next run."""
     try:
         with locked(profile_dir(profile.name) / "locks" / "assign.lock", timeout=0):
             return False
-    except GcError:
-        return True
+    except GcError as error:
+        if error.reason == "lock_timeout":
+            return True
+        problem = error.message
+    except OSError as error:
+        problem = f"{type(error).__name__}: {error}"
+    (warn or (lambda text: print(f"warn: {text}", file=sys.stderr)))(
+        f"{profile.name}: cannot check its assign lock ({problem}); treating it as held")
+    return True
 
 
 def note_throttled(profile: Profile) -> dict:

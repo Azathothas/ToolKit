@@ -91,7 +91,7 @@ def test_on_the_public_backend_the_meter_is_no_signal(colab, run_cli):  # T2
     colab["alpha"] = FakeApi(meter=0, backend="public")
     created("m-s-9", name="w9")
     code, _, err, _ = run_cli("ps", json_out=True)
-    assert code == 0 and "m-s-9" in _open_runtimes() and "meter is unavailable" in err
+    assert code == 0 and "m-s-9" in _open_runtimes() and "no second signal exists on the public backend" in err
 
 
 # ---- T3, T7: a reconciled session's assignment time is unknown; the activity has a source --------------------------
