@@ -54,7 +54,8 @@ class ColabApiError(GcError):
             "unauthorized": "Sign in again: gc_profile login",
             "forbidden": "The account or grant lacks access (Colab terms not yet accepted in a browser, or a disabled API).",
             "too_many_assignments": "Stop a runtime (gc_profile down) or wait; Colab caps concurrent runtimes.",
-            "capacity_or_unavailable": "Colab had no capacity or was unavailable; retry in a minute.",
+            "capacity_or_unavailable": "No capacity, or Colab is throttling frequent allocations (observed after "
+                                       "~10 assigns in 20 min, lasting ~10 min); wait a few minutes and retry.",
             "rate_limited": "Colab is rate limiting this account; wait before retrying.",
         }.get(reason)
         super().__init__(reason, f"{method} {path} returned HTTP {status}.", hint=hint,
