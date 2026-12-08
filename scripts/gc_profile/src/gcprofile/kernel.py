@@ -74,9 +74,9 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
                 if gone == UNCONFIRMED:
                     raise _unconfirmed(name, state.endpoint)
                 if gone:
-                    _forget_gone(profile, name, state.endpoint)
                     raise GcError("runtime_gone", f"Runtime '{name}' ({state.endpoint}) is gone from the server.",
-                                  hint="Start a new one: gc_profile up")
+                                  hint="Start a new one: gc_profile up",
+                                  details=_forget_gone(profile, name, state.endpoint))
                 if gone is None:
                     raise GcError("meter_unavailable", f"'{name}' is missing from Colab's listing and nothing can "
                                   f"confirm whether it is gone ({no_second_signal(api)}).",
@@ -279,9 +279,9 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
             if _status(error) in (401, 404):
                 verdict = _gone(profile, state.endpoint, state.url, state.token)
             if verdict is True:
-                _forget_gone(profile, name, state.endpoint)
                 raise GcError("runtime_gone", f"Runtime '{name}' is gone from the server.",
-                              hint="Start a new one: gc_profile up") from None
+                              hint="Start a new one: gc_profile up",
+                              details=_forget_gone(profile, name, state.endpoint)) from None
             if verdict == UNCONFIRMED:
                 raise _unconfirmed(name, state.endpoint) from None
             raise GcError("kernel_unreachable", f"Could not reach the kernel of '{name}': {error}") from None
@@ -454,10 +454,16 @@ def _unconfirmed(name: str, endpoint: str) -> GcError:
                    hint="Retry in 3 min (a second miss confirms it gone); nothing was pruned.")
 
 
-def _forget_gone(profile: Profile, name: str, endpoint: str) -> None:
+def _forget_gone(profile: Profile, name: str, endpoint: str) -> dict | None:
+    """forget_gone; a warning about its tailnet node goes to stderr, and back as the runtime_gone error's
+    details (`tailnetWarning`)."""
     from .runtimes import forget_gone
 
-    forget_gone(profile, name, endpoint, note="confirmed gone at exec")
+    tailnet = forget_gone(profile, name, endpoint, note="confirmed gone at exec")
+    if tailnet:
+        print(f"warn: '{name}' ({endpoint}): {tailnet}", file=sys.stderr)
+        return {"tailnetWarning": tailnet}
+    return None
 
 
 def _activity_path(profile: Profile, endpoint: str):

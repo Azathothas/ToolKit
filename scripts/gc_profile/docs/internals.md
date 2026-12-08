@@ -565,7 +565,7 @@ Colab service, cannot end it. The first miss is kept per endpoint in
 meter agrees, forgotten once the runtime is listed again, answers, the meter
 disagrees or it is gone, and taken for a fresh first miss once it is over
 30 min old (`MISS_STALE`) or later than now (the clock moved back); round
-19's `orphans-missed.json` is deleted. Until the second miss the runtime is "missing
+19's `orphans-missed.json` is deleted (looked for once per process). Until the second miss the runtime is "missing
 (unconfirmed)" (`UNCONFIRMED`): `ps` warns (and `ps --json` lists it in
 `unconfirmed`, `reason: meter_once`, with `firstMissAt`: `_ps_rows`'s
 `report`, which also lists every other known runtime the listing lacks,
@@ -578,17 +578,23 @@ released, as by `down`: one check settles it). `runtimes.forget_gone` (and
 `down --forget`) also closes the runtime's open `tailscale.join` with a
 `tailscale.leave` (`ok: false`, `reason: runtime_gone`, note "ephemeral
 node; the tailnet drops it") when its `keySource` is `minted`; any other
-join stays open, and the warning says to remove the node
-(`tailscale.close_gone_join`). `measure lifetime` confirms a reclaim of its
+join is closed too (`reason: runtime_ended_node_unverified`: nothing can
+reach the node once its runtime is gone), and the one warning, in the JSON
+as `tailnetWarning`, says to remove the node in the admin console if its key
+was not ephemeral (`tailscale.close_gone_join`). The keep-alive supervisor,
+whose log nobody reads, leaves such a join open (`defer_unminted`) for the
+next `ps` or `down` to close and warn about. `measure lifetime` confirms a reclaim of its
 runtime its own way (`GONE_CONFIRM_SECONDS`, `firstMissAt` in its polls),
 asking its proxy first, then records it through `forget_gone` too. A verified
-release (`runtimes.release_tracked`: `down`, measurements) closes a minted
-key's join the same way when no leave ran first (a runtime with no session,
-or a measurement's); any other join's warning is `tailnetWarning` in its
-result. `ps` (unless `--no-prune`) and a `down` answered "already gone"
-also close every open join of the profile whose runtime the ledger has as
-released or gone (`runtimes.close_ended_joins`: ones an older version left
-open), warning about each join that stays open.
+release (`runtimes.release_tracked`: `down`, measurements) closes the join
+the same way (`reason: runtime_released` for a minted key) when no leave ran
+first, or one ran and failed; the warning is `tailnetWarning` in its result.
+`ps` (unless `--no-prune`) also closes every open join of the profile whose
+runtime the ledger has as released or gone (`runtimes.close_ended_joins`:
+ones an older version, or a keep-alive, left open; `runtime_released` or
+`runtime_gone` by the ledger's end), and a `down` answered "already gone"
+closes that runtime's own; the warning lands on the `ps` `gone` item of that
+runtime, else in `ps`'s top-level `tailnetWarnings`, or on the `down` row.
 `down NAME --forget` writes `runtime.gone` with `verified: false`,
 `forgotten: true` (`verified: true`, note "proxy answered 404", no warning
 and `verifiedGone: true` in its row when its proxy answered 404/410: that is
@@ -686,7 +692,8 @@ did connect.
   `minter`, `api` or `oauth`, and its `tags`); the leave logs out through that
   socket. `tailscale.leave` is written only when the node logged out, or its
   key was a minted ephemeral one; a node joined with an `--authkey-file` key
-  that could not log out stays open. Its `note` says which, and when it did
+  that could not log out stays open (until its runtime ends:
+  `runtime_ended_node_unverified`). Its `note` says which, and when it did
   not log out, its `reason` (`tailscaled_gone`, `socket_missing`,
   `logout_failed`, `logout_timeout`, or the exec's own error reason) and
   `attempts` (each one's error or guest result: socket, whether it exists,
@@ -1038,11 +1045,14 @@ join's socket when there is none), `reason` (only when it did not log out:
 listing's proxy, no local session). It is written when the node left, or
 when its key was a minted ephemeral one (the leave stops tailscaled either
 way, and the tailnet drops such a node once it is offline); a node with an
-`--authkey-file` key that did not log out stays open in `ledger --open`. A
-runtime that is gone without a leave (reclaimed, `down --forget`, or released
-with no session to run one on) closes a minted key's join the same way (`ok:
-false`, `reason: runtime_gone`); `ps` closes any such join an older version
-left open.
+`--authkey-file` key that did not log out stays open in `ledger --open`
+while its runtime runs. A runtime that ends without a leave (reclaimed, `down
+--forget`, or released with no leave run, or a failed one) closes the join
+(`ok: false`, `reason: runtime_gone`, or `runtime_released` after a release,
+for a minted key; `runtime_ended_node_unverified` for any other, with one
+warning, `tailnetWarning` in the JSON, to remove the node in the admin
+console if its key was not ephemeral); `ps` closes any such join an older
+version left open.
 
 Traffic over the tailnet (SSH or otherwise) is not activity (measured): a
 worker reached only over the tailnet is reclaimed about 3 h after its last

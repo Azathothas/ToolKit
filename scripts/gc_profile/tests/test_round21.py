@@ -53,10 +53,10 @@ def test_a_release_closes_a_minted_join_and_warns_about_another(colab):  # W1
     joined("m-s-2", "file", name=None)
     first = runtimes.release_tracked(api, profile(), "m-s-1", name=None)
     assert first["verifiedGone"] is True and "tailnetWarning" not in first
-    assert leaves("m-s-1")[-1]["reason"] == "runtime_gone"
+    assert leaves("m-s-1")[-1]["reason"] == "runtime_released"  # X5 (round 22)
     second = runtimes.release_tracked(api, profile(), "m-s-2", name=None)
     assert second["verifiedGone"] is True and "admin console" in second["tailnetWarning"]
-    assert open_joins() == {"m-s-2"}
+    assert open_joins() == set()  # X1 (round 22): closed, the warning said once
 
 
 def test_ps_closes_an_open_join_of_an_ended_runtime(colab, run_cli):  # W1
@@ -68,8 +68,8 @@ def test_ps_closes_an_open_join_of_an_ended_runtime(colab, run_cli):  # W1
     joined("m-s-3", "minted")  # still running: its join stays
     colab["alpha"].live = [listing("m-s-3")]
     code, _, err, _ = run_cli("ps", json_out=True)
-    assert code == 0 and leaves("m-s-1")[-1]["reason"] == "runtime_gone"
-    assert open_joins() == {"m-s-2", "m-s-3"} and "gc-m-s-2" in err and "admin console" in err
+    assert code == 0 and leaves("m-s-1")[-1]["reason"] == "runtime_released"  # X5 (round 22)
+    assert open_joins() == {"m-s-3"} and "gc-m-s-2" in err and "admin console" in err  # X1: closed, said once
 
 
 def test_ps_no_prune_leaves_the_joins_alone(colab, run_cli):  # W1
@@ -212,12 +212,16 @@ def test_a_kernel_404_with_one_meter_miss_is_gone_unconfirmed(colab, monkeypatch
 
 # ---- W6: forget_gone's warning about a join left open reaches someone ----------------------------------------------
 
-def test_the_keepalive_logs_a_join_left_open(colab, monkeypatch, capsys):  # W6
+def test_the_keepalive_leaves_a_file_join_to_the_next_ps(colab, monkeypatch, capsys, run_cli):  # W6, X1 (round 22)
     colab["alpha"] = FakeApi(proxy=False)
     session("dev", "m-s-1")
     joined("m-s-1", "file")
     state, _ = supervise(monkeypatch)
-    assert state["stopReason"] == "runtime_gone" and "admin console" in capsys.readouterr().out
+    assert state["stopReason"] == "runtime_gone" and "admin console" not in capsys.readouterr().out
+    assert open_joins() == {"m-s-1"}  # nobody reads the keep-alive's log: the next ps says it, once
+    code, _, err, data = run_cli("ps", json_out=True)
+    assert "admin console" in err and "admin console" in data["tailnetWarnings"][0]["tailnetWarning"]
+    assert not open_joins()
 
 
 def test_the_official_cli_guard_warns_about_a_join_left_open(colab, signed_in, monkeypatch, capsys):  # W6

@@ -158,7 +158,8 @@ def test_a_gone_runtime_closes_a_minted_join_and_warns_about_another(colab, run_
     assert leave and leave[0]["ok"] is False and leave[0]["reason"] == "runtime_gone"
     assert leave[0]["note"] == "ephemeral node; the tailnet drops it"
     opened = {i.get("key") for i in ledger.open_items() if i.get("event") == "tailscale.join"}
-    assert opened == {"ts/m-s-2"} and "gc-m-s-2" in err and "admin console" in err
+    assert opened == set() and "gc-m-s-2" in err and "admin console" in err  # round 22: closed, warned once
+    assert [e for e in events("tailscale.leave") if e["endpoint"] == "m-s-2"][-1]["reason"] ==         "runtime_ended_node_unverified"
 
 
 def test_forget_closes_a_minted_join(colab, run_cli):  # V3

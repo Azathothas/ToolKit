@@ -519,23 +519,33 @@ def _join_record(endpoint: str) -> dict | None:
     return None
 
 
-def close_gone_join(profile, name: str | None, endpoint: str) -> str | None:
-    """A runtime gone without a leave (reclaimed, or forgotten): close its open tailscale.join when its key was a
-    minted ephemeral one (tailscale.leave, ok false, reason runtime_gone: the tailnet drops such a node by
-    itself). Any other join stays open; returns what to add to the caller's warning then, else None."""
+def close_gone_join(profile, name: str | None, endpoint: str, *, reason: str = "runtime_gone",
+                    defer_unminted: bool = False) -> str | None:
+    """A runtime ended without a leave (reclaimed, forgotten, or released with no leave run): close its open
+    tailscale.join (tailscale.leave, ok false). A minted ephemeral key's: `reason` (runtime_gone, or
+    runtime_released from release_tracked), as the tailnet drops such a node by itself. Any other key's (an
+    --authkey-file one, which may not be ephemeral): reason runtime_ended_node_unverified, since nothing can reach
+    the node any more; returns what to add to the caller's warning then (the only time it is said), else None.
+    `defer_unminted` (a caller nobody watches: the keep-alive) leaves the latter open, for the next ps or down
+    to close and warn about (runtimes.close_ended_joins)."""
     from . import ledger
 
     joined = _join_record(endpoint)
     if joined is None:
         return None
     hostname = joined.get("hostname")
-    if joined.get("keySource") != "minted":
-        return (f"Its tailnet node {hostname} was joined with a key gc_profile did not mint (--authkey-file), which "
-                "may not be ephemeral: remove the node in the Tailscale admin console (its join stays open in "
-                "gc_profile ledger --open).")
+    minted = joined.get("keySource") == "minted"
+    if not minted and defer_unminted:
+        return None
     ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
-                  hostname=hostname, ok=False, reason="runtime_gone", note="ephemeral node; the tailnet drops it")
-    return None
+                  hostname=hostname, ok=False, reason=reason if minted else "runtime_ended_node_unverified",
+                  note="ephemeral node; the tailnet drops it" if minted
+                  else "key not minted by gc_profile: the node may stay in the tailnet")
+    if minted:
+        return None
+    return (f"Its tailnet node {hostname} was joined with a key gc_profile did not mint (--authkey-file): if that "
+            "key was not ephemeral, remove the node in the Tailscale admin console (said once: the join is closed "
+            "in the ledger).")
 
 
 def joined_hostname(endpoint: str) -> str | None:
@@ -642,7 +652,8 @@ def settle_leave(profile, name: str | None, endpoint: str, joined: dict, left: d
                 "some time after it goes offline (remove it in the admin console to drop it now)")
     else:
         note = (f"not logged out ({reason}); if its key was not ephemeral, remove the node in the Tailscale admin "
-                "console (it stays open in gc_profile ledger --open)")
+                "console (" + ("it stays open in gc_profile ledger --open" if when == "tailscale down"
+                               else "its join closes once the runtime is verified gone") + ")")
     if ok or minted:
         ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
                       hostname=joined.get("hostname"), ok=ok, note=note, reason=reason,
@@ -664,8 +675,9 @@ def leave_before_release(profile, name: str | None, endpoint: str, out: Output, 
     The ledger closes the join only when the node really left, or when its
     key was a minted ephemeral one (the tailnet drops such a node some time
     after it goes offline); the record carries the cause. A node joined with
-    an --authkey-file key may not be ephemeral: it stays open in the ledger,
-    and the warning says so.
+    an --authkey-file key may not be ephemeral: the warning says so, and its
+    join stays open until the release verifies the runtime gone
+    (release_tracked: close_gone_join).
 
     `direct`: the listing's (url, token) for a runtime without a local session (see leave()).
     """
