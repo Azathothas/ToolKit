@@ -1,0 +1,16 @@
+# runtime state, caches and secrets never belong in the tree
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.dpapi
+*.dpapi-stage
+.gc-live-upstream/cache/
+.gc-live-upstream/python/
+.gc-live-upstream/venv/
+.gc-live-upstream/tmp/
+.gc-live-upstream/gcli/
+.gc-runtime-cache/
+.env/
+.tmp/
