@@ -1001,7 +1001,9 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
             # This supervisor owns the runtime's end (ps leaves it alone): record it and drop the
             # session, so `down NAME` reports it as already gone.
             reason = RUNTIME_GONE
-            forget_gone(profile, name, session.endpoint, note="seen by keep-alive")
+            tailnet = forget_gone(profile, name, session.endpoint, note="seen by keep-alive")
+            if tailnet:
+                log(tailnet)
             break
         if effective_mode in ("exec", "both"):
             try:

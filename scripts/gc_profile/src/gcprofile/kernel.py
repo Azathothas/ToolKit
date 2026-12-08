@@ -72,10 +72,7 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
                 # Forget a session only when a second signal agrees it is gone (the meter: at two checks).
                 gone = judge_gone(api, profile, _liveness(state))
                 if gone == UNCONFIRMED:
-                    raise GcError("gone_unconfirmed", f"'{name}' ({state.endpoint}) is missing (unconfirmed): not "
-                                  "listed and the meter agrees, but its proxy cannot be asked, and one check is "
-                                  "not enough.", hint="Retry in 3 min (a second miss confirms it gone); nothing "
-                                                      "was pruned.")
+                    raise _unconfirmed(name, state.endpoint)
                 if gone:
                     _forget_gone(profile, name, state.endpoint)
                     raise GcError("runtime_gone", f"Runtime '{name}' ({state.endpoint}) is gone from the server.",
@@ -276,10 +273,17 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
                           hint="Wait for the other execution (an earlier exec/sh still running?) to finish. "
                                "The check stays queued and runs when the kernel is free.") from None
         except Exception as error:
-            if _status(error) in (401, 404) and _gone(profile, state.endpoint, state.url, state.token):
+            from .runtimes import UNCONFIRMED
+
+            verdict = None
+            if _status(error) in (401, 404):
+                verdict = _gone(profile, state.endpoint, state.url, state.token)
+            if verdict is True:
                 _forget_gone(profile, name, state.endpoint)
                 raise GcError("runtime_gone", f"Runtime '{name}' is gone from the server.",
                               hint="Start a new one: gc_profile up") from None
+            if verdict == UNCONFIRMED:
+                raise _unconfirmed(name, state.endpoint) from None
             raise GcError("kernel_unreachable", f"Could not reach the kernel of '{name}': {error}") from None
         ran = True  # the kernel ran our first cell: that is activity, and so is everything until we leave
         note_activity(profile, state.endpoint)
@@ -431,16 +435,23 @@ def interrupt(profile: Profile, name: str) -> bool:
         return False
 
 
-def _gone(profile: Profile, endpoint: str, url: str | None = None, token: str | None = None) -> bool:
-    """Two signals before forgetting a session: a 404 from the kernel proxy alone can be transient."""
+def _gone(profile: Profile, endpoint: str, url: str | None = None, token: str | None = None):
+    """Two signals before forgetting a session: a 404 from the kernel proxy alone can be transient. judge_gone's
+    verdict (True, UNCONFIRMED, False or None); None when Colab cannot be asked."""
     from .colab import api_for
     from .runtimes import judge_gone
 
     try:
         with api_for(profile) as api:
-            return judge_gone(api, profile, {"endpoint": endpoint, "url": url, "token": token}) is True
+            return judge_gone(api, profile, {"endpoint": endpoint, "url": url, "token": token})
     except GcError:
-        return False
+        return None
+
+
+def _unconfirmed(name: str, endpoint: str) -> GcError:
+    return GcError("gone_unconfirmed", f"'{name}' ({endpoint}) is missing (unconfirmed): not listed and the meter "
+                   "agrees, but its proxy cannot be asked, and one check is not enough.",
+                   hint="Retry in 3 min (a second miss confirms it gone); nothing was pruned.")
 
 
 def _forget_gone(profile: Profile, name: str, endpoint: str) -> None:
@@ -479,11 +490,14 @@ def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False, sou
     from .fsutil import atomic_write, iso, locked
 
     path = _activity_path(profile, endpoint)
-    if path is None or (refresh and not path.exists()):
+    if path is None:
         return None
     text = f"{iso()} {source}" + (f" {uuid.uuid4().hex[:8]}" if nonce else "")
     try:
         with locked(path.with_name(".lock"), timeout=ACTIVITY_LOCK_SECONDS):
+            # Checked under the lock forget_activity deletes under: a refresh never recreates a dropped file.
+            if refresh and not path.exists():
+                return None
             atomic_write(path, text.encode("ascii"))
     except (OSError, GcError):
         return None  # best effort: it only refines an estimate
@@ -511,11 +525,19 @@ def take_back_activity(profile: Profile, endpoint: str, noted: str | None, previ
 
 
 def forget_activity(profile: Profile, endpoint: str) -> None:
-    """Drop a runtime's activity file once it is released or confirmed gone."""
+    """Drop a runtime's activity file once it is released or confirmed gone, under the lock note_activity
+    writes under (a refresh note checks for the file there). Without the lock (held too long), still dropped."""
     import contextlib
 
+    from .fsutil import locked
+
     path = _activity_path(profile, endpoint)
-    if path is not None:
+    if path is None or not path.exists():
+        return
+    try:
+        with locked(path.with_name(".lock"), timeout=ACTIVITY_LOCK_SECONDS):
+            path.unlink(missing_ok=True)
+    except (OSError, GcError):
         with contextlib.suppress(OSError):
             path.unlink()
 

@@ -309,6 +309,8 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
             else:
                 out.warn(f"[{run_id}] RELEASE FAILED for {manifest['endpoint']}: {released['error']['message']} "
                          f"(retry: gc_profile -p {profile.name} down {manifest['endpoint']})")
+            if released.get("tailnetWarning"):
+                out.warn(f"[{run_id}] {manifest['endpoint']}: {released['tailnetWarning']}")
             manifest["released"] = {"at": iso(), **released}
         manifest["meterAfter"] = _meter(api, run_dir, "after", profile)
         api.close()
@@ -484,10 +486,9 @@ def cmd_summarize(args, out: Output):
 def cmd_lifetime(args, out: Output):
     from . import keepalive, ledger
     from .colab import api_for
-    from .kernel import forget_activity
     from .kernel import remember_proxy
     from .runtimes import (_check_interval, _exec_capture, _liveness, _local_sessions, _store, _write_session,
-                           assign_tracked, release_tracked, require_sessions)
+                           assign_tracked, forget_gone, release_tracked, require_sessions)
 
     if args.keepalive != "none":
         _check_interval(args.interval)
@@ -579,13 +580,16 @@ def cmd_lifetime(args, out: Output):
                     with api_for(profile) as api:
                         manifest["released"] = release_tracked(api, profile, endpoint, name=name, run=run_id,
                                                                state=_local_sessions(profile).get(name))
+                    if manifest["released"].get("tailnetWarning"):
+                        out.warn(f"[{run_id}] {endpoint}: {manifest['released']['tailnetWarning']}")
                 except GcError as error:  # e.g. signed out meanwhile: still write the manifest below
                     manifest["released"] = {"endpoint": endpoint, "released": False, "verifiedGone": None,
                                             "error": error.as_dict()}
             else:
-                ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint,
-                              run=run_id, note=f"reclaimed after {gone_at} min")
-                forget_activity(profile, endpoint)
+                # As every other confirmed-gone path: also its activity, first miss and minted tailnet join.
+                tailnet = forget_gone(profile, name, endpoint, note=f"reclaimed after {gone_at} min", run=run_id)
+                if tailnet:
+                    out.warn(f"[{run_id}] {endpoint}: {tailnet}")
         release_error = (manifest.get("released") or {}).get("error")
         if release_error is None:
             # A runtime that may still bill keeps its name, for `down`; NAME is dropped only while it names it.

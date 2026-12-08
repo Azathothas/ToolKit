@@ -564,10 +564,14 @@ Colab service, cannot end it. The first miss is kept per endpoint in
 `<profile>/missed.json` (under `missed.json.lock`), written only when the
 meter agrees, forgotten once the runtime is listed again, answers, the meter
 disagrees or it is gone, and taken for a fresh first miss once it is over
-30 min old (`MISS_STALE`). Until the second miss the runtime is "missing
-(unconfirmed)" (`UNCONFIRMED`): `ps` warns, `up NAME` and `exec`/`sh`
-refuse with `gone_unconfirmed`, a keep-alive cycle notes it, and nothing is
-pruned. `ps` (sessions and orphans), `exec`/`sh` (`_fresh_state`, and a
+30 min old (`MISS_STALE`) or later than now (the clock moved back); round
+19's `orphans-missed.json` is deleted. Until the second miss the runtime is "missing
+(unconfirmed)" (`UNCONFIRMED`): `ps` warns (and `ps --json` lists it in
+`unconfirmed`, `reason: meter_once`, with `firstMissAt`: `_ps_rows`'s
+`report`, which also lists every other known runtime the listing lacks,
+kept or found gone at that check, under `unconfirmed` or `gone`), `up NAME`
+and `exec`/`sh` refuse with `gone_unconfirmed` (also after a kernel
+401/404), a keep-alive cycle notes it, and nothing is pruned. `ps` (sessions and orphans), `exec`/`sh` (`_fresh_state`, and a
 kernel 401/404), `up NAME`, the keep-alive supervisor and a session the
 official CLI pruned all go through it (one `colab stop` dropped was
 released, as by `down`: one check settles it). `runtimes.forget_gone` (and
@@ -575,10 +579,20 @@ released, as by `down`: one check settles it). `runtimes.forget_gone` (and
 `tailscale.leave` (`ok: false`, `reason: runtime_gone`, note "ephemeral
 node; the tailnet drops it") when its `keySource` is `minted`; any other
 join stays open, and the warning says to remove the node
-(`tailscale.close_gone_join`). `measure lifetime` does the same for its runtime
-(`GONE_CONFIRM_SECONDS`, `firstMissAt` in its polls), asking its proxy first.
+(`tailscale.close_gone_join`). `measure lifetime` confirms a reclaim of its
+runtime its own way (`GONE_CONFIRM_SECONDS`, `firstMissAt` in its polls),
+asking its proxy first, then records it through `forget_gone` too. A verified
+release (`runtimes.release_tracked`: `down`, measurements) closes a minted
+key's join the same way when no leave ran first (a runtime with no session,
+or a measurement's); any other join's warning is `tailnetWarning` in its
+result. `ps` (unless `--no-prune`) and a `down` answered "already gone"
+also close every open join of the profile whose runtime the ledger has as
+released or gone (`runtimes.close_ended_joins`: ones an older version left
+open), warning about each join that stays open.
 `down NAME --forget` writes `runtime.gone` with `verified: false`,
-`forgotten: true`; it is refused for an endpoint with neither a session nor
+`forgotten: true` (`verified: true`, note "proxy answered 404", no warning
+and `verifiedGone: true` in its row when its proxy answered 404/410: that is
+proof); it is refused for an endpoint with neither a session nor
 a `runtime.create` in the profile (`session_not_found`), while the listing
 names it by endpoint, the session's URL or the recorded `runtimeId`
 (`still_listed`), and while its proxy answers (`still_answers`). `ps` leaves a runtime whose owner is alive
@@ -1025,8 +1039,14 @@ listing's proxy, no local session). It is written when the node left, or
 when its key was a minted ephemeral one (the leave stops tailscaled either
 way, and the tailnet drops such a node once it is offline); a node with an
 `--authkey-file` key that did not log out stays open in `ledger --open`. A
-runtime that is gone without a leave (reclaimed, or `down --forget`) closes
-a minted key's join the same way (`ok: false`, `reason: runtime_gone`).
+runtime that is gone without a leave (reclaimed, `down --forget`, or released
+with no session to run one on) closes a minted key's join the same way (`ok:
+false`, `reason: runtime_gone`); `ps` closes any such join an older version
+left open.
+
+Traffic over the tailnet (SSH or otherwise) is not activity (measured): a
+worker reached only over the tailnet is reclaimed about 3 h after its last
+kernel execution; start it with `up NAME --keepalive` (exec mode).
 
 ### Tailnet policy for fleet workers
 

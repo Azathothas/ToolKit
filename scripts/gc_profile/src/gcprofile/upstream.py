@@ -277,8 +277,10 @@ class SessionsGuard:
                         gone.append(name)
         for name in gone:
             with _suppressed():
-                forget_gone(self.profile, name, dropped[name]["endpoint"],
-                            note=f"dropped by the official CLI (colab {self.command}), confirmed gone")
+                tailnet = forget_gone(self.profile, name, dropped[name]["endpoint"],
+                                      note=f"dropped by the official CLI (colab {self.command}), confirmed gone")
+                if tailnet:
+                    print(f"warn: '{name}' ({dropped[name]['endpoint']}): {tailnet}", file=sys.stderr)
         for name in sorted(set(dropped) - set(gone)):
             print(f"info: kept '{name}' ({dropped[name]['endpoint']}): the official CLI dropped its session, but "
                   f"Colab does not confirm its runtime gone (check: gc_profile -p {self.profile.name} ps).",
