@@ -1,0 +1,27 @@
+#!/bin/sh
+# gc_profile launcher for POSIX shells (Linux, macOS, WSL, Git Bash).
+# Runs this checkout through uv: a uv-managed CPython and the exact versions in
+# uv.lock (--frozen). A checkout shared with Windows (e.g. under /mnt/c) keeps a
+# separate environment per OS so the two never overwrite each other's .venv.
+# SPDX-License-Identifier: 0BSD
+set -eu
+self=$0
+if command -v readlink >/dev/null 2>&1; then
+    resolved=$(readlink -f -- "$self" 2>/dev/null || true)
+    [ -n "$resolved" ] && self=$resolved
+fi
+here=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P)
+if ! command -v uv >/dev/null 2>&1; then
+    echo "gc_profile: uv is required (https://docs.astral.sh/uv/getting-started/installation/)." >&2
+    exit 2
+fi
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) ;;  # Git Bash on Windows shares the Windows .venv
+    *)
+        if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && [ -d "$here/.venv/Scripts" ]; then
+            UV_PROJECT_ENVIRONMENT="$here/.venv-$(uname -s | tr '[:upper:]' '[:lower:]')"
+            export UV_PROJECT_ENVIRONMENT
+        fi
+        ;;
+esac
+exec uv run --frozen --quiet --project "$here" gc_profile "$@"

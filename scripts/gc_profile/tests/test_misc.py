@@ -1,0 +1,150 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from gcprofile import importers, ledger, measure, upstream
+from gcprofile.config import Config, ensure_profile_layout, profile_home
+from gcprofile.runtimes import _shell_wrapper
+
+
+# ---- importers ------------------------------------------------------------------------------
+
+AG = {
+    "default": {"email": "ava@example.com", "aliases": ["avalyn", "ava-pro"]},
+    "acct1": {"email": "aziz@example.com", "aliases": ["acct1-pro"], "userDataDir": "~/x", "env": {"SECRET": "no"}},
+    "acct2": {"email": "acct2@example.com", "aliases": ["acct2-pro"]},
+}
+
+
+def test_import_plan_by_alias_and_reserved_name(isolated):
+    config = Config.load()
+    actions = importers.plan(config, AG, ["acct1-pro", "ava@example.com"])
+    assert actions[0] == {"source": "acct1", "target": "acct1", "action": "add",
+                          "email": "aziz@example.com", "aliases": ["acct1-pro"]}
+    assert actions[1]["target"] == "avalyn" and actions[1]["aliases"] == ["ava-pro"]
+
+
+def test_import_apply_only_identity_fields_and_is_idempotent(isolated):
+    config = Config.load()
+    importers.apply(config, importers.plan(config, AG, None), "ag")
+    config.save("import")
+    data = json.loads(isolated.read_text())
+    assert set(data["profiles"]) == {"avalyn", "acct1", "acct2"}
+    assert "env" not in data["profiles"]["acct1"] and "userDataDir" not in data["profiles"]["acct1"]
+    again = importers.plan(Config.load(), AG, None)
+    assert all(a["action"] == "unchanged" for a in again)
+
+
+def test_import_unknown_name(isolated):
+    with pytest.raises(Exception):
+        importers.plan(Config.load(), AG, ["nobody"])
+
+
+def test_import_cli_dry_run_writes_nothing(run_cli, tmp_path):
+    source = tmp_path / "ag.json"
+    source.write_text(json.dumps({"profiles": AG}))
+    code, _, _, data = run_cli("import-ag", "acct1-pro", "--source", str(source), "--dry-run", json_out=True)
+    assert code == 0 and data["dryRun"] is True and data["changed"] is False
+    code, _, _, data = run_cli("import-ag", "acct1-pro", "--source", str(source), "--default", json_out=True)
+    assert data["changed"] is True and data["default"] == "acct1"
+
+
+# ---- ledger ---------------------------------------------------------------------------------
+
+def test_ledger_open_items_pairs_openers_and_closers(isolated):
+    ledger.record("runtime.create", endpoint="e1", key="e1")
+    ledger.record("runtime.create", endpoint="e2", key="e2")
+    ledger.record("runtime.release", endpoint="e1", key="e1")
+    ledger.record("measure.start", run="r1", key="r1")
+    open_ = ledger.open_items()
+    assert {i.get("key") for i in open_} == {"e2", "r1"}
+
+
+def test_ledger_rejects_unknown_event(isolated):
+    with pytest.raises(ValueError):
+        ledger.record("bogus")
+
+
+def test_ledger_survives_torn_line(isolated):
+    from gcprofile.config import ledger_path
+
+    ledger.record("runtime.create", key="e1", endpoint="e1")
+    with open(ledger_path(), "a", encoding="utf-8") as handle:
+        handle.write('{"event": "runtime.rel')
+    assert len(ledger.entries()) == 1
+
+
+# ---- upstream isolation ---------------------------------------------------------------------
+
+def test_profile_env_isolates_home_and_keyring(two_profiles, monkeypatch):
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/leak.json")
+    monkeypatch.setenv("COLAB_CLI_PUBLIC_API", "1")
+    profile = Config.load().resolve("alpha")
+    env = upstream.profile_env(profile)
+    assert env["HOME"] == env["USERPROFILE"] == str(profile_home("alpha"))
+    assert env["PYTHON_KEYRING_BACKEND"] == "gcprofile.keyring_backend.ProfileKeyring"
+    assert "GOOGLE_APPLICATION_CREDENTIALS" not in env
+    assert env["COLAB_CLI_PUBLIC_API"] == "0"
+
+
+def test_official_cli_sees_isolated_home(two_profiles):
+    """The child process's expanduser('~') is the profile home (USERPROFILE wins on Windows)."""
+    profile = Config.load().resolve("alpha")
+    env = upstream.profile_env(profile)
+    out = subprocess.run([sys.executable, "-c", "import os, keyring; print(os.path.expanduser('~')); "
+                          "print(type(keyring.get_keyring()).__name__)"],
+                         env=env, capture_output=True, text=True, check=True).stdout.split()
+    assert Path(out[0]) == profile_home("alpha")
+    assert out[1] == "ProfileKeyring"
+
+
+# ---- measure helpers ------------------------------------------------------------------------
+
+def test_parse_result_takes_last_marker():
+    text = "noise\nGCP_RESULT {\"a\": 1}\nmore\nGCP_RESULT {\"a\": 2}\ntrailer"
+    assert measure.parse_result(text) == {"a": 2}
+    assert measure.parse_result("GCP_RESULT not-json") is None
+    assert measure.parse_result("nothing") is None
+
+
+def test_upload_code_writes_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(measure, "GUEST_DIR", str(tmp_path / "guest"))
+    code = measure._upload_code({"a.py": b"print(1)\n", "b.c": bytes(range(256))})
+    exec(compile(code, "<upload>", "exec"), {})
+    assert (tmp_path / "guest" / "a.py").read_bytes() == b"print(1)\n"
+    assert (tmp_path / "guest" / "b.c").read_bytes() == bytes(range(256))
+
+
+def test_run_code_is_valid_python():
+    compile(measure._run_code("probe.py", ["--x", "y z"]), "<run>", "exec")
+
+
+def test_shell_wrapper_propagates_exit_code(tmp_path):
+    code = _shell_wrapper("exit 7")
+    if os.name == "nt":
+        compile(code, "<sh>", "exec")
+        return
+    result = subprocess.run([sys.executable, "-c", code])
+    assert result.returncode == 7
+
+
+def test_summarize_run_reads_fixture(tmp_path):
+    run = tmp_path / "r1"
+    run.mkdir()
+    (run / "manifest.json").write_text(json.dumps({"run": "r1", "shape": "standard",
+                                                   "meterUp": {"consumptionRateHourly": 0.07}}))
+    (run / "probe.json").write_text(json.dumps({"cpu": {"model": "Xeon"}, "memory": {"MemTotal": 13 * 2**30}}))
+    (run / "bench.json").write_text(json.dumps({"tests": {"openssl": {"sha256_1core_MBps": {"median": 900}}}}))
+    row = measure.summarize_run(run)
+    assert row["cpuModel"] == "Xeon" and row["memGiB"] == 13.0 and row["sha256_1"] == 900
+    assert row["ratePerHour"] == 0.07
+    assert measure._run_dirs([str(tmp_path)]) == [run]
+
+
+def test_guest_sources_are_packaged():
+    for name in measure.GUEST_FILES:
+        assert measure.guest_source(name), name

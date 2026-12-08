@@ -1,0 +1,37 @@
+[project]
+name = "gc-profile"
+dynamic = ["version"]
+description = "Multi-account Google Colab CLI: isolated per-account profiles, compute-unit tracking, CPU runtimes, SSH, keep-alive and a measurement harness."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "0BSD"
+dependencies = [
+    # The official CLI, pinned exactly: gc_profile drives its client and runs
+    # it as a subprocess inside each profile's isolated home.
+    "google-colab-cli==0.8.1",
+]
+
+[project.scripts]
+gc_profile = "gcprofile.cli:main"
+gc-profile = "gcprofile.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/gcprofile/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gcprofile"]
+
+[tool.uv]
+# Hermetic by default: a uv-managed CPython, never whatever is on PATH.
+python-preference = "only-managed"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
