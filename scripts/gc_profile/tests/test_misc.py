@@ -181,7 +181,8 @@ def test_summarize_run_reads_fixture(tmp_path):
     run = tmp_path / "r1"
     run.mkdir()
     (run / "manifest.json").write_text(json.dumps({"run": "r1", "shape": "standard",
-                                                   "meterUp": {"consumptionRateHourly": 0.07}}))
+                                                   "meterBefore": {"consumptionRateHourly": 0.16},
+                                                   "meterUp": {"consumptionRateHourly": 0.23}}))
     (run / "probe.json").write_text(json.dumps({
         "cpu": {"cpuinfo": {"modelName": "Xeon"}, "osCpuCount": 2},
         "memory": {"meminfo": {"MemTotal": 13 * 2**30}},
@@ -195,7 +196,7 @@ def test_summarize_run_reads_fixture(tmp_path):
     assert row["cpuModel"] == "Xeon" and row["memGiB"] == 13.0 and row["sha256_1"] == 900
     assert row["sha256_all"] == 1700 and row["diskWrite"] == 120.5 and row["pyScaling"] == 0.9
     assert row["zone"] == "us-east1-b" and row["kvm"] == "no /dev/kvm" and row["vcpus"] == 2
-    assert row["ratePerHour"] == 0.07
+    assert row["ratePerHour"] == 0.07 and row["accountRatePerHour"] == 0.23
     assert measure._run_dirs([str(tmp_path)]) == [run]
 
 

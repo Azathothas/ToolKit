@@ -343,6 +343,25 @@ def _median(test: dict | None, *keys):
     return value
 
 
+def _minutes(start: str | None, end: str | None) -> float | None:
+    from datetime import datetime as _dt
+
+    try:
+        first = _dt.strptime(start, "%Y-%m-%dT%H:%M:%SZ")
+        last = _dt.strptime(end, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return round((last - first).total_seconds() / 60, 1)
+
+
+def _rate_delta(manifest: dict) -> float | None:
+    up = _get(manifest, "meterUp", "consumptionRateHourly")
+    before = _get(manifest, "meterBefore", "consumptionRateHourly")
+    if isinstance(up, (int, float)) and isinstance(before, (int, float)):
+        return round(up - before, 4)
+    return up
+
+
 def summarize_run(path: Path) -> dict:
     manifest = read_json(path / "manifest.json", default={}) or {}
     probe = read_json(path / "probe.json", default=None) if (path / "probe.json").exists() else None
@@ -358,11 +377,18 @@ def summarize_run(path: Path) -> dict:
 
     scaling = _get(tests, "python_cpu", "scaling", default=[]) or []
     kvm = _get(probe, "kvm", "apiVersion")
+    before = _get(manifest, "meterBefore", "currentBalance")
+    after = _get(manifest, "meterAfter", "currentBalance")
+    minutes = _minutes(manifest.get("startedAt"), manifest.get("finishedAt"))
     return {
         "run": manifest.get("run", path.name),
         "shape": manifest.get("shape"),
         "ok": "error" not in manifest,
-        "ratePerHour": _get(manifest, "meterUp", "consumptionRateHourly"),
+        # The meter is account-wide: this runtime's own rate is the step it added.
+        "ratePerHour": _rate_delta(manifest),
+        "accountRatePerHour": _get(manifest, "meterUp", "consumptionRateHourly"),
+        "minutes": minutes,
+        "cuSpent": round(before - after, 4) if isinstance(before, (int, float)) and isinstance(after, (int, float)) else None,
         "assignSeconds": _get(manifest, "timings", "assignSeconds"),
         "cpuModel": _get(probe, "cpu", "cpuinfo", "modelName"),
         "vcpus": _get(probe, "cpu", "osCpuCount"),
@@ -389,7 +415,8 @@ def summarize_run(path: Path) -> dict:
     }
 
 
-SUMMARY_COLUMNS = [("run", "RUN"), ("shape", "SHAPE"), ("ratePerHour", "CU/h"), ("cpuModel", "CPU"),
+SUMMARY_COLUMNS = [("run", "RUN"), ("shape", "SHAPE"), ("ratePerHour", "CU/h"), ("minutes", "MIN"),
+                   ("cuSpent", "ACCOUNT CU SPENT"), ("cpuModel", "CPU"),
                    ("machineType", "GCE TYPE"), ("zone", "ZONE"), ("vcpus", "vCPU"), ("memGiB", "RAM GiB"),
                    ("kernel", "KERNEL"), ("virt", "VIRT"), ("kvm", "KVM"), ("sha256_1", "SHA256 1c MB/s"),
                    ("sha256_all", "SHA256 all MB/s"), ("pyScaling", "PY SCALE EFF"), ("memcpyGBs", "MEMCPY GB/s"),

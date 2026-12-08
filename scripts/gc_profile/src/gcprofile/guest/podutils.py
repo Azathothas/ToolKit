@@ -319,6 +319,43 @@ def processes_referencing(path):
     return found
 
 
+def unmount_under(path):
+    """Lazily unmount whatever podvm left mounted below ``path`` (deepest first)."""
+    targets = []
+    try:
+        with open("/proc/self/mountinfo") as handle:
+            for line in handle:
+                fields = line.split()
+                if len(fields) > 4:
+                    point = fields[4].replace("\\040", " ")
+                    if point == path or point.startswith(path.rstrip("/") + "/"):
+                        targets.append(point)
+    except OSError:
+        return []
+    for target in sorted(set(targets), key=len, reverse=True):
+        try:
+            subprocess.run(["umount", "-l", target], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return sorted(set(targets))
+
+
+def sample_leftovers(path, limit=8):
+    """A few paths that survived removal, with why (for the report, not for retrying)."""
+    found = []
+    for root, dirs, files in os.walk(path):
+        for name in files + dirs:
+            full = os.path.join(root, name)
+            try:
+                info = os.lstat(full)
+                found.append({"path": full[len(path):] or "/", "mode": oct(info.st_mode)})
+            except OSError as exc:
+                found.append({"path": full[len(path):], "error": describe_exception(exc, 80)})
+            if len(found) >= limit:
+                return found
+    return found
+
+
 def remove_tree(path):
     """rmtree that first makes read-only directories (extracted rootfs) writable."""
     def retry(function, target, _error):
@@ -453,7 +490,10 @@ def cleanup(session, workdir, default_store_existed):
     record["killedProcesses"] = leftovers
     if leftovers:
         time.sleep(1.0)
+    record["unmounted"] = unmount_under(workdir)
     record["workdirRemoved"] = remove_tree(workdir) if os.path.exists(workdir) else True
+    if not record["workdirRemoved"]:
+        record["leftovers"] = sample_leftovers(workdir)
     store = default_store_path()
     record["defaultStore"] = {"path": store, "existedBefore": default_store_existed, "existsAfter": os.path.exists(store)}
     if not default_store_existed and os.path.exists(store):
