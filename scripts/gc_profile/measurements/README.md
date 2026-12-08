@@ -108,7 +108,7 @@ The runsc failure is worth reporting to PodUtils/podvm with `podutils.json`.
 | --- | --- |
 | concurrent CPU runtimes per account | **3**. The 4th assign gets HTTP 412 (`too_many_assignments`) |
 | billing of concurrent runtimes | linear: 0.08, 0.16, 0.24 CU/h |
-| allocation rate limit | after about 10 assigns in 20 min, assigns get HTTP 503 for about 10 min (both shapes), then a burst of about 6 succeeds, then 503 again |
+| allocation rate limit | **per account**. After a burst of 6-10 assigns in about 20 min, POST assign returns HTTP 503 (Google's generic HTML error page) for 9 and then 27 minutes on both shapes, while the second account assigned normally at the same time. The pattern fits a slowly refilling quota. gc_profile reconciles and ledgers each failure; see `experiments/throttle-recovery-acct1.jsonl` |
 | unassign | HTTP 204; a second unassign is 404 (gc_profile treats both as released) |
 | keep-alive route | `GET /tun/m/<endpoint>/keep-alive/` answers 200 |
 | native SSH on Windows | works with Git's OpenSSH and Windows' OpenSSH, about 7-10 s to a shell; no Tailscale needed |
