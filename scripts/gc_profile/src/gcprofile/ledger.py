@@ -21,6 +21,7 @@ from typing import Any
 
 from . import __version__
 from .config import ledger_path, usage_path
+from .errors import GcError, redact
 from .fsutil import append_jsonl, atomic_write, iso, locked, read_jsonl, stamp
 
 # Every event the code may write. `ledger --open` pairs the openers with
@@ -58,14 +59,20 @@ _cache: dict = {}
 def record(event: str, **fields: Any) -> dict:
     if event not in EVENTS:
         raise ValueError(f"unknown ledger event {event!r}")
-    entry = {"event": event, "at": iso(), **{k: v for k, v in fields.items() if v is not None}}
+    # Redacted: an error or a guest's output recorded here must never carry a token or a key.
+    entry = redact({"event": event, "at": iso(), **{k: v for k, v in fields.items() if v is not None}})
     entry.setdefault("host", socket.gethostname())
     if "pid" not in entry:
         # With its start time, so a later reader can tell this process from one that reused its pid.
         entry.update(pid=os.getpid(), pidStarted=_own_start())
     entry.setdefault("tool", f"gc_profile/{__version__}")
     append_jsonl(ledger_path(), entry)
-    _maybe_compact()
+    try:
+        _maybe_compact()
+    except (OSError, GcError):
+        # Best effort: the line is written, which is what the caller needs. A replace refused on
+        # Windows (a reader holds the file) or a busy lock leaves the file large; the next record retries.
+        pass
     return entry
 
 

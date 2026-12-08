@@ -785,7 +785,8 @@ def test_failed_leave_closes_only_ephemeral_joins(two_profiles, monkeypatch, sou
 
     ledger.record("tailscale.join", profile="alpha", endpoint="m-s-1", key="ts/m-s-1", hostname="h", keySource=source)
     monkeypatch.setattr(runtimes, "_exec_capture", lambda *a, **k: (_ for _ in ()).throw(GcError("kernel_lost", "x")))
-    assert tailscale.leave_before_release(profile(), "dev", "m-s-1", Output(quiet=True)) is False
+    monkeypatch.setattr(tailscale, "LEAVE_RETRY_SECONDS", 0)
+    assert tailscale.leave_before_release(profile(), "dev", "m-s-1", Output(quiet=True))["left"] is False
     assert bool(events("tailscale.leave")) is closed
 
 
@@ -1169,7 +1170,8 @@ def test_a_keepalive_that_gave_up_is_flagged_and_resumed(colab, run_cli, monkeyp
     started = []
     monkeypatch.setattr(keepalive, "start", lambda p, name, **k: started.append((name, k)) or {"name": name})
     run_cli("keepalive", "resume", json_out=True)
-    assert started == [("dev", {"interval_minutes": 15.0, "mode": "exec", "max_hours": 5.0, "experiment": None})]
+    assert started == [("dev", {"interval_minutes": 15.0, "mode": "exec", "max_hours": 5.0, "experiment": None,
+                                "deadline_at": None})]  # a file from before deadlines: its own max hours
 
 
 def test_a_keepalive_stopped_on_purpose_is_not_flagged(colab, run_cli, monkeypatch):
@@ -1187,7 +1189,7 @@ def test_ps_prune_records_why_the_keepalive_stopped(colab, run_cli):  # B19
     colab["alpha"].proxy = False  # the runtime's own proxy says it is gone
     keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "running", "pid": 2 ** 30}))
     run_cli("ps", json_out=True)
-    assert events("keepalive.stop")[-1]["reason"] == "runtime gone"
+    assert events("keepalive.stop")[-1]["reason"] == "runtime_gone"
 
 
 # ---- B6: a release is verified through a briefly unverifiable listing ---------------------------------------
@@ -1645,7 +1647,7 @@ def test_ps_shows_the_expected_reclaim_time(colab, run_cli):  # E1
     row = data["runtimes"][0]
     assert code == 0 and 149 <= row["ageMinutes"] <= 151 and row["expectedReclaimAt"] > row["createdAt"]
     code, out, _, _ = run_cli("ps")
-    assert "RECLAIM" in out and ("~0h29m" in out or "~0h30m" in out)
+    assert "RECLAIM" in out and ("~0h24m" in out or "~0h25m" in out)  # 175 min after the assignment
 
 
 # ---- V3: tailscale on the runtime uses tailscale(1)'s default socket -----------------------------------------
@@ -1921,7 +1923,7 @@ def test_start_replaces_a_supervisor_left_from_an_earlier_runtime(colab, monkeyp
     assert keepalive.start(profile(), "dev", interval_minutes=10, mode="exec", max_hours=1)["changed"] is False
     session("dev", "m-s-2")
     status = keepalive.start(profile(), "dev", interval_minutes=10, mode="exec", max_hours=1)
-    assert status["changed"] is True and status["endpoint"] == "m-s-2" and stopped == [("dev", "session replaced")]
+    assert status["changed"] is True and status["endpoint"] == "m-s-2" and stopped == [("dev", "session_replaced")]
     argv = FakePopen.spawned[-1]
     assert argv[argv.index("--endpoint") + 1] == "m-s-2"
     assert events("keepalive.start")[-1]["endpoint"] == "m-s-2"
@@ -1957,7 +1959,7 @@ def test_up_after_a_reclaim_stops_the_old_runtimes_keepalive(colab, run_cli):  #
     keepalive._state_path(profile(), "w1").write_text(json.dumps({"state": "running", "pid": 2 ** 30}))
     code, _, _, data = run_cli("up", "w1", json_out=True)
     assert code == 0 and data["changed"] is True and data["endpoint"] != "m-s-1"
-    assert events("keepalive.stop")[-1]["reason"] == "runtime gone"
+    assert events("keepalive.stop")[-1]["reason"] == "runtime_gone"
 
 
 def test_a_failed_cycle_is_retried_soon(colab, monkeypatch):  # H2
@@ -2097,5 +2099,5 @@ def test_a_supervisor_asked_to_stop_records_why(colab, monkeypatch):  # I3
 
     monkeypatch.setattr(keepalive, "_is_ours", is_ours)
     assert keepalive.stop(profile(), "dev", reason="session replaced")["terminated"] is False
-    assert [e["reason"] for e in events("keepalive.stop")] == ["session replaced"]
-    assert keepalive.status(profile(), "dev")["stopReason"] == "session replaced"
+    assert [e["reason"] for e in events("keepalive.stop")] == ["session_replaced"]
+    assert keepalive.status(profile(), "dev")["stopReason"] == "session_replaced"

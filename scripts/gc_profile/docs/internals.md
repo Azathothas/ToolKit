@@ -18,7 +18,8 @@ gc_profile (src/gcprofile)
  ├─ throttle.py    per-account assign budget, cooldown and assign lock
  ├─ ledger.py      ledger.jsonl / usage.jsonl: append, pair openers with closers, compact
  ├─ output.py      one JSON object per command; `ok` and the exit code from one place
- ├─ compat.py      every upstream (colab_cli, jupyter_kernel_client) symbol, and the contract check
+ ├─ compat.py      every upstream (colab_cli, jupyter_kernel_client) symbol, the contract check, a torn-write-safe
+ │                 sessions store, and a kernel client that is safe to garbage-collect half-built
  ├─ kernel.py      code on the kernel via colab_cli.runtime.ColabRuntime (no history log)
  ├─ runtimes.py    up/ps/down/adopt/exec/sh/ssh/ssh-config/put/get/keepalive commands
  ├─ keepalive.py   detached supervisor per runtime
@@ -54,6 +55,27 @@ CLI's tuning knobs (`COLAB_CLI_REQUEST_TIMEOUT`, `COLAB_CLI_ASSIGN_RETRIES`,
 `Credentials` from the same secret and call Colab directly. They pass explicit
 paths to `colab_cli.state.StateStore` (through `compat.py`), so the runtimes
 they create appear in the official CLI's `sessions.json`.
+
+Upstream rewrites `sessions.json` in place (truncate, then write) and reads a
+file that does not parse as "no sessions": one write cut short would make
+every session look removed, and the next write would make that so.
+`compat.state_store()` therefore returns a subclass whose every write first
+leaves a complete copy in `sessions.json.bak` (atomically; a rename onto the
+locked, open `sessions.json` itself is refused on Windows), whose reads fall
+back to that copy, and which refuses to write over a file of which neither
+copy parses (`sessions_unreadable`). (The official CLI's own writes, through
+`gc_profile colab -- ...`, leave no backup: the next gc_profile write does.) `compat.read_sessions()` tells "no
+sessions" from "unreadable": the keep-alive supervisor stops with
+`session_removed` only when the file parses and lacks NAME, and `ps` and
+`doctor` warn about an unreadable file and about a listed runtime the ledger
+knows by a name that has no session (`sessionMissing`; `ps --repair`).
+
+Names: a profile or session name that differs from another only in case, or
+is a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`,
+`lpt0`-`lpt9`, with any extension), is refused when it is made (`add`,
+`rename`, `import-ag`, `up`, `adopt`): its directory or its keep-alive files
+would be another's, or a device, on Windows (and, for case, macOS). Names
+already in the profiles file are still read.
 
 `gc_profile colab -- ARGS` runs the official CLI as is. What it creates
 (`new`, or `ssh`/`exec` without an existing session, which auto-create one)
@@ -106,12 +128,19 @@ edges answer 411.
   doubled.
 - 412 means too many runtimes or a temporary limit. **Observed** on Colab
   Pro: the 4th concurrent CPU runtime is refused with 412; three is the cap.
+  `up` skips the request when the meter already counts the cap (a refused
+  POST still feeds the throttle); the cap it checks is 3 unless a profile's
+  `maxRuntimes` or `GC_PROFILE_MAX_RUNTIMES` says otherwise (0: no local
+  check). Colab's own 412 is the authority either way.
 - Endpoints encode shape and region: `m-s-usc1b7-…` (standard, us-central1),
   `m-hm-ase1a0-…` (high-RAM, asia-southeast1) were assigned minutes apart:
   the region is Colab's choice, not the caller's. 502/503/504 mean no
   capacity. 401 means sign in again.
 - The runtime proxy token lasts about an hour. `kernel.py` refreshes it from
-  `assignments` when it is within 5 minutes of expiry. The liveness probe
+  `assignments` when it is within 5 minutes of expiry; when that refresh
+  fails (an OAuth refresh or listing error, a listing without the runtime
+  that nothing confirms is gone) and the stored token has not expired yet,
+  it uses the stored one. The liveness probe
   (`GET <proxy>/api/kernels`) treats only 404/410 as "gone": 401/403 is what
   a stale token gets and 5xx what a busy edge gets, and a token known to be
   expired is not tried at all (the meter decides instead).
@@ -158,23 +187,30 @@ by design:
 | --- | --- |
 | changes the listing's shape, or answers 2xx with a page | raises `schema_changed` / `unexpected_reply`; nothing is pruned |
 | answers an empty listing the meter contradicts (or cannot confirm, on the tunnel) | `listing_unverified`; `down --all` releases nothing and fails instead of "nothing to release" |
+| answers the meter with neither `consumptionRateHourly` nor `assignmentsCount` (a literal `{}`) | no information: never "0 runtimes", so never the second signal that a runtime is gone, nor a confirmation of an empty listing (a real meter sends its rate, 0 included; JSON omits only a zero count) |
+| cannot be asked (an OAuth refresh, a listing error, a changed schema) during a keep-alive cycle | the cycle's listing check is "unknown", not a failure: the no-op still runs (on the stored proxy token if needed) and only its own failure counts; a listing that shows the runtime gone (two signals) or replaced still stops the supervisor |
 | drops a runtime from the listing that still answers | keeps it (`listing_inconsistent`; `meter_unavailable` when no second signal exists), never assigns a duplicate |
 | answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call) |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
-| throttles an account (503 HTML, or 429, on POST assign) | `throttled` + per-account cooldown file (30 min, doubling to 60); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the 3-runtime cap; `up --profiles` fails over |
+| throttles an account (503 HTML, or 429, on POST assign; on the public backend a create operation failing with code 8, RESOURCE_EXHAUSTED) | `throttled` + per-account cooldown file (30 min, doubling to 60), whatever ErrorInfo comes with it (`RATE_LIMIT_EXCEEDED` stays in `details.errorInfo`); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the runtime cap; `up --profiles` fails over, but never over an assign whose outcome is unknown (`details.assignOutcome: "unknown"`): that one may still land, so it ends in `assign_in_doubt` |
 | kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate; while nothing has landed and the intent is younger than 15 minutes (45 while Colab cannot be asked about it), `up NAME` refuses (`assign_in_doubt`), `ps` lists it as `pendingAssigns` and `down --all` fails (not over one whose process still runs, `inProgress`, nor one without the sweep's `--label`s) |
 | leaves a kernel busy (an exec that timed out, Ctrl-C) | the cell is interrupted (`POST /api/kernels/<id>/interrupt`) if it was ours and had started; a command that finds the kernel busy fails `kernel_busy` |
 | redirects an API call (to sign-in or elsewhere) | `auth_redirect` / `redirected`, never parsed as data |
-| returns a google.rpc ErrorInfo | its own slug: `public_api_disabled`, `quota_project_denied`, `scope_insufficient` |
+| returns a google.rpc ErrorInfo | its own slug: `public_api_disabled`, `quota_project_denied`, `scope_insufficient`, `rate_limited`; on an allocating request a throttle stays `throttled` |
 | removes the keep-alive route | keep-alive records `keepalive.degraded` and continues on exec alone (from the first cycle on the public backend) |
 | turns the tunnel API down | `--backend public` (or `auto`, which switches on 404/410/3xx) with a quota project |
 | blocks the borrowed OAuth client | `oauth_client_blocked` (not `token_revoked`); `GC_PROFILE_OAUTH_CLIENT` takes your own client |
-| moves an upstream internal gc_profile uses | `compat.py` holds every such import (state, contents, runtime, the kernel client's `interrupt` and `_manager.client`); `compat.contract_problems()` checks them for both `tests/test_upstream_contract.py` and `doctor` ("upstream contract"), which fail by name |
+| moves an upstream internal gc_profile uses | `compat.py` holds every such import (state, contents, runtime, the kernel client's `interrupt` and `_manager.client`, StateStore's private load/save methods); `compat.contract_problems()` checks them for both `tests/test_upstream_contract.py` and `doctor` ("upstream contract"), which fail by name |
+| fails a kernel client's construction (a stale kernel id, an expired token) | jupyter_kernel_client's half-built client would log an AttributeError traceback from `__del__` -> `stop()` (no `_manager`); `compat.harden_kernel_client()` gives the class `_manager = None`, so `stop()` (which checks it) does nothing for such an object |
 | posts a version notice (how a turndown would be announced) | `doctor` reads upstream's `notices.json` and the latest PyPI release |
 
 Secrets never reach output: `errors.redact` scrubs runtime proxy tokens,
-bearer/refresh tokens and Tailscale keys from every error message, hint and
-detail, and the CLI's error printer runs it again.
+bearer/refresh tokens, Tailscale keys and secrets, credentials in a URL's
+query string (`token=`, `key=`, `sig=`, ...) and any value under a
+secret-named key (`token`, `client_secret`, ...) from every error message,
+hint and detail. It runs again over the whole answer (`Output.finish`, JSON
+and human alike), every ledger line, every keep-alive log line, and every
+measurement manifest, result file and row (meter, polls, steps, guest logs).
 
 ### Bumping the official CLI pin
 
@@ -215,6 +251,22 @@ stdin would hang every call). Windows PowerShell 5.1 `-File` rejects a lone
 `-` argument before the script runs; `--file=-` is the spelling for it. `--json` output is ASCII (`\uXXXX`), so it
 survives any decoding. Re-joined lines still end in CRLF and `>` in 5.1
 writes UTF-16: byte-exact files need cmd.exe, a POSIX shell or `get`.
+Windows PowerShell 5.1, pwsh before 7.3, and pwsh with
+`$PSNativeCommandArgumentPassing = 'Legacy'` build a native command line
+without escaping embedded double quotes, and drop empty arguments:
+`'print("hi")'` would reach uv.exe as `print(hi)`, `'echo "a b"'` as two
+words. Escaping them first does not help: 5.1 counts every `"`, escaped or
+not, and wraps anything with a space at an even count in quotes of its own.
+In those modes `gc_profile.ps1` writes uv's whole command line itself, each
+argument quoted as CommandLineToArgvW and Rust parse it (backslashes doubled
+before a quote and at the end, quotes as `\"`, wrapped when it has whitespace
+or quotes, an empty one as `""`), puts it in `GC_PROFILE_UV_ARGS` and runs
+`& uv --% %GC_PROFILE_UV_ARGS%`: `--%` hands the line over verbatim, expanded
+once (a `%VAR%` inside an argument stays as typed). gc_profile drops the
+variable at start-up, so no child inherits it. pwsh 7.3+ in its default
+`Windows` (or `Standard`) mode passes `@args` correctly and gets them as they
+are. `tests/test_launchers.py` checks both with a real `uv.exe` stand-in
+(distlib's launcher with a script that records its argv).
 `gc_profile.cmd` runs `call uv sync`, so a `uv` that is itself a batch shim
 returns to the launcher.
 
@@ -242,10 +294,18 @@ after a 5xx or a lost reply records `runtime.release`: the first request took
 effect. After only 429s (refused unprocessed; the public backend's retries
 wait for its Retry-After, at most 120 s) that 404 is as unproven as a first
 one: `runtime.gone` once two signals agree. `keepalive.stop` carries the
-reason the supervisor was stopped for (`session replaced`, `runtime gone`,
-`runtime released`, `measurement finished`; `requested` for a plain `stop`),
-whether the supervisor records it on its way out or `stop` does for one that
-was dead or had to be terminated.
+reason the supervisor stopped, the same as `stopReason` in its state file
+(`keepalive.py` defines them): `max_hours`, `requested` (a plain `stop`, a
+SIGTERM), `session_removed`, `session_replaced`, `runtime_gone`,
+`runtime_released` (`down`), `measurement_finished`, `too_many_failures`,
+`ping_unsupported`; `dead` / `terminated` when `stop` found it dead or had to
+terminate it and was given no reason. The supervisor records it on its way
+out; `stop` records it for one that was dead or had to be terminated, with
+`method` (`stopMethod` in the state file) saying which. Lines and files from
+before this spelling ("runtime released", "session replaced") read as the
+same reasons. Each supervisor's state file also has its `deadlineAt` (its
+start plus `--max-hours`); `keepalive resume` runs it until then, not for a
+fresh `--max-hours`.
 
 - `runtime.assigning` is written before every assign request, so a process
   killed between the POST and its `runtime.create` still leaves the nbh.
@@ -274,9 +334,22 @@ was dead or had to be terminated.
   `colab`, ...). The assign budget counts each nbh once from its intent on
   (so an assign of unknown outcome counts), and ignores adoptions and
   failures that never reached the POST.
-- `tailscale.leave` is written only when the node logged out, or its key was
-  a minted ephemeral one; a node joined with an `--authkey-file` key that
-  could not log out stays open.
+- `tailscale.join` records the socket tailscaled listens on (and the key's
+  `minter`, `api` or `oauth`, and its `tags`); the leave logs out through that
+  socket. `tailscale.leave` is written only when the node logged out, or its
+  key was a minted ephemeral one; a node joined with an `--authkey-file` key
+  that could not log out stays open. Its `note` says which, and when it did
+  not log out, its `reason` (`tailscaled_gone`, `socket_missing`,
+  `logout_failed`, `logout_timeout`, or the exec's own error reason) and
+  `attempts` (each one's error or guest result: socket, whether it exists,
+  how many tailscaled run, the logout's exit code and output tails,
+  redacted) say why. `down` stops the keep-alive and waits until its process
+  has exited before the leave runs anything on the kernel, tries the leave
+  once more after a failure (interrupting the kernel first if it was busy),
+  and returns the same account in its row (`tailscale`).
+- A failed compaction (Windows refusing the replace while a reader holds the
+  file, a lock timeout) never fails the `record()` that triggered it: the
+  line is written, and the next record tries again.
 - The ledger is per host. Past 4 MiB, closed items older than two days move
   to `ledger.archive.jsonl` (append-only too); open items and recent lines
   (the budget window) stay. `usage.jsonl` rolls over to
@@ -314,6 +387,28 @@ namespace, and cannot be moved into it (`nsdelegate`); processes of Colab's
 own sshd (`gc_profile ssh`) sit at `/colab.scope` inside it. Anything that
 manages cgroups (Incus, LXC, systemd) should be started from an `ssh`
 session.
+
+## Tailscale on a runtime (fleet workers)
+
+tailscaled runs with userspace networking (there is no TUN device) and
+in-memory state. Tailnet peers reach the runtime: Tailscale SSH, and any port
+something on the runtime listens on. The runtime's own outbound connections
+to tailnet addresses, though, do not go through the kernel's network stack,
+so they need `tailscale up --proxy` (SOCKS5 and HTTP on `localhost:PORT`,
+1055 by default) and a client that uses that proxy: `ALL_PROXY` /
+`HTTP_PROXY` for clients that honour them, `curl --proxy socks5h://...`, or
+ssh's `ProxyCommand`. A plain socket to a tailnet address fails: the runtime's kernel has no route there.
+
+Keys are minted per runtime, single-use, ephemeral, pre-authorized and
+tagged: with an API access token (`tskey-api-...`, basic auth), or with an
+OAuth client secret (`tskey-client-...`), exchanged first at
+`https://api.tailscale.com/api/v2/oauth/token` (`client_credentials`, with the
+client id embedded in the secret) for a short-lived access token that mints
+the key as a bearer token. Keys minted through an OAuth client must carry
+tags, so `--tag` is required for minting; `up` also advertises them
+(`--advertise-tags`). Neither the secret, the access token nor the key is
+logged, recorded or printed, and the key reaches the runtime only as a staged
+file that the guest deletes right after `tailscale up`.
 
 ## Why Python and not PowerShell
 

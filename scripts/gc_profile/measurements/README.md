@@ -9,6 +9,7 @@ the ledger (`~/.gc_profiles.d/ledger.jsonl`). Raw data sits next to this file:
 | [`runs/`](runs/) | `measure run --shape all --count 2 --only probe,bench,podutils`: 4 full runs |
 | [`lottery/`](lottery/) | `measure run --shape all --count 8 --only probe`: which hardware an allocation gets |
 | [`experiments/`](experiments/) | `measure concurrency`, `measure lifetime`, `up --cpu` |
+| [`fleet/`](fleet/) | `measure run --only probe` for the vps-setup fleet workers: the probe's `fleet` section (init, devices, mounts, cgroups, kernel hardening, an unauthenticated Jupyter API) |
 | [`summary.md`](summary.md) | `measure summarize --markdown` over `runs/` |
 
 Each run directory has `manifest.json` (timings, meter samples, release
@@ -119,8 +120,24 @@ The runsc failure is worth reporting to PodUtils/podvm with `podutils.json`.
 | lifetime, exec keep-alive (a no-op cell every 20 min) | still up at minute **206.5** (13:18Z), past all three idle twins; the run continues to its 8 h cap (`experiments/20261208T095212Z-acct2-lifetime-standard-exec/`) |
 
 So Colab reclaims a CPU runtime about **3 h after its kernel last ran
-something**; keep-alive pings and SSH traffic do not count, kernel executions
-do. How long an exec-kept runtime lasts at most is not measured yet.
+something** (the earliest at minute 176.3: gc_profile's `expectedReclaimAt`
+uses 175); keep-alive pings do not count, kernel executions do. That SSH
+traffic does not count either is an **assumption**, not measured yet (no run
+held a runtime with SSH traffic alone; an experiment may follow). How long an
+exec-kept runtime lasts at most is not measured yet.
+
+## Fleet probe (`fleet/`)
+
+The probe's `fleet` section records what a VPS-style worker setup can use on
+a runtime. From the recorded run: no `/dev/net/tun` (the vps-setup session makes one with
+`mknod`), `/dev/fuse` usable, no `/dev/kvm`, no loop devices (`losetup`
+finds none). `fleet.overlayMount`, an overlay whose upper and work dirs sit on
+the runtime's root filesystem, fails: the root is itself an overlay, which
+overlayfs refuses as an upper dir. Probes from this version on also record
+`fleet.overlayMountTmpfs`, the same mount with upper and work on a fresh
+tmpfs, the variant Apptainer's `--writable-tmpfs` and nested guests use (the
+vps-setup session observed it working; the recorded run predates the probe).
+Both run in a private mount namespace, so nothing stays mounted.
 
 ## Reproduce
 

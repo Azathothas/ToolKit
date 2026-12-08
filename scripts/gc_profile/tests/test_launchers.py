@@ -223,3 +223,63 @@ def test_the_sh_launcher_has_local_paths_converted(sandbox, launcher):  # H4
                             GC_PROFILES_CONFIG=str(sandbox.root / "missing.json"))
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert [p["name"] for p in json.loads(result.stdout)["profiles"]] == ["p1"]
+
+
+# ---- J2: Legacy argument passing keeps embedded quotes ------------------------------------------------------
+
+ARGS_THAT_NEED_QUOTING = ['print("hi")', 'echo "a b"', "", "C:\\a b\\", 'x\\"y', "plain", "a\\\\b", "two  spaces",
+                          'tail\\', '"', "-c", "--json"]
+
+
+def _distlib_launcher() -> Path | None:
+    """distlib's console launcher (t64.exe, shipped in pip): a real .exe that runs the script appended to it."""
+    for root in {Path(sys.base_prefix), Path(getattr(sys, "_base_executable", sys.executable)).parent}:
+        for candidate in root.glob("Lib/site-packages/pip/_vendor/distlib/t64.exe"):
+            return candidate
+    return None
+
+
+@pytest.fixture
+def exe_uv(sandbox):
+    """A real uv.exe stand-in (first on PATH, no uv.cmd beside it) that records the argv it was given.
+
+    It is distlib's launcher with FAKE_UV appended: the launcher hands its command line on verbatim to
+    the base interpreter, which parses it as uv.exe would (the MSVC rules). It also writes FAKE_UV_EXE.
+    """
+    import io
+    import zipfile
+
+    if sys.platform != "win32" or _distlib_launcher() is None:
+        pytest.skip("needs Windows and distlib's t64.exe (from pip)")
+    exe_dir = sandbox.root / "exe"
+    exe_dir.mkdir()
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("__main__.py", 'import os\nopen(os.environ["FAKE_UV_EXE"], "a").write("exe\\n")\n' + FAKE_UV)
+    python = getattr(sys, "_base_executable", sys.executable)
+    (exe_dir / "uv.exe").write_bytes(_distlib_launcher().read_bytes() + f'#!"{python}"\r\n'.encode()
+                                     + payload.getvalue())
+    path = [p for p in sandbox.env["PATH"].split(os.pathsep) if Path(p) != sandbox.root / "bin"]
+    sandbox.env.update(PATH=os.pathsep.join([str(exe_dir), *path]), FAKE_UV_EXE=str(sandbox.root / "exe-calls.txt"))
+    return sandbox
+
+
+@pytest.mark.parametrize("shell, passing", [(s, m) for s in POWERSHELLS for m in ("default", "Legacy", "Standard")
+                                            if s == "pwsh" or m == "default"])
+def test_powershell_hands_quotes_and_empty_arguments_to_uv_intact(exe_uv, shell, passing):  # J2
+    """Windows PowerShell 5.1 (and pwsh in Legacy mode) would hand 'print("hi")' to uv.exe as print(hi),
+    'echo "a b"' as two words, and drop ''."""
+    driver, given, recorded = exe_uv.root / "drive.ps1", exe_uv.root / "args.json", exe_uv.root / "argv.json"
+    driver.write_text("param($launcher, $argsFile, $mode)\n"
+                      "if ($mode -ne 'default') { $PSNativeCommandArgumentPassing = $mode }\n"
+                      "$a = Get-Content -Raw -Encoding UTF8 $argsFile | ConvertFrom-Json\n"
+                      "& $launcher @a\n"
+                      "exit $LASTEXITCODE\n", encoding="ascii")
+    words = ["exec", "dev", "--", *ARGS_THAT_NEED_QUOTING]
+    given.write_text(json.dumps(words), encoding="ascii")
+    result = exe_uv.launch([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver),
+                            str(ROOT / "gc_profile.ps1"), str(given), passing], FAKE_UV_ARGV=str(recorded))
+    assert (exe_uv.root / "exe-calls.txt").read_text().split() == ["exe", "exe", "exe"]  # sync, check, run: the exe
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 2:] == words

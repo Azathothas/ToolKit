@@ -29,6 +29,16 @@ BACKUPS_KEPT = 30
 NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\Z")
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+\Z")
 
+# Windows reserves these names for devices, with any extension (`nul.txt` is NUL too): a profile's
+# directory or a session's keep-alive files named like one cannot be created there.
+DEVICE_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))})
+
+
+def device_name(name: str) -> bool:
+    """`name` is a Windows device name (con, nul, com1, lpt1.txt, ...), whatever its case or extension."""
+    return str(name).split(".", 1)[0].strip().casefold() in DEVICE_NAMES
+
+
 # Command words and a few sentinels can never name a profile or alias, so a
 # bare word on the command line is never ambiguous.
 RESERVED = frozenset({
@@ -251,6 +261,8 @@ def validate(data: dict, *, reserved: bool = True) -> list[str]:
             problems.append(f"{where}: name must match {NAME_RE.pattern}")
         if reserved and name.casefold() in RESERVED:
             problems.append(f"{where}: '{name}' is a reserved word")
+        if reserved and device_name(name):
+            problems.append(f"{where}: '{name}' is a Windows device name (its directory could not be made there)")
         if not isinstance(entry, dict):
             problems.append(f"{where}: must be an object")
             continue
@@ -281,6 +293,9 @@ def validate(data: dict, *, reserved: bool = True) -> list[str]:
                 problems.append(f"{where}: '{key}' must be a string")
         if entry.get("keepalive") is not None and not isinstance(entry.get("keepalive"), dict):
             problems.append(f"{where}: 'keepalive' must be an object")
+        cap = entry.get("maxRuntimes")
+        if cap is not None and (not isinstance(cap, int) or isinstance(cap, bool) or cap < 0):
+            problems.append(f"{where}: 'maxRuntimes' must be a whole number, 0 or more")
     default = data.get("default")
     if default is not None and default not in profiles:
         problems.append(f"default '{default}' is not a profile")

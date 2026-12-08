@@ -72,8 +72,10 @@ ERROR_INFO = {
                                         "Sign in again and grant every requested scope: gc_profile login"),
     "RATE_LIMIT_EXCEEDED": ("rate_limited", "Wait before retrying."),
 }
-# Long-running-operation status codes (google.rpc.Code) from the public API.
-LRO_CODES = {9: "too_many_assignments", 8: "rate_limited", 7: "forbidden", 3: "invalid_argument",
+# Long-running-operation status codes (google.rpc.Code) from the public API's create operation. 8
+# (RESOURCE_EXHAUSTED) on an allocation is the account's throttle: `throttled`, which starts the cooldown
+# and fails over, as the tunnel's 503/429 on assign does.
+LRO_CODES = {9: "too_many_assignments", 8: "throttled", 7: "forbidden", 3: "invalid_argument",
              5: "not_found", 14: "capacity_or_unavailable"}
 
 
@@ -95,7 +97,10 @@ class ColabApiError(GcError):
             location = (headers or {}).get("Location", "") if headers is not None else ""
             reason = "auth_redirect" if "accounts.google.com" in location else "redirected"
         info = _error_info(body)
-        if info and info in ERROR_INFO:
+        # On an allocating request the throttle wins: it is what starts the cooldown and fails over. Its
+        # ErrorInfo (e.g. RATE_LIMIT_EXCEEDED on a 429) stays in details.errorInfo.
+        keep_throttle = reason == "throttled"
+        if info and info in ERROR_INFO and not keep_throttle:
             reason = ERROR_INFO[info][0]
         path = url.split("?", 1)[0].replace(COLAB, "").replace(PUBLIC_HOST, "public")
         hint = {
@@ -111,7 +116,7 @@ class ColabApiError(GcError):
             "auth_redirect": "Colab sent the call to a sign-in page: sign in again (gc_profile login).",
             "gone_route": "This Colab API route is gone; try the public backend (gc_profile set NAME --backend public).",
         }.get(reason)
-        if info in ERROR_INFO:
+        if info in ERROR_INFO and not keep_throttle:
             hint = ERROR_INFO[info][1]
         details = {"status": status, "contentType": content_type.split(";")[0] or None}
         if info:
@@ -140,6 +145,23 @@ def _error_info(body: str) -> str | None:
         if isinstance(detail, dict) and detail.get("reason"):
             return str(detail["reason"])
     return None
+
+
+def meter_count(info: dict | None) -> int | None:
+    """The runtime count a meter reply vouches for, or None when it says nothing.
+
+    JSON omits a zero count, so a reply that has the meter's rate but no
+    `assignmentsCount` means 0. One with neither (a literal `{}` from a
+    degraded edge) is no information: it must never count as "0 runtimes",
+    the second signal that a runtime is gone.
+    """
+    if not isinstance(info, dict):
+        return None
+    count = info.get("assignmentsCount")
+    if count is None and "consumptionRateHourly" not in info:
+        return None
+    count = count or 0
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
 
 
 def _strip(text: str) -> str:
@@ -360,14 +382,17 @@ class ColabApi:
         would prune. JSON omits zero counts, so a missing count means 0.
         """
         try:
-            count = self.ccu_info().get("assignmentsCount") or 0
+            count = meter_count(self.ccu_info())
+            why = "no rate or count in its reply" if count is None else None
         except GcError as error:
+            count, why = None, error.reason
+        if count is None:
             if not self.meter_required:
                 return []
             raise GcError("listing_unverified", "Colab listed no runtimes and its meter cannot confirm that.",
                           hint="Nothing was pruned or released; retry in a minute, or run gc_profile doctor.",
-                          details={"meter": error.reason}) from None
-        if isinstance(count, int) and count > 0:
+                          details={"meter": why})
+        if count > 0:
             raise GcError("listing_unverified", f"Colab listed no runtimes but its meter counts {count}.",
                           hint="Nothing was pruned or released; retry in a minute, or run gc_profile doctor.",
                           details={"assignmentsCount": count})
@@ -578,10 +603,12 @@ class ColabApi:
         if alive is not None:
             return not alive
         try:
-            count = self.ccu_info().get("assignmentsCount") or 0
+            count = meter_count(self.ccu_info())
         except GcError:
             return None
-        return isinstance(count, int) and count <= len(live)
+        if count is None:
+            return None  # a reply without a rate or a count (`{}`) says nothing about this runtime
+        return count <= len(live)
 
 
 class PublicApi(ColabApi):
@@ -648,6 +675,8 @@ class PublicApi(ColabApi):
             reason = LRO_CODES.get(code, "provider_error")
             self.assign_refused = True
             raise GcError(reason, f"The public API refused the runtime: {error.get('message') or code}.",
+                          hint=("This account is throttled for new runtimes. Use another profile "
+                                "(gc_profile up --profiles a,b) or wait." if reason == "throttled" else None),
                           details={"code": code})
         runtime = operation.get("response") or {}
         found = Assignment.from_runtime(runtime) if runtime.get("name") else self.get_runtime(runtime_id)

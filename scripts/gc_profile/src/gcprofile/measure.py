@@ -23,8 +23,10 @@ from importlib import resources
 from pathlib import Path
 
 from .config import Config, Profile, data_dir
-from .errors import GcError, UsageError
-from .fsutil import append_jsonl, iso, read_json, stamp, write_json
+from .errors import GcError, UsageError, redact
+from .fsutil import append_jsonl as _append_jsonl
+from .fsutil import iso, read_json, stamp
+from .fsutil import write_json as _write_json
 from .output import Output, rows_error, table
 
 GUEST_DIR = "/content/gc_profile"
@@ -72,6 +74,16 @@ def add_commands(add) -> None:
     conc.add_argument("--shape", default="standard")
     conc.add_argument("--max", type=int, default=6, help="stop after this many (default 6)")
     conc.add_argument("--out", help="parent directory (default ~/.gc_profiles.d/measurements)")
+
+
+def write_json(path: Path, value) -> None:
+    """A manifest or result file, with every token or key scrubbed (they are kept and shared)."""
+    _write_json(path, redact(value))
+
+
+def append_jsonl(path: Path, record: dict) -> None:
+    """A meter, poll or step row, scrubbed like write_json."""
+    _append_jsonl(path, redact(record))
 
 
 def _out_root(value: str | None) -> Path:
@@ -145,7 +157,7 @@ def _exec(profile: Profile, name: str, code: str, *, log: Path | None = None,
     try:
         def sink(text: str) -> None:
             if handle:
-                handle.write(text)
+                handle.write(redact(text))
                 handle.flush()
 
         result = kernel.execute(profile, name, code, timeout=idle_timeout, on_stdout=sink, on_stderr=sink)
@@ -281,7 +293,7 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
         manifest["error"] = error.as_dict()
         out.warn(f"[{run_id}] {error.message}")
     except BaseException as error:  # Ctrl+C or a bug: still release below, then re-raise
-        manifest["error"] = {"reason": type(error).__name__, "message": str(error)}
+        manifest["error"] = {"reason": type(error).__name__, "message": redact(str(error))}
         raise
     finally:
         if created and not args.keep:
@@ -531,14 +543,14 @@ def cmd_lifetime(args, out: Output):
                 break
     except BaseException as error:
         manifest["error"] = (error.as_dict() if isinstance(error, GcError)
-                             else {"reason": type(error).__name__, "message": str(error)})
+                             else {"reason": type(error).__name__, "message": redact(str(error))})
         if not isinstance(error, GcError):
             raise
     finally:
         manifest["finishedAt"] = iso()
         manifest["survivedMinutes"] = gone_at if gone_at is not None else round((time.monotonic() - start) / 60, 1)
         manifest["reclaimed"] = gone_at is not None
-        keepalive.stop(profile, name, reason="measurement finished")
+        keepalive.stop(profile, name, reason=keepalive.MEASUREMENT_FINISHED)
         if endpoint is not None:
             if gone_at is None:
                 try:

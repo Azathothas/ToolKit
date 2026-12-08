@@ -36,7 +36,7 @@ def test_listing_item_without_endpoint_or_url_raises():
 
 
 def test_empty_listing_is_empty_when_the_meter_agrees():
-    assert api_with([FakeResponse(200, {}), FakeResponse(200, {})]).assignments() == []
+    assert api_with([FakeResponse(200, {}), FakeResponse(200, {"consumptionRateHourly": 0})]).assignments() == []
     assert api_with([FakeResponse(200, {"assignments": []}),
                      FakeResponse(200, {"assignmentsCount": 0, "currentBalance": 1})]).assignments() == []
 
@@ -131,7 +131,7 @@ def test_confirm_gone_is_unknown_without_a_meter(monkeypatch):
 
 
 def test_confirm_gone_when_proxy_is_dead(monkeypatch):
-    api = api_with([FakeResponse(200, {"assignments": []}), FakeResponse(200, {})])
+    api = api_with([FakeResponse(200, {"assignments": []}), FakeResponse(200, {"consumptionRateHourly": 0})])
     monkeypatch.setattr(api, "proxy_alive", lambda *a: False)
     assert api.confirm_gone(endpoint="m-s-1", url="https://x", token="t") is True
 

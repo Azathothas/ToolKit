@@ -1863,6 +1863,41 @@ def _fleet_mount_tests(scratch):
     return results
 
 
+OVERLAY_ON_TMPFS = (
+    # $1 tmpfs mount point, $2 lower dir, $3 merged dir: upper and work on a fresh tmpfs, and a file written
+    # through the overlay must land in the upper dir.
+    'mount -t tmpfs -o size=8m gcp-probe "$1" && mkdir "$1/u" "$1/w" && '
+    'mount -t overlay overlay -o "lowerdir=$2,upperdir=$1/u,workdir=$1/w" "$3" && '
+    'touch "$3/probe" && test -e "$1/u/probe"'
+)
+
+
+def _fleet_overlay_tests(scratch):
+    """overlayfs as a container runtime mounts it, two ways.
+
+    overlayMount: upper and work dirs on the runtime's root filesystem, which
+    is itself an overlay (observed to fail: overlayfs refuses an overlay
+    upper dir). overlayMountTmpfs: upper and work on a fresh tmpfs, the
+    variant Apptainer's --writable-tmpfs and nested guests use. Both run in
+    a private mount namespace (unshare -m), so every mount vanishes with it;
+    without unshare they are made here and unmounted again.
+    """
+    results = {}
+    lower, upper, work, merged, tmp, merged2 = (os.path.join(scratch, d) for d in ("l", "u", "w", "m", "t", "m2"))
+    for d in (lower, upper, work, merged, tmp, merged2):
+        os.mkdir(d)
+    private = ["unshare", "-m"] if shutil.which("unshare") else []
+    options = "lowerdir={},upperdir={},workdir={}".format(lower, upper, work)
+    overlay = run(private + ["mount", "-t", "overlay", "overlay", "-o", options, merged], timeout=10)
+    results["overlayMount"] = _tail_or_ok(overlay)
+    on_tmpfs = run(private + ["sh", "-c", OVERLAY_ON_TMPFS, "sh", tmp, lower, merged2], timeout=15)
+    results["overlayMountTmpfs"] = _tail_or_ok(on_tmpfs)
+    if not private:
+        for target in (merged, merged2, tmp):  # innermost first
+            run(["umount", target], timeout=10)
+    return results
+
+
 def _fleet_mknod_tests(scratch):
     """Character device nodes made in a scratch directory (never /dev), then opened: the device cgroup decides."""
     results = {}
@@ -1995,14 +2030,7 @@ def section_fleet():
     # Mounts a container runtime would make.
     scratch = tempfile.mkdtemp(prefix="gcp-fleet-")
     try:
-        lower, upper, work, merged = (os.path.join(scratch, d) for d in ("l", "u", "w", "m"))
-        for d in (lower, upper, work, merged):
-            os.mkdir(d)
-        overlay = run(["mount", "-t", "overlay", "overlay", "-o",
-                       "lowerdir={},upperdir={},workdir={}".format(lower, upper, work), merged], timeout=10)
-        result["overlayMount"] = _tail_or_ok(overlay)
-        if overlay.get("rc") == 0:
-            run(["umount", merged], timeout=10)
+        result.update(_fleet_overlay_tests(scratch))
         image = os.path.join(scratch, "img")
         with open(image, "wb") as handle:
             handle.truncate(8 << 20)

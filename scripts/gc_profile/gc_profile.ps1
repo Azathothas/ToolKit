@@ -41,12 +41,37 @@ if ($LASTEXITCODE -ne 0) {
 # be its lines decoded with the console code page and re-joined with CRLF. The variable is looked up
 # by name: PowerShell (5.1 and 7) reads stdin away from a script that mentions it.
 $fromStdin = -not $MyInvocation.Line -and [Console]::IsInputRedirected
+# Windows PowerShell 5.1, pwsh before 7.3, and pwsh with $PSNativeCommandArgumentPassing = 'Legacy'
+# build a native command line without escaping embedded double quotes (and drop empty arguments):
+# 'print("hi")' would reach uv.exe as print(hi), and 'echo "a b"' as two words. Pre-escaping does not
+# help, since 5.1 then adds quotes of its own around anything with a space. There, the launcher
+# writes the command line itself, quoting each argument the way CommandLineToArgvW (and uv, a Rust
+# program) parses it: backslashes doubled before a quote and at the end, quotes escaped, wrapped
+# when it has whitespace or quotes, an empty one as "". It hands that line over verbatim through
+# --% and an environment variable (expanded once: a %VAR% in an argument stays as typed).
+function ConvertTo-NativeArgument([string]$Value) {
+    if ($Value -eq '') { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+$passing = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
+$verbatim = -not $passing -or "$passing" -eq 'Legacy'
+if ($verbatim) {
+    $words = @('run', '--frozen', '--no-sync', '--quiet', '--project', $PSScriptRoot, 'python', '-m', 'gcprofile') + @($args)
+    $env:GC_PROFILE_UV_ARGS = @($words | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
+}
 $saved = [Console]::OutputEncoding, $global:OutputEncoding
 $utf8 = New-Object System.Text.UTF8Encoding $false
 try { [Console]::OutputEncoding = $utf8 } catch { }  # no console to set (e.g. a service)
 $global:OutputEncoding = $utf8
 try {
-    if ($MyInvocation.ExpectingInput -and -not $fromStdin) {
+    $piped = $MyInvocation.ExpectingInput -and -not $fromStdin
+    if ($verbatim -and $piped) {
+        $ExecutionContext.SessionState.PSVariable.GetValue('input') | & $uv.Source --% %GC_PROFILE_UV_ARGS%
+    } elseif ($verbatim) {
+        & $uv.Source --% %GC_PROFILE_UV_ARGS%
+    } elseif ($piped) {
         $ExecutionContext.SessionState.PSVariable.GetValue('input') |
             & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
     } else {
@@ -55,5 +80,6 @@ try {
 } finally {
     try { [Console]::OutputEncoding = $saved[0] } catch { }
     $global:OutputEncoding = $saved[1]
+    Remove-Item Env:GC_PROFILE_UV_ARGS -ErrorAction SilentlyContinue
 }
 exit $LASTEXITCODE

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 from importlib import resources
+from pathlib import Path
 
 # Values that also exist outside the package, so a moved constant degrades
 # to a working default instead of an ImportError at start-up.
@@ -68,7 +69,27 @@ def using_own_client() -> bool:
 def colab_runtime_class():
     from colab_cli.runtime import ColabRuntime
 
+    harden_kernel_client()
     return ColabRuntime
+
+
+def harden_kernel_client() -> None:
+    """Make a half-constructed kernel client safe to garbage-collect.
+
+    ColabRuntime builds a jupyter_kernel_client client whose constructor
+    fetches the kernel when it is given an id; when that fails (a stale
+    kernel id, an expired proxy token), the half-built object has no
+    `_manager`, and its `__del__` -> `stop()` logs an AttributeError
+    traceback (seen at the end of keep-alive logs). A class-level
+    `_manager = None` makes `stop()` a no-op for such an object (it already
+    checks `if self._manager`); a fully built client sets its own.
+    """
+    import jupyter_kernel_client
+
+    for name in ("ColabKernelClient", "KernelClient", "JupyterKernelClient"):
+        cls = getattr(jupyter_kernel_client, name, None)
+        if isinstance(cls, type) and "_manager" not in vars(cls):
+            cls._manager = None
 
 
 def ws_client(kernel_client):
@@ -109,10 +130,84 @@ def status_code(error: Exception) -> int | None:
 
 # ---- state / contents --------------------------------------------------------------------------
 
-def state_store(path: str):
-    from colab_cli.state import StateStore
+_SAFE_STORE: list = []
 
-    return StateStore(path)
+
+def _safe_store_class():
+    """colab_cli's StateStore, made safe against a sessions.json cut short mid-write.
+
+    Upstream rewrites the file in place (truncate, then write) and reads any
+    file that does not parse as "no sessions": one torn write would make every
+    session look removed, and the next add() would write that emptiness back.
+    Here every write first leaves a complete copy in `sessions.json.bak`
+    (written atomically: a rename onto the open, locked sessions.json itself
+    is refused on Windows), a read falls back to that copy, and a file of
+    which neither copy parses is never written over (`sessions_unreadable`).
+    It still reads as {} through the upstream API (`unreadable` says why);
+    `read_sessions()` tells the two apart.
+    """
+    if _SAFE_STORE:
+        return _SAFE_STORE[0]
+    from colab_cli.state import SessionState, StateStore
+
+    from .errors import GcError
+    from .fsutil import atomic_write
+
+    class SafeStateStore(StateStore):
+        unreadable = False
+
+        @staticmethod
+        def _parse(content: str) -> dict:
+            if not content or content.isspace():
+                return {}
+            data = json.loads(content)
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+            return {key: SessionState(**value) for key, value in data.items()}
+
+        def _load_checked(self, f) -> dict | None:
+            """The sessions, from the file or else its backup; None when neither parses."""
+            f.seek(0)
+            try:
+                return self._parse(f.read())
+            except Exception:  # noqa: BLE001 (torn, invalid, or entries upstream refuses)
+                pass
+            try:
+                with open(self.path + ".bak", encoding="utf-8") as backup:
+                    return self._parse(backup.read())
+            except Exception:  # noqa: BLE001
+                return None
+
+        def _load_raw(self, f):
+            sessions = self._load_checked(f)
+            self.unreadable = sessions is None
+            return sessions or {}
+
+        def _save_raw(self, f, sessions):
+            if self.unreadable:
+                raise GcError("sessions_unreadable", f"{self.path} (and its backup) does not parse; refusing to "
+                              "write over the sessions it may still hold.",
+                              hint="Fix or remove the file (gc_profile ps --repair rebuilds sessions from the "
+                                   "listing and the ledger), then retry.")
+            content = json.dumps({key: value.model_dump(mode="json") for key, value in sessions.items()}, indent=2)
+            atomic_write(Path(self.path + ".bak"), content.encode("utf-8"), private=True)
+            self._write_data(f, content)
+
+    _SAFE_STORE.append(SafeStateStore)
+    return SafeStateStore
+
+
+def state_store(path: str):
+    return _safe_store_class()(path)
+
+
+def read_sessions(store) -> dict | None:
+    """A store's sessions as they are on disk: {} when there is no file, None when neither the file nor its
+    backup parses (unknown, not "no sessions")."""
+    with store._lock_shared() as f:
+        if f is None:
+            return {}
+        return store._load_checked(f)
 
 
 def session_state(**fields):
@@ -145,6 +240,8 @@ def contract_problems() -> list[str]:
             problems.append(f"{client.__name__}.interrupt is gone")
         if "self._manager" not in inspect.getsource(client.__init__):
             problems.append(f"{client.__name__} no longer keeps its manager in _manager")
+        if "if self._manager" not in inspect.getsource(client.stop):
+            problems.append(f"{client.__name__}.stop no longer checks _manager (see harden_kernel_client)")
         from colab_cli.contents import ContentsClient
         from colab_cli.state import SessionState, StateStore
 
@@ -153,9 +250,11 @@ def contract_problems() -> list[str]:
         required = {n for n, f in SessionState.model_fields.items() if f.is_required()}
         if not required <= {"name", "token", "url", "endpoint"}:
             problems.append(f"SessionState requires new fields {sorted(required)}")
-        for method in ("add", "get", "remove", "list"):
+        for method in ("add", "get", "remove", "list", "_lock_shared", "_load_raw", "_save_raw", "_write_data"):
             if not callable(getattr(StateStore, method, None)):
                 problems.append(f"StateStore.{method} is gone")
+        if list(inspect.signature(StateStore._save_raw).parameters) != ["self", "f", "sessions"]:
+            problems.append("StateStore._save_raw signature changed")
     except Exception as error:  # noqa: BLE001 (report, never crash)
         problems.append(f"{type(error).__name__}: {error}")
     return problems

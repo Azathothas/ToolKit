@@ -5,12 +5,20 @@ and in-memory state; Tailscale SSH answers on the tailnet without an sshd.
 The binary is a pinned, SHA-256-verified release tarball.
 
 Keys: prefer minting a fresh key per runtime through the Tailscale API
-(`--api-key-file`, needs the `auth_keys` scope): single-use, ephemeral,
-pre-authorized and tagged, so the node vanishes when the runtime does and a
-reusable key never leaves this machine. `--authkey-file` sends an existing
-key instead. The key travels as a file through the Jupyter contents API, is
-moved to /run with mode 600 and deleted right after `tailscale up`: it never
-appears in kernel code, the kernel's history, a log, or this tool's output.
+(`--api-key-file` with an API access token, `tskey-api-...`, or an OAuth
+client secret, `tskey-client-...`, which is first exchanged for an access
+token; either needs the `auth_keys` scope): single-use, ephemeral,
+pre-authorized and tagged (`--tag`, required, also advertised by `tailscale
+up`), so the node vanishes when the runtime does and a reusable credential
+never leaves this machine. `--authkey-file` sends an existing key instead.
+The key travels as a file through the Jupyter contents API, is moved to /run
+with mode 600 and deleted right after `tailscale up`: it never appears in
+kernel code, the kernel's history, a log, or this tool's output, and neither
+do the secret and the access token used to mint it.
+
+Userspace networking: tailnet peers reach the runtime (Tailscale SSH, its
+listening ports), but the runtime's own outbound connections to tailnet
+addresses need `--proxy` and a client that uses that SOCKS5/HTTP proxy.
 """
 
 from __future__ import annotations
@@ -31,6 +39,10 @@ SHA256 = {
     "arm64": "60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d",
 }
 TAILNET_API = "https://api.tailscale.com/api/v2/tailnet/-/keys"
+OAUTH_TOKEN_URL = "https://api.tailscale.com/api/v2/oauth/token"
+TAG_RE = re.compile(r"tag:[A-Za-z0-9][A-Za-z0-9-]*\Z")
+# A failed leave is tried once more after this many seconds (V11).
+LEAVE_RETRY_SECONDS = 3.0
 BASE = "/opt/gc_profile/tailscale"
 # tailscale(1)'s own default on Linux, so a plain `tailscale status` on the runtime finds the daemon.
 SOCKET = "/var/run/tailscale/tailscaled.sock"
@@ -66,8 +78,12 @@ def add_commands(add) -> None:
     p.add_argument("action", choices=("up", "down", "status"))
     p.add_argument("target", nargs="?", help="session name (default: the only one)")
     p.add_argument("--authkey-file", help="file holding a tskey-auth-... key (or env TS_AUTH_KEY_FILE)")
-    p.add_argument("--api-key-file", help="file holding a tskey-api-... key to mint an ephemeral key (or env TS_API_KEY_FILE)")
-    p.add_argument("--tag", action="append", default=[], help="ACL tag for a minted key, e.g. tag:colab")
+    p.add_argument("--api-key-file",
+                   help="file holding a tskey-api-... access token or a tskey-client-... OAuth client secret, to mint "
+                        "an ephemeral key (or env TS_API_KEY_FILE)")
+    p.add_argument("--tag", action="append", default=[],
+                   help="ACL tag (repeatable), e.g. tag:colab: given to a minted key (required then) and advertised "
+                        "by tailscale up (--advertise-tags)")
     p.add_argument("--hostname", help="tailnet hostname (default gc-PROFILE-NAME)")
     p.add_argument("--no-ssh", action="store_true", help="do not enable Tailscale SSH")
     p.add_argument("--proxy", type=int, nargs="?", const=PROXY_PORT, metavar="PORT",
@@ -76,7 +92,7 @@ def add_commands(add) -> None:
                         "could use the tailnet as this node through it")
 
 
-def _read_key(path: str | None, env: str, prefix: str) -> str | None:
+def _read_key(path: str | None, env: str, prefixes: tuple[str, ...]) -> str | None:
     path = path or os.environ.get(env)
     if not path:
         return None
@@ -84,26 +100,85 @@ def _read_key(path: str | None, env: str, prefix: str) -> str | None:
         value = Path(path).expanduser().read_text(encoding="utf-8").strip()
     except OSError as error:
         raise GcError("tailscale_key_unreadable", f"Cannot read {path}: {error}") from None
-    if not value.startswith(prefix):
-        raise GcError("tailscale_key_invalid", f"{path} does not hold a {prefix}... key.")
+    if not value.startswith(prefixes):
+        wanted = " or ".join(prefix + "..." for prefix in prefixes)
+        raise GcError("tailscale_key_invalid", f"{path} does not hold a {wanted} key.")
     return value
 
 
-def mint_key(api_key: str, tags: list[str], description: str) -> str:
+def _tags(words: list[str] | None) -> list[str]:
+    tags = list(dict.fromkeys(t.strip() for word in words or [] for t in word.split(",") if t.strip()))
+    bad = [t for t in tags if not TAG_RE.match(t)]
+    if bad:
+        raise UsageError(f"--tag {bad[0]!r} is not an ACL tag (tag:NAME: letters, digits, -).")
+    return tags
+
+
+def oauth_access_token(client_secret: str) -> str:
+    """Exchange an OAuth client secret (tskey-client-...) for a short-lived API access token.
+
+    client_credentials at OAUTH_TOKEN_URL, with the client id embedded in
+    the secret (tskey-client-<id>-...). Neither value is ever logged or
+    returned in an error.
+    """
+    import requests
+
+    client_id = client_secret[len("tskey-client-"):].split("-", 1)[0] or "gc_profile"
+    try:
+        response = requests.post(OAUTH_TOKEN_URL, data={"client_id": client_id, "client_secret": client_secret,
+                                                        "grant_type": "client_credentials"}, timeout=(10, 30))
+    except requests.RequestException as error:
+        raise GcError("network", f"Tailscale API unreachable: {error}") from None
+    token = None
+    if response.status_code == 200:
+        try:
+            token = (response.json() or {}).get("access_token")
+        except ValueError:
+            token = None
+    if not token:
+        raise GcError("tailscale_oauth_failed",
+                      f"Tailscale refused the OAuth client secret (HTTP {response.status_code}).",
+                      details={"body": response.text[:300]},
+                      hint="Check the secret, and that its OAuth client has the auth_keys scope.")
+    return token
+
+
+def mint_key(credential: str, tags: list[str], description: str, *, bearer: bool = False) -> str:
+    """A single-use, ephemeral, pre-authorized key with `tags`, minted with an API access token
+    (`bearer`: an OAuth access token)."""
     import requests
 
     body = {"capabilities": {"devices": {"create": {"reusable": False, "ephemeral": True, "preauthorized": True,
                                                      "tags": tags}}},
             "expirySeconds": 900, "description": description[:50]}
+    auth = {"headers": {"Authorization": f"Bearer {credential}"}} if bearer else {"auth": (credential, "")}
     try:
-        response = requests.post(TAILNET_API, json=body, auth=(api_key, ""), timeout=(10, 30))
+        response = requests.post(TAILNET_API, json=body, timeout=(10, 30), **auth)
     except requests.RequestException as error:
         raise GcError("network", f"Tailscale API unreachable: {error}") from None
-    if response.status_code != 200:
+    key = None
+    if response.status_code == 200:
+        try:
+            key = (response.json() or {}).get("key")
+        except ValueError:
+            key = None
+    if not key:
         raise GcError("tailscale_mint_failed", f"Tailscale API returned HTTP {response.status_code}.",
                       details={"body": response.text[:300]},
-                      hint="The API key needs the auth_keys scope, and every --tag must be owned by it.")
-    return response.json()["key"]
+                      hint="The API key or OAuth client needs the auth_keys scope, and every --tag must be owned "
+                           "by it.")
+    return key
+
+
+def mint(secret: str, tags: list[str], description: str) -> tuple[str, str]:
+    """(key, minter): an ephemeral key minted with an API access token or an OAuth client secret."""
+    if secret.startswith("tskey-client-"):
+        token = oauth_access_token(secret)
+        try:
+            return mint_key(token, tags, description, bearer=True), "oauth"
+        finally:
+            del token
+    return mint_key(secret, tags, description), "api"
 
 
 def pin() -> dict:
@@ -179,7 +254,8 @@ else:
 """
 
 
-def guest_up_code(staged_key: str, hostname: str, ssh: bool, proxy: int | None = None) -> str:
+def guest_up_code(staged_key: str, hostname: str, ssh: bool, proxy: int | None = None,
+                  tags: list[str] | None = None) -> str:
     """Kernel code that starts tailscaled (userspace) and joins with the staged key file.
 
     The daemon listens on tailscale(1)'s default socket, the binary is linked
@@ -187,11 +263,15 @@ def guest_up_code(staged_key: str, hostname: str, ssh: bool, proxy: int | None =
     socket path links to the default one: a plain `tailscale ...` on the
     runtime works, and so does a script written for the old path. Its SOCKS5
     and HTTP proxy run only with `proxy` (a port on localhost). A daemon that
-    already runs is kept as it is; the result reports its actual proxy port.
+    already runs is kept as it is; the result reports its actual proxy port
+    and the socket it listens on (the join records it, and the leave uses it).
+    `tags` are advertised (`--advertise-tags`).
     """
     flags = ["--hostname", hostname, "--accept-dns=false", "--accept-routes=false", "--timeout=120s"]
     if ssh:
         flags.append("--ssh")
+    if tags:
+        flags.append("--advertise-tags=" + ",".join(tags))
     daemon = ["--tun=userspace-networking", "--state=mem:"]
     if proxy:
         daemon += [f"--socks5-server=localhost:{proxy}", f"--outbound-http-proxy-listen=localhost:{proxy}"]
@@ -266,13 +346,50 @@ def host_tarball(release: dict, arch: str) -> bytes:
     return data
 
 
-GUEST_DOWN = f"""
+def guest_down_code(socket: str | None = None) -> str:
+    """Kernel code that logs the node out of the tailnet, then stops tailscaled.
+
+    `socket`: the one the join recorded (None, a join by an older version:
+    guessed as before). The result names the socket and whether it exists,
+    how many tailscaled processes run, the logout's exit code and output
+    tails, and, when it did not log out, a `reason`: tailscaled_gone (no
+    daemon at all), socket_missing (a daemon, but not on that socket),
+    logout_failed or logout_timeout.
+    """
+    pick = f"sock = {socket!r}" if socket else guest_socket()
+    return f"""
 import json, os, subprocess
-{guest_socket()}
-r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'logout'], capture_output=True, text=True)
+{pick}
+def daemons():
+    found = []
+    for pid in os.listdir('/proc'):
+        try:
+            argv = open('/proc/' + pid + '/cmdline', 'rb').read().split(b'\\0') if pid.isdigit() else []
+        except OSError:
+            continue
+        if argv and argv[0] == {BASE + '/tailscaled'!r}.encode():
+            found.append(int(pid))
+    return found
+result = {{'socket': sock, 'socketExists': os.path.exists(sock), 'daemons': len(daemons())}}
+if not result['daemons']:
+    result.update(ok=False, reason='tailscaled_gone')
+elif not result['socketExists']:
+    result.update(ok=False, reason='socket_missing')
+else:
+    try:
+        r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'logout'], capture_output=True, text=True,
+                           timeout=60)
+        result.update(ok=r.returncode == 0, exit=r.returncode, stdout=r.stdout[-300:], stderr=r.stderr[-300:])
+        if r.returncode != 0:
+            result.update(reason='logout_failed')
+    except subprocess.TimeoutExpired:
+        result.update(ok=False, reason='logout_timeout')
 subprocess.run(['pkill', '-f', {BASE + '/tailscaled'!r}])
-print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'stderr': r.stderr[-300:]}}))
+print('GCP_RESULT ' + json.dumps(result))
 """
+
+
+GUEST_DOWN = guest_down_code()
 
 GUEST_STATUS = f"""
 import json, os, subprocess
@@ -303,36 +420,113 @@ def joined_hostname(endpoint: str) -> str | None:
     return joined.get("hostname") if joined else None
 
 
-def leave_before_release(profile, name: str, endpoint: str, out: Output) -> bool | None:
+def _leave_message(reason: str | None) -> str:
+    return {
+        "tailscaled_gone": "tailscaled is not running on the runtime (killed, or the runtime restarted), so the node "
+                           "could not log out",
+        "socket_missing": "tailscaled runs, but not on the socket the join used",
+        "logout_failed": "tailscale logout failed",
+        "logout_timeout": "tailscale logout did not finish in 60 s",
+    }.get(reason or "", f"the leave failed ({reason})")
+
+
+def leave(profile, name: str, endpoint: str, *, retry: bool = True) -> dict:
+    """Run the leave on the runtime, once more after a failure (interrupting a busy kernel first).
+
+    Returns {"left": bool, "attempts": [...]} with each attempt's cause: the
+    GcError's reason and message, or the guest's result (socket, daemons,
+    exit code, output tails). Everything is redacted on its way out.
+    """
+    import time
+
+    from . import kernel
+    from .errors import redact
+    from .measure import parse_result
+    from .runtimes import _exec_capture
+
+    joined = _join_record(endpoint) or {}
+    code = guest_down_code(joined.get("socket"))
+    attempts = []
+    for attempt in range(2 if retry else 1):
+        entry: dict = {}
+        try:
+            result = _exec_capture(profile, name, code, 120, history=False)
+            guest = parse_result(result.stdout or "")
+            entry["exit"] = result.exit_code
+            if guest is None:
+                entry.update(reason="no_result", tail=redact(((result.stdout or "") + (result.stderr or ""))[-600:]))
+            else:
+                entry["guest"] = redact(guest)
+                if guest.get("ok"):
+                    attempts.append(entry)
+                    return {"left": True, "attempts": attempts}
+                entry["reason"] = guest.get("reason") or "logout_failed"
+        except GcError as error:
+            entry.update(reason=error.reason, error={"reason": error.reason, "message": error.message})
+            for key in ("stdout", "stderr"):
+                if error.details.get(key):
+                    entry.setdefault("tail", {})[key] = error.details[key][-300:]
+            if error.reason == "kernel_busy" and attempt == 0 and retry:
+                entry["interrupted"] = kernel.interrupt(profile, name)
+        attempts.append(entry)
+        if entry["reason"] in ("tailscaled_gone", "socket_missing", "session_not_found", "runtime_gone"):
+            break  # another try would find the same
+        if attempt == 0 and retry:
+            time.sleep(LEAVE_RETRY_SECONDS)
+    return {"left": False, "attempts": attempts}
+
+
+def leave_before_release(profile, name: str, endpoint: str, out: Output, *, supervisor: dict | None = None
+                         ) -> dict | None:
     """Log a runtime out of the tailnet before it is released, so its node goes
     away now instead of lingering offline. Best effort; None if it never joined.
 
+    `supervisor`: what stopping NAME's keep-alive answered; `down` stops it,
+    and waits for its process to exit, before this runs anything on the kernel.
+    The answer (also in `down`'s JSON, as `tailscale`) says whether the node
+    left and, if not, why: each attempt's error or guest result.
+
     The ledger closes the join only when the node really left, or when its
-    key was a minted ephemeral one (the tailnet drops the node once the
-    runtime is gone). A node joined with an --authkey-file key may not be
-    ephemeral: it stays open in the ledger, and the warning says so.
+    key was a minted ephemeral one (the tailnet drops such a node some time
+    after it goes offline); the record carries the cause. A node joined with
+    an --authkey-file key may not be ephemeral: it stays open in the ledger,
+    and the warning says so.
     """
     from . import ledger
-    from .measure import parse_result
-    from .runtimes import _exec_capture
 
     joined = _join_record(endpoint)
     if joined is None:
         return None
     hostname = joined.get("hostname")
     out.info(f"Leaving the tailnet as {hostname}...")
-    try:
-        result = _exec_capture(profile, name, GUEST_DOWN, 120, history=False)
-        ok = bool((parse_result(result.stdout or "") or {}).get("ok"))
-    except GcError:
-        ok = False
-    if ok or joined.get("keySource") == "minted":
-        ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
-                      hostname=hostname, ok=ok, note="left before release" if ok else "ephemeral node; not logged out")
+    answer = {"hostname": hostname, "socket": joined.get("socket")}
+    if supervisor is not None and supervisor.get("exited") is False:
+        answer["keepaliveStillRunning"] = True  # could not be confirmed gone: the leave runs anyway
+    answer.update(leave(profile, name, endpoint))
+    ok = answer["left"]
+    last = answer["attempts"][-1] if answer["attempts"] else {}
+    if not ok:
+        answer["reason"] = last.get("reason")
+        answer["message"] = _leave_message(last.get("reason"))
+        if last.get("error"):
+            answer["message"] += f": {last['error']['message']}"
+    minted = joined.get("keySource") == "minted"
+    if ok:
+        answer["note"] = "left before release"
+    elif minted:
+        answer["note"] = (f"not logged out ({answer['reason']}); its key was a minted ephemeral one, so the tailnet "
+                          "removes the node some time after it goes offline (remove it in the admin console to "
+                          "drop it now)")
     else:
-        out.warn(f"{hostname} could not log out of the tailnet; if its key was not ephemeral, remove the node "
-                 "in the Tailscale admin console (it stays open in gc_profile ledger --open).")
-    return ok
+        answer["note"] = (f"not logged out ({answer['reason']}); if its key was not ephemeral, remove the node in the "
+                          "Tailscale admin console (it stays open in gc_profile ledger --open)")
+    if ok or minted:
+        ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
+                      hostname=hostname, ok=ok, note=answer["note"], reason=answer.get("reason"),
+                      attempts=answer["attempts"])
+    if not ok:
+        out.warn(f"{hostname}: {answer['message']}; {answer['note']}.")
+    return answer
 
 
 def cmd_tailscale(args, out: Output):
@@ -346,18 +540,29 @@ def cmd_tailscale(args, out: Output):
         or re.sub(r"[^a-z0-9-]", "-", f"gc-{profile.name}-{name}".lower())[:63]
     if args.proxy is not None and (args.action != "up" or not 0 < args.proxy < 65536):
         raise UsageError("--proxy goes with tailscale up, and takes a port 1-65535.")
+    tags = _tags(args.tag)
+    if tags and args.action != "up":
+        raise UsageError("--tag goes with tailscale up.")
     if args.action == "up":
-        api_key = _read_key(args.api_key_file, "TS_API_KEY_FILE", "tskey-api-")
-        if api_key:
-            if not args.tag:
-                raise UsageError("Minting a key needs at least one --tag (ephemeral nodes should be tagged).")
-            key = mint_key(api_key, args.tag, f"gc_profile {hostname}")
+        key = source = minter = None
+        secret = _read_key(args.api_key_file, "TS_API_KEY_FILE", ("tskey-api-", "tskey-client-"))
+        if secret is None:
+            found = _read_key(args.authkey_file, "TS_AUTH_KEY_FILE", ("tskey-auth-", "tskey-client-"))
+            if found is not None and found.startswith("tskey-client-"):
+                secret = found  # an OAuth client secret: mint with it, never send it to the runtime
+            elif found is not None:
+                key, source = found, "file"
+            del found
+        if secret is not None:
+            if not tags:
+                raise UsageError("Minting a key needs at least one --tag (ephemeral nodes should be tagged; a key "
+                                 "minted through an OAuth client must be).")
+            key, minter = mint(secret, tags, f"gc_profile {hostname}")
             source = "minted"
-        else:
-            key = _read_key(args.authkey_file, "TS_AUTH_KEY_FILE", "tskey-auth-")
-            source = "file"
+            del secret
         if not key:
-            raise UsageError("Give --api-key-file (preferred) or --authkey-file.")
+            raise UsageError("Give --api-key-file (preferred: an API access token or an OAuth client secret) or "
+                             "--authkey-file.")
         out.info(f"Joining {hostname} to the tailnet (userspace networking, key: {source})...")
         import base64
         import secrets
@@ -389,8 +594,8 @@ def cmd_tailscale(args, out: Output):
         finally:
             del key
         try:
-            result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh, args.proxy),
-                                   600, history=False)
+            result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh, args.proxy,
+                                                                tags), 600, history=False)
         finally:
             # The guest deletes the key as soon as it reads it; if the exec never
             # got that far, the key must not stay on the runtime's disk.
@@ -406,16 +611,22 @@ def cmd_tailscale(args, out: Output):
         if data.get("ok"):
             ledger.record("tailscale.join", profile=profile.name, name=name, endpoint=endpoint,
                           key=f"ts/{endpoint}", hostname=hostname, ips=data.get("ips"), keySource=source,
+                          minter=minter, tags=tags or None, socket=data.get("socket"),
                           version=installed.get("version"))
         else:
             data["tail"] = (result.stdout or "")[-600:]
         failure = "tailscale_join_failed"
     elif args.action == "down":
-        result = _exec_capture(profile, name, GUEST_DOWN, 120, history=False)
-        data = parse_result(result.stdout or "") or {"ok": False}
+        left = leave(profile, name, endpoint, retry=False)
+        last = left["attempts"][-1]
+        if "error" in last:
+            raise GcError(last["error"]["reason"], last["error"]["message"])
+        data = {"ok": left["left"], **(last.get("guest") or {}), **({"tail": last["tail"]} if "tail" in last else {})}
         if data.get("ok"):
             ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
                           hostname=hostname, ok=True)
+        elif data.get("reason") in ("tailscaled_gone", "socket_missing", "logout_failed", "logout_timeout"):
+            data["message"] = _leave_message(data["reason"])
         failure = "tailscale_leave_failed"
     else:
         result = _exec_capture(profile, name, GUEST_STATUS, 120, history=False)
@@ -427,8 +638,9 @@ def cmd_tailscale(args, out: Output):
     error = None
     if not done:
         reason = data.get("reason") or failure
-        error = {"reason": reason, "message": f"tailscale {args.action} on '{name}' failed ({reason}).",
-                 "details": {k: v for k, v in data.items() if k in ("tail", "stderr")}}
+        error = {"reason": reason, "message": f"tailscale {args.action} on '{name}' failed ({reason})"
+                 + (f": {data['message']}." if data.get("message") else "."),
+                 "details": {k: v for k, v in data.items() if k in ("tail", "stderr", "stdout", "socket", "daemons")}}
     out.result({"profile": profile.name, "name": name, "hostname": hostname, step: done, **data},
                lambda d: print(kv([(k, json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in d.items()])),
                error=error)

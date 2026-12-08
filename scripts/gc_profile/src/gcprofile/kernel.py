@@ -37,7 +37,14 @@ class ExecResult:
 
 
 def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
-    """NAME's session with a fresh proxy token; `endpoint`: refuse unless NAME still names that runtime."""
+    """NAME's session with a fresh proxy token; `endpoint`: refuse unless NAME still names that runtime.
+
+    The token is refreshed from Colab's listing when it is within REFRESH_MARGIN of expiry. When
+    that refresh cannot be done (an OAuth refresh or listing error, a listing without the runtime
+    that nothing confirms is gone) but the stored token has not expired yet, the stored one is used:
+    it is good for up to an hour, and the kernel itself answers whether it still works. Only a runtime
+    two signals agree is gone (`runtime_gone`) ends it here.
+    """
     from .colab import api_for
     from .runtimes import _store
 
@@ -50,7 +57,11 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
     expires = state.token_expires_at
     if expires is not None and expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
-    if not state.token or expires is None or expires - datetime.now(timezone.utc) <= REFRESH_MARGIN:
+    now = datetime.now(timezone.utc)
+    if state.token and expires is not None and expires - now > REFRESH_MARGIN:
+        return store, state
+    still_valid = bool(state.token) and expires is not None and expires > now
+    try:
         with api_for(profile) as api:
             live = api.refresh_proxy(state.endpoint, url=state.url)
             if live is None:
@@ -66,9 +77,13 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
                                   "confirm whether it is gone.", hint="Retry in a minute; nothing was pruned.")
                 raise GcError("listing_inconsistent", f"'{name}' is missing from Colab's listing but still answers.",
                               hint="Retry in a minute; nothing was pruned.")
-        state = _update(store, name, token=live.token or state.token, url=live.url or state.url,
-                        token_expires_at=(datetime.now(timezone.utc) + timedelta(seconds=live.token_expires_in))
-                        if live.token_expires_in else state.token_expires_at) or state
+    except GcError as error:
+        if error.reason == "runtime_gone" or not still_valid:
+            raise
+        return store, state  # the refresh failed, the token it would replace still works for a while
+    state = _update(store, name, token=live.token or state.token, url=live.url or state.url,
+                    token_expires_at=(datetime.now(timezone.utc) + timedelta(seconds=live.token_expires_in))
+                    if live.token_expires_in else state.token_expires_at) or state
     return store, state
 
 
@@ -155,7 +170,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     result = ExecResult(exit_code=0)
     out_parts: list[str] = []
     err_parts: list[str] = []
-    ran = False
+    ran = marked = False
 
     def hook(output: dict) -> None:
         kind = output.get("output_type")
@@ -219,6 +234,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         note_activity(profile, state.endpoint)
         threading.Thread(target=beat, daemon=True).start()
         _update(store, name, running="gc_profile exec")
+        marked = True  # only this exec's own marker is cleared below: a busy kernel's belongs to another
         try:
             outputs = runtime.execute_code(code, output_hook=hook, timeout=timeout or None)
         except TimeoutError as error:
@@ -242,7 +258,8 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         try:
             if ran:
                 note_activity(profile, state.endpoint, refresh=True)
-            _update(store, name, running=None)
+            if marked:
+                _update(store, name, running=None)
         finally:
             runtime.stop()
     result.stdout = "".join(out_parts)
@@ -264,6 +281,29 @@ def _interrupt(runtime) -> bool:
         interrupt_kernel(runtime.kernel_client)
         return True
     except Exception:  # noqa: BLE001 (best effort; the timeout is what gets reported)
+        return False
+
+
+def interrupt(profile: Profile, name: str) -> bool:
+    """Interrupt whatever cell NAME's kernel is running (someone else's too). Best effort; True when sent.
+
+    For `down`, whose runtime is about to go anyway: its last exec (the
+    tailnet leave) must not queue behind a cell that never ends.
+    """
+    from .compat import interrupt_kernel
+
+    try:
+        _store_, state = _fresh_state(profile, name)
+        if not state.kernel_id:
+            return False  # no kernel recorded: connecting would start a new, idle one
+        runtime = _runtime_class()(state.url, state.token, kernel_id=state.kernel_id, session_id=None,
+                                   on_kernel_started=None, on_session_started=None)
+        try:
+            interrupt_kernel(runtime.kernel_client)
+            return True
+        finally:
+            runtime.stop()
+    except Exception:  # noqa: BLE001 (best effort: the leave's retry reports what happens next)
         return False
 
 

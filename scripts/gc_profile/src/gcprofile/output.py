@@ -61,6 +61,8 @@ class Output:
 
         data, human, error, code = self.pending
         self.pending = None
+        # The whole answer, not only its error: a row's details, a guest's output tail, a URL.
+        data = redact(data)
         if error is not None:
             error = redact(error)
         if self.json:

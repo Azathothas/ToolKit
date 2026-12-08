@@ -89,6 +89,9 @@ def build_parser() -> Parser:
     p.add_argument("--quota-project", help="GCP project for the public Colab API ('' clears)")
     p.add_argument("--backend", choices=("tunnel", "public", "auto", ""),
                    help="Colab API backend for this profile ('' clears; default tunnel)")
+    p.add_argument("--max-runtimes", metavar="N",
+                   help="runtimes `up` lets this account hold before it refuses locally (default 3, observed on "
+                        "Pro; 0: no local check; '' clears); Colab's own HTTP 412 decides either way")
     p = add("remove", "remove a profile (--purge also deletes its grant and home)", ("rm",))
     p.add_argument("name")
     p.add_argument("--purge", action="store_true", help="delete the profile's directory (grant, home, logs)")
@@ -174,6 +177,9 @@ exit codes: 0 done, 1 refused or failed, 2 could not run
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    # gc_profile.ps1's command line for uv under Legacy argument passing: already used, and it may hold
+    # code or paths that a child (a keep-alive supervisor, the official CLI) has no business inheriting.
+    os.environ.pop("GC_PROFILE_UV_ARGS", None)
     for stream in (sys.stdout, sys.stderr):
         try:
             # newline="\n": no \n -> \r\n on Windows, so remote output streamed by
@@ -445,6 +451,7 @@ def cmd_show(args, out: Output):
     data = {
         "name": profile.name, "aliases": profile.aliases, "email": profile.email, "notes": profile.notes,
         "quotaProject": profile.quota_project, "backend": profile.raw.get("backend", "tunnel"),
+        "maxRuntimes": profile.raw.get("maxRuntimes"),
         "keepalive": profile.keepalive,
         "default": profile.name == config.default,
         "signedIn": _signed_in(profile.name), "account": account,
@@ -465,6 +472,11 @@ def cmd_show(args, out: Output):
 
 @command("add")
 def cmd_add(args, out: Output):
+    from .config import device_name
+
+    if device_name(args.name):
+        # Checked before anything touches the disk: on Windows a path named like a device always "exists".
+        raise UsageError(f"'{args.name}' is a Windows device name; its profile directory could not be made there.")
     config = Config.load()
     config.add(args.name, email=args.email, aliases=_split(args.alias), notes=args.notes)
     moved = _set_aside(args.name)
@@ -502,6 +514,14 @@ def cmd_set(args, out: Output):
             entry["backend"] = args.backend
         else:
             entry.pop("backend", None)
+    if getattr(args, "max_runtimes", None) is not None:
+        if args.max_runtimes.strip():
+            try:
+                entry["maxRuntimes"] = int(args.max_runtimes)
+            except ValueError:
+                raise UsageError("--max-runtimes takes a whole number, 0 or more ('' clears).") from None
+        else:
+            entry.pop("maxRuntimes", None)
     changed = config.save(f"set-{profile.name}")
     if changed:
         _ledger_profile("set", profile.name)
@@ -545,13 +565,14 @@ def cmd_remove(args, out: Output):
 
 @command("rename")
 def cmd_rename(args, out: Output):
-    from .config import NAME_RE
+    from .config import NAME_RE, device_name
     from .secrets import SecretStore
 
     config = Config.load()
     profile = config.resolve(args.old)
-    if not NAME_RE.match(args.new):
-        raise UsageError(f"'{args.new}' is not a valid profile name.")
+    if not NAME_RE.match(args.new) or device_name(args.new):
+        raise UsageError(f"'{args.new}' is not a valid profile name" + (" (a Windows device name)." if
+                                                                         device_name(args.new) else "."))
     old_dir, new_dir = profile_dir(profile.name), profile_dir(args.new)
     if new_dir.exists():
         raise GcError("profile_dir_exists", f"{new_dir} already exists.",

@@ -15,6 +15,9 @@ EXIT_CANNOT_RUN = 2
 # however an error message happens to quote a URL or a header.
 _SECRETS = (
     (re.compile(r"(colab-runtime-proxy-token=)[^&\s\"'<>]+", re.I), r"\1<redacted>"),
+    # Any other credential in a URL's query string (a Jupyter ?token=, an API key, a signature).
+    (re.compile(r"([?&](?:token|access_token|refresh_token|id_token|client_secret|key|api_key|apikey|authkey|"
+                r"auth_key|sig|signature)=)[^&\s\"'<>]+", re.I), r"\1<redacted>"),
     (re.compile(r"(X-Colab-Runtime-Proxy-Token['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+", re.I), r"\1<redacted>"),
     (re.compile(r"(X-Goog-Colab-Token['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+", re.I), r"\1<redacted>"),
     (re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1<redacted>"),
@@ -25,14 +28,22 @@ _SECRETS = (
 )
 
 
+# A value stored under one of these keys is a secret whatever it looks like.
+_SECRET_KEYS = frozenset({"token", "access_token", "refresh_token", "id_token", "client_secret", "authkey",
+                          "auth_key", "api_key", "apikey", "password", "secret"})
+
+
 def redact(value):
-    """Scrub secrets from a string, or from every string inside a dict/list."""
+    """Scrub secrets from a string, or from every string inside a dict/list (and every value under a
+    secret-named key, such as `token`)."""
     if isinstance(value, str):
         for pattern, replacement in _SECRETS:
             value = pattern.sub(replacement, value)
         return value
     if isinstance(value, dict):
-        return {key: redact(item) for key, item in value.items()}
+        return {key: ("<redacted>" if isinstance(key, str) and key.casefold() in _SECRET_KEYS
+                      and isinstance(item, str) and item else redact(item))
+                for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [redact(item) for item in value]
     return value

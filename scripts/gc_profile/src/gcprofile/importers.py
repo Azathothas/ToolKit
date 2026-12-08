@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from .config import NAME_RE, RESERVED, Config
+from .config import NAME_RE, RESERVED, Config, device_name
 from .errors import GcError
 
 SOURCES = {
@@ -63,8 +63,8 @@ def plan(config: Config, source: dict[str, dict], wanted: list[str] | None) -> l
         target = name
         # ag_profile's virtual "default" profile (and any reserved word) gets
         # its first usable alias as the name instead.
-        if target.casefold() in RESERVED or not NAME_RE.match(target):
-            usable = [a for a in aliases if NAME_RE.match(a) and a.casefold() not in RESERVED]
+        if target.casefold() in RESERVED or not NAME_RE.match(target) or device_name(target):
+            usable = [a for a in aliases if NAME_RE.match(a) and a.casefold() not in RESERVED and not device_name(a)]
             if not usable:
                 actions.append({"source": name, "action": "skip", "reason": "no usable name"})
                 continue

@@ -121,13 +121,22 @@ def _profile_checks(profile, *, online: bool, probe_keepalive: bool = False) -> 
     from . import oauth, throttle
     from .cli import _account, _signed_in
 
+    from .config import sessions_path
+    from .runtimes import sessions_readable
+
     label = f"profile {profile.name}"
+    sessions = []
+    if not sessions_readable(profile):
+        sessions.append(_check(f"sessions {profile.name}", False,
+                               f"{sessions_path(profile.name)} (and its backup) does not parse: local names are "
+                               "unknown and no session can be written", level="warn",
+                               fix=f"fix or remove the file, then gc_profile -p {profile.name} ps --repair"))
     if not _signed_in(profile.name):
-        return [_check(label, False, "not signed in", level="warn", fix=f"gc_profile -p {profile.name} login")]
+        return sessions + [_check(label, False, "not signed in", level="warn", fix=f"gc_profile -p {profile.name} login")]
     account = _account(profile.name) or {}
     mismatch = profile.email and account.get("email") and profile.email.casefold() != account["email"].casefold()
-    checks = [_check(label, not mismatch, f"signed in as {account.get('email')} since {account.get('signedInAt')}"
-                     + (" (EMAIL MISMATCH)" if mismatch else ""))]
+    checks = sessions + [_check(label, not mismatch, f"signed in as {account.get('email')} since "
+                                f"{account.get('signedInAt')}" + (" (EMAIL MISMATCH)" if mismatch else ""))]
     state = throttle.state(profile)
     checks.append(_check(f"assign budget {profile.name}", not state["retryAfterSeconds"],
                          f"{state['recentAssigns']}/{state['budget']} assigns in {state['windowMinutes']} min"
@@ -168,6 +177,13 @@ def _colab_checks(profile, credentials, *, probe_keepalive: bool = False) -> lis
         except GcError as error:
             live = []
             checks.append(_check(f"tunnel listing {name}", False, f"{error.reason}: {error.message}", fix=error.hint))
+        from .runtimes import missing_sessions, sessions_readable
+
+        lost = missing_sessions(profile, live, _local_sessions(profile)) if sessions_readable(profile) else []
+        if lost:
+            checks.append(_check(f"sessions {name}", False, "still listed without a local session: "
+                                 + ", ".join(f"{m['name']} ({m['endpoint']})" for m in lost), level="warn",
+                                 fix=f"gc_profile -p {name} ps --repair"))
         try:
             info = tunnel.ccu_info()
             checks.append(_check(f"meter {name}", True,

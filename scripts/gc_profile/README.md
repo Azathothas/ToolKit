@@ -63,11 +63,38 @@ as typed; gc_profile converts its own local-path arguments instead (`put`/`get`
 LOCAL, `exec -f`, `--config`, `--source`, `--out`, `--markdown`,
 `--authkey-file`, `--api-key-file`, `measure summarize` directories) from MSYS
 form (`/c/Users/me/x`, `/tmp/x`, a `~` the shell expanded) to Windows form.
-To put it on `PATH` anywhere:
+
+To put it on `PATH`, link to the launcher (the default: it keeps running this
+checkout, as locked in `uv.lock`, and follows a `git pull`):
+
+```bash
+ln -s ~/src/google-colab/gc_profile ~/.local/bin/gc_profile   # the sh launcher follows the link to the checkout
+```
 
 ```powershell
-uv tool install --from C:\path\to\google-colab gc-profile   # then: gc_profile ...
+# a shim in any directory on PATH (cmd.exe and PowerShell both find it)
+Set-Content -Encoding ascii $HOME\bin\gc_profile.cmd '@call "C:\path\to\google-colab\gc_profile.cmd" %*'
+# or, in your PowerShell $PROFILE, keep the .ps1 launcher (pipeline input, UTF-8):
+Set-Alias gc_profile C:\path\to\google-colab\gc_profile.ps1
 ```
+
+`uv tool install` makes an installed copy instead, but resolves the
+dependencies afresh and ignores `uv.lock`. To install exactly the locked
+versions, export them as constraints first (checked against uv 0.12; `--from`
+is accepted though `uv tool install --help` no longer lists it):
+
+```powershell
+uv export --frozen --no-hashes --no-emit-project --no-dev --project C:\path\to\google-colab -o $env:TEMP\gc_profile-lock.txt
+uv tool install --python 3.13 --from C:\path\to\google-colab gc-profile -c $env:TEMP\gc_profile-lock.txt
+```
+
+```bash
+uv export --frozen --no-hashes --no-emit-project --no-dev --project ~/src/google-colab -o /tmp/gc_profile-lock.txt
+uv tool install --python 3.13 --from ~/src/google-colab gc-profile -c /tmp/gc_profile-lock.txt
+```
+
+An installed copy does not follow later changes to the checkout: repeat both
+steps with `--force` after a pull.
 
 A checkout shared between Windows and WSL keeps a separate environment per OS
 (`.venv` and `.venv-linux`).
@@ -100,7 +127,11 @@ argument: `.\gc_profile.ps1 sh dev '--' 'ls -la /content'`. Everything after
 restores them), passes pipeline input on (`'print(1)' | .\gc_profile.ps1 exec dev -f -`),
 and `--json` output is ASCII, so `| ConvertFrom-Json` keeps every character. Run
 with `-File`, it hands its own redirected stdin on untouched
-(`pwsh -File gc_profile.ps1 exec dev --file=- < x.py`).
+(`pwsh -File gc_profile.ps1 exec dev --file=- < x.py`). Arguments reach
+gc_profile as typed, embedded double quotes and empty ones included
+(`.\gc_profile.ps1 exec dev '--' 'print("hi")'`), also under Windows
+PowerShell 5.1 and pwsh's Legacy argument passing, which would otherwise
+drop them (see [internals](docs/internals.md#windows-launcher-note)).
 
 ⚠ **Windows PowerShell 5.1 `-File` rejects a lone `-`** argument before the
 script runs (`powershell.exe -File gc_profile.ps1 exec dev -f -` fails with
@@ -115,24 +146,24 @@ which every launcher accepts, or use pwsh, `-Command`, or `gc_profile.cmd`.
 | --- | --- |
 | `list`, `show [NAME]`, `path [NAME]` | profiles, their accounts and sign-in state, directories |
 | `add NAME [--email E] [--alias A,B]` | add a profile; the first becomes the default |
-| `set NAME [--email] [--alias] [--remove-alias] [--notes] [--quota-project] [--backend tunnel\|public\|auto]` | change one |
+| `set NAME [--email] [--alias] [--remove-alias] [--notes] [--quota-project] [--backend tunnel\|public\|auto] [--max-runtimes N]` | change one; `--max-runtimes` is the runtime cap `up` checks locally (default 3; 0: no local check) |
 | `rename OLD NEW`, `remove NAME [--purge] [--revoke]`, `use NAME` | rename (re-seals secrets), remove (purge deletes its data), set default; both refuse while runtimes or keep-alives are live |
 | `import-ag [NAMES...] [--from cc] [--default] [--dry-run]` | copy name/email/aliases from `~/.ag_profiles.json` or `~/.cc_profiles.json`; nothing else |
 | `login [--paste \| --print-url \| --code CODE] [--no-browser] [--adopt-email]` | sign in; refuses a different account than the profile's email |
 | `logout [--revoke]`, `whoami [--all]` | forget (and revoke) the grant; verify it online |
 | `usage [--all] [--history] [--raw]` | compute-unit balance and burn rate; each reading is appended to `usage.jsonl` |
-| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN] [--max-hours H]] [--wait] [--cpu REGEX] [--profiles a,b] [--label K=V] [--force]` | assign a CPU runtime; repeating with the same name returns the live one, in whichever `--profiles` account holds it (an explicit `--shape` or `--cpu` it does not match is refused). `--cpu EPYC` re-rolls until the CPU matches, at most `--max-tries` (default 5) and never past the account's remaining assign budget; once re-rolling has begun, a budget refusal ends it (`cpu_not_matched`, `budgetLimited: true`) and any other error ends it as itself (with `details.attempts`), never failing over. Retrying `up NAME` after an `up NAME` that was killed or lost its reply takes over the runtime the first one got (`recovered: true`); while that assign's outcome is still unknown (up to 15 min; 45 while Colab cannot be asked about it) it asks Colab for a few seconds more, then refuses with `assign_in_doubt` (`retryAfterSeconds`) instead of assigning a second (`--force` assigns anyway). `--profiles` fails over to the next account when one is throttled, over budget or at its cap, and leaves out one it cannot check for an earlier NAME (`skippedProfiles`, `reason: "recovery_failed"`) unless an assign of NAME there is in doubt; `--label` tags it in the ledger; `--force` skips the local budget, cooldown, cap and in-doubt checks |
-| `ps [--all] [--repair \| --no-prune]` | runtimes on the server with local names, age, labels and keep-alive state (`keepaliveDead` when its supervisor died, `keepaliveStopped` when it gave up after repeated failures while the runtime is still up, `keepaliveIneffective` while it only pings or runs less often than every 80 min); prunes a vanished one only when two signals agree, and never one a live owner watches (a running keep-alive, an unfinished measurement on this host): that owner records the end itself; lists assigns whose outcome is still unknown as `pendingAssigns` (`inProgress: true` while another gc_profile is still making one); `--repair` rebuilds lost local sessions from the listing and the ledger; `--no-prune` is read-only (no pruning, no ledger writes, no settling of assigns; cleanup is `down`'s job either way) |
+| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN] [--max-hours H]] [--wait] [--cpu REGEX] [--profiles a,b] [--label K=V] [--force]` | assign a CPU runtime; repeating with the same name returns the live one, in whichever `--profiles` account holds it (an explicit `--shape` or `--cpu` it does not match is refused). `--cpu EPYC` re-rolls until the CPU matches, at most `--max-tries` (default 5) and never past the account's remaining assign budget; once re-rolling has begun, a budget refusal ends it (`cpu_not_matched`, `budgetLimited: true`) and any other error ends it as itself (with `details.attempts`), never failing over. Retrying `up NAME` after an `up NAME` that was killed or lost its reply takes over the runtime the first one got (`recovered: true`); while that assign's outcome is still unknown (up to 15 min; 45 while Colab cannot be asked about it) it asks Colab for a few seconds more, then refuses with `assign_in_doubt` (`retryAfterSeconds`) instead of assigning a second (`--force` assigns anyway). `--profiles` fails over to the next account when one is throttled, over budget or at its cap (never over an assign whose outcome is unknown, a 5xx or a lost reply, which may still land: that ends in `assign_in_doubt`), and leaves out one it cannot check for an earlier NAME (`skippedProfiles`, `reason: "recovery_failed"`) unless an assign of NAME there is in doubt; `--label` tags it in the ledger; `--force` skips the local budget, cooldown, cap and in-doubt checks. A NAME that differs only in case from one the profile has is refused (`session_exists`), and so is a Windows device name (`con`, `nul`, `com1`, `lpt1.txt`, ...): their files would clash on Windows and macOS |
+| `ps [--all] [--repair \| --no-prune]` | runtimes on the server with local names, age, labels and keep-alive state (`keepaliveDead` when its supervisor died, `keepaliveStopped` when it gave up after repeated failures while the runtime is still up, `keepaliveIneffective` while it only pings or runs less often than every 80 min); prunes a vanished one only when two signals agree, and never one a live owner watches (a running keep-alive, an unfinished measurement on this host): that owner records the end itself; lists assigns whose outcome is still unknown as `pendingAssigns` (`inProgress: true` while another gc_profile is still making one); flags a listed runtime the ledger knows by a name that has no local session (`sessionMissing`, and a warning naming `--repair`), and a `sessions.json` that does not parse; `--repair` rebuilds lost local sessions from the listing and the ledger; `--no-prune` is read-only (no pruning, no ledger writes, no settling of assigns; cleanup is `down`'s job either way) |
 | `adopt ENDPOINT --name NAME`, `adopt --all-unnamed` | give a runtime gc_profile did not start (a browser notebook, another machine's) a local name |
-| `down [NAME\|ENDPOINT] [--all\|--all-profiles [--include-foreign] [--label K=V]]` | unassign, stop keep-alive, verify it is gone (through the backend that created it); `--all` releases what gc_profile created, `--all-profiles` does that for every signed-in profile, `--label` only what `up --label` tagged, `--include-foreign` also browser/GPU runtimes. A sweep fails (`assign_in_doubt`, or `partial_failure`) while an assign it reconciled (one with its `--label`s whose process has ended) is still of unknown outcome (`pendingAssigns`): one may land after it and bill. One another gc_profile is still making is listed (`inProgress: true`), not failed over |
+| `down [NAME\|ENDPOINT] [--all\|--all-profiles [--include-foreign] [--label K=V]]` | unassign, stop keep-alive (and wait until its process has exited), leave the tailnet if it joined one (`tailscale` in its row: `left`, and if not, `reason`, `message` and each attempt's cause; one retry, after interrupting a busy kernel), verify it is gone (through the backend that created it); `--all` releases what gc_profile created, `--all-profiles` does that for every signed-in profile, `--label` only what `up --label` tagged, `--include-foreign` also browser/GPU runtimes. A sweep fails (`assign_in_doubt`, or `partial_failure`) while an assign it reconciled (one with its `--label`s whose process has ended) is still of unknown outcome (`pendingAssigns`): one may land after it and bill. One another gc_profile is still making is listed (`inProgress: true`), not failed over |
 | `exec [NAME] [-f FILE\|-f -\|--file=-] [--timeout S] [-- CODE]` | run Python on the kernel (`-f FILE` and `-f -` or `--file=-`, stdin, are read as UTF-8, a leading BOM dropped; stdin is never read otherwise); the exit code is the remote `SystemExit` code; on `--timeout` or Ctrl-C the cell is interrupted on the kernel. Streamed output keeps the remote bytes (no CRLF on Windows), so `> file` works as with `ssh` from cmd.exe or a POSIX shell. ⚠ PowerShell re-encodes whatever it captures or redirects (CRLF line ends; UTF-16 in 5.1): for a byte-exact copy there, use `get` |
 | `sh [NAME] [--timeout S] -- COMMAND` | run a bash command through the kernel (no SSH needed); it returns when the command exits and all it printed has arrived. Background jobs it leaves (`server &`) keep running; what they print once the output has been quiet for a second (at most 10 s after the exit) is dropped (redirect it to a file to keep it). On `--timeout` or Ctrl-C while the command still runs, the cell is interrupted and the command's whole process group killed |
 | `ssh [NAME] [--force] [-- COMMAND]` | Colab's own SSH (WebSocket), interactive or one command |
 | `ssh-config [NAME] [--write]` | an OpenSSH `Host` block for VS Code Remote-SSH / plain `ssh` |
 | `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer: `put` uploads in chunks through the Jupyter contents API, `get` streams from the runtime's `/files/` route to disk (any size). Relative REMOTE paths are under `/content`, where `exec`/`sh` run; default destinations `/content/NAME` and the current directory |
-| `keepalive start\|stop\|status\|resume [NAME] [--interval MIN] [--mode ping\|exec\|both] [--max-hours H]` | detached supervisor that runs a no-op on the runtime's kernel every N minutes (`--mode exec`, the default; 1-80 min), so Colab does not reclaim it as idle; `ping` (the keep-alive route, tunnel backend only) alone does **not** prevent that (measured), and a running or resumed supervisor that only pings, or runs less often than every 80 min (started before that cap), is warned about (`start`, `resume`, `ps`, `doctor`); `start` on a running one leaves it as it is and reports its actual mode and interval; a supervisor keeps the one runtime it was started for, so one left from an earlier runtime of that NAME stops (`session_replaced`) and `start` replaces it; `resume` restarts the ones a reboot killed and the ones that gave up after repeated failures |
+| `keepalive start\|stop\|status\|resume [NAME] [--interval MIN] [--mode ping\|exec\|both] [--max-hours H]`, `keepalive resume --all-profiles` | detached supervisor that runs a no-op on the runtime's kernel every N minutes (`--mode exec`, the default; 1-80 min), so Colab does not reclaim it as idle; `ping` (the keep-alive route, tunnel backend only) alone does **not** prevent that (measured), and a running or resumed supervisor that only pings, or runs less often than every 80 min (started before that cap), is warned about (`start`, `resume`, `ps`, `doctor`); `start` on a running one leaves it as it is and reports its actual mode and interval; a supervisor keeps the one runtime it was started for, so one left from an earlier runtime of that NAME stops (`session_replaced`) and `start` replaces it; `resume` restarts the ones a reboot killed and the ones that gave up after repeated failures, each until the deadline its first start was given (one past it is recorded as stopped, `max_hours`), reports every supervisor (`resumed`, or its `error`) and keeps going past one that fails; `--all-profiles` does it for every signed-in profile (for a logon or boot task, see [Runtimes](#runtimes-ssh-and-keep-alive)) |
 | `measure run\|summarize\|lifetime\|concurrency` | probe and benchmark runtimes, record CU cost; see [Measurements](#measurements) |
-| `tailscale up\|down\|status [NAME] [--proxy [PORT]]` | join a runtime to a tailnet (userspace, ephemeral key) when Colab SSH is unavailable. tailscaled listens on its default socket and `tailscale` is linked into `/usr/local/bin`, so a plain `tailscale status` works on the runtime (`/run/gc_tailscaled.sock`, the old path, links to it; runtimes joined by older versions keep theirs). Its SOCKS5/HTTP proxy runs only with `up --proxy` (on `localhost:PORT`, default 1055): every process on the runtime, and a nested guest that reaches its loopback, could use the tailnet as this node through it. `up` and `status` report the running daemon's port as `proxy` (null: none; versions before `--proxy` always ran it on 1055) |
+| `tailscale up\|down\|status [NAME] [--proxy [PORT]] [--tag tag:X]` | join a runtime to a tailnet (userspace, ephemeral key) when Colab SSH is unavailable. `--api-key-file` takes an API access token (`tskey-api-...`) or an OAuth client secret (`tskey-client-...`, exchanged for an access token first): either mints a single-use, ephemeral, pre-authorized key with the `--tag`s (required then, and advertised by `tailscale up`); `--authkey-file` sends an existing `tskey-auth-...` key. Userspace networking: tailnet peers reach the runtime, but the runtime's own connections to tailnet addresses need `--proxy` and a client that uses it (`ALL_PROXY=socks5h://localhost:1055`, `curl --proxy`, ssh's `ProxyCommand nc -X 5 ...`). tailscaled listens on its default socket and `tailscale` is linked into `/usr/local/bin`, so a plain `tailscale status` works on the runtime (`/run/gc_tailscaled.sock`, the old path, links to it; runtimes joined by older versions keep theirs). Its SOCKS5/HTTP proxy runs only with `up --proxy` (on `localhost:PORT`, default 1055): every process on the runtime, and a nested guest that reaches its loopback, could use the tailnet as this node through it. `up` and `status` report the running daemon's port as `proxy` (null: none; versions before `--proxy` always ran it on 1055) |
 | `colab -- ARGS...` | any official `colab` command, inside the profile; a runtime it creates (`new`, or `ssh`/`exec` without a session) is put in the ledger afterwards. `new` runs under the account's assign lock, after the budget and cooldown check, with the official CLI's own POST retries off; a failed `new` counts against the budget and, when it reports HTTP 503/429, starts the cooldown. ⚠ A `new` killed mid-assign is found only through the session the official CLI writes (it uses its own nbh, which gc_profile cannot reconcile) |
 | `ledger [--open]`, `doctor [--offline] [--probe-keepalive]`, `version` | audit trail, per-capability health check (listing, meter, public API, upstream contract, upstream notices), versions |
 
@@ -194,10 +225,13 @@ Nothing revokes implicitly.
   with no keep-alive two runs were gone between minute 176 and 186, and
   with the keep-alive route pinged every 20 min (HTTP 200 each time) between
   minute 181 and 186; one whose kernel ran a no-op every 20 min was still up
-  at minute 206 (how long that lasts at most is not measured yet). SSH traffic and pings do not count; `exec`, `sh` and an exec
-  keep-alive do. `up` and `ps` therefore report `expectedReclaimAt`: the
-  last kernel activity gc_profile knows of (its own `exec`/`sh`/keep-alive,
-  not a browser's), or the assignment, plus 3 h.
+  at minute 206 (how long that lasts at most is not measured yet). Pings do
+  not count; `exec`, `sh` and an exec keep-alive do. That SSH traffic does
+  not count either is an assumption, not measured yet. `up` and `ps`
+  therefore report `expectedReclaimAt`: the last kernel activity gc_profile
+  knows of (its own `exec`/`sh`/keep-alive, not a browser's), or the
+  assignment, plus 175 min (just before the earliest reclaim measured, at
+  minute 176.3).
 - `keepalive` (and `up --keepalive`) runs a no-op on the kernel every N
   minutes (`--mode exec`, the default; at most 80). A failed cycle (network
   blip, grant refresh) is retried after 10 min, so one failed cycle leaves at
@@ -214,7 +248,14 @@ Nothing revokes implicitly.
   no-op), after 6 failed cycles in a row
   (about an hour), or after `--max-hours` (default 24, a cap for the
   supervisor, not a promise that Colab keeps the runtime that long). On the public backend
-  there is no keep-alive route, so it runs on kernel activity alone.
+  there is no keep-alive route, so it runs on kernel activity alone. Only a
+  positive answer from Colab's listing acts: a listing that cannot be read
+  (an expired grant or a failed OAuth refresh, a changed schema, a network
+  error) leaves the cycle's no-op to run anyway, on the stored proxy token
+  (good for up to an hour) if it cannot be refreshed, and only a failed no-op
+  is a failed cycle. A `sessions.json` that does not parse is not taken for
+  NAME's removal either: the supervisor retries (every write leaves a
+  complete `sessions.json.bak`, which reads stand in with).
 - ⚠ A keep-alive supervisor is a process on this machine and nothing
   restarts it: a reboot, a Windows logoff, sleep or hibernation,
   `wsl --shutdown` (or WSL's idle shutdown), or a Linux SSH logout without
@@ -222,7 +263,39 @@ Nothing revokes implicitly.
   warns, and `gc_profile -p NAME keepalive resume` restarts a profile's. The same goes for
   a supervisor that gave up after 6 failed cycles (an outage, an expired
   grant) while its runtime is still up: `keepaliveStopped` with
-  `keepaliveStopReason`, a `doctor` warning, and `resume`.
+  `keepaliveStopReason`, a `doctor` warning, and `resume`. A resumed
+  supervisor runs until the deadline it was first given, not for a fresh
+  `--max-hours`. To resume after every logon or boot:
+
+  ```powershell
+  # Windows: Task Scheduler, at logon (the supervisors run in your session, windowless)
+  $run = New-ScheduledTaskAction -Execute 'C:\path\to\google-colab\gc_profile.cmd' -Argument '-q keepalive resume --all-profiles'
+  Register-ScheduledTask -TaskName 'gc_profile keepalive resume' -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) -Action $run
+  ```
+
+  ```bash
+  # Linux, systemd: a user unit, and lingering so it runs without a login
+  mkdir -p ~/.config/systemd/user
+  cat > ~/.config/systemd/user/gc-profile-resume.service <<'EOF'
+  [Unit]
+  Description=gc_profile keepalive resume
+
+  [Service]
+  Type=oneshot
+  ExecStart=%h/src/google-colab/gc_profile -q keepalive resume --all-profiles
+  KillMode=process
+
+  [Install]
+  WantedBy=default.target
+  EOF
+  systemctl --user enable gc-profile-resume.service && loginctl enable-linger "$USER"
+  # or, without systemd: crontab -e, then
+  # @reboot sleep 60; $HOME/src/google-colab/gc_profile -q keepalive resume --all-profiles
+  ```
+
+  `KillMode=process`: the unit's own process ends at once, and the
+  supervisors it started must outlive it. `resume` only starts processes
+  here; a supervisor whose first cycles find no network retries them.
 - `exec`/`sh` with `--timeout` (idle seconds) or Ctrl-C interrupt the cell
   on the kernel, so later commands do not queue behind it; JSON errors carry
   the output received so far. A command that finds the kernel busy with
@@ -268,9 +341,9 @@ Results from this repository's own runs are in
 
 | Colab behaviour (observed) | what gc_profile does |
 | --- | --- |
-| 3 CPU runtimes per account at once (HTTP 412) | `too_many_assignments`; `up --profiles a,b` uses the next account |
-| a burst of 6-10 assigns in about 20 min gets that account HTTP 503 for 9-27 min | refuses locally before calling Google (`assign_budget_exhausted`, default 5 per 20 min, `GC_PROFILE_ASSIGN_BUDGET` / `GC_PROFILE_ASSIGN_WINDOW_MIN`), one assign at a time per account (so parallel `up`s cannot burst), skips the request at the 3-runtime cap, honours a per-account cooldown (30 min, then 60) after a `throttled` reply (503, or 429 should Google move it), never repeats a throttled POST |
-| a runtime whose kernel ran nothing for about 3 h is reclaimed; SSH traffic and keep-alive pings are not activity | `keepalive` runs a no-op on the kernel (`--mode exec`, the default); `up` and `ps` report `expectedReclaimAt` |
+| 3 CPU runtimes per account at once (HTTP 412) | `too_many_assignments`; `up --profiles a,b` uses the next account. `up` skips the request at the cap (an account's own: `set NAME --max-runtimes N`, or `GC_PROFILE_MAX_RUNTIMES`; 0 turns the local check off), and Colab's 412 decides either way |
+| a burst of 6-10 assigns in about 20 min gets that account HTTP 503 for 9-27 min | refuses locally before calling Google (`assign_budget_exhausted`, default 5 per 20 min, `GC_PROFILE_ASSIGN_BUDGET` / `GC_PROFILE_ASSIGN_WINDOW_MIN`), one assign at a time per account (so parallel `up`s cannot burst), skips the request at the runtime cap, honours a per-account cooldown (30 min, then 60) after a `throttled` reply (503, or 429 should Google move it, whatever ErrorInfo it carries: `RATE_LIMIT_EXCEEDED` stays in `details.errorInfo`; on the public backend, a create operation failing `RESOURCE_EXHAUSTED`), never repeats a throttled POST |
+| a runtime whose kernel ran nothing for about 3 h is reclaimed; keep-alive pings are not activity (SSH traffic is assumed not to be either: not measured) | `keepalive` runs a no-op on the kernel (`--mode exec`, the default); `up` and `ps` report `expectedReclaimAt` |
 | the tunnel API is announced to go away (google-colab-cli#289) | a public-API backend: `gc_profile set NAME --quota-project P --backend public` (or `auto`); `doctor` probes both. ⚠ **Unverified**: no account here has reached it yet, its replies are read from the announcement, and it has no meter and no keep-alive route. It is the one fallback, so it is a single point of failure; `doctor` warns for every profile that uses it |
 
 Every assignment is announced in the ledger before it is requested and
@@ -314,10 +387,11 @@ over to `usage-<stamp>.jsonl` (`usage --history` reads those too).
 | `GC_PROFILE_DEBUG=1` | print the traceback of an `internal` error |
 | `GC_PROFILE_BACKEND` | `tunnel` (default), `public`, `auto` |
 | `GC_PROFILE_ASSIGN_BUDGET`, `GC_PROFILE_ASSIGN_WINDOW_MIN` | the per-account assign budget (default 5 per 20 min) |
+| `GC_PROFILE_MAX_RUNTIMES` | the runtime cap `up` checks locally (default 3, observed on Pro; 0: no local check); a profile's `maxRuntimes` (`set --max-runtimes`) wins |
 | `GC_PROFILE_OAUTH_CLIENT` | path to your own Desktop OAuth client JSON (loopback sign-in only), in case Google ever blocks the official CLI's |
 | `GC_PROFILE_TAILSCALE_VERSION`, `GC_PROFILE_TAILSCALE_SHA256_AMD64`/`_ARM64`, `GC_PROFILE_TAILSCALE_BASE_URL` | move or mirror the tailscale pin |
 | `GC_PROFILE_PODVM_URL`, `GC_PROFILE_PODVM_SHA256`, `GC_PROFILE_PODVM_IMAGE` | move or mirror the podvm pin used by `measure --only podutils` |
-| `TS_API_KEY_FILE`, `TS_AUTH_KEY_FILE` | defaults for `tailscale up --api-key-file` / `--authkey-file` |
+| `TS_API_KEY_FILE`, `TS_AUTH_KEY_FILE` | defaults for `tailscale up --api-key-file` (an API access token or an OAuth client secret) / `--authkey-file` |
 | `COLAB_CLI_REQUEST_TIMEOUT` | the official CLI's request timeout, honoured too |
 
 ## Exit codes and JSON
@@ -354,6 +428,11 @@ unexpected failure is `reason: "internal"` (set `GC_PROFILE_DEBUG=1` for the
 traceback). `colab` and `ssh` hand the terminal to the official CLI and
 return its exit code, so they print no JSON of their own.
 
+Nothing that grants access reaches the answer: the whole JSON object (and
+the human output) is scrubbed of runtime proxy tokens, OAuth and Tailscale
+credentials, and credentials in URL query strings, as are the ledger, the
+keep-alive logs and the measurement files.
+
 `down NAME` (or `down ENDPOINT`) of a runtime that is already gone succeeds
 with `released: false`, `verifiedGone: true` and `alreadyGone: true`: one
 Colab reclaimed or that was released elsewhere (the unassign route answers
@@ -365,8 +444,8 @@ gc_profile never knew is `session_not_found`.
 repeated `up NAME` returns the original time), `ageMinutes`,
 `lastKernelActivityAt` (the last `exec`, `sh` or exec keep-alive cycle
 gc_profile ran there; null if none since the assignment) and
-`expectedReclaimAt`: the later of the two plus the ~3 h of kernel idleness
-after which Colab reclaims a runtime (see [Runtimes](#runtimes-ssh-and-keep-alive)).
+`expectedReclaimAt`: the later of the two plus 175 min, just before the
+earliest reclaim measured after that much kernel idleness (see [Runtimes](#runtimes-ssh-and-keep-alive)).
 It is an estimate for planning, not a promise: kernel activity from
 elsewhere (a browser, another machine) is not seen, and for an adopted
 runtime `createdAt` is the adoption.
@@ -378,15 +457,15 @@ Every `error.reason` gc_profile emits, by where it comes from. A test
 
 | where | `error.reason` |
 | --- | --- |
-| any command | `usage` (exit 2), `internal`, `interrupted`, `config_invalid`, `config_newer`, `config_changed`, `config_write_failed`, `corrupt_file`, `lock_timeout`, `no_profiles`, `profile_not_found`, `profile_ambiguous`, `secret_unreadable`, `secret_unwritable` |
+| any command | `usage` (exit 2), `internal`, `interrupted`, `config_invalid`, `config_newer`, `config_changed`, `config_write_failed`, `corrupt_file`, `lock_timeout`, `sessions_unreadable`, `no_profiles`, `profile_not_found`, `profile_ambiguous`, `secret_unreadable`, `secret_unwritable` |
 | any command that uses a profile's grant | `auth_required`, `token_revoked`, `token_corrupt`, `account_mismatch`, `oauth_client_blocked`, `network`, `identity_unavailable` |
 | any command that calls Colab | by HTTP status: `unauthorized` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `gone_route` (410), `too_many_assignments` (412), `rate_limited` (429), `unavailable` (502-504), `throttled` (503 HTML or 429 on assign), `provider_error` (any other), `auth_redirect`, `redirected`; by Google's ErrorInfo: `public_api_disabled`, `quota_project_denied`, `scope_insufficient`; by reply: `schema_changed`, `meter_schema_changed`, `unexpected_reply`, `bad_backend` |
-| `up` (and `measure`, which assigns too) | `assign_budget_exhausted`, `throttled`, `too_many_assignments`, `assign_in_doubt`, `assign_unexpected`, `assign_timeout`, `bad_shape`, `capacity_or_unavailable`, `invalid_argument`, `session_exists_different_shape`, `session_exists_different_cpu`, `cpu_not_matched`, `reroll_release_failed`, `kernel_not_ready`, `listing_inconsistent`, `meter_unavailable`, `bad_keepalive` |
+| `up` (and `measure`, which assigns too) | `assign_budget_exhausted`, `throttled`, `too_many_assignments`, `assign_in_doubt`, `assign_unexpected`, `assign_timeout`, `bad_shape`, `capacity_or_unavailable`, `invalid_argument`, `session_exists` (a name that differs only in case from one the profile has), `session_exists_different_shape`, `session_exists_different_cpu`, `cpu_not_matched`, `reroll_release_failed`, `kernel_not_ready`, `listing_inconsistent`, `meter_unavailable`, `bad_keepalive` |
 | `ps`, `down` | `listing_unverified`, `listing_inconsistent`, `meter_unavailable`, `assign_in_doubt`, `partial_failure`, `no_signed_in_profiles`, `no_session`, `session_not_found`; in a down row: `release_unverified`, `backend_mismatch` |
-| `exec`, `sh`, `put`, `get`, `keepalive`, `ssh-config` | `no_session`, `session_not_found`, `session_unnamed`, `runtime_gone`, `kernel_busy`, `kernel_unreachable`, `kernel_lost`, `exec_idle_timeout`, `bad_keepalive`; put and get: `upload_failed`, `upload_source_changed`, `download_failed`, `remote_not_found`, `local_write_failed` |
+| `exec`, `sh`, `put`, `get`, `keepalive`, `ssh-config` | `no_session`, `session_not_found`, `session_unnamed`, `runtime_gone`, `kernel_busy`, `kernel_unreachable`, `kernel_lost`, `exec_idle_timeout`, `bad_keepalive`; keepalive resume: `partial_failure` (each supervisor's row has its own error), and with `--all-profiles` `no_signed_in_profiles`; put and get: `upload_failed`, `upload_source_changed`, `download_failed`, `remote_not_found`, `local_write_failed` |
 | `ssh`, its ProxyCommand | `ssh_missing`, `ssh_keygen_failed`, `session_replaced`, `session_not_found` |
 | `adopt` | `session_exists`, `runtime_not_found`, `not_adoptable` |
-| `tailscale` | `tailscale_key_unreadable`, `tailscale_key_invalid`, `tailscale_mint_failed`, `unsupported_arch`, `pin_missing`, `pin_unavailable`, `pin_mismatch`, `tailscale_install_failed`, `upload_failed`, `tailscale_join_failed`, `tailscale_leave_failed`, `tailscale_not_running` |
+| `tailscale` | `tailscale_key_unreadable`, `tailscale_key_invalid`, `tailscale_oauth_failed`, `tailscale_mint_failed`, `unsupported_arch`, `pin_missing`, `pin_unavailable`, `pin_mismatch`, `tailscale_install_failed`, `upload_failed`, `tailscale_join_failed`, `tailscale_leave_failed`, `tailscale_not_running`; from tailscale down (and as tailscale.reason in a gc_profile down row): `tailscaled_gone`, `socket_missing`, `logout_failed`, `logout_timeout` |
 | `login`, `logout`, `whoami` | `not_interactive`, `email_in_use`, `oauth_client_unreadable`, `oauth_exchange_failed`, `oauth_denied`, `oauth_timeout`, `port_unavailable`, `scope_missing`, `no_refresh_token`, `remote_flow_unsupported`, `no_pending_login`, `pending_login_expired`, `partial_failure`, `no_signed_in_profiles` |
 | `add`, `set`, `rename`, `remove`, `import-ag` | `profile_exists`, `profile_dir_exists`, `profile_busy`, `profile_dir_busy`, `rename_failed`, `purge_failed`, `import_source_missing`, `import_source_invalid`, `import_not_found`, `import_ambiguous` |
 | `measure` | `run_dir_exists`, `guest_upload_failed`, `session_not_found`, `partial_failure` |
