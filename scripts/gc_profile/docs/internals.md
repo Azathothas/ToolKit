@@ -23,8 +23,9 @@ gc_profile (src/gcprofile)
  ├─ kernel.py      code on the kernel via colab_cli.runtime.ColabRuntime (no history log)
  ├─ runtimes.py    up/ps/down/adopt/exec/sh/ssh/ssh-config/put/get/keepalive commands
  ├─ keepalive.py   detached supervisor per runtime
+ ├─ spawn.py       windowless background processes that leave the caller's job object (breakaway, else WMI)
  ├─ measure.py     measurement runs, lifetime and concurrency experiments
- ├─ tailscale.py   userspace tailscaled on a runtime (fallback transport)
+ ├─ tailscale.py   tailscaled on a runtime, userspace (or TUN, falling back) (fallback transport)
  ├─ upstream.py    runs `python -m colab_cli.cli` with the profile's environment
  └─ guest/         stdlib-only scripts uploaded into runtimes
 official colab CLI 0.8.1 (same venv): sessions.json format, kernel client, SSH bridge
@@ -60,15 +61,32 @@ Upstream rewrites `sessions.json` in place (truncate, then write) and reads a
 file that does not parse as "no sessions": one write cut short would make
 every session look removed, and the next write would make that so.
 `compat.state_store()` therefore returns a subclass whose every write first
-leaves a complete copy in `sessions.json.bak` (atomically; a rename onto the
-locked, open `sessions.json` itself is refused on Windows), whose reads fall
-back to that copy, and which refuses to write over a file of which neither
-copy parses (`sessions_unreadable`). (The official CLI's own writes, through
-`gc_profile colab -- ...`, leave no backup: the next gc_profile write does.) `compat.read_sessions()` tells "no
-sessions" from "unreadable": the keep-alive supervisor stops with
-`session_removed` only when the file parses and lacks NAME, and `ps` and
-`doctor` warn about an unreadable file and about a listed runtime the ledger
-knows by a name that has no session (`sessionMissing`; `ps --repair`).
+leaves a complete copy of what it is about to write in `sessions.json.bak`
+(atomically; a rename onto the locked, open `sessions.json` itself is refused
+on Windows), so the backup is never older than a complete main file. Reads
+take the backup instead when the main file is torn or invalid, when it is
+empty or blank (a forced kill between upstream's truncate and its write
+leaves exactly that), and when it is `{}` while the backup still holds
+sessions (that, or upstream's plain store writing back the `{}` it read from
+a damaged file; a deliberate removal of the last session writes `{}` to both
+copies, so it stays removed). It refuses to write over a file of which
+neither copy parses (`sessions_unreadable`). The backup rule: the backup is
+replaced only by content about to be written on purpose (a write through
+this store, built from what the read above returned) or by a main file that
+parses and is not blank; a torn, empty or blank file never reaches it.
+`gc_profile colab -- ...` runs the official CLI, whose plain store knows no
+backup: before it runs, a main file that is torn, blank or `{}` while the
+backup has sessions gets the backup's content back (`heal`), and afterwards
+the backup is refreshed from a main file that parses (`refresh_backup`).
+`compat.read_sessions()` tells "no sessions" from "unreadable": the
+keep-alive supervisor stops with `session_removed` only when NAME is missing
+from what that read returns (so never over an empty file whose backup has
+it), and `ps` and `doctor` warn about an unreadable file and about a listed
+runtime the ledger knows by a name that has no session (`sessionMissing`;
+`ps --repair`). `up` (and `--profiles`, for every candidate), `measure run`,
+`measure lifetime` and `adopt` refuse with `sessions_unreadable` before
+taking a lock or sending anything while the sessions cannot be read: a
+runtime whose session could not be saved would bill without a name.
 
 Names: a profile or session name that differs from another only in case, or
 is a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`,
@@ -83,7 +101,8 @@ bypasses gc_profile's assign path, so the passthrough compares the profile's
 sessions before and after and records any new runtime as `runtime.create`
 (`purpose: colab`). `new` goes through as much of the assign path as it can
 without knowing the official CLI's nbh: it runs under the profile's assign
-lock after the budget and cooldown check, with `COLAB_CLI_ASSIGN_RETRIES=0`
+lock after the budget, cooldown and runtime-cap checks (the cap as `up`
+checks it: a POST refused at the cap still feeds the throttle), with `COLAB_CLI_ASSIGN_RETRIES=0`
 (the official CLI otherwise repeats a 503'd POST three times); its stderr is
 shown and read, so a failure is recorded as `runtime.create_failed` (counted
 by the budget) and a reported HTTP 503/429 starts the cooldown. A `new`
@@ -265,8 +284,18 @@ or quotes, an empty one as `""`), puts it in `GC_PROFILE_UV_ARGS` and runs
 once (a `%VAR%` inside an argument stays as typed). gc_profile drops the
 variable at start-up, so no child inherits it. pwsh 7.3+ in its default
 `Windows` (or `Standard`) mode passes `@args` correctly and gets them as they
-are. `tests/test_launchers.py` checks both with a real `uv.exe` stand-in
-(distlib's launcher with a script that records its argv).
+are. An unquoted `a,b` is an array by the time the script sees it: pwsh 7.3+
+would pass its items as separate words (`--profiles a b`), 5.1 and Legacy mode
+joined with a space; the launcher joins every array argument with `,` before
+either path. It resolves `uv.exe` only (`Get-Command -All`, filtered to
+`.exe`), past any `uv.cmd`/`uv.bat` earlier on `PATH`: PowerShell runs a batch
+file through `cmd.exe /c`, whose quote state flips at every `"` in an
+argument, so an `&` or `|` there would split the command line (and `%VAR%`
+expand). With only a shim, an argument holding `"`, `%`, `&`, `|`, `<`, `>`,
+`^`, `!` or a line break is refused (exit 2) before anything runs.
+`tests/test_launchers.py` checks all of this with a real `uv.exe` stand-in
+(distlib's launcher with a script that records its argv), under Windows
+PowerShell 5.1 and pwsh in its default, Legacy and Standard modes.
 `gc_profile.cmd` runs `call uv sync`, so a `uv` that is itself a batch shim
 returns to the launcher.
 
@@ -305,7 +334,12 @@ out; `stop` records it for one that was dead or had to be terminated, with
 before this spelling ("runtime released", "session replaced") read as the
 same reasons. Each supervisor's state file also has its `deadlineAt` (its
 start plus `--max-hours`); `keepalive resume` runs it until then, not for a
-fresh `--max-hours`.
+fresh `--max-hours`. A measurement's supervisor (`experiment` in its state
+file) is resumed only while that measurement's own process still runs (its
+open `measure.start`, written on this host, by a pid whose start time still
+matches): otherwise its row is `skipped: measurement_gone` with a hint to
+release the runtime with `down`, since nothing would ever release it and the
+keep-alive would keep it billing until the experiment's deadline.
 
 - `runtime.assigning` is written before every assign request, so a process
   killed between the POST and its `runtime.create` still leaves the nbh.
@@ -331,7 +365,13 @@ fresh `--max-hours`.
   the others `inProgress`.
 - `runtime.create` records the `backend` (tunnel when absent: older lines),
   optional `labels` (`up --label`), and `purpose` (`up`, `measure`, `adopt`,
-  `colab`, ...). The assign budget counts each nbh once from its intent on
+  `colab`, ...). Labels are identifiers, stored and shown as given: the
+  redaction that scrubs every value under a secret-named key (`token`,
+  `password`, ...) does not apply to the keys inside a `labels` map, which
+  are the user's names (`--label token=fleet7` stays selectable with
+  `down --all --label token=fleet7`). Their values are still scrubbed by
+  pattern, and `up` refuses a label value that looks like a credential, so
+  what is stored is what was given. The assign budget counts each nbh once from its intent on
   (so an assign of unknown outcome counts), and ignores adoptions and
   failures that never reached the POST.
 - `tailscale.join` records the socket tailscaled listens on (and the key's
@@ -346,15 +386,73 @@ fresh `--max-hours`.
   redacted) say why. `down` stops the keep-alive and waits until its process
   has exited before the leave runs anything on the kernel, tries the leave
   once more after a failure (interrupting the kernel first if it was busy),
-  and returns the same account in its row (`tailscale`).
+  and returns the same account in its row (`tailscale`). A runtime `down`
+  releases without a local session (lost, or a torn file; `down --all` finds
+  it through the ledger) gets the same: its supervisor is found by the name
+  in its `runtime.create` and stopped if it is bound to this very endpoint
+  (never a later runtime's that took the name), and the leave runs through
+  the listing's proxy URL and token for that endpoint
+  (`kernel.execute_direct`, `"via": "listing"` in the row's `tailscale`).
+  `tailscale.join` also records `networking` (`tun` or `userspace`) and,
+  after `up --tun`, `tunRequested` and `tunFallback` (why TUN was not used).
 - A failed compaction (Windows refusing the replace while a reader holds the
   file, a lock timeout) never fails the `record()` that triggered it: the
-  line is written, and the next record tries again.
+  line is written, and the next record tries again - without archiving any
+  line twice. The lines to move are first written whole to
+  `ledger.archive.pending.jsonl`, then the live file is replaced without
+  them, then they are appended to the archive (unless it already ends with
+  them) and the pending file is removed. A pending file whose lines are
+  still in the live file is from a compaction whose replace failed: the next
+  one merges it and moves those lines once; one whose lines are gone from it
+  only lacked the append, which comes first.
 - The ledger is per host. Past 4 MiB, closed items older than two days move
   to `ledger.archive.jsonl` (append-only too); open items and recent lines
   (the budget window) stay. `usage.jsonl` rolls over to
   `usage-<stamp>.jsonl` at the same size. The live ledger is parsed once per
   change of the file, not on every lookup.
+
+## Keep-alive supervisors and job objects
+
+A supervisor is a detached, windowless process (`spawn.spawn_detached`):
+pythonw.exe with `CREATE_NO_WINDOW` and a new process group on Windows, a new
+session elsewhere. On Windows it must also leave the job object of whatever
+started it: terminals, agents' sandboxes, CI runners and Task Scheduler run
+their processes in jobs, often with kill-on-close. `CREATE_BREAKAWAY_FROM_JOB`
+alone is not enough: a job without `JOB_OBJECT_LIMIT_BREAKAWAY_OK` refuses it,
+and in nested jobs it fails silently (CreateProcess succeeds, and the child
+leaves only the inner jobs that allow breakaway; measured here: a launcher
+run through a venv's python.exe, a trampoline, inside a kill-on-close job
+without breakaway got a child that "broke away" and was still in that job).
+So the child is created
+suspended with the flag and resumed only when it is then in no job at all
+(`detached` when the caller is in none, `breakaway`). Otherwise it is
+terminated before it ran, and WMI (`Win32_Process.Create`, through
+`powershell.exe` with a hidden window) creates it instead (`wmi`): WMI's
+provider host starts it, outside every job of the caller (measured: in a job
+of WMI's with `BREAKAWAY_OK | SILENT_BREAKAWAY_OK` and no kill-on-close). A
+WMI-created process gets the user's default environment, so a bootstrap
+(`python -m gcprofile.spawn FILE`) reads the caller's argv, environment and
+log path from a private handoff file next to the log, deletes it, and starts
+the supervisor, waiting for it (the supervisor records its own pid, as it
+does behind a venv trampoline). Only when WMI fails too does it stay in the
+caller's job (`in_job`, with a warning on stderr). The state file and
+`keepalive.start` record which (`spawn`). `tests/test_round10.py` checks it
+hermetically: a launcher in a fresh kill-on-close job (with and without
+`BREAKAWAY_OK`) starts a stand-in (a sleeping pythonw, not a supervisor)
+through the real spawn path, the job is closed, and the stand-in must still
+run, windowless; the fallback that stayed in the job dies with it.
+
+A cycle while `sessions.json` and its backup are both unreadable still
+sends the no-op: through the listing's proxy URL and token for the endpoint
+the supervisor is bound to (`kernel.execute_direct`, on the kernel the
+runtime already runs, kept out of its history). It is a good cycle when that
+runs; when the listing cannot give a URL and token, or the no-op fails, the
+cycle is unknown (retried after 10 min, not counted towards giving up), as
+before. A session's proxy token whose expiry is unknown (the public
+backend's, or a listing that gave none) is refreshed from the listing like
+one about to expire, and when that refresh fails it is still tried, as a
+token that has not expired yet is; a refreshed token without an expiry
+never carries an older or past one forward.
 
 ## Security inside a runtime
 
@@ -391,7 +489,15 @@ session.
 ## Tailscale on a runtime (fleet workers)
 
 tailscaled runs with userspace networking (there is no TUN device) and
-in-memory state. Tailnet peers reach the runtime: Tailscale SSH, and any port
+in-memory state. `tailscale up --tun` tries a TUN device first: it makes
+`/dev/net/tun` with `mknod` when missing (the runtime has `CAP_MKNOD`),
+starts tailscaled with `--tun=tailscale0`, and when the daemon exits or
+never opens its socket, starts it with userspace networking instead and
+records why (`tunFallback`, with the daemon's last log line; `networking`
+says which mode runs, in the answer and in `tailscale.join`). **Unverified
+on Colab; falls back to userspace**: the probe measured `CAP_SYS_ADMIN` but
+not `CAP_NET_ADMIN` (`fleet.capNetAdmin: false`, no `/dev/net/tun`), and a
+TUN interface needs `CAP_NET_ADMIN` to be created and configured. Tailnet peers reach the runtime: Tailscale SSH, and any port
 something on the runtime listens on. The runtime's own outbound connections
 to tailnet addresses, though, do not go through the kernel's network stack,
 so they need `tailscale up --proxy` (SOCKS5 and HTTP on `localhost:PORT`,
@@ -409,6 +515,48 @@ tags, so `--tag` is required for minting; `up` also advertises them
 (`--advertise-tags`). Neither the secret, the access token nor the key is
 logged, recorded or printed, and the key reaches the runtime only as a staged
 file that the guest deletes right after `tailscale up`.
+
+### Tailnet policy for fleet workers
+
+Before an agent can join runtimes, the tailnet policy file (admin console,
+Access controls) needs three things for the tag (here `tag:colab`):
+
+- a `tagOwners` entry: who may apply the tag. A key minted with an API
+  access token (`tskey-api-...`) acts as the user who made the token, so that
+  user must own the tag (`autogroup:admin` covers admins). An OAuth client
+  (`tskey-client-...`) needs the `auth_keys` scope and is given tags when it
+  is created; it may mint keys only with tags those tags own, so list the
+  client's tag (here `tag:colab-minter`) as an owner, or create the client
+  with `tag:colab` itself.
+- an `ssh` rule, or Tailscale SSH (`--ssh`, on by default) refuses every
+  connection to a tagged node: tagged nodes have no user, so the rule names
+  the users who may connect and as which local user (`root` on a runtime).
+- an access rule (`grants`, or the older `acls`) that lets those users reach
+  the tagged nodes at all; `ssh` rules do not grant network access by
+  themselves.
+
+A minimal policy (HuJSON, merge it into yours):
+
+```jsonc
+{
+  "tagOwners": {
+    "tag:colab-minter": ["autogroup:admin"],
+    "tag:colab": ["autogroup:admin", "tag:colab-minter"]
+  },
+  "grants": [
+    // members' devices may reach the workers on every port (narrow "ip" to e.g. ["tcp:22", "tcp:8080"])
+    {"src": ["autogroup:member"], "dst": ["tag:colab"], "ip": ["*"]}
+  ],
+  "ssh": [
+    {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:colab"], "users": ["root"]}
+  ]
+}
+```
+
+With `acls` instead of `grants`, the access rule is
+`{"action": "accept", "src": ["autogroup:member"], "dst": ["tag:colab:*"]}`.
+Workers that must reach each other need a rule with `tag:colab` as `src`
+too. Then: `gc_profile tailscale up NAME --api-key-file FILE --tag tag:colab`.
 
 ## Why Python and not PowerShell
 

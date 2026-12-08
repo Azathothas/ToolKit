@@ -17,6 +17,7 @@ Exit codes: 0 done, 1 refused or failed, 2 could not run (usage/host).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import sys
@@ -921,13 +922,39 @@ def cmd_colab(args, out: Output):
     # Fail fast here: the official CLI would otherwise run its own sign-in,
     # which checks no email and could bind the profile to another account.
     oauth.load_credentials(profile)
-    if tail[0] == "new":
-        return _colab_new(profile, tail)
-    before = {state.endpoint for state in _local_sessions(profile).values()}
+    with _sessions_guarded(profile):
+        if tail[0] == "new":
+            return _colab_new(profile, tail)
+        before = {state.endpoint for state in _local_sessions(profile).values()}
+        try:
+            return upstream.exec_passthrough(profile, tail)
+        finally:
+            _ledger_new_sessions(profile, before, tail[0])
+
+
+@contextlib.contextmanager
+def _sessions_guarded(profile):
+    """The official CLI's plain store around a pass-through: it reads a damaged sessions.json as {} and writes
+    that back, and it never refreshes sessions.json.bak.
+
+    Before: a main file that is torn, blank, or `{}` while the backup has sessions gets the backup's
+    sessions back. After: the backup is refreshed from a main file that parses (compat's backup rule:
+    a torn or blank one never reaches it).
+    """
+    from .runtimes import _store
+
+    store = _store(profile)
     try:
-        return upstream.exec_passthrough(profile, tail)
+        if store.heal():
+            print(f"warn: {store.path} was damaged; restored it from its backup before running colab",
+                  file=sys.stderr)
+    except (OSError, GcError):
+        pass  # best effort: the official CLI runs either way
+    try:
+        yield
     finally:
-        _ledger_new_sessions(profile, before, tail[0])
+        with contextlib.suppress(OSError, GcError):
+            store.refresh_backup()
 
 
 # What the official CLI prints when Colab throttles an allocation (503; a 429 surfaces as "Too Many Requests").
@@ -938,7 +965,7 @@ def _colab_new(profile, tail: list[str]) -> int:
     """`colab new`, held to the same rules as `up`.
 
     Under the profile's assign lock (so it cannot burst with a parallel up):
-    budget and cooldown first; the official CLI's own POST retries are
+    budget, cooldown and the runtime cap first; the official CLI's own POST retries are
     turned off (a throttled POST is never repeated); afterwards a new session
     is recorded as created, and a failure as `runtime.create_failed` - which
     counts against the budget and, when the CLI reports a throttle, starts
@@ -948,10 +975,13 @@ def _colab_new(profile, tail: list[str]) -> int:
     import re
 
     from . import ledger, throttle, upstream
-    from .runtimes import _local_sessions
+    from .colab import api_for
+    from .runtimes import _check_cap, _local_sessions
 
     with throttle.assign_lock(profile):
         throttle.check(profile)
+        with api_for(profile) as api:
+            _check_cap(api, profile)  # as `up` does: a POST refused at the cap still feeds the throttle
         before = {state.endpoint for state in _local_sessions(profile).values()}
         code = 1
         try:

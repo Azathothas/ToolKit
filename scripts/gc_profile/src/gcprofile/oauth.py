@@ -192,6 +192,12 @@ def load_credentials(profile: Profile, *, refresh: bool = True):
         except RefreshError as error:
             if _client_blocked(error):
                 raise _blocked_error(error) from None
+            if getattr(error, "retryable", False):
+                # google-auth marks a 5xx or 429 from the token endpoint retryable: Google could not answer
+                # now, which says nothing about the grant. Transient, never "sign in again".
+                raise GcError("auth_unavailable", f"Google's token endpoint could not refresh '{profile.name}' "
+                              f"right now: {error}",
+                              hint="Retry in a minute; the grant itself is intact (no new sign-in needed).") from None
             raise AuthRequired(profile.name, f"Google refused to refresh '{profile.name}': {error}",
                                reason="token_revoked") from None
         except Exception as error:  # network: keep the token, report the cause

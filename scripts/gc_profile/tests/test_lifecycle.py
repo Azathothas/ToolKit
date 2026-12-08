@@ -527,7 +527,14 @@ def supervise(monkeypatch, *, mode="both", max_hours=2.0, executes=None, interva
             return executes()
         return kernel.ExecResult(0)
 
+    def execute_direct(url, token, code, **k):  # K9: the no-op through the listing's proxy, no session
+        calls.append({"direct": url, **k})
+        if executes:
+            return executes()
+        return kernel.ExecResult(0)
+
     monkeypatch.setattr(kernel, "execute", execute)
+    monkeypatch.setattr(kernel, "execute_direct", execute_direct)
     keepalive.run(profile(), "dev", interval_minutes=interval, mode=mode, max_hours=max_hours, endpoint=endpoint)
     return keepalive.status(profile(), "dev"), calls
 

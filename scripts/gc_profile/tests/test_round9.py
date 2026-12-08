@@ -95,8 +95,10 @@ def test_a_torn_sessions_file_does_not_stop_the_supervisor(colab, monkeypatch):
     path = sessions_path("alpha")
     path.write_text('{"dev": {"name": "dev", "tok', encoding="utf-8")
     Path(str(path) + ".bak").unlink()
-    state, calls = supervise(monkeypatch, mode="exec", max_hours=1)
-    assert state["stopReason"] == "max_hours" and calls == [] and "sessionsUnreadableAt" in state
+    state, calls = supervise(monkeypatch, mode="exec", max_hours=1, endpoint="m-s-1")
+    assert state["stopReason"] == "max_hours" and "sessionsUnreadableAt" in state
+    # K9 (round 10): the no-op still runs, through the listing's proxy URL and token for the bound endpoint.
+    assert calls and all(c.get("direct") == "https://m-s-1.colab.dev" for c in calls)
 
 
 def test_sessions_survive_a_torn_write_through_their_backup(colab):
@@ -592,8 +594,10 @@ def test_the_fleet_probe_tries_overlay_on_the_root_and_on_a_tmpfs(monkeypatch, t
     monkeypatch.setattr(guest_probe, "run", lambda argv, timeout=None: calls.append(argv) or {"rc": 0})
     monkeypatch.setattr(guest_probe.shutil, "which", lambda name: "/usr/bin/" + name)
     result = guest_probe._fleet_overlay_tests(str(tmp_path))
-    assert result == {"overlayMount": {"ok": True}, "overlayMountTmpfs": {"ok": True}}
-    root, on_tmpfs = calls
+    assert result == {"overlayMount": {"ok": True}, "overlayMountTmpfs": {"ok": True},
+                      "overlayUnshare": {"ok": True}, "overlayPrivateNamespace": True}
+    probe_unshare, root, on_tmpfs = calls
+    assert probe_unshare == ["unshare", "-m", "true"]
     assert root[:4] == ["unshare", "-m", "mount", "-t"] and on_tmpfs[:4] == ["unshare", "-m", "sh", "-c"]
     assert "mount -t tmpfs" in on_tmpfs[4] and "upperdir=$1/u" in on_tmpfs[4]
     calls.clear()

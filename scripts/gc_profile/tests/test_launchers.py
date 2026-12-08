@@ -89,11 +89,18 @@ def sandbox(tmp_path):
                                   "profiles": {"p1": {"email": "p1@example.com", "notes": NOTE}}}),
                       encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GC_PROFILE", "UV_", "VIRTUAL_ENV"))}
-    env.update(PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], PYTHONPATH=str(ROOT / "src"),
+    # No real uv anywhere on PATH: the launchers prefer uv.exe over a shim (K18), so one later on PATH would win.
+    env.update(PATH=str(bin_dir) + os.pathsep + without_uv(os.environ["PATH"]), PYTHONPATH=str(ROOT / "src"),
                GC_PROFILES_CONFIG=str(config), HOME=str(home), USERPROFILE=str(home),
                FAKE_UV_MARKER=str(box.marker), NO_COLOR="1")
     box.env = env
     return box
+
+
+def without_uv(path: str) -> str:
+    """PATH without any directory that holds a uv (uv.exe, a uv.cmd shim, a POSIX uv)."""
+    names = ("uv", "uv.exe", "uv.cmd", "uv.bat")
+    return os.pathsep.join(d for d in path.split(os.pathsep) if d and not any((Path(d) / n).is_file() for n in names))
 
 
 def powershell(shell: str) -> list[str]:
@@ -283,3 +290,71 @@ def test_powershell_hands_quotes_and_empty_arguments_to_uv_intact(exe_uv, shell,
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     args = json.loads(recorded.read_text(encoding="utf-8"))
     assert args[args.index("-m") + 2:] == words
+
+
+# ---- K2: an unquoted a,b (a PowerShell array) reaches gc_profile as a,b ---------------------------------------
+
+@pytest.mark.parametrize("shell, passing", [(s, m) for s in POWERSHELLS for m in ("default", "Legacy", "Standard")
+                                            if s == "pwsh" or m == "default"])
+def test_powershell_keeps_a_comma_list_one_argument(exe_uv, shell, passing):  # K2
+    """pwsh 7.3+ would hand `--profiles a,b` to uv as `--profiles a b`; 5.1 and Legacy as `--profiles "a b"`."""
+    driver, recorded = exe_uv.root / "drive.ps1", exe_uv.root / "argv.json"
+    driver.write_text("param($launcher, $mode)\n"
+                      "if ($mode -ne 'default') { $PSNativeCommandArgumentPassing = $mode }\n"
+                      "& $launcher up dev --profiles a,b --label k=v,w --tag tag:x,tag:y 'c,d' -q\n"
+                      "exit $LASTEXITCODE\n", encoding="ascii")
+    result = exe_uv.launch([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver),
+                            str(ROOT / "gc_profile.ps1"), passing], FAKE_UV_ARGV=str(recorded))
+    assert (exe_uv.root / "exe-calls.txt").read_text().split() == ["exe", "exe", "exe"]
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 2:] == ["up", "dev", "--profiles", "a,b", "--label", "k=v,w", "--tag",
+                                           "tag:x,tag:y", "c,d", "-q"]
+
+
+# ---- K18: uv.exe, never a batch shim, whenever there is one ---------------------------------------------------
+
+def _drive_with_args(box, shell: str, words: list[str], **env) -> subprocess.CompletedProcess:
+    driver, given = box.root / "drive.ps1", box.root / "args.json"
+    driver.write_text("param($launcher, $argsFile)\n"
+                      "$a = Get-Content -Raw -Encoding UTF8 $argsFile | ConvertFrom-Json\n"
+                      "& $launcher @a\n"
+                      "exit $LASTEXITCODE\n", encoding="ascii")
+    given.write_text(json.dumps(words), encoding="ascii")
+    return subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver),
+                           str(ROOT / "gc_profile.ps1"), str(given)], capture_output=True, timeout=120,
+                          env={**box.env, **env}, cwd=box.root)
+
+
+SPLITS_IN_CMD = ['a&b', 'x|y', 'echo "a & b"', '100%']
+
+
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_powershell_prefers_uv_exe_to_a_shim_earlier_on_path(exe_uv, shell):  # K18
+    """A uv.cmd first on PATH (scoop, a wrapper) and uv.exe later: the launcher runs uv.exe, so an argument
+    with & or | reaches gc_profile whole instead of splitting cmd.exe's command line."""
+    exe_uv.env["PATH"] = os.pathsep.join([str(exe_uv.root / "bin"), exe_uv.env["PATH"]])  # the shim comes first
+    recorded = exe_uv.root / "argv.json"
+    words = ["exec", "dev", "--", *SPLITS_IN_CMD]
+    result = _drive_with_args(exe_uv, shell, words, FAKE_UV_ARGV=str(recorded))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert (exe_uv.root / "exe-calls.txt").read_text().split() == ["exe", "exe", "exe"]
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 2:] == words
+
+
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_powershell_refuses_what_a_shim_alone_would_split(sandbox, shell):  # K18
+    """Only a batch shim: an argument cmd.exe would act on is refused before anything runs; others pass."""
+    if sys.platform != "win32":
+        pytest.skip("batch shims are a Windows matter")
+    recorded = sandbox.root / "argv.json"
+    for word in SPLITS_IN_CMD:
+        result = _drive_with_args(sandbox, shell, ["exec", "dev", "--", word], FAKE_UV_ARGV=str(recorded))
+        assert result.returncode == 2, (word, result.stderr.decode(errors="replace"))
+        assert b"batch shim" in result.stderr and b"uv.exe" in result.stderr
+        assert sandbox.calls() == [] and not recorded.exists()  # refused before the sync, too
+    result = _drive_with_args(sandbox, shell, ["exec", "dev", "--", "plain", "a b"], FAKE_UV_ARGV=str(recorded))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 2:] == ["exec", "dev", "--", "plain", "a b"]

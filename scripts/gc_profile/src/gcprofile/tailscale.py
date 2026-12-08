@@ -2,6 +2,10 @@
 
 The runtime has no TUN device, so tailscaled runs with userspace networking
 and in-memory state; Tailscale SSH answers on the tailnet without an sshd.
+`--tun` tries a TUN device first (mknod /dev/net/tun when missing) and falls
+back to userspace, recording why: unverified on Colab, whose runtime has
+CAP_SYS_ADMIN and CAP_MKNOD but not CAP_NET_ADMIN (measured), so expect the
+fallback there.
 The binary is a pinned, SHA-256-verified release tarball.
 
 Keys: prefer minting a fresh key per runtime through the Tailscale API
@@ -67,6 +71,75 @@ def proxy_port():
 """
 
 
+# Guest code defining networking(): how the running tailscaled reaches the tailnet ("tun" or "userspace"), or None.
+GUEST_NETWORKING = f"""
+def networking():
+    for pid in os.listdir('/proc'):
+        try:
+            argv = open('/proc/' + pid + '/cmdline', 'rb').read().split(b'\\0') if pid.isdigit() else []
+        except OSError:
+            continue
+        if argv and argv[0] == {BASE + '/tailscaled'!r}.encode():
+            modes = [a.split(b'=', 1)[1] for a in argv if a.startswith(b'--tun=')]
+            return 'userspace' if not modes or modes[0] == b'userspace-networking' else 'tun'
+    return None
+"""
+
+# Guest code defining start_tailscaled(sock, extra, tun) -> (networking, why TUN was not used).
+# TUN mode needs /dev/net/tun (made with mknod when missing: the runtime has CAP_MKNOD) and CAP_NET_ADMIN to
+# create and configure the interface, which the measured runtime does not have (CAP_SYS_ADMIN, no
+# CAP_NET_ADMIN): there it is expected to fail, and the daemon is started with userspace networking instead,
+# with the reason recorded.
+GUEST_START_DAEMON = f"""
+def start_tailscaled(sock, extra, tun):
+    binary = {BASE + '/tailscaled'!r}
+    logpath = '/var/log/gc_tailscaled.log'
+    os.makedirs(os.path.dirname(sock), exist_ok=True)
+    why = None
+    if tun:
+        try:
+            if not os.path.exists('/dev/net/tun'):
+                os.makedirs('/dev/net', exist_ok=True)
+                os.mknod('/dev/net/tun', 0o20666, os.makedev(10, 200))
+        except OSError as error:
+            why = 'mknod /dev/net/tun failed: ' + (error.strerror or type(error).__name__)
+        if why is None:
+            start = os.path.getsize(logpath) if os.path.exists(logpath) else 0
+            daemon = subprocess.Popen([binary, '--socket', sock, '--tun=tailscale0'] + extra,
+                                      stdout=open(logpath, 'ab'), stderr=subprocess.STDOUT, start_new_session=True)
+            for _ in range(50):
+                if os.path.exists(sock) or daemon.poll() is not None:
+                    break
+                time.sleep(0.2)
+            time.sleep(1)
+            if daemon.poll() is None and os.path.exists(sock):
+                return 'tun', None
+            if daemon.poll() is None:
+                daemon.kill()
+                daemon.wait()
+            try:
+                with open(logpath, 'rb') as log:
+                    log.seek(start)
+                    said = log.read().decode('utf-8', 'replace').strip().splitlines()
+            except OSError:
+                said = []
+            why = ('tailscaled --tun=tailscale0 did not start (exit ' + str(daemon.returncode) + ')'
+                   + (': ' + said[-1][-300:] if said else ''))
+            if os.path.exists(sock):
+                try:
+                    os.unlink(sock)
+                except OSError:
+                    pass
+    subprocess.Popen(['setsid', binary, '--socket', sock, '--tun=userspace-networking'] + extra,
+                     stdout=open(logpath, 'ab'), stderr=subprocess.STDOUT, start_new_session=True)
+    for _ in range(50):
+        if os.path.exists(sock):
+            break
+        time.sleep(0.2)
+    return 'userspace', why
+"""
+
+
 def guest_socket(default: str = SOCKET, legacy: str = LEGACY_SOCKET) -> str:
     """Guest code setting `sock`: the daemon's socket, a legacy one if only that runs (an earlier join)."""
     return (f"sock = {default!r} if os.path.exists({default!r}) or not os.path.exists({legacy!r}) "
@@ -86,6 +159,10 @@ def add_commands(add) -> None:
                         "by tailscale up (--advertise-tags)")
     p.add_argument("--hostname", help="tailnet hostname (default gc-PROFILE-NAME)")
     p.add_argument("--no-ssh", action="store_true", help="do not enable Tailscale SSH")
+    p.add_argument("--tun", action="store_true",
+                   help="try a TUN device first (makes /dev/net/tun with mknod if missing), falling back to "
+                        "userspace networking and saying why; unverified on Colab, whose runtime lacks "
+                        "CAP_NET_ADMIN (measured), so expect the fallback there")
     p.add_argument("--proxy", type=int, nargs="?", const=PROXY_PORT, metavar="PORT",
                    help=f"also run tailscaled's SOCKS5 and HTTP proxy on localhost:PORT (default {PROXY_PORT}); off "
                         "by default: any process on the runtime, and a nested guest that reaches its loopback, "
@@ -255,8 +332,9 @@ else:
 
 
 def guest_up_code(staged_key: str, hostname: str, ssh: bool, proxy: int | None = None,
-                  tags: list[str] | None = None) -> str:
-    """Kernel code that starts tailscaled (userspace) and joins with the staged key file.
+                  tags: list[str] | None = None, tun: bool = False) -> str:
+    """Kernel code that starts tailscaled (userspace, or with `tun` a TUN device first) and joins with the
+    staged key file.
 
     The daemon listens on tailscale(1)'s default socket, the binary is linked
     into /usr/local/bin (unless something is there already) and the legacy
@@ -265,14 +343,15 @@ def guest_up_code(staged_key: str, hostname: str, ssh: bool, proxy: int | None =
     and HTTP proxy run only with `proxy` (a port on localhost). A daemon that
     already runs is kept as it is; the result reports its actual proxy port
     and the socket it listens on (the join records it, and the leave uses it).
-    `tags` are advertised (`--advertise-tags`).
+    `tags` are advertised (`--advertise-tags`). `tun`: try a TUN device first (see GUEST_START_DAEMON);
+    the result's `networking` says what the daemon uses, and `tunFallback` why TUN was not used.
     """
     flags = ["--hostname", hostname, "--accept-dns=false", "--accept-routes=false", "--timeout=120s"]
     if ssh:
         flags.append("--ssh")
     if tags:
         flags.append("--advertise-tags=" + ",".join(tags))
-    daemon = ["--tun=userspace-networking", "--state=mem:"]
+    daemon = ["--state=mem:"]
     if proxy:
         daemon += [f"--socks5-server=localhost:{proxy}", f"--outbound-http-proxy-listen=localhost:{proxy}"]
     return f"""
@@ -281,14 +360,11 @@ base = {BASE!r}
 binary = os.path.join(base, 'tailscale')
 {guest_socket()}
 {GUEST_PROXY_PORT}
+{GUEST_NETWORKING}
+{GUEST_START_DAEMON}
+fallback = None
 if not os.path.exists(sock):
-    os.makedirs(os.path.dirname(sock), exist_ok=True)
-    subprocess.Popen(['setsid', os.path.join(base, 'tailscaled'), '--socket', sock] + {daemon!r},
-                     stdout=open('/var/log/gc_tailscaled.log', 'ab'), stderr=subprocess.STDOUT, start_new_session=True)
-    for _ in range(50):
-        if os.path.exists(sock):
-            break
-        time.sleep(0.2)
+    _mode, fallback = start_tailscaled(sock, {daemon!r}, {bool(tun)!r})
 for target, link in ((sock, {LEGACY_SOCKET!r}), (binary, '/usr/local/bin/tailscale')):
     if target != link and not os.path.lexists(link):
         try:
@@ -315,7 +391,8 @@ s = subprocess.run([binary, '--socket', sock, 'status', '--json'], capture_outpu
 info = json.loads(s.stdout) if s.returncode == 0 else {{}}
 me = info.get('Self') or {{}}
 print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'),
-                                   'hostname': me.get('HostName'), 'socket': sock, 'proxy': proxy_port()}}))
+                                   'hostname': me.get('HostName'), 'socket': sock, 'proxy': proxy_port(),
+                                   'networking': networking(), 'tunFallback': fallback}}))
 raise SystemExit(r.returncode)
 """
 
@@ -395,12 +472,13 @@ GUEST_STATUS = f"""
 import json, os, subprocess
 {guest_socket()}
 {GUEST_PROXY_PORT}
+{GUEST_NETWORKING}
 r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'status', '--json'], capture_output=True, text=True)
 info = json.loads(r.stdout) if r.returncode == 0 else {{}}
 me = info.get('Self') or {{}}
 print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'backend': info.get('BackendState'),
                                   'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'), 'socket': sock,
-                                  'proxy': proxy_port()}}))
+                                  'proxy': proxy_port(), 'networking': networking()}}))
 """
 
 
@@ -430,12 +508,18 @@ def _leave_message(reason: str | None) -> str:
     }.get(reason or "", f"the leave failed ({reason})")
 
 
-def leave(profile, name: str, endpoint: str, *, retry: bool = True) -> dict:
+def leave(profile, name: str | None, endpoint: str, *, retry: bool = True,
+          direct: tuple[str, str] | None = None) -> dict:
     """Run the leave on the runtime, once more after a failure (interrupting a busy kernel first).
 
     Returns {"left": bool, "attempts": [...]} with each attempt's cause: the
     GcError's reason and message, or the guest's result (socket, daemons,
     exit code, output tails). Everything is redacted on its way out.
+
+    `direct`: (url, token) from Colab's listing, for a runtime with no local
+    session (`down --all` found it through the ledger): the leave runs through
+    that proxy instead (kernel.execute_direct), and a busy kernel is not
+    interrupted (that needs the session's kernel id).
     """
     import time
 
@@ -450,7 +534,10 @@ def leave(profile, name: str, endpoint: str, *, retry: bool = True) -> dict:
     for attempt in range(2 if retry else 1):
         entry: dict = {}
         try:
-            result = _exec_capture(profile, name, code, 120, history=False)
+            if direct is not None:
+                result = kernel.execute_direct(direct[0], direct[1], code, timeout=120)
+            else:
+                result = _exec_capture(profile, name, code, 120, history=False)
             guest = parse_result(result.stdout or "")
             entry["exit"] = result.exit_code
             if guest is None:
@@ -466,7 +553,7 @@ def leave(profile, name: str, endpoint: str, *, retry: bool = True) -> dict:
             for key in ("stdout", "stderr"):
                 if error.details.get(key):
                     entry.setdefault("tail", {})[key] = error.details[key][-300:]
-            if error.reason == "kernel_busy" and attempt == 0 and retry:
+            if error.reason == "kernel_busy" and attempt == 0 and retry and direct is None:
                 entry["interrupted"] = kernel.interrupt(profile, name)
         attempts.append(entry)
         if entry["reason"] in ("tailscaled_gone", "socket_missing", "session_not_found", "runtime_gone"):
@@ -476,8 +563,8 @@ def leave(profile, name: str, endpoint: str, *, retry: bool = True) -> dict:
     return {"left": False, "attempts": attempts}
 
 
-def leave_before_release(profile, name: str, endpoint: str, out: Output, *, supervisor: dict | None = None
-                         ) -> dict | None:
+def leave_before_release(profile, name: str | None, endpoint: str, out: Output, *, supervisor: dict | None = None,
+                         direct: tuple[str, str] | None = None) -> dict | None:
     """Log a runtime out of the tailnet before it is released, so its node goes
     away now instead of lingering offline. Best effort; None if it never joined.
 
@@ -491,6 +578,8 @@ def leave_before_release(profile, name: str, endpoint: str, out: Output, *, supe
     after it goes offline); the record carries the cause. A node joined with
     an --authkey-file key may not be ephemeral: it stays open in the ledger,
     and the warning says so.
+
+    `direct`: the listing's (url, token) for a runtime without a local session (see leave()).
     """
     from . import ledger
 
@@ -502,7 +591,9 @@ def leave_before_release(profile, name: str, endpoint: str, out: Output, *, supe
     answer = {"hostname": hostname, "socket": joined.get("socket")}
     if supervisor is not None and supervisor.get("exited") is False:
         answer["keepaliveStillRunning"] = True  # could not be confirmed gone: the leave runs anyway
-    answer.update(leave(profile, name, endpoint))
+    if direct is not None:
+        answer["via"] = "listing"  # no local session: through the listing's proxy URL and token
+    answer.update(leave(profile, name, endpoint, direct=direct))
     ok = answer["left"]
     last = answer["attempts"][-1] if answer["attempts"] else {}
     if not ok:
@@ -543,6 +634,8 @@ def cmd_tailscale(args, out: Output):
     tags = _tags(args.tag)
     if tags and args.action != "up":
         raise UsageError("--tag goes with tailscale up.")
+    if args.tun and args.action != "up":
+        raise UsageError("--tun goes with tailscale up.")
     if args.action == "up":
         key = source = minter = None
         secret = _read_key(args.api_key_file, "TS_API_KEY_FILE", ("tskey-api-", "tskey-client-"))
@@ -563,7 +656,8 @@ def cmd_tailscale(args, out: Output):
         if not key:
             raise UsageError("Give --api-key-file (preferred: an API access token or an OAuth client secret) or "
                              "--authkey-file.")
-        out.info(f"Joining {hostname} to the tailnet (userspace networking, key: {source})...")
+        mode = "TUN, else userspace" if args.tun else "userspace"
+        out.info(f"Joining {hostname} to the tailnet ({mode} networking, key: {source})...")
         import base64
         import secrets
 
@@ -595,7 +689,7 @@ def cmd_tailscale(args, out: Output):
             del key
         try:
             result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh, args.proxy,
-                                                                tags), 600, history=False)
+                                                                tags, tun=args.tun), 600, history=False)
         finally:
             # The guest deletes the key as soon as it reads it; if the exec never
             # got that far, the key must not stay on the runtime's disk.
@@ -608,11 +702,18 @@ def cmd_tailscale(args, out: Output):
             out.warn(f"tailscaled on '{name}' was already running "
                      + (f"with its proxy on localhost:{data['proxy']}" if data.get("proxy") else "without a proxy")
                      + f"; to change that: gc_profile -p {profile.name} tailscale down {name}, then up again.")
+        if args.tun and data.get("tunFallback"):
+            out.warn(f"TUN mode did not work on '{name}' ({data['tunFallback']}); tailscaled runs with userspace "
+                     "networking instead (outbound tailnet connections need --proxy).")
+        elif args.tun and data.get("ok") and data.get("networking") == "userspace":
+            out.warn(f"tailscaled on '{name}' was already running with userspace networking; to try TUN: "
+                     f"gc_profile -p {profile.name} tailscale down {name}, then up --tun again.")
         if data.get("ok"):
             ledger.record("tailscale.join", profile=profile.name, name=name, endpoint=endpoint,
                           key=f"ts/{endpoint}", hostname=hostname, ips=data.get("ips"), keySource=source,
                           minter=minter, tags=tags or None, socket=data.get("socket"),
-                          version=installed.get("version"))
+                          version=installed.get("version"), networking=data.get("networking"),
+                          tunRequested=True if args.tun else None, tunFallback=data.get("tunFallback"))
         else:
             data["tail"] = (result.stdout or "")[-600:]
         failure = "tailscale_join_failed"

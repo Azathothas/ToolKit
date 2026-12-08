@@ -33,16 +33,26 @@ _SECRET_KEYS = frozenset({"token", "access_token", "refresh_token", "id_token", 
                           "auth_key", "api_key", "apikey", "password", "secret"})
 
 
+# Dicts under these keys map user-chosen names to values (`--label token=fleet7`): structured identifiers,
+# selected on later (`down --all --label token=fleet7`). Their keys are names, not gc_profile's own fields,
+# so the secret-key rule does not apply inside; the values are still scrubbed by pattern (and `up` refuses
+# a label value that looks like a credential, so what is stored is what was given).
+_NAMED_MAPS = frozenset({"labels"})
+
+
 def redact(value):
     """Scrub secrets from a string, or from every string inside a dict/list (and every value under a
-    secret-named key, such as `token`)."""
+    secret-named key, such as `token`; not inside a `labels` map, whose keys are the user's names)."""
     if isinstance(value, str):
         for pattern, replacement in _SECRETS:
             value = pattern.sub(replacement, value)
         return value
     if isinstance(value, dict):
         return {key: ("<redacted>" if isinstance(key, str) and key.casefold() in _SECRET_KEYS
-                      and isinstance(item, str) and item else redact(item))
+                      and isinstance(item, str) and item else
+                      {name: redact(text) for name, text in item.items()}
+                      if key in _NAMED_MAPS and isinstance(item, dict) else
+                      redact(item))
                 for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [redact(item) for item in value]

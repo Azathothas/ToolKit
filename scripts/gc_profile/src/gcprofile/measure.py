@@ -324,10 +324,11 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
 
 
 def cmd_run(args, out: Output):
-    from .runtimes import _local_sessions
+    from .runtimes import _local_sessions, require_sessions
 
     steps = _steps(args.only)
     profile = Config.load().resolve(getattr(args, "profile", None))
+    require_sessions(profile)  # before any assign: a runtime whose session cannot be saved bills without a name
     shapes = _shapes(args.shape)
     if args.reuse:
         state = _local_sessions(profile).get(args.reuse)
@@ -482,13 +483,14 @@ def cmd_lifetime(args, out: Output):
     from .colab import api_for
     from .kernel import forget_activity
     from .runtimes import (_check_interval, _exec_capture, _local_sessions, _store, _write_session, assign_tracked,
-                           release_tracked)
+                           release_tracked, require_sessions)
 
     if args.keepalive != "none":
         _check_interval(args.interval)
     if not 0 < args.poll <= 120 or not 0 < args.max_hours <= 168:
         raise UsageError("--poll must be 0-120 minutes and --max-hours 0-168.")
     profile = Config.load().resolve(getattr(args, "profile", None))
+    require_sessions(profile)  # before the assign: a runtime whose session cannot be saved bills without a name
     shape = _shapes(args.shape)[0]
     root = _out_root(args.out)
     # Sign in first: an experiment that cannot start leaves no directory and no open ledger item.

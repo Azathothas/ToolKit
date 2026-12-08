@@ -39,9 +39,10 @@ class ExecResult:
 def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
     """NAME's session with a fresh proxy token; `endpoint`: refuse unless NAME still names that runtime.
 
-    The token is refreshed from Colab's listing when it is within REFRESH_MARGIN of expiry. When
-    that refresh cannot be done (an OAuth refresh or listing error, a listing without the runtime
-    that nothing confirms is gone) but the stored token has not expired yet, the stored one is used:
+    The token is refreshed from Colab's listing when it is within REFRESH_MARGIN of expiry, or when its
+    expiry is unknown (the public backend's sessions, a listing that gave none). When that refresh cannot
+    be done (an OAuth refresh or listing error, a listing without the runtime that nothing confirms is
+    gone) but the stored token has not expired yet - or its expiry is unknown - the stored one is used:
     it is good for up to an hour, and the kernel itself answers whether it still works. Only a runtime
     two signals agree is gone (`runtime_gone`) ends it here.
     """
@@ -60,7 +61,8 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
     now = datetime.now(timezone.utc)
     if state.token and expires is not None and expires - now > REFRESH_MARGIN:
         return store, state
-    still_valid = bool(state.token) and expires is not None and expires > now
+    # Unknown expiry: the stored token may well still work; the kernel answers whether it does.
+    still_valid = bool(state.token) and (expires is None or expires > now)
     try:
         with api_for(profile) as api:
             live = api.refresh_proxy(state.endpoint, url=state.url)
@@ -82,9 +84,21 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
             raise
         return store, state  # the refresh failed, the token it would replace still works for a while
     state = _update(store, name, token=live.token or state.token, url=live.url or state.url,
-                    token_expires_at=(datetime.now(timezone.utc) + timedelta(seconds=live.token_expires_in))
-                    if live.token_expires_in else state.token_expires_at) or state
+                    token_expires_at=_new_expiry(state, live)) or state
     return store, state
+
+
+def _new_expiry(state, live):
+    """The refreshed token's expiry: from the listing's tokenExpiresInSeconds; without one, the stored expiry
+    only while it is still ahead and the token is the same (an old token's expiry, or a past one, is unknown)."""
+    if live.token_expires_in:
+        return datetime.now(timezone.utc) + timedelta(seconds=live.token_expires_in)
+    expires = state.token_expires_at
+    if expires is None or (live.token and live.token != state.token):
+        return None
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires if expires > datetime.now(timezone.utc) else None
 
 
 def _update(store, name: str, **fields):
@@ -265,6 +279,63 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     result.stdout = "".join(out_parts)
     result.stderr = "".join(err_parts)
     return result
+
+
+def _first_kernel(url: str, token: str) -> str | None:
+    """The id of the runtime's (first) running kernel, asked from its Jupyter API; None if none or unknown."""
+    import requests
+
+    from .colab import CLIENT_AGENT
+
+    try:
+        response = requests.get(url.rstrip("/") + "/api/kernels",
+                                params={"authuser": "0", "colab-runtime-proxy-token": token},
+                                headers={"X-Colab-Runtime-Proxy-Token": token, "X-Colab-Client-Agent": CLIENT_AGENT},
+                                timeout=(10, 20), allow_redirects=False)
+        kernels = response.json() if response.status_code == 200 else []
+    except (requests.RequestException, ValueError):
+        return None
+    ids = [k.get("id") for k in kernels if isinstance(k, dict) and k.get("id")] if isinstance(kernels, list) else []
+    return ids[0] if ids else None
+
+
+def execute_direct(url: str, token: str, code: str, *, timeout: float = 120) -> ExecResult:
+    """Run `code` on a runtime known only by its proxy URL and token (from Colab's listing), with no local
+    session: kept out of the kernel's history, no prelude, on the kernel the runtime already runs (a new
+    one only if it has none). For the cases a session cannot be read or never existed: the keep-alive's
+    no-op while sessions.json is unreadable, the tailnet leave of a runtime `down --all` found by the
+    ledger alone. The caller records activity; this neither reads nor writes sessions.
+    """
+    from .compat import exit_code_helpers
+
+    if not url or not token:
+        raise GcError("kernel_unreachable", "No proxy URL and token to reach the kernel with.")
+    _exit_code_from_outputs, _is_systemexit = exit_code_helpers()
+    runtime = _runtime_class()(url, token, kernel_id=_first_kernel(url, token), session_id=None,
+                               on_kernel_started=None, on_session_started=None)
+    runtime.store_history = False
+    out_parts: list[str] = []
+    err_parts: list[str] = []
+
+    def hook(output: dict) -> None:
+        if output.get("output_type") == "stream":
+            (err_parts if output.get("name") == "stderr" else out_parts).append(output.get("text", ""))
+        elif output.get("output_type") == "error" and not _is_systemexit(output):
+            err_parts.append(_strip_ansi("\n".join(output.get("traceback") or [str(output.get("evalue"))])) + "\n")
+
+    try:
+        try:
+            outputs = runtime.execute_code(code, output_hook=hook, timeout=timeout or None)
+        except TimeoutError:
+            raise GcError("kernel_busy", f"The kernel did not run the cell within {timeout:g} s.") from None
+        except GcError:
+            raise
+        except Exception as error:  # noqa: BLE001 (requests/websocket errors quote the URL; GcError redacts)
+            raise GcError("kernel_unreachable", f"Could not reach the kernel: {error}") from None
+    finally:
+        runtime.stop()
+    return ExecResult(exit_code=_exit_code_from_outputs(outputs), stdout="".join(out_parts),
+                      stderr="".join(err_parts), outputs=outputs)
 
 
 def _interrupt(runtime) -> bool:

@@ -139,12 +139,24 @@ def _safe_store_class():
     Upstream rewrites the file in place (truncate, then write) and reads any
     file that does not parse as "no sessions": one torn write would make every
     session look removed, and the next add() would write that emptiness back.
-    Here every write first leaves a complete copy in `sessions.json.bak`
-    (written atomically: a rename onto the open, locked sessions.json itself
-    is refused on Windows), a read falls back to that copy, and a file of
-    which neither copy parses is never written over (`sessions_unreadable`).
-    It still reads as {} through the upstream API (`unreadable` says why);
-    `read_sessions()` tells the two apart.
+    Here every write first leaves a complete copy of what it is about to write
+    in `sessions.json.bak` (atomically: a rename onto the open, locked
+    sessions.json itself is refused on Windows), so the backup is never older
+    than a complete main file. A read takes the backup instead when the main
+    file is torn or invalid, empty or blank (a forced kill between upstream's
+    truncate and its write), or `{}` while the backup still holds sessions
+    (that, or upstream's plain store writing back the `{}` it read from a
+    damaged file: a deliberate removal of the last session writes `{}` to both).
+    A file of which neither copy parses is never written over
+    (`sessions_unreadable`). It still reads as {} through the upstream API
+    (`unreadable` says why); `read_sessions()` tells the two apart.
+
+    Backup rule: the backup is replaced only by content that is about to be
+    written deliberately (a write through this store, built from what the read
+    above returned) or by a main file that parses and is not empty
+    (`refresh_backup`, after the official CLI ran). A torn, empty or blank
+    main file never reaches it, so the last good copy survives until something
+    replaces it on purpose.
     """
     if _SAFE_STORE:
         return _SAFE_STORE[0]
@@ -158,25 +170,46 @@ def _safe_store_class():
 
         @staticmethod
         def _parse(content: str) -> dict:
+            """The sessions in a complete file; raises on a torn, invalid or empty one."""
             if not content or content.isspace():
-                return {}
+                raise ValueError("empty")
             data = json.loads(content)
             if not isinstance(data, dict):
                 raise ValueError("not an object")
             return {key: SessionState(**value) for key, value in data.items()}
 
-        def _load_checked(self, f) -> dict | None:
-            """The sessions, from the file or else its backup; None when neither parses."""
-            f.seek(0)
-            try:
-                return self._parse(f.read())
-            except Exception:  # noqa: BLE001 (torn, invalid, or entries upstream refuses)
-                pass
+        def _backup(self) -> dict | None:
+            """The backup's sessions; None when there is none or it does not parse."""
             try:
                 with open(self.path + ".bak", encoding="utf-8") as backup:
                     return self._parse(backup.read())
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 (missing, torn, invalid)
                 return None
+
+        def _choose(self, content: str) -> tuple[dict | None, str]:
+            """(sessions, where from): "file", "backup", "empty" (a new or blank file with no backup) or
+            "none" (neither copy parses: unknown, not "no sessions")."""
+            try:
+                sessions = self._parse(content)
+            except Exception:  # noqa: BLE001 (torn, invalid, empty, or entries upstream refuses)
+                sessions = None
+            if sessions:
+                return sessions, "file"
+            backup = self._backup()
+            if backup:
+                return backup, "backup"  # torn or blank, or {} while the backup still has sessions
+            if sessions is not None:
+                return sessions, "file"  # {} (and the backup has none either): really none
+            if backup is not None:
+                return backup, "backup"  # torn or blank while writing {}: the backup holds that {}
+            if (not content or content.isspace()) and not os.path.exists(self.path + ".bak"):
+                return {}, "empty"  # a file just created (upstream opens it a+ before the first write)
+            return None, "none"
+
+        def _load_checked(self, f) -> dict | None:
+            """The sessions, from the file or else its backup; None when neither parses."""
+            f.seek(0)
+            return self._choose(f.read())[0]
 
         def _load_raw(self, f):
             sessions = self._load_checked(f)
@@ -192,6 +225,37 @@ def _safe_store_class():
             content = json.dumps({key: value.model_dump(mode="json") for key, value in sessions.items()}, indent=2)
             atomic_write(Path(self.path + ".bak"), content.encode("utf-8"), private=True)
             self._write_data(f, content)
+
+        def heal(self) -> str | None:
+            """Before a writer that knows no backup (the official CLI) opens the file: put the backup's
+            sessions back into a main file that is torn, blank or `{}` while the backup has sessions.
+            "restored" when it did, None otherwise (nothing to heal, or no good copy to heal from)."""
+            if not os.path.exists(self.path):
+                return None
+            with self._lock_exclusive() as f:
+                f.seek(0)
+                content = f.read()
+                sessions, source = self._choose(content)
+                if source != "backup":
+                    return None
+                with open(self.path + ".bak", encoding="utf-8") as backup:
+                    self._write_data(f, backup.read())
+                return "restored"
+
+        def refresh_backup(self) -> bool:
+            """After such a writer: copy a main file that parses (and is not blank) to the backup. A torn or
+            blank one is left alone, and so is `{}` while the backup has sessions (that is what a damaged
+            read written back looks like). True when the backup was replaced."""
+            if not os.path.exists(self.path):
+                return False
+            with self._lock_exclusive() as f:
+                f.seek(0)
+                content = f.read()
+                sessions, source = self._choose(content)
+                if source != "file":
+                    return False
+                atomic_write(Path(self.path + ".bak"), content.encode("utf-8"), private=True)
+                return True
 
     _SAFE_STORE.append(SafeStateStore)
     return SafeStateStore

@@ -6,7 +6,8 @@ anything left behind (a runtime, a tailnet node) can be found and cleaned up.
 
 Both files are per host (they live under ~/.gc_profiles.d): another machine's
 runtimes look foreign here. Past COMPACT_BYTES the ledger moves closed items
-older than KEEP_RECENT to `ledger.archive.jsonl` (also append-only), and
+older than KEEP_RECENT to `ledger.archive.jsonl` (also append-only, and never
+twice: a compaction cut short is completed, not repeated), and
 usage.jsonl rolls over to `usage-<stamp>.jsonl`, so neither grows without
 bound while every open item stays in the live file.
 """
@@ -16,6 +17,7 @@ from __future__ import annotations
 import getpass
 import os
 import socket
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -125,7 +127,15 @@ def parse_at(value) -> datetime | None:
 
 
 def _maybe_compact() -> None:
-    """Move closed, old items to the archive once the live file is large."""
+    """Move closed, old items to the archive once the live file is large.
+
+    Idempotent, so a failure at any step never archives a line twice: the lines to move are first written
+    whole to `ledger.archive.pending.jsonl`, then the live file is replaced without them, then the pending
+    lines are appended to the archive (unless the archive already ends with them) and the pending file is
+    removed. A pending file whose lines are all still in the live file is from a compaction whose replace
+    failed (it is merged into this one, not archived twice); one whose lines are gone from it only still
+    needs its append, which comes first.
+    """
     path = ledger_path()
     try:
         if path.stat().st_size < COMPACT_BYTES:
@@ -133,20 +143,59 @@ def _maybe_compact() -> None:
     except FileNotFoundError:
         return
     with locked(path.with_name(path.name + ".lock")):
+        pending = path.with_name("ledger.archive.pending.jsonl")
+        archive_path = path.with_name("ledger.archive.jsonl")
         rows = read_jsonl(path)
+        lines = [_jsonl([item]) for item in rows]
+        moving = Counter(_lines(pending))
+        if moving and not moving.keys() & set(lines):
+            _commit_archive(pending, archive_path)  # its live replace went through; only the append was left
+            moving = Counter()
         keep_ids = {id(item) for item in open_items(rows)}
         cutoff = datetime.now(timezone.utc) - KEEP_RECENT
         keep, archive = [], []
-        for item in rows:
+        for item, line in zip(rows, lines):
+            if moving[line] > 0:
+                moving[line] -= 1  # already in the pending file: archived once, never again
+                continue
             at = parse_at(item.get("at"))
             (keep if id(item) in keep_ids or at is None or at >= cutoff else archive).append(item)
-        if not archive:
+        held = pending.read_bytes() if pending.exists() else b""
+        if not archive and not held:
             return
-        with open(path.with_name("ledger.archive.jsonl"), "a", encoding="utf-8", newline="\n") as stream:
-            stream.write(_jsonl(archive))
+        atomic_write(pending, held + _jsonl(archive).encode("utf-8"))
+        atomic_write(path, _jsonl(keep).encode("utf-8"))
+        _commit_archive(pending, archive_path)
+
+
+def _lines(path) -> list[str]:
+    try:
+        # split on LF only, not splitlines(): a JSON string may hold U+2028 and the like unescaped.
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    return [line + "\n" for line in text.split("\n") if line.strip()]
+
+
+def _commit_archive(pending, archive_path) -> None:
+    """Append the pending lines to the archive - unless it already ends with them (an earlier commit
+    stopped before removing the pending file) - then remove the pending file."""
+    data = pending.read_bytes()
+    try:
+        size = archive_path.stat().st_size
+    except FileNotFoundError:
+        size = 0
+    done = False
+    if data and size >= len(data):
+        with open(archive_path, "rb") as stream:
+            stream.seek(size - len(data))
+            done = stream.read() == data
+    if data and not done:
+        with open(archive_path, "ab") as stream:
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        atomic_write(path, _jsonl(keep).encode("utf-8"))
+    pending.unlink()
 
 
 def _jsonl(items: list[dict]) -> str:

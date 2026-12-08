@@ -1,10 +1,31 @@
 # gc_profile launcher for PowerShell (Windows, or pwsh anywhere).
 # Runs this checkout through uv: a uv-managed CPython and the exact versions in
 # uv.lock (--frozen), so nothing depends on the Python on PATH. Arguments pass
-# through untouched; the exit code is gc_profile's.
+# through as typed (an unquoted a,b, which PowerShell makes an array, as a,b); the
+# exit code is gc_profile's.
 # SPDX-License-Identifier: 0BSD
 $ErrorActionPreference = 'Stop'
-$uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+# PowerShell parses an unquoted a,b as an array: pwsh 7.3+ would hand its items to uv as separate words
+# (--profiles a b), 5.1 and Legacy mode joined with a space. Put the comma back, for every code path below.
+$passed = @(foreach ($word in $args) { if ($word -is [array]) { $word -join ',' } else { $word } })
+# uv itself, not a .cmd/.bat shim in front of it: cmd.exe would run the shim, and its quote state flips at
+# every " in an argument, so a & or | there would split the command line. A shim alone is used only while
+# no argument holds a character cmd.exe acts on.
+# (On Windows only uv.exe counts: an extensionless uv, such as a script for Git Bash, is no program there.)
+$found = @(Get-Command uv -CommandType Application -All -ErrorAction SilentlyContinue)
+$windows = $env:OS -eq 'Windows_NT'
+$uv = $found | Where-Object { if ($windows) { $_.Extension -eq '.exe' } else { $_.Extension -notin '.cmd', '.bat' } } |
+    Select-Object -First 1
+$shims = @($found | Where-Object { $_.Extension -in '.cmd', '.bat' })
+if (-not $uv -and $shims) {
+    $uv = $shims[0]
+    if (@($passed | Where-Object { "$_" -match '["%&|<>^!\r\n]' }).Count) {
+        [Console]::Error.WriteLine("gc_profile: uv resolves to a batch shim ($($uv.Source)), and cmd.exe, which runs it, " +
+            'would split or rewrite an argument here (one holds " % & | < > ^ or !). Put uv.exe on PATH ' +
+            '(https://docs.astral.sh/uv/getting-started/installation/), or pass such code with -f FILE.')
+        exit 2
+    }
+}
 if (-not $uv) {
     [Console]::Error.WriteLine('gc_profile: uv is required (https://docs.astral.sh/uv/getting-started/installation/).')
     exit 2
@@ -25,7 +46,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 if ($LASTEXITCODE -ne 0) {
     $notice = 'could not install the packages uv.lock asks for (files in use?); running the installed ones'
-    $words = if ($args -contains '--') { $args[0..([Array]::IndexOf($args, '--'))] } else { $args }
+    $words = if ($passed -contains '--') { $passed[0..([Array]::IndexOf($passed, '--'))] } else { $passed }
     if ($env:GC_PROFILE_JSON -eq '1' -or $words -contains '--json') {
         [Console]::Error.WriteLine('{"event": "env_sync_failed", "message": "' + $notice + '"}')
     } else {
@@ -58,7 +79,7 @@ function ConvertTo-NativeArgument([string]$Value) {
 $passing = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
 $verbatim = -not $passing -or "$passing" -eq 'Legacy'
 if ($verbatim) {
-    $words = @('run', '--frozen', '--no-sync', '--quiet', '--project', $PSScriptRoot, 'python', '-m', 'gcprofile') + @($args)
+    $words = @('run', '--frozen', '--no-sync', '--quiet', '--project', $PSScriptRoot, 'python', '-m', 'gcprofile') + $passed
     $env:GC_PROFILE_UV_ARGS = @($words | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
 }
 $saved = [Console]::OutputEncoding, $global:OutputEncoding
@@ -73,9 +94,9 @@ try {
         & $uv.Source --% %GC_PROFILE_UV_ARGS%
     } elseif ($piped) {
         $ExecutionContext.SessionState.PSVariable.GetValue('input') |
-            & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
+            & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @passed
     } else {
-        & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
+        & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @passed
     }
 } finally {
     try { [Console]::OutputEncoding = $saved[0] } catch { }

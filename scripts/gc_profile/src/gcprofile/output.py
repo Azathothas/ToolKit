@@ -16,7 +16,7 @@ from typing import Any, Callable
 from .errors import EXIT_FAILED
 
 # Keys the envelope owns; a handler's data never sets them.
-_ENVELOPE = ("ok", "exitCode", "error")
+_ENVELOPE = ("ok", "exitCode", "error", "redacted")
 
 
 class Output:
@@ -61,15 +61,22 @@ class Output:
 
         data, human, error, code = self.pending
         self.pending = None
-        # The whole answer, not only its error: a row's details, a guest's output tail, a URL.
-        data = redact(data)
+        # The whole answer, not only its error: a row's details, a guest's output tail, a URL. Whatever it
+        # changed is said in JSON ("redacted": true): exec/sh stdout is then not byte for byte the command's.
+        scrubbed = redact(data)
+        changed = scrubbed != data
+        data = scrubbed
         if error is not None:
-            error = redact(error)
+            scrubbed = redact(error)
+            changed = changed or scrubbed != error
+            error = scrubbed
         if self.json:
             # ASCII (\uXXXX escapes): survives any console code page, and PowerShell decoding with one.
             envelope: dict[str, Any] = {"ok": error is None}
             if error is not None:
                 envelope.update(exitCode=code, error=error)
+            if changed:
+                envelope["redacted"] = True
             sys.stdout.write(json.dumps({**envelope, **data}, indent=2, ensure_ascii=True, default=str) + "\n")
             sys.stdout.flush()
             return code

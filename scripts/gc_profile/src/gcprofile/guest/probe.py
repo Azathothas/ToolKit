@@ -1846,11 +1846,27 @@ FLEET_MOUNTS = (
 FLEET_NODES = (("tun", 10, 200), ("loop-control", 10, 237))
 
 
+def _private_mount_namespace():
+    """(argv prefix, unshare's own result): ["unshare", "-m"] when a private mount namespace can be made,
+    else [] - so a refused unshare is recorded as itself, never as the failure of what would run inside."""
+    if not shutil.which("unshare"):
+        return [], {"ok": False, "error": "not found"}
+    record = _tail_or_ok(run(["unshare", "-m", "true"], timeout=10))
+    return (["unshare", "-m"] if record["ok"] else []), record
+
+
 def _fleet_mount_tests(scratch):
-    """Each filesystem type mounted in a private mount namespace: the mount vanishes with it."""
+    """Each filesystem type mounted in a private mount namespace: the mount vanishes with it.
+
+    `unshare` is unshare -m's own result; when it is refused the mounts are not tried (outside a private
+    namespace they would land in the runtime's own), and each type says so instead of failing.
+    """
     if not (shutil.which("unshare") and shutil.which("mount")):
         return {"error": "unshare or mount not found"}
-    results = {}
+    private, unshare = _private_mount_namespace()
+    if not private:
+        return {"unshare": unshare, "error": "unshare -m refused: no private mount namespace to mount in"}
+    results = {"unshare": unshare}
     for name, fstype, source, options in FLEET_MOUNTS:
         target = os.path.join(scratch, "mnt-" + name)
         try:
@@ -1880,13 +1896,15 @@ def _fleet_overlay_tests(scratch):
     upper dir). overlayMountTmpfs: upper and work on a fresh tmpfs, the
     variant Apptainer's --writable-tmpfs and nested guests use. Both run in
     a private mount namespace (unshare -m), so every mount vanishes with it;
-    without unshare they are made here and unmounted again.
+    without unshare, or when unshare -m itself is refused, they are made here
+    and unmounted again. `overlayUnshare` is unshare -m's own result, kept
+    apart: its refusal is not an overlay failure.
     """
-    results = {}
     lower, upper, work, merged, tmp, merged2 = (os.path.join(scratch, d) for d in ("l", "u", "w", "m", "t", "m2"))
     for d in (lower, upper, work, merged, tmp, merged2):
         os.mkdir(d)
-    private = ["unshare", "-m"] if shutil.which("unshare") else []
+    private, unshare = _private_mount_namespace()
+    results = {"overlayUnshare": unshare, "overlayPrivateNamespace": bool(private)}
     options = "lowerdir={},upperdir={},workdir={}".format(lower, upper, work)
     overlay = run(private + ["mount", "-t", "overlay", "overlay", "-o", options, merged], timeout=10)
     results["overlayMount"] = _tail_or_ok(overlay)

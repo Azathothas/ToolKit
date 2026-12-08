@@ -217,6 +217,16 @@ def sessions_readable(profile: Profile) -> bool:
         return False
 
 
+def require_sessions(profile: Profile) -> None:
+    """Refuse before anything is assigned (or adopted) while the profile's sessions cannot be read: the
+    runtime's session could not be written afterwards, and it would bill without a name."""
+    if not sessions_readable(profile):
+        raise GcError("sessions_unreadable", f"{sessions_path(profile.name)} (and its backup) does not parse; a new "
+                      "runtime's session could not be saved, so nothing was assigned.",
+                      hint=f"Fix or remove the file (gc_profile -p {profile.name} ps --repair rebuilds sessions from "
+                           "the listing and the ledger), then retry.")
+
+
 def missing_sessions(profile: Profile, live, sessions: dict, records: list[dict] | None = None) -> list[dict]:
     """Listed runtimes the ledger knows by a name that has no local session (lost, or a torn file)."""
     from . import ledger
@@ -405,11 +415,19 @@ def _name_clash(profile: Profile, name: str, sessions: dict | None = None) -> No
 
 
 def _labels(words: list[str] | None) -> dict | None:
+    """--label KEY=VALUE words as a dict. Labels are identifiers, kept as given in the ledger and the output
+    (any key, `token` included); a value that looks like a credential is refused: it would be scrubbed there,
+    and a label it no longer matches selects nothing."""
+    from .errors import redact
+
     labels = {}
     for word in words or []:
         key, sep, value = word.partition("=")
         if not sep or not LABEL_RE.match(key) or len(value) > 200:
             raise UsageError(f"--label '{word}' is not KEY=VALUE (key: letters, digits, . _ -).")
+        if redact(value) != value:
+            raise UsageError(f"--label {key}=...: the value looks like a credential; labels are stored in the "
+                             "ledger and shown by ps, so use a plain name.")
         labels[key] = value
     return labels or None
 
@@ -793,6 +811,8 @@ def cmd_up(args, out: Output):
     _labels(args.label)
     candidates = _candidates(config, args)
     for candidate in candidates:
+        # Before any lock or POST: a runtime whose session cannot be saved would bill without a name.
+        require_sessions(candidate)
         _name_clash(candidate, name)
     # One `up NAME` at a time across every candidate account: two concurrent
     # ones - or a retry that fails over differently - would each assign. The
@@ -1030,7 +1050,7 @@ def _assign_in_doubt(profile: Profile, name: str | None, pending: list[dict], ca
 
 
 FAILOVER = ("throttled", "assign_budget_exhausted", "too_many_assignments", "unavailable", "auth_required",
-            "token_revoked", "account_mismatch")
+            "token_revoked", "account_mismatch", "auth_unavailable")
 # The refusals that mean the account's assign budget (local or Colab's) is spent for now.
 BUDGET = ("throttled", "assign_budget_exhausted")
 
@@ -1191,6 +1211,7 @@ def cmd_adopt(args, out: Output):
         raise UsageError("Give ENDPOINT --name NAME, or --all-unnamed.")
     else:
         _check_session_name(args.name)
+    require_sessions(profile)  # unreadable: every runtime would look unnamed, and no session could be written
     sessions = _local_sessions(profile)
     if args.name in sessions:
         raise GcError("session_exists", f"'{args.name}' already names a runtime in '{profile.name}'.")
@@ -1528,12 +1549,24 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
             if origin not in apis:
                 apis[origin] = stack.enter_context(_api(profile, backend=origin))
             left = None
+            known = name or _created(endpoint, records).get("name")
             if name:
                 # Stopped and confirmed gone (`exited`) before the leave runs anything on the kernel.
                 stopped = keepalive.stop(profile, name, reason=keepalive.RUNTIME_RELEASED)
                 left = leave_before_release(profile, name, endpoint, out, supervisor=stopped)
-            out.info(f"Releasing {name or endpoint}...")
-            result = release_tracked(apis[origin], profile, endpoint, name=name,
+            else:
+                # No local session (lost, a torn file): the ledger's name finds its supervisor - only one
+                # bound to this very runtime, never a later runtime's that took the name - and the listing's
+                # proxy URL and token reach its kernel for the tailnet leave.
+                stopped = None
+                if known and keepalive.status(profile, known).get("endpoint") == endpoint:
+                    stopped = keepalive.stop(profile, known, reason=keepalive.RUNTIME_RELEASED)
+                item = next((a for a in live if a.endpoint == endpoint), None)
+                if item is not None and item.url and item.token:
+                    left = leave_before_release(profile, known, endpoint, out, supervisor=stopped,
+                                                direct=(item.url, item.token))
+            out.info(f"Releasing {known or endpoint}...")
+            result = release_tracked(apis[origin], profile, endpoint, name=known,
                                      state=sessions.get(name) if name else None)
             if name and result["error"] is None:
                 _store(profile).remove(name)
@@ -2037,6 +2070,8 @@ def _keepalive_resume(profile: Profile | None, out: Output) -> None:
                 print(f"resumed {who} (pid {r.get('pid')}, until {r.get('deadlineAt')})")
             elif r.get("error"):
                 print(f"{who}: FAILED: {r['error']['message']}")
+            elif r.get("skipped") == keepalive.MEASUREMENT_GONE:
+                print(f"{who}: not resumed: {r['hint']}")
             else:
                 print(f"{who}: not resumed, its --max-hours ended at {r.get('deadlineAt')}")
         if not d["resumed"]:

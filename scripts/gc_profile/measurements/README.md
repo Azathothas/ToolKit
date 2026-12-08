@@ -137,7 +137,15 @@ overlayfs refuses as an upper dir. Probes from this version on also record
 `fleet.overlayMountTmpfs`, the same mount with upper and work on a fresh
 tmpfs, the variant Apptainer's `--writable-tmpfs` and nested guests use (the
 vps-setup session observed it working; the recorded run predates the probe).
-Both run in a private mount namespace, so nothing stays mounted.
+Both run in a private mount namespace, so nothing stays mounted. Probes from
+round 10 on record `unshare -m`'s own result apart (`fleet.overlayUnshare`,
+and `unshare` in `fleet.fsMounts`): when it is refused, the overlay mounts are
+made without it and unmounted again (`fleet.overlayPrivateNamespace: false`),
+so a refused unshare no longer reads as an overlay failure. The same run
+records `capNetAdmin: false` (with `CAP_SYS_ADMIN` and `CAP_MKNOD`): a TUN
+device made with `mknod` cannot be set up without `CAP_NET_ADMIN`, so
+`tailscale up --tun` is expected to fall back to userspace there (not
+measured yet).
 
 ## Reproduce
 

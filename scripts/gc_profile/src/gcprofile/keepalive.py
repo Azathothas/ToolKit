@@ -27,7 +27,8 @@ Nothing restarts a supervisor that dies with its machine session: a reboot,
 a logoff (Windows), sleep or hibernation, `wsl --shutdown` or WSL's idle
 shutdown, a closed SSH login without lingering (Linux). `ps` marks such a
 runtime `keepaliveDead`, `doctor` warns, and `keepalive resume` restarts
-every dead supervisor whose runtime still has a local session. A supervisor
+every dead supervisor whose runtime still has a local session (a
+measurement's only while that measurement still runs: `measurement_gone`). A supervisor
 that gave up after MAX_FAILURES bad cycles in a row (an outage, an expired
 grant) is treated the same way: `ps` marks it `keepaliveStopped`, `doctor`
 warns, and `resume` restarts it.
@@ -69,6 +70,7 @@ SESSION_REPLACED = "session_replaced"  # NAME now names another runtime
 RUNTIME_GONE = "runtime_gone"          # two signals agree Colab reclaimed it
 RUNTIME_RELEASED = "runtime_released"  # `down`
 MEASUREMENT_FINISHED = "measurement_finished"
+MEASUREMENT_GONE = "measurement_gone"  # resume skips a measurement's supervisor whose measurement no longer runs
 TOO_MANY_FAILURES = "too_many_failures"
 PING_UNSUPPORTED = "ping_unsupported"
 TERMINATED = "terminated"              # stop() had to terminate a stuck supervisor (no reason given)
@@ -184,11 +186,9 @@ def _terminate(pid: int) -> bool:
 
 def background_python() -> str:
     """The interpreter for windowless background work: pythonw.exe on Windows."""
-    if os.name == "nt":
-        candidate = Path(sys.executable).with_name("pythonw.exe")
-        if candidate.is_file():
-            return str(candidate)
-    return sys.executable
+    from .spawn import background_python as interpreter
+
+    return interpreter()
 
 
 def console_attached() -> bool | None:
@@ -282,33 +282,24 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
             "--interval", str(interval_minutes), "--mode", mode, "--max-hours", str(max_hours)]
     if endpoint:
         argv += ["--endpoint", endpoint]
-    env = dict(os.environ)
-    with open(_log_path(profile, name), "a", encoding="utf-8") as log:
-        kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "close_fds": True, "env": env}
-        if os.name == "nt":
-            # No window, ever: pythonw.exe has no console, and CREATE_NO_WINDOW
-            # covers a console interpreter too - including the one a venv's
-            # launcher (uv's python.exe trampoline) starts as its child, which
-            # under DETACHED_PROCESS would get a brand-new visible console.
-            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-            try:
-                # Break away from the caller's job so closing the terminal (or
-                # an agent's sandbox job) does not take the supervisor with it.
-                process = subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **kwargs)
-            except OSError:
-                process = subprocess.Popen(argv, creationflags=flags, **kwargs)
-        else:
-            process = subprocess.Popen(argv, start_new_session=True, **kwargs)
+    from .spawn import spawn_detached
+
+    # Detached and windowless, outside this process's job object (a closed terminal or an agent's sandbox
+    # must not take the supervisor with it): see spawn.py for how, and `spawn` for which way it went.
+    spawned = spawn_detached(argv, log_path=_log_path(profile, name), env=dict(os.environ))
+    if spawned.get("warning"):
+        print(f"warn: keep-alive for '{name}': {spawned['warning']}", file=sys.stderr)
     deadline_at = deadline_at or datetime.now(timezone.utc) + timedelta(hours=max_hours)
-    state = {"state": "running", "pid": process.pid, "pidStarted": process_started(process.pid),
+    pid = spawned["pid"]
+    state = {"state": "running", "pid": pid, "pidStarted": process_started(pid),
              "startedAt": iso(), "deadlineAt": iso(deadline_at), "endpoint": endpoint,
              "intervalMinutes": interval_minutes, "mode": mode, "maxHours": max_hours, "pings": 0, "failures": 0,
-             "experiment": experiment}
+             "experiment": experiment, "spawn": spawned["path"]}
     state = {k: v for k, v in state.items() if v is not None}
     write_json(_state_path(profile, name), state)
     ledger.record("keepalive.start", profile=profile.name, name=name, key=f"{profile.name}/{name}",
-                  keepalivePid=process.pid, endpoint=endpoint, intervalMinutes=interval_minutes, mode=mode,
-                  run=experiment)
+                  keepalivePid=pid, endpoint=endpoint, intervalMinutes=interval_minutes, mode=mode,
+                  run=experiment, spawn=spawned["path"])
     return {"name": name, **state, "changed": True}
 
 
@@ -381,6 +372,19 @@ def deadline(current: dict) -> datetime | None:
     return at
 
 
+def measurement_alive(run: str, records: list[dict] | None = None) -> bool:
+    """The measurement run's own process still runs: its measure.start is open, was written on this host, and
+    its pid still runs the process that wrote it (pid + start time, so a reused pid never counts)."""
+    import socket
+
+    from . import ledger
+
+    for item in ledger.open_items(records):
+        if item.get("event") == "measure.start" and item.get("run") == run:
+            return item.get("host") == socket.gethostname() and same_process(item.get("pid"), item.get("pidStarted"))
+    return False
+
+
 def resume(profile: Profile, *, out=None) -> list[dict]:
     """Restart supervisors that died, or gave up after failures, while their runtime still has a local session
     (the same runtime: not a later one that took its name).
@@ -389,14 +393,28 @@ def resume(profile: Profile, *, out=None) -> list[dict]:
     from then), not for a fresh --max-hours: one past it is recorded as
     stopped (max_hours) instead. One that cannot be started is reported with
     its `error`, and the rest are still resumed. Every row says `resumed`.
+
+    A measurement's supervisor (`experiment`) is resumed only while that
+    measurement's own process still runs: once it is gone nothing would ever
+    release the runtime, and a keep-alive would keep it billing until the
+    experiment's deadline. Such a row is `skipped: measurement_gone`, with a
+    hint to release the runtime (`down`).
     """
+    from . import ledger
     from .runtimes import _local_sessions
 
     sessions = _local_sessions(profile)
+    records = ledger.entries()
     rows = []
     for current in all_status(profile):
         name = current.get("name")
         if not (current.get("state") == "dead" or gave_up(current)) or not watches(current, sessions):
+            continue
+        run_id = current.get("experiment")
+        if run_id and not measurement_alive(run_id, records):
+            rows.append({"name": name, "resumed": False, "skipped": MEASUREMENT_GONE, "run": run_id,
+                         "hint": f"Its measurement run {run_id} is no longer running, so nothing would release the "
+                                 f"runtime: release it with gc_profile -p {profile.name} down {name}"})
             continue
         try:
             ends = deadline(current)
@@ -434,7 +452,9 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     OAuth refresh or listing error, a changed schema, an empty listing the meter cannot confirm) is
     "unknown": the no-op still runs, on the stored proxy token if it cannot be refreshed, and only
     the no-op's own failure makes a failed cycle. A sessions.json that does not parse (nor its
-    backup) is unknown too: retried after RETRY_MINUTES, never taken for NAME's removal.
+    backup) is unknown too, never taken for NAME's removal: the no-op then runs through the listing's
+    proxy URL and token for the bound endpoint (a good cycle if it runs), and a cycle that cannot send
+    it is retried after RETRY_MINUTES without counting towards giving up.
     """
     from . import kernel, ledger
     from .colab import api_for
@@ -479,6 +499,30 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
         except Exception:  # noqa: BLE001 (a lock or I/O error: unknown, like a torn file)
             return None
 
+    def without_sessions() -> tuple[bool, str]:
+        """One cycle while no session can be read: (good, what happened). Needs the bound endpoint."""
+        if endpoint is None:
+            return False, "no endpoint bound yet: nothing sent"
+        try:
+            with api_for(profile) as api:
+                live = api.refresh_proxy(endpoint)
+                if effective_mode == "ping":
+                    verdict = api.keep_alive(endpoint) if live is not None else "not listed"
+                    return verdict == "ok", f"ping {verdict}"
+            if live is None or not live.url or not live.token:
+                return False, "the listing has no proxy URL and token for the runtime: no-op not sent"
+            result = kernel.execute_direct(live.url, live.token, "pass", timeout=120)
+        except GcError as error:
+            if error.reason == "kernel_busy":  # queued behind a running cell: the kernel is alive
+                kernel.note_activity(profile, endpoint)
+                return True, "no-op through the listing's proxy queued behind a running cell (kernel busy: alive)"
+            return False, f"no-op through the listing's proxy failed ({error.reason}: {error.message})"
+        except Exception as error:  # noqa: BLE001 (the supervisor must outlive one bad cycle)
+            return False, f"no-op through the listing's proxy failed ({type(error).__name__}: {error})"
+        if result.exit_code == 0:
+            kernel.note_activity(profile, endpoint)
+        return result.exit_code == 0, f"no-op through the listing's proxy: exit {result.exit_code}"
+
     with contextlib.suppress(ValueError, OSError):
         signal.signal(signal.SIGTERM, lambda *_: signalled.__setitem__("flag", True))
     # A venv launcher may sit between `start` and this process: record the
@@ -499,9 +543,18 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
         sessions = sessions_now()
         if sessions is None:
             # Unknown, not "removed": a torn sessions.json must not end every supervisor of the profile.
-            log("sessions.json (and its backup) does not parse: cycle unknown, retrying")
-            update(lastErrorAt=iso(), sessionsUnreadableAt=iso())
-            pause_until(started + min(interval_minutes, RETRY_MINUTES) * 60)
+            # The runtime still needs its kernel activity: the no-op goes through the listing's proxy URL
+            # and token for the bound endpoint instead of the session's.
+            ok, note = without_sessions()
+            now = iso()
+            if ok:
+                pings, failures = pings + 1, 0
+                outcome = {"lastOkAt": now, ("lastPingOkAt" if effective_mode == "ping" else "lastExecOkAt"): now}
+            else:
+                outcome = {"lastErrorAt": now}  # unknown: not counted towards giving up
+            log("sessions.json (and its backup) does not parse; " + note + ("" if ok else ": cycle unknown, retrying"))
+            update(sessionsUnreadableAt=now, pings=pings, failures=failures, **outcome)
+            pause_until(started + (interval_minutes if ok else min(interval_minutes, RETRY_MINUTES)) * 60)
             continue
         session = sessions.get(name)
         if session is None:
