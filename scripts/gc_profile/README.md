@@ -31,7 +31,7 @@ does not support Windows.
 | shared | where |
 | --- | --- |
 | profiles file (names, aliases, emails) | `~/.gc_profiles.json` (`GC_PROFILES_CONFIG` overrides) |
-| ledger of everything created and released | `~/.gc_profiles.d/ledger.jsonl` |
+| ledger of everything created and released (per host; see [Ledger](#the-ledger-is-per-host)) | `~/.gc_profiles.d/ledger.jsonl` |
 | compute-unit readings | `~/.gc_profiles.d/usage.jsonl` |
 | measurement runs | `~/.gc_profiles.d/measurements/` |
 
@@ -99,25 +99,25 @@ argument: `.\gc_profile.ps1 sh dev '--' 'ls -la /content'`. Everything after
 | --- | --- |
 | `list`, `show [NAME]`, `path [NAME]` | profiles, their accounts and sign-in state, directories |
 | `add NAME [--email E] [--alias A,B]` | add a profile; the first becomes the default |
-| `set NAME [--email] [--alias] [--remove-alias] [--notes] [--quota-project]` | change one |
+| `set NAME [--email] [--alias] [--remove-alias] [--notes] [--quota-project] [--backend tunnel\|public\|auto]` | change one |
 | `rename OLD NEW`, `remove NAME [--purge] [--revoke]`, `use NAME` | rename (re-seals secrets), remove (purge deletes its data), set default; both refuse while runtimes or keep-alives are live |
 | `import-ag [NAMES...] [--from cc] [--default] [--dry-run]` | copy name/email/aliases from `~/.ag_profiles.json` or `~/.cc_profiles.json`; nothing else |
 | `login [--paste \| --print-url \| --code CODE] [--no-browser] [--adopt-email]` | sign in; refuses a different account than the profile's email |
 | `logout [--revoke]`, `whoami [--all]` | forget (and revoke) the grant; verify it online |
 | `usage [--all] [--history] [--raw]` | compute-unit balance and burn rate; each reading is appended to `usage.jsonl` |
-| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN]] [--wait] [--cpu REGEX] [--profiles a,b] [--force]` | assign a CPU runtime; repeating with the same name returns the live one. `--cpu EPYC` re-rolls until the CPU matches; `--profiles` fails over to the next account when one is throttled, over budget or at its cap |
-| `ps [--all] [--repair]` | runtimes on the server with local names, age and keep-alive state; prunes a vanished one only when two signals agree; `--repair` rebuilds lost local sessions from the listing and the ledger |
-| `adopt ENDPOINT --name NAME` | give a runtime gc_profile did not start (a browser notebook) a local name |
-| `down [NAME\|ENDPOINT] [--all [--include-foreign]]` | unassign, stop keep-alive, verify it is gone; `--all` releases what gc_profile created, `--include-foreign` also browser/GPU runtimes |
-| `exec [NAME] [-f FILE] [--timeout S] [-- CODE]` | run Python on the kernel (also from stdin); the exit code is the remote `SystemExit` code |
-| `sh [NAME] -- COMMAND` | run a bash command through the kernel (no SSH needed) |
+| `up [NAME] [--shape standard\|highmem] [--keepalive [MIN] [--max-hours H]] [--wait] [--cpu REGEX] [--profiles a,b] [--label K=V] [--force]` | assign a CPU runtime; repeating with the same name returns the live one, in whichever `--profiles` account holds it (an explicit `--shape` or `--cpu` it does not match is refused). `--cpu EPYC` re-rolls until the CPU matches; `--profiles` fails over to the next account when one is throttled, over budget or at its cap; `--label` tags it in the ledger |
+| `ps [--all] [--repair]` | runtimes on the server with local names, age, labels and keep-alive state (`keepaliveDead` when its supervisor died); prunes a vanished one only when two signals agree; `--repair` rebuilds lost local sessions from the listing and the ledger |
+| `adopt ENDPOINT --name NAME`, `adopt --all-unnamed` | give a runtime gc_profile did not start (a browser notebook, another machine's) a local name |
+| `down [NAME\|ENDPOINT] [--all\|--all-profiles [--include-foreign] [--label K=V]]` | unassign, stop keep-alive, verify it is gone (through the backend that created it); `--all` releases what gc_profile created, `--all-profiles` does that for every signed-in profile, `--label` only what `up --label` tagged, `--include-foreign` also browser/GPU runtimes |
+| `exec [NAME] [-f FILE\|-f -] [--timeout S] [-- CODE]` | run Python on the kernel (`-f -` reads stdin; stdin is never read otherwise); the exit code is the remote `SystemExit` code; on `--timeout` or Ctrl-C the cell is interrupted on the kernel |
+| `sh [NAME] [--timeout S] -- COMMAND` | run a bash command through the kernel (no SSH needed) |
 | `ssh [NAME] [--force] [-- COMMAND]` | Colab's own SSH (WebSocket), interactive or one command |
 | `ssh-config [NAME] [--write]` | an OpenSSH `Host` block for VS Code Remote-SSH / plain `ssh` |
-| `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer through the Jupyter contents API (chunked); default destinations `/content/NAME` and the current directory |
-| `keepalive start\|stop\|status\|resume [NAME] [--interval MIN] [--mode ping\|exec\|both]` | detached supervisor that keeps an idle runtime from being reclaimed; `resume` restarts the ones a reboot killed |
+| `put NAME LOCAL [REMOTE]`, `get NAME REMOTE [LOCAL]` | file transfer: `put` uploads in chunks through the Jupyter contents API, `get` streams from the runtime's `/files/` route to disk (any size). Relative REMOTE paths are under `/content`, where `exec`/`sh` run; default destinations `/content/NAME` and the current directory |
+| `keepalive start\|stop\|status\|resume [NAME] [--interval MIN] [--mode ping\|exec\|both] [--max-hours H]` | detached supervisor that keeps an idle runtime from being reclaimed; `ping` needs the tunnel backend; `resume` restarts the ones a reboot killed |
 | `measure run\|summarize\|lifetime\|concurrency` | probe and benchmark runtimes, record CU cost; see [Measurements](#measurements) |
 | `tailscale up\|down\|status [NAME]` | join a runtime to a tailnet (userspace, ephemeral key) when Colab SSH is unavailable |
-| `colab -- ARGS...` | any official `colab` command, inside the profile |
+| `colab -- ARGS...` | any official `colab` command, inside the profile; a runtime it creates (`new`, or `ssh`/`exec` without a session) is put in the ledger afterwards, and `new` honours the assign budget and cooldown first |
 | `ledger [--open]`, `doctor [--offline] [--probe-keepalive]`, `version` | audit trail, per-capability health check (listing, meter, public API, upstream contract, upstream notices), versions |
 
 ---
@@ -125,7 +125,7 @@ argument: `.\gc_profile.ps1 sh dev '--' 'ls -la /content'`. Everything after
 ## Signing in
 
 `gc_profile login` opens Google's consent page in a browser and catches the
-redirect on `http://localhost:PORT`. It uses the official CLI's OAuth client
+redirect on `http://127.0.0.1:PORT`. It uses the official CLI's OAuth client
 and scopes, so `gc_profile colab -- ...` uses the same grant.
 
 | situation | use |
@@ -166,7 +166,17 @@ Nothing revokes implicitly.
   count as activity. `keepalive` pings the runtime's keep-alive route and/or
   runs a no-op on the kernel every N minutes. It stops by itself when the
   runtime is gone, after 4 failures in a row, or after `--max-hours`
-  (default 24).
+  (default 24). On the public backend there is no keep-alive route, so it
+  runs on kernel activity alone.
+- ⚠ A keep-alive supervisor is a process on this machine and nothing
+  restarts it: a reboot, a Windows logoff, sleep or hibernation,
+  `wsl --shutdown` (or WSL's idle shutdown), or a Linux SSH logout without
+  lingering ends it. `ps` shows such a runtime as `keepaliveDead`, `doctor`
+  warns, and `gc_profile keepalive resume` restarts them.
+- `exec`/`sh` with `--timeout` (idle seconds) or Ctrl-C interrupt the cell
+  on the kernel, so later commands do not queue behind it; JSON errors carry
+  the output received so far. A command that finds the kernel busy with
+  another cell fails with `kernel_busy` (its own cell stays queued).
 
 ---
 
@@ -202,15 +212,29 @@ Results from this repository's own runs are in
 | Colab behaviour (observed) | what gc_profile does |
 | --- | --- |
 | 3 CPU runtimes per account at once (HTTP 412) | `too_many_assignments`; `up --profiles a,b` uses the next account |
-| a burst of 6-10 assigns in about 20 min gets that account HTTP 503 for 10-30 min | refuses locally before calling Google (`assign_budget_exhausted`, default 8 per 20 min, `GC_PROFILE_ASSIGN_BUDGET` / `GC_PROFILE_ASSIGN_WINDOW_MIN`), honours a per-account cooldown after a `throttled` reply, never repeats a throttled POST |
+| a burst of 6-10 assigns in about 20 min gets that account HTTP 503 for 9-27 min | refuses locally before calling Google (`assign_budget_exhausted`, default 5 per 20 min, `GC_PROFILE_ASSIGN_BUDGET` / `GC_PROFILE_ASSIGN_WINDOW_MIN`), one assign at a time per account (so parallel `up`s cannot burst), skips the request at the 3-runtime cap, honours a per-account cooldown (30 min, then 60) after a `throttled` reply (503, or 429 should Google move it), never repeats a throttled POST |
 | idle runtimes are reclaimed, and SSH traffic is not activity | `keepalive` (ping and/or no-op exec); it falls back to exec alone when the ping route stops working |
-| the tunnel API is announced to go away (google-colab-cli#289) | a public-API backend: `gc_profile set NAME --quota-project P --backend public` (or `auto`); `doctor` probes both |
+| the tunnel API is announced to go away (google-colab-cli#289) | a public-API backend: `gc_profile set NAME --quota-project P --backend public` (or `auto`); `doctor` probes both. ⚠ **Unverified**: no account here has reached it yet, its replies are read from the announcement, and it has no meter and no keep-alive route. It is the one fallback, so it is a single point of failure; `doctor` warns for every profile that uses it |
 
-Every assignment is ledgered the moment it lands, an interrupted one is
-reconciled by its ID and released, and a release closes its ledger entry only
+Every assignment is announced in the ledger before it is requested and
+recorded the moment it lands; one interrupted, even by a killed process, is
+reconciled by its ID (`ps`, `down --all`) and released. A release goes
+through the backend that created the runtime and closes its ledger entry only
 when the listing **and** a second signal (a successful unassign, the
-runtime's own proxy no longer answering, or the meter) agree it is gone.
-When the signals disagree nothing is pruned and the command says so.
+runtime's own proxy answering 404/410, or the meter) agree it is gone. An
+empty listing is believed only when the meter agrees. When the signals
+disagree nothing is pruned and the command says so.
+
+### The ledger is per host
+
+The ledger lives in this machine's `~/.gc_profiles.d`: runtimes another
+machine (or another checkout with its own `GC_PROFILES_CONFIG`) started show
+as `(foreign)` here, and `down --all` leaves them alone. To take them over,
+`gc_profile adopt --all-unnamed` names every unnamed runtime of a profile and
+records it here; `down --all-profiles --include-foreign` releases everything
+the signed-in accounts hold. Closed items older than two days move to
+`ledger.archive.jsonl` once the ledger passes 4 MiB, and `usage.jsonl` rolls
+over to `usage-<stamp>.jsonl`.
 
 ## Environment variables
 
@@ -221,7 +245,7 @@ When the signals disagree nothing is pruned and the command says so.
 | `GC_PROFILE_JSON=1` | `--json` everywhere |
 | `GC_PROFILE_DEBUG=1` | print the traceback of an `internal` error |
 | `GC_PROFILE_BACKEND` | `tunnel` (default), `public`, `auto` |
-| `GC_PROFILE_ASSIGN_BUDGET`, `GC_PROFILE_ASSIGN_WINDOW_MIN` | the per-account assign budget (default 8 per 20 min) |
+| `GC_PROFILE_ASSIGN_BUDGET`, `GC_PROFILE_ASSIGN_WINDOW_MIN` | the per-account assign budget (default 5 per 20 min) |
 | `GC_PROFILE_OAUTH_CLIENT` | path to your own Desktop OAuth client JSON (loopback sign-in only), in case Google ever blocks the official CLI's |
 | `GC_PROFILE_TAILSCALE_VERSION`, `GC_PROFILE_TAILSCALE_SHA256_AMD64`/`_ARM64`, `GC_PROFILE_TAILSCALE_BASE_URL` | move or mirror the tailscale pin |
 | `GC_PROFILE_PODVM_URL`, `GC_PROFILE_PODVM_SHA256`, `GC_PROFILE_PODVM_IMAGE` | move or mirror the podvm pin used by `measure --only podutils` |
@@ -241,19 +265,31 @@ When the signals disagree nothing is pruned and the command says so.
 their JSON carries it as `remoteExitCode` next to `"ok": true`, which means the
 command reached the runtime.
 
-With `--json`, stdout carries exactly one object: `{"ok": true, ...}` or
-`{"ok": false, "exitCode": N, "error": {"reason": "slug", "message": ...,
-"hint": ...}}`. Branch on `error.reason`, not on the text; an unexpected
-failure is `reason: "internal"` (set `GC_PROFILE_DEBUG=1` for the traceback).
-`colab` and `ssh` hand the terminal to the official CLI and return its exit
-code, so they print no JSON of their own.
+With `--json`, stdout carries exactly one object: `{"ok": true, ...}` with
+exit code 0, or `{"ok": false, "exitCode": N, "error": {"reason": "slug",
+"message": ..., "hint": ...}, ...}` with exit code N. `ok` and the exit code
+come from the same place, so they never disagree (exec/sh above are the one
+documented exception). A failed command may still carry its data next to the
+error: `up --wait` that assigned a runtime but could not reach its kernel
+names the runtime; `ps --all`, `down --all`, `usage --all`, `whoami --all` and
+`measure` list every row and use `reason: "partial_failure"` when some rows
+failed (each row has its own `error`; a single-item command reports that
+item's error itself). Branch on `error.reason`, not on the text; an
+unexpected failure is `reason: "internal"` (set `GC_PROFILE_DEBUG=1` for the
+traceback). `colab` and `ssh` hand the terminal to the official CLI and
+return its exit code, so they print no JSON of their own.
+
+The launchers report a failed environment sync on stderr even with `-q`
+(as a JSON line, `{"event": "env_sync_failed", ...}`, with `--json` or
+`GC_PROFILE_JSON=1`): the installed version then runs, and new source on old
+packages fails at import with nothing else saying why.
 
 ---
 
 ## Tests
 
 ```bash
-uv run --frozen pytest            # unit tests, offline, never touch ~ or Google
+uv run --frozen --no-sync pytest  # unit tests, offline, never touch ~ or Google
 ```
 
 Live checks (sign-in, allocation, SSH, keep-alive, measurements) are recorded

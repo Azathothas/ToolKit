@@ -71,6 +71,26 @@ def colab_runtime_class():
     return ColabRuntime
 
 
+def ws_client(kernel_client):
+    """The websocket client behind a jupyter_kernel_client KernelClient (private `_manager.client`)."""
+    return kernel_client._manager.client
+
+
+def interrupt_kernel(kernel_client, timeout: float = 15) -> None:
+    """POST /api/kernels/<id>/interrupt: stop the running cell, keep the kernel."""
+    kernel_client.interrupt(timeout=timeout)
+
+
+def kernel_client_class():
+    """The class ColabRuntime instantiates (the name differs between jupyter-kernel-client builds)."""
+    import jupyter_kernel_client
+
+    for name in ("ColabKernelClient", "KernelClient", "JupyterKernelClient"):
+        if hasattr(jupyter_kernel_client, name):
+            return getattr(jupyter_kernel_client, name)
+    raise ImportError("jupyter_kernel_client has no known kernel client class")
+
+
 def exit_code_helpers():
     from colab_cli.commands.execution import _exit_code_from_outputs, _is_systemexit
 
@@ -105,6 +125,40 @@ def contents_client(state):
     from colab_cli.contents import ContentsClient
 
     return ContentsClient(state)
+
+
+def contract_problems() -> list[str]:
+    """What is missing or changed among the upstream internals above; [] when all is as pinned.
+
+    Offline. Used by `doctor` ("upstream contract") and the contract test.
+    """
+    import inspect
+
+    problems = []
+    try:
+        runtime = colab_runtime_class()
+        if list(inspect.signature(runtime._execute_streaming).parameters) != ["self", "code", "output_hook", "timeout"]:
+            problems.append("ColabRuntime._execute_streaming signature changed")
+        exit_code_helpers()
+        client = kernel_client_class()
+        if not callable(getattr(client, "interrupt", None)):
+            problems.append(f"{client.__name__}.interrupt is gone")
+        if "self._manager" not in inspect.getsource(client.__init__):
+            problems.append(f"{client.__name__} no longer keeps its manager in _manager")
+        from colab_cli.contents import ContentsClient
+        from colab_cli.state import SessionState, StateStore
+
+        if list(inspect.signature(ContentsClient._request).parameters)[:3] != ["self", "method", "path"]:
+            problems.append("ContentsClient._request signature changed")
+        required = {n for n, f in SessionState.model_fields.items() if f.is_required()}
+        if not required <= {"name", "token", "url", "endpoint"}:
+            problems.append(f"SessionState requires new fields {sorted(required)}")
+        for method in ("add", "get", "remove", "list"):
+            if not callable(getattr(StateStore, method, None)):
+                problems.append(f"StateStore.{method} is gone")
+    except Exception as error:  # noqa: BLE001 (report, never crash)
+        problems.append(f"{type(error).__name__}: {error}")
+    return problems
 
 
 def upstream_version() -> str | None:

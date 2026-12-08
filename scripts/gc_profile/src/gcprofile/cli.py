@@ -25,7 +25,7 @@ from typing import Callable
 from . import CONFIG_SCHEMA, __version__
 from .config import Config, config_path, data_dir, ensure_profile_layout, profile_dir, profile_home
 from .errors import EXIT_CANNOT_RUN, EXIT_OK, GcError, UsageError
-from .output import Output, kv, table
+from .output import Output, kv, rows_error, table
 
 HANDLERS: dict[str, Callable] = {}
 
@@ -190,17 +190,27 @@ def main(argv: list[str] | None = None) -> int:
         out = Output(json_mode=args.json or env_json, quiet=args.quiet)
         if not getattr(args, "command", None):
             args.command = "list"
+        _interrupt_on_termination()
         code = HANDLERS[args.command](args, out)
+        if out.pending is not None:
+            # The answer decides the exit code; a handler that also returns
+            # one would let `ok` and the exit code disagree.
+            if code not in (None, EXIT_OK):
+                raise RuntimeError(f"'{args.command}' returned exit code {code} after its result")
+            return out.finish()
         return EXIT_OK if code is None else int(code)
     except GcError as error:
+        out.discard()
         out.error(error.as_dict(), error.exit_code)
         return error.exit_code
     except KeyboardInterrupt:
+        out.discard()
         out.error({"reason": "interrupted", "message": "Interrupted."}, 130)
         return 130
     except SystemExit as exit_:
         return int(exit_.code or 0) if isinstance(exit_.code, int) or exit_.code is None else EXIT_CANNOT_RUN
     except Exception as error:  # a bug: still one JSON object, still a clean exit code
+        out.discard()
         if os.environ.get("GC_PROFILE_DEBUG") == "1":
             import traceback
 
@@ -208,6 +218,27 @@ def main(argv: list[str] | None = None) -> int:
         out.error({"reason": "internal", "message": f"{type(error).__name__}: {error}",
                    "hint": "Set GC_PROFILE_DEBUG=1 for the traceback, and report it."}, 1)
         return 1
+
+
+def _interrupt_on_termination() -> None:
+    """SIGTERM/SIGHUP/SIGBREAK raise KeyboardInterrupt, so `finally` blocks run.
+
+    Python's default SIGTERM handler exits without unwinding: an `up` killed
+    by an agent's timeout would skip the code that ledgers or releases what
+    it assigned. (A hard kill - SIGKILL, TerminateProcess - still runs
+    nothing; the `runtime.assigning` record covers that.)
+    """
+    import signal
+
+    def interrupt(*_args):
+        raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        if hasattr(signal, name):
+            try:
+                signal.signal(getattr(signal, name), interrupt)
+            except (ValueError, OSError):  # not the main thread, or not allowed here
+                pass
 
 
 # ---- helpers ----------------------------------------------------------------------------------
@@ -617,7 +648,8 @@ def cmd_whoami(args, out: Output):
     from . import oauth
 
     config = Config.load()
-    targets = config.all_profiles() if args.all else [config.resolve(getattr(args, "profile", None))]
+    targets = ([p for p in config.all_profiles() if _signed_in(p.name)] if args.all
+               else [config.resolve(getattr(args, "profile", None))])
     rows = []
     for profile in targets:
         row = {"profile": profile.name, "expected": profile.email}
@@ -646,9 +678,8 @@ def cmd_whoami(args, out: Output):
                       "" if r.get("ok") else r["error"]["reason"]] for r in d["profiles"]],
                     ["PROFILE", "ACCOUNT", "OK", "PROBLEM"]))
 
-    out.result({"profiles": rows}, human)
-    if not args.all and not rows[0].get("ok"):
-        return 1
+    out.result({"profiles": rows}, human,
+               error=rows_error([r for r in rows if not r.get("ok")], total=len(rows), what="profiles"))
 
 
 # ---- usage ------------------------------------------------------------------------------------
@@ -719,9 +750,8 @@ def cmd_usage(args, out: Output):
                       "" if r.get("ok") else r["error"]["reason"]] for r in d["profiles"]],
                     ["PROFILE", "BALANCE (CU)", "RATE (CU/h)", "RUNTIMES", "HOURS LEFT", "PROBLEM"]))
 
-    out.result({"profiles": rows}, human)
-    if any(not r.get("ok") for r in rows):
-        return 1
+    out.result({"profiles": rows}, human,
+               error=rows_error([r for r in rows if not r.get("ok")], total=len(rows), what="profiles"))
 
 
 # ---- ledger, doctor, passthrough, version ------------------------------------------------------
@@ -748,19 +778,46 @@ def cmd_ledger(args, out: Output):
 
 @command("colab")
 def cmd_colab(args, out: Output):
-    from . import upstream
+    """The official CLI, with what it creates put in the ledger.
 
-    from . import oauth
+    `colab new` (and `colab ssh`/`exec` without a session, which create one)
+    assign outside gc_profile's own path: `new` is held to the assign budget
+    and cooldown first, and any session that appears afterwards is recorded
+    as created, so ps, down --all and ledger --open see it.
+    """
+    from . import oauth, throttle, upstream
+    from .runtimes import _local_sessions
 
     profile = profile_from(args)
     tail = getattr(args, "tail", None) or []
     if not tail:
         raise UsageError("Give the official CLI's arguments after 'colab', e.g. gc_profile colab -- sessions")
-    if not any(word in ("-h", "--help", "version", "readme", "skill") for word in tail[:2]):
-        # Fail fast here: the official CLI would otherwise run its own sign-in,
-        # which checks no email and could bind the profile to another account.
-        oauth.load_credentials(profile)
-    return upstream.exec_passthrough(profile, tail)
+    if any(word in ("-h", "--help", "version", "readme", "skill") for word in tail[:2]):
+        return upstream.exec_passthrough(profile, tail)
+    # Fail fast here: the official CLI would otherwise run its own sign-in,
+    # which checks no email and could bind the profile to another account.
+    oauth.load_credentials(profile)
+    if tail[0] == "new":
+        throttle.check(profile)
+    before = {state.endpoint for state in _local_sessions(profile).values()}
+    try:
+        return upstream.exec_passthrough(profile, tail)
+    finally:
+        _ledger_new_sessions(profile, before, tail[0])
+
+
+def _ledger_new_sessions(profile, before: set, command: str) -> None:
+    from . import ledger
+    from .runtimes import _local_sessions
+
+    known = {i.get("endpoint") for i in ledger.open_items()}
+    for name, state in _local_sessions(profile).items():
+        if state.endpoint in before or state.endpoint in known:
+            continue
+        ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
+                      endpoint=state.endpoint, key=state.endpoint, backend="tunnel", purpose="colab",
+                      shape="highmem" if state.machine_shape == "HIGH_RAM" else "standard",
+                      accelerator=state.accelerator, note=f"created by the official CLI (colab {command})")
 
 
 @command("version")

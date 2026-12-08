@@ -52,14 +52,19 @@ def ensure_private_dir(path: Path) -> Path:
     return path
 
 
-def atomic_write(path: Path, data: bytes, *, private: bool = False) -> None:
-    """Write bytes so readers see the old file or the new one, never a torn one."""
+@contextlib.contextmanager
+def atomic_stream(path: Path, *, private: bool = False) -> Iterator:
+    """A binary file whose content replaces `path` only when the block completes.
+
+    Readers see the old file or the new one, never a torn one; an exception
+    inside the block leaves `path` untouched and removes the temporary file.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
+            yield stream
             stream.flush()
             os.fsync(stream.fileno())
         if private and os.name != "nt":
@@ -69,6 +74,12 @@ def atomic_write(path: Path, data: bytes, *, private: bool = False) -> None:
         with contextlib.suppress(OSError):
             os.unlink(temp)
         raise
+
+
+def atomic_write(path: Path, data: bytes, *, private: bool = False) -> None:
+    """Write bytes so readers see the old file or the new one, never a torn one."""
+    with atomic_stream(path, private=private) as stream:
+        stream.write(data)
 
 
 def _replace_with_retry(source: str, target: Path) -> None:

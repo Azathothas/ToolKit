@@ -15,6 +15,7 @@ appears in kernel code, the kernel's history, a log, or this tool's output.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -231,34 +232,51 @@ print('GCP_RESULT ' + json.dumps({'ok': r.returncode == 0, 'backend': info.get('
 """
 
 
-def joined_hostname(endpoint: str) -> str | None:
-    """The hostname a runtime joined with, if the ledger has it as still joined."""
+def _join_record(endpoint: str) -> dict | None:
+    """The runtime's tailscale.join, if the ledger has it as still joined."""
     from . import ledger
 
     for item in ledger.open_items():
         if item.get("event") == "tailscale.join" and item.get("endpoint") == endpoint:
-            return item.get("hostname")
+            return item
     return None
+
+
+def joined_hostname(endpoint: str) -> str | None:
+    """The hostname a runtime joined with, if the ledger has it as still joined."""
+    joined = _join_record(endpoint)
+    return joined.get("hostname") if joined else None
 
 
 def leave_before_release(profile, name: str, endpoint: str, out: Output) -> bool | None:
     """Log a runtime out of the tailnet before it is released, so its node goes
-    away now instead of lingering offline. Best effort; None if it never joined."""
+    away now instead of lingering offline. Best effort; None if it never joined.
+
+    The ledger closes the join only when the node really left, or when its
+    key was a minted ephemeral one (the tailnet drops the node once the
+    runtime is gone). A node joined with an --authkey-file key may not be
+    ephemeral: it stays open in the ledger, and the warning says so.
+    """
     from . import ledger
     from .measure import parse_result
     from .runtimes import _exec_capture
 
-    hostname = joined_hostname(endpoint)
-    if hostname is None:
+    joined = _join_record(endpoint)
+    if joined is None:
         return None
+    hostname = joined.get("hostname")
     out.info(f"Leaving the tailnet as {hostname}...")
     try:
         result = _exec_capture(profile, name, GUEST_DOWN, 120, history=False)
         ok = bool((parse_result(result.stdout or "") or {}).get("ok"))
     except GcError:
         ok = False
-    ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
-                  hostname=hostname, ok=ok, note="left before release")
+    if ok or joined.get("keySource") == "minted":
+        ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
+                      hostname=hostname, ok=ok, note="left before release" if ok else "ephemeral node; not logged out")
+    else:
+        out.warn(f"{hostname} could not log out of the tailnet; if its key was not ephemeral, remove the node "
+                 "in the Tailscale admin console (it stays open in gc_profile ledger --open).")
     return ok
 
 
@@ -304,16 +322,23 @@ def cmd_tailscale(args, out: Output):
             raise GcError(installed.get("reason") or "tailscale_install_failed",
                           f"tailscale could not be installed on '{name}'.", details=installed)
         staged = f"tmp/gc_ts_{secrets.token_hex(8)}.key"
+        client = _contents(profile, name)
         try:
-            _contents(profile, name)._request("PUT", staged, json_data={
+            client._request("PUT", staged, json_data={
                 "name": staged.rsplit("/", 1)[-1], "path": staged, "type": "file", "format": "base64",
                 "content": base64.b64encode(key.encode()).decode("ascii")})
         except Exception as error:  # requests errors quote the proxy URL; GcError redacts it
             raise GcError("upload_failed", f"Could not stage the key on '{name}': {error}") from None
         finally:
             del key
-        result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh), 600,
-                               history=False)
+        try:
+            result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh), 600,
+                                   history=False)
+        finally:
+            # The guest deletes the key as soon as it reads it; if the exec never
+            # got that far, the key must not stay on the runtime's disk.
+            with contextlib.suppress(Exception):
+                client._request("DELETE", staged)
         data = parse_result(result.stdout or "") or {"ok": False}
         data["version"] = installed.get("version")
         if data.get("ok"):
@@ -322,17 +347,29 @@ def cmd_tailscale(args, out: Output):
                           version=installed.get("version"))
         else:
             data["tail"] = (result.stdout or "")[-600:]
+        failure = "tailscale_join_failed"
     elif args.action == "down":
         result = _exec_capture(profile, name, GUEST_DOWN, 120, history=False)
         data = parse_result(result.stdout or "") or {"ok": False}
-        ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
-                      hostname=hostname, ok=data.get("ok"))
+        if data.get("ok"):
+            ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
+                          hostname=hostname, ok=True)
+        failure = "tailscale_leave_failed"
     else:
         result = _exec_capture(profile, name, GUEST_STATUS, 120, history=False)
         data = parse_result(result.stdout or "") or {"ok": False}
-    out.result({"profile": profile.name, "name": name, "hostname": hostname, **data},
-               lambda d: print(kv([(k, json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in d.items()])))
-    return 0 if data.get("ok") else 1
+        failure = "tailscale_not_running"
+    # The guest's own "ok" is this step's outcome; the envelope's "ok" is the command's.
+    done = bool(data.pop("ok", False))
+    step = {"up": "joined", "down": "left", "status": "running"}[args.action]
+    error = None
+    if not done:
+        reason = data.get("reason") or failure
+        error = {"reason": reason, "message": f"tailscale {args.action} on '{name}' failed ({reason}).",
+                 "details": {k: v for k, v in data.items() if k in ("tail", "stderr")}}
+    out.result({"profile": profile.name, "name": name, "hostname": hostname, step: done, **data},
+               lambda d: print(kv([(k, json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in d.items()])),
+               error=error)
 
 
 def register():

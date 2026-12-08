@@ -27,7 +27,7 @@ from pathlib import Path
 from .config import Config, Profile, data_dir
 from .errors import GcError, UsageError
 from .fsutil import append_jsonl, iso, read_json, stamp, write_json
-from .output import Output, table
+from .output import Output, rows_error, table
 
 GUEST_DIR = "/content/gc_profile"
 GUEST_FILES = ("probe.py", "bench.py", "microbench.c", "podutils.py")
@@ -197,6 +197,8 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
     from .colab import api_for
     from .runtimes import _local_sessions, _store, _write_session, assign_tracked, release_tracked
 
+    # Sign in first: a run that cannot start leaves no directory and no open ledger item.
+    api = api_for(profile)
     run_id = f"{stamp()}-{profile.name}-{shape}-{index}"
     run_dir = root / run_id
     run_dir.mkdir(parents=True)
@@ -206,7 +208,6 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
     ledger.record("measure.start", profile=profile.name, run=run_id, key=run_id, shape=shape, steps=",".join(steps))
     name = args.reuse or f"m{uuid.uuid4().hex[:5]}"
     created = False
-    api = api_for(profile)
     try:
         manifest["meterBefore"] = _meter(api, run_dir, "before", profile)
         if args.reuse:
@@ -319,8 +320,8 @@ def cmd_run(args, out: Output):
     out.result({"profile": profile.name, "runs": runs},
                lambda d: print(table([[r["run"], "ok" if r["ok"] else "FAILED", r.get("endpoint"), r.get("ratePerHour"),
                                        (r.get("error") or {}).get("message", "")]
-                                      for r in d["runs"]], ["RUN", "STATE", "ENDPOINT", "CU/h", "ERROR"])))
-    return 0 if all(r["ok"] for r in runs) else 1
+                                      for r in d["runs"]], ["RUN", "STATE", "ENDPOINT", "CU/h", "ERROR"])),
+               error=rows_error([r for r in runs if not r["ok"]], total=len(runs), what="runs"))
 
 
 # ---- summarize ------------------------------------------------------------------------------------
@@ -451,7 +452,8 @@ def cmd_summarize(args, out: Output):
 def cmd_lifetime(args, out: Output):
     from . import keepalive, ledger
     from .colab import api_for
-    from .runtimes import _check_interval, _exec_capture, _store, _write_session, assign_tracked, release_tracked
+    from .runtimes import (_check_interval, _exec_capture, _local_sessions, _store, _write_session, assign_tracked,
+                           release_tracked)
 
     if args.keepalive != "none":
         _check_interval(args.interval)
@@ -518,18 +520,26 @@ def cmd_lifetime(args, out: Output):
         keepalive.stop(profile, name, quiet=True)
         if endpoint is not None:
             if gone_at is None:
-                with api_for(profile) as api:
-                    manifest["released"] = release_tracked(api, profile, endpoint, name=name, run=run_id)
+                try:
+                    with api_for(profile) as api:
+                        manifest["released"] = release_tracked(api, profile, endpoint, name=name, run=run_id,
+                                                               state=_local_sessions(profile).get(name))
+                except GcError as error:  # e.g. signed out meanwhile: still write the manifest below
+                    manifest["released"] = {"endpoint": endpoint, "released": False, "verifiedGone": None,
+                                            "error": error.as_dict()}
             else:
                 ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint,
                               run=run_id, note=f"reclaimed after {gone_at} min")
-        _store(profile).remove(name)
+        release_error = (manifest.get("released") or {}).get("error")
+        if release_error is None:
+            _store(profile).remove(name)  # a runtime that may still bill keeps its name, for `down`
         write_json(run_dir / "manifest.json", manifest)
-        ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id, ok="error" not in manifest,
-                      dir=str(run_dir))
-    out.result(manifest, lambda d: print(f"{run_id}: {'reclaimed after' if d['reclaimed'] else 'still up after'} "
-                                         f"{d['survivedMinutes']} min"))
-    return 0 if "error" not in manifest else 1
+        ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id,
+                      ok="error" not in manifest and release_error is None, dir=str(run_dir))
+    error = manifest.get("error") or release_error
+    out.result({k: v for k, v in manifest.items() if k != "error"},
+               lambda d: print(f"{run_id}: {'reclaimed after' if d['reclaimed'] else 'still up after'} "
+                               f"{d['survivedMinutes']} min"), error=error)
 
 
 # ---- concurrency ----------------------------------------------------------------------------------
@@ -583,8 +593,7 @@ def cmd_concurrency(args, out: Output):
         for r in failed:
             print(f"RELEASE FAILED: {r['endpoint']} - retry with gc_profile down {r['endpoint']}")
 
-    out.result(result, human)
-    return 1 if failed else 0
+    out.result(result, human, error=rows_error(failed, total=len(releases), what="releases"))
 
 
 def register():

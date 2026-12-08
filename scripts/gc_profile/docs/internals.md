@@ -14,9 +14,13 @@ gc_profile (src/gcprofile)
  ├─ config.py      ~/.gc_profiles.json: validate whole file, lock, atomic write, rolling backups
  ├─ secrets.py     per-profile sealed files (DPAPI on Windows, 0600 elsewhere)
  ├─ oauth.py       sign-in flows -> Credentials.to_json() in the profile's `token` secret
- ├─ colab.py       tunnel API as raw JSON (ccu-info, assignments, assign, unassign, keep-alive)
+ ├─ colab.py       tunnel and public backends as raw JSON (ccu-info, assignments, assign, unassign, keep-alive)
+ ├─ throttle.py    per-account assign budget, cooldown and assign lock
+ ├─ ledger.py      ledger.jsonl / usage.jsonl: append, pair openers with closers, compact
+ ├─ output.py      one JSON object per command; `ok` and the exit code from one place
+ ├─ compat.py      every upstream (colab_cli, jupyter_kernel_client) symbol, and the contract check
  ├─ kernel.py      code on the kernel via colab_cli.runtime.ColabRuntime (no history log)
- ├─ runtimes.py    up/ps/down/exec/sh/ssh/ssh-config/put/get/keepalive commands
+ ├─ runtimes.py    up/ps/down/adopt/exec/sh/ssh/ssh-config/put/get/keepalive commands
  ├─ keepalive.py   detached supervisor per runtime
  ├─ measure.py     measurement runs, lifetime and concurrency experiments
  ├─ tailscale.py   userspace tailscaled on a runtime (fallback transport)
@@ -39,15 +43,23 @@ For a profile, `upstream.profile_env()` sets:
 | `COLAB_CLI_PUBLIC_API` | `0` | the tunnel API (0.8.x default), see below |
 
 Removed from the inherited environment: `GOOGLE_APPLICATION_CREDENTIALS`,
-`CLOUDSDK_CONFIG`, `PYTHON_KEYRING_BACKEND`, `KEYRING_PROPERTY_*` and
-`COLAB_CLI_*`. A parent tool's credentials can therefore never leak into a
-profile. Each profile's `settings.json` turns off the CLI's PyPI update check:
+`CLOUDSDK_CONFIG`, `PYTHON_KEYRING_BACKEND`, `KEYRING_PROPERTY_*`,
+`GC_PROFILE_DIR` and `COLAB_CLI_PUBLIC_API` (set again, to `0`). A parent
+tool's credentials can therefore never leak into a profile. The official
+CLI's tuning knobs (`COLAB_CLI_REQUEST_TIMEOUT`, `COLAB_CLI_ASSIGN_RETRIES`,
+`COLAB_CLI_RETRY_BACKOFF`) pass through. Each profile's `settings.json` turns off the CLI's PyPI update check:
 `uv.lock` owns the version.
 
 `gc_profile`'s own commands do not shell out for API calls. They build
 `Credentials` from the same secret and call Colab directly. They pass explicit
-paths to `colab_cli.state.StateStore`, so the runtimes they create appear in the
-official CLI's `sessions.json`.
+paths to `colab_cli.state.StateStore` (through `compat.py`), so the runtimes
+they create appear in the official CLI's `sessions.json`.
+
+`gc_profile colab -- ARGS` runs the official CLI as is. What it creates
+(`new`, or `ssh`/`exec` without an existing session, which auto-create one)
+bypasses gc_profile's assign path, so the passthrough compares the profile's
+sessions before and after and records any new runtime as `runtime.create`
+(`purpose: colab`); `new` is held to the assign budget and cooldown first.
 
 ## Sign-in
 
@@ -55,7 +67,8 @@ official CLI's `sessions.json`.
   (`colab_cli/oauth_config.json`, an "installed app" client). Scopes are
   exactly `colab_cli.auth.PUBLIC_SCOPES`: openid, userinfo.profile,
   userinfo.email, cloud-platform, colaboratory, drive.file.
-- Loopback: `http://localhost:PORT/` with PKCE and a `state` check. Paste and
+- Loopback: `http://127.0.0.1:PORT/` with PKCE and a `state` check (the
+  literal address, so a browser never tries an IPv6 `::1` nothing listens on). Paste and
   two-step: redirect `https://sdk.cloud.google.com/applicationdefaultauthcode.html`
   with `token_usage=remote`, the same landing page `gcloud` uses. Between
   `--print-url` and `--code` the PKCE verifier waits in the profile's sealed
@@ -74,8 +87,8 @@ edges answer 411.
 
 | call | request | reply |
 | --- | --- | --- |
-| meter | `GET /tun/m/ccu-info` | `currentBalance`, `consumptionRateHourly`, `assignmentsCount`, and (**observed**) `eligibleGpus`, `ineligibleGpus`, `eligibleTpus` - all kept raw |
-| list | `GET /tun/m/assignments` | `assignments[]`: `endpoint`, `variant` (0 CPU), `machineShape` (0 standard, 1 high-RAM), `accelerator`, `runtimeProxyInfo{url, token, tokenExpiresInSeconds}` |
+| meter | `GET /tun/m/ccu-info` | `currentBalance`, `consumptionRateHourly`, `assignmentsCount`, and (**observed**) `eligibleGpus`, `ineligibleGpus`, `eligibleTpus` - all kept raw; a zero count may be omitted |
+| list | `GET /tun/m/assignments` | `assignments[]`: `endpoint`, `variant` (0 CPU), `machineShape` (0 standard, 1 high-RAM), `accelerator`, `runtimeProxyInfo{url, token, tokenExpiresInSeconds}`; an empty listing may be `{}` |
 | assign | `GET /tun/m/assign?nbh=…&variant=DEFAULT&accelerator=NONE[&shape=hm]`, then the same URL as POST with `X-Goog-Colab-Token: <token from the GET>` | the GET returns either an XSRF `token` or an existing assignment; the POST returns `endpoint` and `runtimeProxyInfo` |
 | unassign | `GET /tun/m/unassign/<endpoint>`, then POST with its token | **observed**: HTTP 204, no body; a second unassign of the same endpoint is a 404 |
 | keep-alive | `GET /tun/m/<endpoint>/keep-alive/` with `X-Colab-Tunnel: Google` | **observed**: HTTP 200; what the web UI pings, the official CLI removed its pinger in 2026-09 |
@@ -91,7 +104,13 @@ edges answer 411.
   the region is Colab's choice, not the caller's. 502/503/504 mean no
   capacity. 401 means sign in again.
 - The runtime proxy token lasts about an hour. `kernel.py` refreshes it from
-  `assignments` when it is within 5 minutes of expiry.
+  `assignments` when it is within 5 minutes of expiry. The liveness probe
+  (`GET <proxy>/api/kernels`) treats only 404/410 as "gone": 401/403 is what
+  a stale token gets and 5xx what a busy edge gets, and a token known to be
+  expired is not tried at all (the meter decides instead).
+- Tunnel runtimes have no runtime ID. (An earlier version recorded a made-up
+  `r-<nbh uuid>`; it is ignored, since releases only ever go through the
+  backend recorded with the runtime.)
 - Jupyter traffic goes to `runtimeProxyInfo.url` with
   `X-Colab-Runtime-Proxy-Token`, and the WebSocket also gets
   `colab-runtime-proxy-token=` in the query. SSH is
@@ -104,20 +123,46 @@ edges answer 411.
 "will likely be turned down". The `quotaProject` profile field is already
 sent as `X-Goog-User-Project` on public-API calls.
 
+### The public backend is a known single point of failure
+
+`PublicApi` is the only fallback for the turndown, and it is **unverified**:
+our accounts get 403 `SERVICE_DISABLED`, and a consumer account may not be
+able to supply a quota project at all. Read from the announcement, not
+observed: the long-running operation's `:wait` URL, the `connectionInfo` /
+`runtimeSpec` field names, and what DELETE answers. There is no public meter
+(`ccu_info` keeps calling the tunnel) and no keep-alive route. Consequences,
+by design:
+
+- every meter-based check (an empty listing, the second "gone" signal,
+  `usage`, orphan closing in `ps`) reports `meter_unavailable` /
+  `listing_unverified` or keeps things open instead of guessing; an empty
+  public listing is accepted without a meter, since there will be none;
+- keep-alive runs on kernel activity alone (`--mode ping` is refused);
+- a runtime is released and verified only through the backend recorded with
+  it, so switching a profile's backend never "releases" a runtime the other
+  backend cannot see; DELETE's 404 is "unproven", like the tunnel's;
+- `doctor` warns for every profile whose backend is `public` or `auto`, and
+  for a reachable public API too, until someone observes an assign and a
+  release and updates this section.
+
 ## Resilience: what happens when Colab changes something
 
 | if Colab... | gc_profile |
 | --- | --- |
 | changes the listing's shape, or answers 2xx with a page | raises `schema_changed` / `unexpected_reply`; nothing is pruned |
-| drops a runtime from the listing that still answers | keeps it (`listing_inconsistent`), never assigns a duplicate |
+| answers an empty listing the meter contradicts (or cannot confirm, on the tunnel) | `listing_unverified`; `down --all` releases nothing and fails instead of "nothing to release" |
+| drops a runtime from the listing that still answers | keeps it (`listing_inconsistent`; `meter_unavailable` when no second signal exists), never assigns a duplicate |
 | answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree |
-| throttles an account (503 HTML on POST assign) | `throttled` + per-account cooldown file; budget refuses locally; `up --profiles` fails over |
+| fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
+| throttles an account (503 HTML, or 429, on POST assign) | `throttled` + per-account cooldown file (30 min, doubling to 60); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the 3-runtime cap; `up --profiles` fails over |
+| kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess) | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; a hard kill leaves `runtime.assigning`, which `ps` / `down --all` reconcile by nbh |
+| leaves a kernel busy (an exec that timed out, Ctrl-C) | the cell is interrupted (`POST /api/kernels/<id>/interrupt`) if it was ours and had started; a command that finds the kernel busy fails `kernel_busy` |
 | redirects an API call (to sign-in or elsewhere) | `auth_redirect` / `redirected`, never parsed as data |
 | returns a google.rpc ErrorInfo | its own slug: `public_api_disabled`, `quota_project_denied`, `scope_insufficient` |
-| removes the keep-alive route | keep-alive records `keepalive.degraded` and continues on exec alone |
+| removes the keep-alive route | keep-alive records `keepalive.degraded` and continues on exec alone (from the first cycle on the public backend) |
 | turns the tunnel API down | `--backend public` (or `auto`, which switches on 404/410/3xx) with a quota project |
 | blocks the borrowed OAuth client | `oauth_client_blocked` (not `token_revoked`); `GC_PROFILE_OAUTH_CLIENT` takes your own client |
-| moves an upstream internal gc_profile uses | `compat.py` holds every such import; `tests/test_upstream_contract.py` and `doctor` ("upstream contract") fail by name |
+| moves an upstream internal gc_profile uses | `compat.py` holds every such import (state, contents, runtime, the kernel client's `interrupt` and `_manager.client`); `compat.contract_problems()` checks them for both `tests/test_upstream_contract.py` and `doctor` ("upstream contract"), which fail by name |
 | posts a version notice (how a turndown would be announced) | `doctor` reads upstream's `notices.json` and the latest PyPI release |
 
 Secrets never reach output: `errors.redact` scrubs runtime proxy tokens,
@@ -137,18 +182,41 @@ detail, and the CLI's error printer runs it again.
 The launchers run `uv sync` as its own step and then `uv run --no-sync python
 -m gcprofile`. A running gc_profile (a measurement, a keep-alive) can hold
 files uv would replace; the sync then fails with a warning and the installed
-version runs, instead of every call failing until those processes exit.
+version runs, instead of every call failing until those processes exit. The
+warning is printed even with `-q` (as `{"event": "env_sync_failed", ...}`
+with `--json` / `GC_PROFILE_JSON=1`): after a pull that adds a dependency,
+new source on old packages fails at import, and this line is the only clue.
 
 ## Ledger
 
 `ledger.jsonl` is append-only. Each line has `event`, `at`, `host`, `pid` and
 `tool`, plus the fields for that event. Events are listed in
-`ledger.EVENTS`. `ledger --open` pairs openers (`runtime.create`,
-`keepalive.start`, `tailscale.join`, `measure.start`) with closers
-(`runtime.release`/`runtime.gone`, `keepalive.stop`, `tailscale.leave`,
-`measure.finish`) by key, which is the runtime endpoint or the run ID. `ps`
-and the keep-alive supervisor write `runtime.gone` when Colab reclaims a
-runtime on its own.
+`ledger.EVENTS`; readers ignore fields and events they do not know, so old
+lines stay valid. `ledger --open` pairs openers (`runtime.assigning`,
+`runtime.create`, `keepalive.start`, `tailscale.join`, `measure.start`) with
+closers (`runtime.create`/`runtime.create_failed` for an assign, keyed by its
+nbh; `runtime.release`/`runtime.gone`, `keepalive.stop`, `tailscale.leave`,
+`measure.finish`, keyed by endpoint or run ID). `ps` and the keep-alive
+supervisor write `runtime.gone` when Colab reclaims a runtime on its own.
+
+- `runtime.assigning` is written before every assign request, so a process
+  killed between the POST and its `runtime.create` still leaves the nbh;
+  `ps` and `down --all` ask Colab for it (`GET assign?nbh=`) once the
+  process is gone (or 30 minutes passed): a runtime that landed is recorded
+  as created (managed, released by `down --all`), an empty one is closed as
+  `create_failed` / `abandoned`.
+- `runtime.create` records the `backend` (tunnel when absent: older lines),
+  optional `labels` (`up --label`), and `purpose` (`up`, `measure`, `adopt`,
+  `colab`, ...). The assign budget counts creates and failures once per nbh
+  and ignores adoptions.
+- `tailscale.leave` is written only when the node logged out, or its key was
+  a minted ephemeral one; a node joined with an `--authkey-file` key that
+  could not log out stays open.
+- The ledger is per host. Past 4 MiB, closed items older than two days move
+  to `ledger.archive.jsonl` (append-only too); open items and recent lines
+  (the budget window) stay. `usage.jsonl` rolls over to
+  `usage-<stamp>.jsonl` at the same size. The live ledger is parsed once per
+  change of the file, not on every lookup.
 
 ## Why Python and not PowerShell
 

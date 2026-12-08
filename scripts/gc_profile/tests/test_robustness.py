@@ -1,7 +1,6 @@
 """The audit's failure modes, pinned down: Colab changing shape, throttling, and secrets in errors."""
 
 import json
-from argparse import Namespace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -36,9 +35,25 @@ def test_listing_item_without_endpoint_or_url_raises():
     assert caught.value.reason == "schema_changed"
 
 
-def test_empty_listing_is_empty():
-    assert api_with([FakeResponse(200, {})]).assignments() == []
-    assert api_with([FakeResponse(200, {"assignments": []})]).assignments() == []
+def test_empty_listing_is_empty_when_the_meter_agrees():
+    assert api_with([FakeResponse(200, {}), FakeResponse(200, {})]).assignments() == []
+    assert api_with([FakeResponse(200, {"assignments": []}),
+                     FakeResponse(200, {"assignmentsCount": 0, "currentBalance": 1})]).assignments() == []
+
+
+@pytest.mark.parametrize("meter", [FakeResponse(200, {"currentBalance": 1, "assignmentsCount": 2}),
+                                   FakeResponse(500, "")])
+def test_empty_listing_the_meter_contradicts_is_unverified(meter):
+    # A degraded edge answering an empty 2xx must not read as "nothing to release".
+    api = api_with([FakeResponse(200, ""), meter], retries=0)
+    with pytest.raises(GcError) as caught:
+        api.assignments()
+    assert caught.value.reason == "listing_unverified"
+
+
+def test_public_empty_listing_without_a_meter_is_empty():
+    api = public_with([FakeResponse(200, {}), FakeResponse(404, "")])
+    assert api.assignments() == []
 
 
 def test_meter_without_known_fields_raises():
@@ -99,17 +114,43 @@ def test_keep_alive_redirect_is_not_ok():
 
 # ---- two signals before "gone" ------------------------------------------------------------------
 
+OTHER = {"assignments": [{"endpoint": "m-s-other", "runtimeProxyInfo": {"url": "https://o"}}]}
+
+
 def test_confirm_gone_refuses_when_meter_disagrees(monkeypatch):
-    api = api_with([FakeResponse(200, {"assignments": []}),
-                    FakeResponse(200, {"currentBalance": 1, "consumptionRateHourly": 0.08, "assignmentsCount": 1})])
-    monkeypatch.setattr(api, "proxy_alive", lambda url, token: None)
+    api = api_with([FakeResponse(200, OTHER),
+                    FakeResponse(200, {"currentBalance": 1, "consumptionRateHourly": 0.08, "assignmentsCount": 2})])
+    monkeypatch.setattr(api, "proxy_alive", lambda *a: None)
     assert api.confirm_gone(endpoint="m-s-1") is False
 
 
+def test_confirm_gone_is_unknown_without_a_meter(monkeypatch):
+    api = api_with([FakeResponse(200, OTHER), FakeResponse(500, "")], retries=0)
+    monkeypatch.setattr(api, "proxy_alive", lambda *a: None)
+    assert api.confirm_gone(endpoint="m-s-1") is None
+
+
 def test_confirm_gone_when_proxy_is_dead(monkeypatch):
-    api = api_with([FakeResponse(200, {"assignments": []})])
-    monkeypatch.setattr(api, "proxy_alive", lambda url, token: False)
+    api = api_with([FakeResponse(200, {"assignments": []}), FakeResponse(200, {})])
+    monkeypatch.setattr(api, "proxy_alive", lambda *a: False)
     assert api.confirm_gone(endpoint="m-s-1", url="https://x", token="t") is True
+
+
+@pytest.mark.parametrize("status, alive", [(200, True), (404, False), (410, False), (401, None), (403, None),
+                                           (502, None), (503, None)])
+def test_proxy_alive_only_404_410_mean_gone(monkeypatch, status, alive):
+    # 401/403 is what an expired proxy token gets; 5xx a busy edge: neither proves "gone".
+    monkeypatch.setattr(colab.requests, "get", lambda *a, **k: FakeResponse(status, ""))
+    assert api_with([]).proxy_alive("https://x", "t") is alive
+
+
+def test_proxy_alive_skips_an_expired_token(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("an expired token must not be tried")
+
+    monkeypatch.setattr(colab.requests, "get", boom)
+    expired = datetime.now(timezone.utc) - timedelta(minutes=1)
+    assert api_with([]).proxy_alive("https://x", "t", expired) is None
 
 
 def test_confirm_gone_false_while_listed():
@@ -121,9 +162,8 @@ def test_confirm_gone_false_while_listed():
 def test_verify_gone_needs_proof_after_404(monkeypatch):
     from gcprofile import runtimes
 
-    api = api_with([FakeResponse(200, {"assignments": []})] * 20)
-    monkeypatch.setattr(api, "proxy_alive", lambda url, token: True)  # still answering
-    monkeypatch.setattr(runtimes, "_ledger_runtime_id", lambda endpoint: None)
+    api = api_with([FakeResponse(200, OTHER)] * 20)
+    monkeypatch.setattr(api, "proxy_alive", lambda *a: True)  # still answering
     import time as real_time
 
     clock = iter(range(0, 10000, 10))
@@ -169,11 +209,11 @@ def test_budget_counts_recent_assigns_per_profile(two_profiles, monkeypatch):
 def test_cooldown_blocks_then_doubles_then_clears(two_profiles):
     profile = Config.load().resolve("alpha")
     first = throttle.note_throttled(profile)
-    assert first["seconds"] == 15 * 60
+    assert first["seconds"] == 30 * 60  # observed throttles lasted 9-27 min
     with pytest.raises(GcError) as caught:
         throttle.check(profile)
     assert caught.value.reason == "throttled"
-    assert throttle.note_throttled(profile)["seconds"] == 30 * 60
+    assert throttle.note_throttled(profile)["seconds"] == 60 * 60
     throttle.note_success(profile)
     throttle.check(profile)
 
@@ -185,6 +225,9 @@ def test_assign_tracked_records_throttle_and_cooldown(two_profiles):
 
     class Api:
         backend = "tunnel"
+
+        def ccu_info(self):
+            return {"assignmentsCount": 0}
 
         def assign(self, shape, nbh):
             raise GcError("throttled", "503")
@@ -264,7 +307,12 @@ def test_public_unassign_deletes_by_runtime_id():
     api = public_with([FakeResponse(200, {})])
     assert api.unassign("m-s-x", runtime_id="r-1234") is True
     method, url, kwargs = api.session.calls[0]
-    assert method == "DELETE" and url.endswith("/runtimes/r-1234") and kwargs["params"]["allowMissing"] == "true"
+    assert method == "DELETE" and url.endswith("/runtimes/r-1234") and "allowMissing" not in kwargs["params"]
+
+
+def test_public_unassign_404_is_unproven():
+    # DELETE ?allowMissing=true answered success for ids that never existed (a tunnel runtime's).
+    assert public_with([FakeResponse(404, "")]).unassign("x", runtime_id="r-1") is None
 
 
 def test_runtime_id_matches_nbh_uuid():

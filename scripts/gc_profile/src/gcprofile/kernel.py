@@ -20,6 +20,9 @@ from .errors import GcError
 PRELUDE = ("import os, warnings; warnings.filterwarnings('ignore', message='To exit: use'); "
            "os.makedirs('/content', exist_ok=True); os.chdir('/content')")
 REFRESH_MARGIN = timedelta(minutes=5)
+CONNECT_TIMEOUT = 120
+# Partial output kept in an error's details (JSON mode has no other copy).
+PARTIAL_CHARS = 256 * 1024
 
 
 @dataclass
@@ -46,10 +49,15 @@ def _fresh_state(profile: Profile, name: str):
             live = api.refresh_proxy(state.endpoint, url=state.url)
             if live is None:
                 # Forget a session only when a second signal agrees it is gone.
-                if api.confirm_gone(endpoint=state.endpoint, url=state.url, token=state.token):
+                gone = api.confirm_gone(endpoint=state.endpoint, url=state.url, token=state.token,
+                                        expires=state.token_expires_at)
+                if gone:
                     store.remove(name)
                     raise GcError("runtime_gone", f"Runtime '{name}' ({state.endpoint}) is gone from the server.",
                                   hint="Start a new one: gc_profile up")
+                if gone is None:
+                    raise GcError("meter_unavailable", f"'{name}' is missing from Colab's listing and nothing can "
+                                  "confirm whether it is gone.", hint="Retry in a minute; nothing was pruned.")
                 raise GcError("listing_inconsistent", f"'{name}' is missing from Colab's listing but still answers.",
                               hint="Retry in a minute; nothing was pruned.")
         state = _update(store, name, token=live.token or state.token, url=live.url or state.url,
@@ -75,20 +83,32 @@ def _runtime_class():
     ColabRuntime = colab_runtime_class()
 
     class Runtime(ColabRuntime):
-        """ColabRuntime whose executions can stay out of the kernel's history.
+        """ColabRuntime whose executions can stay out of the kernel's history,
+        and which knows whether the kernel has begun running its cell.
 
         `store_history=False` keeps a cell out of IPython's In/_ih and the
-        history database, which matters for cells that carry a key.
+        history database, which matters for cells that carry a key. `started`
+        turns true with the first message about our cell: until then it is
+        queued behind someone else's, and interrupting would stop theirs.
         """
 
         store_history = True
+        started = False
 
         def _execute_streaming(self, code, output_hook, timeout):
-            client = self.kernel_client._manager.client
+            from .compat import ws_client
+
+            client = ws_client(self.kernel_client)
             original = client.execute
             client.execute = lambda c, **kwargs: original(c, **{**kwargs, "store_history": self.store_history})
+            self.started = False
+
+            def watch(msg):
+                self.started = True
+                output_hook(msg)
+
             try:
-                return super()._execute_streaming(code, output_hook, timeout)
+                return super()._execute_streaming(code, watch, timeout)
             finally:
                 del client.execute
 
@@ -155,10 +175,25 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
             if on_stderr:
                 on_stderr(text)
 
+    def partial() -> dict:
+        details = {}
+        for key, parts in (("stdout", out_parts), ("stderr", err_parts)):
+            text = "".join(parts)
+            details[key] = text[-PARTIAL_CHARS:]
+            if len(text) > PARTIAL_CHARS:
+                details[f"{key}Truncated"] = True
+        return details
+
     try:
         try:
             # The prelude doubles as the connection check (it starts the kernel).
-            runtime.execute_code(PRELUDE if prelude else "pass", timeout=120)
+            runtime.execute_code(PRELUDE if prelude else "pass", timeout=CONNECT_TIMEOUT)
+        except TimeoutError:
+            # Connected, but our cell never started: the kernel is running another one.
+            raise GcError("kernel_busy", f"The kernel of '{name}' is busy with another cell "
+                          f"(nothing started within {CONNECT_TIMEOUT} s).",
+                          hint="Wait for the other execution (an earlier exec/sh still running?) to finish. "
+                               "The check stays queued and runs when the kernel is free.") from None
         except Exception as error:
             if _status(error) in (401, 404) and _gone(profile, state.endpoint, state.url, state.token):
                 store.remove(name)
@@ -169,9 +204,19 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         try:
             outputs = runtime.execute_code(code, output_hook=hook, timeout=timeout or None)
         except TimeoutError as error:
-            raise GcError("exec_idle_timeout", str(error), hint="Raise --timeout, or 0 for no limit.") from None
+            stopped = _interrupt(runtime)
+            raise GcError("exec_idle_timeout", str(error),
+                          hint="Raise --timeout, or 0 for no limit." + ("" if stopped else
+                               " The cell was still queued or could not be interrupted; it may run later."),
+                          details={**partial(), "interrupted": stopped}) from None
+        except KeyboardInterrupt:
+            stopped = _interrupt(runtime)
+            raise GcError("interrupted", "Interrupted." + (" The cell was interrupted on the kernel." if stopped
+                                                          else " The cell may still run on the kernel."),
+                          exit_code=130, details={**partial(), "interrupted": stopped}) from None
         except RuntimeError as error:
-            raise GcError("kernel_lost", f"The kernel went away mid-run: {error}") from None
+            raise GcError("kernel_lost", f"The kernel went away mid-run: {error}",
+                          details=partial()) from None
         result.outputs = outputs
         result.exit_code = _exit_code_from_outputs(outputs)
     finally:
@@ -184,13 +229,30 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     return result
 
 
+def _interrupt(runtime) -> bool:
+    """Stop our cell on the kernel so later executions do not queue behind it.
+
+    Only once the kernel has started our cell: before that, the running cell
+    is someone else's. True when the interrupt was sent.
+    """
+    from .compat import interrupt_kernel
+
+    if not runtime.started:
+        return False
+    try:
+        interrupt_kernel(runtime.kernel_client)
+        return True
+    except Exception:  # noqa: BLE001 (best effort; the timeout is what gets reported)
+        return False
+
+
 def _gone(profile: Profile, endpoint: str, url: str | None = None, token: str | None = None) -> bool:
     """Two signals before forgetting a session: a 404 from the kernel proxy alone can be transient."""
     from .colab import api_for
 
     try:
         with api_for(profile) as api:
-            return api.confirm_gone(endpoint=endpoint, url=url, token=token)
+            return api.confirm_gone(endpoint=endpoint, url=url, token=token) is True
     except GcError:
         return False
 

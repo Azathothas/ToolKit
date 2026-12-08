@@ -1,4 +1,10 @@
-"""Human text or one JSON object: stdout carries the answer, stderr the chatter."""
+"""Human text or one JSON object: stdout carries the answer, stderr the chatter.
+
+A handler hands its answer to `Output.result()` and `cli.main` emits it once
+the handler returns. The answer's `ok` and the process exit code come from the
+same place (`error` / `remote_exit_code`), so no command can print `"ok": true`
+and exit non-zero, or `"ok": false` without an `error.reason`.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +13,18 @@ import os
 import sys
 from typing import Any, Callable
 
+from .errors import EXIT_FAILED
+
+# Keys the envelope owns; a handler's data never sets them.
+_ENVELOPE = ("ok", "exitCode", "error")
+
 
 class Output:
     def __init__(self, *, json_mode: bool = False, quiet: bool = False):
         self.json = json_mode
         self.quiet = quiet
         self.color = (not json_mode and sys.stderr.isatty() and "NO_COLOR" not in os.environ)
+        self.pending: tuple | None = None
 
     def info(self, message: str) -> None:
         """Progress for humans; never on stdout, never in JSON."""
@@ -23,14 +35,51 @@ class Output:
         prefix = "\x1b[33mwarn\x1b[0m" if self.color else "warn"
         print(f"{prefix}: {message}", file=sys.stderr, flush=True)
 
-    def result(self, data: dict, human: Callable[[dict], None] | None = None) -> None:
+    def result(self, data: dict, human: Callable[[dict], None] | None = None, *, error: dict | None = None,
+               exit_code: int = EXIT_FAILED, remote_exit_code: int | None = None) -> None:
+        """The command's answer, emitted by `finish()`.
+
+        `error` (a GcError.as_dict()-shaped dict) makes it `"ok": false` with
+        `exit_code`; the data still goes out, so a partial answer is never
+        lost. `remote_exit_code` is for exec/sh only: `"ok": true` (the code
+        reached the runtime) and the process exits with the remote code.
+        """
+        if self.pending is not None:
+            raise RuntimeError("Output.result() called twice")
+        clash = [key for key in _ENVELOPE if key in data]
+        if clash:
+            raise ValueError(f"result data may not set {clash}")
+        if error is not None:
+            code = exit_code
+        else:
+            code = remote_exit_code or 0
+        self.pending = (data, human, error, code)
+
+    def finish(self) -> int:
+        """Emit the pending answer; return the process exit code."""
+        from .errors import redact
+
+        data, human, error, code = self.pending
+        self.pending = None
+        if error is not None:
+            error = redact(error)
         if self.json:
-            payload = {"ok": True, **data}
-            sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n")
+            envelope: dict[str, Any] = {"ok": error is None}
+            if error is not None:
+                envelope.update(exitCode=code, error=error)
+            sys.stdout.write(json.dumps({**envelope, **data}, indent=2, ensure_ascii=False, default=str) + "\n")
             sys.stdout.flush()
-        elif human is not None:
+            return code
+        if human is not None:
             human(data)
         sys.stdout.flush()
+        if error is not None:
+            self._print_error(error)
+        return code
+
+    def discard(self) -> None:
+        """Drop a pending answer: the command failed after all and reports that instead."""
+        self.pending = None
 
     def error(self, error: dict, exit_code: int) -> None:
         from .errors import redact
@@ -41,6 +90,9 @@ class Output:
                                         indent=2, ensure_ascii=False, default=str) + "\n")
             sys.stdout.flush()
             return
+        self._print_error(error)
+
+    def _print_error(self, error: dict) -> None:
         label = "\x1b[31mgc_profile\x1b[0m" if self.color else "gc_profile"
         print(f"{label}: {error['message']}", file=sys.stderr)
         if error.get("hint"):
@@ -48,6 +100,22 @@ class Output:
         details = error.get("details") or {}
         if details.get("body"):
             print(f"  server said: {details['body']}", file=sys.stderr)
+
+
+def rows_error(failed: list[dict], *, total: int, what: str) -> dict | None:
+    """The top-level error of a command over several items (profiles, runtimes, runs).
+
+    None when nothing failed; the item's own error when it was the only item;
+    otherwise `partial_failure`, naming how many failed. Each failed item
+    carries its own `error`.
+    """
+    if not failed:
+        return None
+    if total == 1 and failed[0].get("error"):
+        return failed[0]["error"]
+    return {"reason": "partial_failure",
+            "message": f"{len(failed)} of {total} {what} failed; see each item's error.",
+            "details": {"failed": len(failed), "total": total}}
 
 
 def table(rows: list[list[Any]], headers: list[str]) -> str:

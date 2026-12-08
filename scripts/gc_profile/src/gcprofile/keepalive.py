@@ -2,6 +2,8 @@
 
 Two signals, either or both (`--mode`):
   ping - GET /tun/m/<endpoint>/keep-alive/ (what the Colab web UI sends);
+         tunnel backend only: the public API has no such route, so there
+         `both` runs on exec alone from the first cycle and `ping` is refused;
   exec - a no-op kernel execution, kept out of the kernel's history, since the
          backend judges liveness by kernel activity and SSH traffic alone
          does not count. A kernel busy with the user's own cell counts as alive.
@@ -11,6 +13,12 @@ failures, or after --max-hours; `stop` asks it to exit through a stop file
 and only force-terminates a process whose start time still matches the one
 recorded, so a reused PID is never killed. Every start and stop is in the
 ledger. State lives in <profile>/keepalive/<name>.json, its log beside it.
+
+Nothing restarts a supervisor that dies with its machine session: a reboot,
+a logoff (Windows), sleep or hibernation, `wsl --shutdown` or WSL's idle
+shutdown, a closed SSH login without lingering (Linux). `ps` marks such a
+runtime `keepaliveDead`, `doctor` warns, and `keepalive resume` restarts
+every dead supervisor whose runtime still has a local session.
 """
 
 from __future__ import annotations
@@ -167,6 +175,11 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         return {**current, "changed": False}
     if not 1 <= interval_minutes <= 240 or not 0 < max_hours <= 168:
         raise GcError("bad_keepalive", "Keep-alive needs 1-240 minute intervals and at most 168 hours.", exit_code=2)
+    from .colab import configured_backend
+
+    if mode == "ping" and configured_backend(profile) == "public":
+        raise GcError("bad_keepalive", "The public backend has no keep-alive route; use --mode exec or both.",
+                      exit_code=2)
     with contextlib.suppress(FileNotFoundError):
         _stop_path(profile, name).unlink()
     argv = [background_python(), "-m", "gcprofile", "-p", profile.name, "-q", "keepalive", "run", name,
@@ -293,17 +306,29 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
         try:
             with api_for(profile) as api:
                 if api.refresh_proxy(session.endpoint, url=session.url) is None:
-                    if api.confirm_gone(endpoint=session.endpoint, url=session.url, token=session.token):
+                    gone = api.confirm_gone(endpoint=session.endpoint, url=session.url, token=session.token,
+                                            expires=session.token_expires_at)
+                    if gone:
                         reason = "runtime_gone"
                         ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=session.endpoint,
                                       key=session.endpoint, note="seen by keep-alive")
                         break
-                    notes.append("listing lacks the runtime but it still answers")
+                    notes.append("listing lacks the runtime but it still answers" if gone is False
+                                 else "listing lacks the runtime and the meter is unavailable")
                 if effective_mode in ("ping", "both"):
                     verdict = api.keep_alive(session.endpoint)
                     notes.append(f"ping {verdict}")
                     fields["pingStatus"] = verdict
-                    if verdict == "ok":
+                    if verdict == "unsupported":
+                        # No keep-alive route on this backend: kernel activity is the only signal.
+                        if effective_mode == "ping":
+                            reason = "ping_unsupported"
+                            break
+                        effective_mode = "exec"
+                        fields["degraded"] = f"no keep-alive route on the {api.backend} backend; exec only"
+                        ledger.record("keepalive.degraded", profile=profile.name, name=name,
+                                      key=f"{profile.name}/{name}", note=fields["degraded"])
+                    elif verdict == "ok":
                         fields["lastPingOkAt"] = iso()
                         ping_failures = 0
                         ok = True
@@ -323,7 +348,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
                         fields["lastExecOkAt"] = iso()
                         ok = True
                 except GcError as error:
-                    if error.reason == "exec_idle_timeout":
+                    if error.reason in ("kernel_busy", "exec_idle_timeout"):
                         notes.append("exec queued behind a running cell (kernel busy: alive)")
                         fields["lastExecOkAt"] = iso()
                         ok = True

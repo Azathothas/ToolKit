@@ -133,7 +133,7 @@ def test_assign_412_maps_to_too_many():
 
 
 def test_retryable_get_then_success():
-    api = api_with([FakeResponse(503, ""), FakeResponse(200, {"assignments": []})])
+    api = api_with([FakeResponse(503, ""), FakeResponse(200, {"assignments": []}), FakeResponse(200, {})])
     assert api.assignments() == []
 
 

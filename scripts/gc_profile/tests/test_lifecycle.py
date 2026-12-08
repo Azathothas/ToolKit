@@ -1,0 +1,899 @@
+"""Runtime lifecycle end to end, offline: a fake Colab behind up/ps/down/adopt/keep-alive/measure.
+
+Each test names the audit finding it pins down (A1 = round 1, finding 1).
+"""
+
+import io
+import json
+import signal
+from argparse import Namespace
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from gcprofile import cli, keepalive, kernel, ledger, runtimes, throttle
+from gcprofile.colab import Assignment, ColabApi, ColabApiError
+from gcprofile.config import Config, ensure_profile_layout, profile_dir
+from gcprofile.errors import AuthRequired, GcError
+from gcprofile.output import Output
+from gcprofile.secrets import SecretStore
+
+
+def listing(endpoint, shape=0, variant=0):
+    return Assignment.from_listing({"endpoint": endpoint, "variant": variant, "machineShape": shape,
+                                    "runtimeProxyInfo": {"url": f"https://{endpoint}.colab.dev", "token": "T",
+                                                         "tokenExpiresInSeconds": 3600}})
+
+
+class FakeApi:
+    """Colab as gc_profile sees it: a listing, a meter, assign/unassign/find, keep-alive."""
+
+    confirm_gone = ColabApi.confirm_gone
+    refresh_proxy = ColabApi.refresh_proxy
+
+    def __init__(self, *endpoints, meter=None, proxy=None, ping="ok", backend="tunnel"):
+        self.live = [listing(e) for e in endpoints]
+        self.meter = meter  # None: as many as listed; "down": unavailable; an int: that count
+        self.proxy = proxy
+        self.ping = ping
+        self.backend = backend
+        self.assigned, self.unassigned, self.landed = [], [], {}
+        self.listing_error = None
+        self.unassign_error = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        pass
+
+    def close(self):
+        pass
+
+    def assignments(self):
+        if self.listing_error:
+            raise self.listing_error
+        return list(self.live)
+
+    def ccu_info(self):
+        if self.meter == "down":
+            raise GcError("unavailable", "meter down")
+        count = len(self.live) if self.meter is None else self.meter
+        return {"currentBalance": 10.0, "consumptionRateHourly": 0.1, "assignmentsCount": count}
+
+    def proxy_alive(self, url, token, expires=None):
+        return self.proxy
+
+    def assign(self, shape="standard", nbh=None):
+        item = listing(f"m-s-new{len(self.assigned)}", 1 if shape == "highmem" else 0)
+        self.assigned.append(item.endpoint)
+        self.live.append(item)
+        return item.response(), nbh
+
+    def find(self, nbh, shape="standard"):
+        return self.landed.get(nbh)
+
+    def unassign(self, endpoint, runtime_id=None):
+        if self.unassign_error:
+            self.live = [i for i in self.live if i.endpoint != endpoint]
+            raise self.unassign_error
+        self.unassigned.append(endpoint)
+        self.live = [i for i in self.live if i.endpoint != endpoint]
+        return True
+
+    def keep_alive(self, endpoint):
+        return self.ping
+
+
+@pytest.fixture
+def colab(two_profiles, monkeypatch):
+    """apis[profile] is that profile's fake Colab; every code path gets it."""
+    apis = {"alpha": FakeApi(), "beta": FakeApi()}
+
+    def api(profile, *args, **kwargs):
+        chosen = apis[profile.name]
+        if isinstance(chosen, Exception):
+            raise chosen
+        return chosen
+
+    monkeypatch.setattr(runtimes, "_api", api)
+    monkeypatch.setattr("gcprofile.colab.api_for", api)
+    for name in ("alpha", "beta"):
+        SecretStore(ensure_profile_layout(name)).put("token", b"{}")
+    return apis
+
+
+def profile(name="alpha"):
+    return Config.load().resolve(name)
+
+
+def session(name, endpoint, who="alpha", shape="standard"):
+    runtimes._write_session(profile(who), name, listing(endpoint, 1 if shape == "highmem" else 0).response(), shape)
+
+
+def created(endpoint, who="alpha", **fields):
+    ledger.record("runtime.create", profile=who, endpoint=endpoint, key=endpoint, **fields)
+
+
+def events(kind):
+    return [e for e in ledger.entries() if e["event"] == kind]
+
+
+# ---- A1: "ok" and the exit code come from one place --------------------------------------------
+
+def test_result_envelope_couples_ok_and_exit_code(capsys):
+    out = Output(json_mode=True)
+    out.result({"x": 1}, error={"reason": "boom", "message": "failed"})
+    assert out.finish() == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data == {"ok": False, "exitCode": 1, "error": {"reason": "boom", "message": "failed"}, "x": 1}
+    out.result({"remoteExitCode": 3}, remote_exit_code=3)
+    assert out.finish() == 3 and json.loads(capsys.readouterr().out)["ok"] is True
+    with pytest.raises(ValueError):
+        out.result({"ok": False})
+
+
+def test_handler_returning_a_code_after_its_result_is_a_bug(two_profiles, monkeypatch, run_cli):
+    def handler(args, out):
+        out.result({"done": True})
+        return 1
+
+    monkeypatch.setitem(cli.HANDLERS, "list", handler)
+    code, _, _, data = run_cli("list", json_out=True)
+    assert code == 1 and data["ok"] is False and data["error"]["reason"] == "internal"
+
+
+def test_an_error_after_the_result_replaces_it(two_profiles, monkeypatch, run_cli):
+    def handler(args, out):
+        out.result({"done": True})
+        raise GcError("late", "failed after all")
+
+    monkeypatch.setitem(cli.HANDLERS, "list", handler)
+    code, _, _, data = run_cli("list", json_out=True)  # json.loads: exactly one object
+    assert code == 1 and data["error"]["reason"] == "late" and "done" not in data
+
+
+def test_ps_single_profile_failure_is_the_answer(colab, run_cli):
+    colab["alpha"].listing_error = GcError("schema_changed", "changed")
+    code, _, _, data = run_cli("ps", json_out=True)
+    assert code == 1 and data["ok"] is False and data["error"]["reason"] == "schema_changed"
+    assert "runtimes" not in data  # never "ok, zero runtimes"
+
+
+def test_ps_all_with_one_failing_profile_is_partial(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-a")]
+    colab["beta"].listing_error = GcError("throttled", "no")
+    code, _, _, data = run_cli("ps", "--all", json_out=True)
+    assert code == 1 and data["ok"] is False and data["error"]["reason"] == "partial_failure"
+    assert data["partial"] is True and [r["endpoint"] for r in data["runtimes"]] == ["m-s-a"]
+
+
+def test_down_unverified_release_is_not_ok(colab, run_cli, monkeypatch):
+    colab["alpha"].live = [listing("m-s-1")]
+    session("dev", "m-s-1")
+    created("m-s-1")
+    monkeypatch.setattr(runtimes, "verify_gone", lambda *a, **k: None)
+    code, _, _, data = run_cli("down", "dev", json_out=True)
+    assert code == 1 and data["ok"] is False and data["error"]["reason"] == "release_unverified"
+    assert "dev" in runtimes._local_sessions(profile())  # it may still bill: the name stays
+
+
+def test_tailscale_failure_carries_a_reason(colab, run_cli, monkeypatch):
+    session("dev", "m-s-1")
+    monkeypatch.setattr(runtimes, "_exec_capture",
+                        lambda *a, **k: kernel.ExecResult(0, 'GCP_RESULT {"ok": false, "backend": null}\n'))
+    code, _, _, data = run_cli("tailscale", "status", "dev", json_out=True)
+    assert code == 1 and data["ok"] is False and data["running"] is False
+    assert data["error"]["reason"] == "tailscale_not_running"
+
+
+def test_whoami_all_fails_when_rows_fail(colab, run_cli, monkeypatch):  # A24
+    monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: (_ for _ in ()).throw(AuthRequired(p.name)))
+    code, _, _, data = run_cli("whoami", "--all", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "partial_failure" and len(data["profiles"]) == 2
+
+
+# ---- A2: an assign leaves a trace before the POST; ps/down reconcile it --------------------------
+
+def test_assign_is_announced_before_the_post(colab):
+    api = colab["alpha"]
+    seen = []
+    original = api.assign
+    api.assign = lambda **k: (seen.append([e["event"] for e in ledger.entries()]), original(**k))[1]
+    runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up")
+    assert seen[0][-1] == "runtime.assigning"
+    assert [i["event"] for i in ledger.open_items()] == ["runtime.create"]
+
+
+def test_ps_reconciles_a_killed_assign(colab, run_cli):
+    ledger.record("runtime.assigning", profile="alpha", name="w1", nbh="N1", shape="standard", backend="tunnel",
+                  pid=2 ** 30)  # a process that is gone
+    colab["alpha"].live = [listing("m-s-landed")]
+    colab["alpha"].landed["N1"] = {"endpoint": "m-s-landed"}
+    code, _, _, data = run_cli("ps", json_out=True)
+    assert code == 0 and data["runtimes"][0]["managed"] is True
+    assert events("runtime.create")[-1]["endpoint"] == "m-s-landed"
+    assert not [i for i in ledger.open_items() if i["event"] == "runtime.assigning"]
+
+
+def test_down_all_releases_a_reconciled_runtime(colab, run_cli):
+    ledger.record("runtime.assigning", profile="alpha", nbh="N1", backend="tunnel", pid=2 ** 30)
+    colab["alpha"].live = [listing("m-s-landed")]
+    colab["alpha"].landed["N1"] = {"endpoint": "m-s-landed"}
+    code, _, _, data = run_cli("down", "--all", json_out=True)
+    assert code == 0 and colab["alpha"].unassigned == ["m-s-landed"] and data["skippedForeign"] == []
+
+
+def test_abandoned_intent_is_closed_and_a_live_one_left_alone(colab):
+    ledger.record("runtime.assigning", profile="alpha", nbh="DEAD", backend="tunnel", pid=2 ** 30)
+    ledger.record("runtime.assigning", profile="alpha", nbh="BUSY", backend="tunnel")  # this process, just now
+    asked = []
+    colab["alpha"].find = lambda nbh, shape="standard": asked.append(nbh)
+    runtimes.reconcile_intents(colab["alpha"], profile(), Output(quiet=True))
+    assert asked == ["DEAD"] and events("runtime.create_failed")[-1]["reason"] == "abandoned"
+    assert [i["nbh"] for i in ledger.open_items()] == ["BUSY"]
+
+
+def test_sigterm_unwinds_like_ctrl_c():
+    names = [n for n in ("SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, n)]
+    before = {n: signal.getsignal(getattr(signal, n)) for n in names}
+    try:
+        cli._interrupt_on_termination()
+        with pytest.raises(KeyboardInterrupt):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+    finally:
+        for n, handler in before.items():
+            signal.signal(getattr(signal, n), handler)
+
+
+# ---- A3, A25, A8, A18, A35: up ---------------------------------------------------------------------
+
+def test_up_wait_failure_still_names_the_runtime(colab, run_cli, monkeypatch):
+    def broken(*a, **k):
+        raise GcError("kernel_unreachable", "no kernel")
+
+    monkeypatch.setattr(runtimes, "_exec_capture", broken)
+    code, _, _, data = run_cli("up", "w1", "--wait", json_out=True)
+    assert code == 1 and data["ok"] is False and data["endpoint"] == "m-s-new0" and data["changed"] is True
+    assert data["error"]["reason"] == "kernel_unreachable" and data["error"]["details"]["assigned"] is True
+
+
+def test_up_existing_name_with_another_shape_is_refused(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-1")]
+    session("w1", "m-s-1")
+    code, _, _, data = run_cli("up", "w1", "--shape", "highmem", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "session_exists_different_shape"
+    code, _, _, data = run_cli("up", "w1", json_out=True)  # no shape asked: the live one
+    assert code == 0 and data["changed"] is False and colab["alpha"].assigned == []
+
+
+def test_up_profiles_is_idempotent_across_accounts(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-1")]
+    session("w1", "m-s-1")
+    code, _, _, data = run_cli("up", "w1", "--profiles", "b,a-pro", json_out=True)
+    assert code == 0 and data["profile"] == "alpha" and data["changed"] is False
+    assert colab["alpha"].assigned == colab["beta"].assigned == []
+
+
+@pytest.mark.parametrize("argv", [["up", "w1", "--profiles", ","], ["up", "w1", "-p", "alpha", "--profiles", "b"]])
+def test_up_profiles_usage_errors(colab, run_cli, argv):
+    code, _, _, data = run_cli(*argv, json_out=True)
+    assert code == 2 and data["error"]["reason"] == "usage"
+
+
+def test_up_labels_reach_the_ledger_and_ps(colab, run_cli):
+    run_cli("up", "w1", "--label", "team=x", "--label", "job=7")
+    code, _, _, data = run_cli("ps", json_out=True)
+    assert data["runtimes"][0]["labels"] == {"team": "x", "job": "7"}
+
+
+# ---- A4: re-rolls never leave a nameless runtime billing ----------------------------------------
+
+def test_reroll_stops_when_a_release_is_unverified(colab, monkeypatch):
+    monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: "Intel")
+    monkeypatch.setattr(runtimes, "release_tracked", lambda *a, **k: {
+        "released": False, "verifiedGone": None, "error": {"reason": "release_unverified", "message": "?"}})
+    with pytest.raises(GcError) as caught:
+        runtimes._assign_matching(colab["alpha"], profile(), "w1", "standard",
+                                  Namespace(cpu="EPYC", max_tries=3, force=False, label=[]), Output(quiet=True))
+    assert caught.value.reason == "reroll_release_failed" and len(colab["alpha"].assigned) == 1
+    assert caught.value.details["attempts"][0]["release"]["error"]["reason"] == "release_unverified"
+    assert "w1" in runtimes._local_sessions(profile())
+
+
+# ---- A7, A19: releases --------------------------------------------------------------------------------
+
+def test_release_refuses_a_runtime_of_another_backend(colab):
+    created("m-s-1", backend="tunnel")
+    public = FakeApi("m-s-1", backend="public")
+    result = runtimes.release_tracked(public, profile(), "m-s-1", name=None)
+    assert result["error"]["reason"] == "backend_mismatch" and public.unassigned == []
+
+
+def test_down_routes_through_the_creating_backend(colab, run_cli, monkeypatch):
+    created("m-s-1", backend="tunnel")
+    session("dev", "m-s-1")
+    tunnel = FakeApi("m-s-1")
+    colab["alpha"] = FakeApi("m-s-1", backend="public")
+    monkeypatch.setattr(runtimes, "_api", lambda p, backend=None: tunnel if backend == "tunnel" else colab[p.name])
+    code, _, _, _ = run_cli("down", "dev", json_out=True)
+    assert code == 0 and tunnel.unassigned == ["m-s-1"] and colab["alpha"].unassigned == []
+
+
+def test_tunnel_assign_has_no_made_up_runtime_id():
+    from test_colab import FakeResponse, api_with
+
+    api = api_with([FakeResponse(200, {"token": "x"}), FakeResponse(200, {"endpoint": "m-s-9"})])
+    response, _ = api.assign()
+    assert "runtimeId" not in response
+
+
+def test_a_failed_unassign_of_a_verifiably_gone_runtime_is_done(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-1")]
+    colab["alpha"].unassign_error = GcError("network", "reset")
+    session("dev", "m-s-1")
+    created("m-s-1")
+    code, _, _, data = run_cli("down", "dev", json_out=True)
+    assert code == 0 and data["runtimes"][0]["warning"]["reason"] == "network"
+    assert "dev" not in runtimes._local_sessions(profile()) and events("runtime.gone")
+
+
+# ---- A9, A20, A31: the assign budget --------------------------------------------------------------
+
+def test_budget_defaults_under_the_observed_onset():
+    assert throttle.budget() == (5, timedelta(minutes=20))
+
+
+def test_cap_is_checked_before_asking_colab(colab):
+    api = FakeApi("m-s-1", "m-s-2", "m-s-3")
+    with pytest.raises(GcError) as caught:
+        runtimes.assign_tracked(api, profile(), shape="standard", name="w4", purpose="up")
+    assert caught.value.reason == "too_many_assignments" and caught.value.details["local"] is True
+    assert api.assigned == [] and ledger.entries() == []
+
+
+def test_budget_counts_each_nbh_once_and_skips_adoptions(colab, monkeypatch):
+    monkeypatch.setenv("GC_PROFILE_ASSIGN_BUDGET", "2")
+    ledger.record("runtime.create", profile="alpha", endpoint="e1", key="e1", nbh="N1")
+    ledger.record("runtime.create_failed", profile="alpha", nbh="N1", reason="network")  # same attempt
+    ledger.record("runtime.create", profile="alpha", endpoint="e2", key="e2", purpose="adopt")
+    assert throttle.state(profile())["recentAssigns"] == 1
+    throttle.check(profile())
+
+
+def test_assign_429_is_a_throttle():
+    assert ColabApiError("POST", "https://colab.research.google.com/tun/m/assign", 429, "",
+                         context="assign").reason == "throttled"
+    assert ColabApiError("GET", "https://colab.research.google.com/tun/m/ccu-info", 429, "").reason == "rate_limited"
+
+
+def test_assign_holds_the_profile_lock(colab, monkeypatch):
+    held = []
+    api = colab["alpha"]
+    original = api.assign
+
+    def assign(**kwargs):
+        held.append((profile_dir("alpha") / "locks" / "assign.lock").exists())
+        return original(**kwargs)
+
+    api.assign = assign
+    runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up")
+    assert held == [True]
+
+
+# ---- A6: exec timeouts interrupt the cell they started ------------------------------------------
+
+class FakeKernelClient:
+    def __init__(self):
+        self.interrupts = 0
+
+    def interrupt(self, timeout=None):
+        self.interrupts += 1
+
+
+def fake_kernel(monkeypatch, behaviour):
+    state = SimpleNamespace(url="https://u", token="T", kernel_id=None, endpoint="m-s-1", token_expires_at=None)
+    store = SimpleNamespace(get=lambda name: state, add=lambda s: None, remove=lambda name: None)
+    runtimes_made = []
+
+    class Runtime:
+        started = False
+        store_history = True
+
+        def __init__(self, url, token, **kwargs):
+            self.kernel_client = FakeKernelClient()
+            runtimes_made.append(self)
+
+        def execute_code(self, code, output_hook=None, timeout=None):
+            return behaviour(self, code, output_hook)
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n: (store, state))
+    monkeypatch.setattr(kernel, "_runtime_class", lambda: Runtime)
+    return runtimes_made
+
+
+def test_exec_timeout_interrupts_the_started_cell_and_keeps_partial_output(two_profiles, monkeypatch):
+    def behaviour(runtime, code, hook):
+        if code == kernel.PRELUDE:
+            return []
+        hook({"output_type": "stream", "name": "stdout", "text": "half way\n"})
+        runtime.started = True
+        raise TimeoutError("no message for 5s")
+
+    made = fake_kernel(monkeypatch, behaviour)
+    with pytest.raises(GcError) as caught:
+        kernel.execute(profile(), "dev", "work()", timeout=5)
+    assert caught.value.reason == "exec_idle_timeout" and made[0].kernel_client.interrupts == 1
+    assert caught.value.details["stdout"] == "half way\n" and caught.value.details["interrupted"] is True
+
+
+def test_a_queued_cell_is_never_interrupted(two_profiles, monkeypatch):
+    def behaviour(runtime, code, hook):
+        if code == kernel.PRELUDE:
+            return []
+        raise TimeoutError("queued")  # never started: the running cell is someone else's
+
+    made = fake_kernel(monkeypatch, behaviour)
+    with pytest.raises(GcError) as caught:
+        kernel.execute(profile(), "dev", "work()", timeout=5)
+    assert made[0].kernel_client.interrupts == 0 and caught.value.details["interrupted"] is False
+
+
+def test_ctrl_c_interrupts_and_reports_130(two_profiles, monkeypatch):
+    def behaviour(runtime, code, hook):
+        if code == kernel.PRELUDE:
+            return []
+        runtime.started = True
+        raise KeyboardInterrupt
+
+    made = fake_kernel(monkeypatch, behaviour)
+    with pytest.raises(GcError) as caught:
+        kernel.execute(profile(), "dev", "work()")
+    assert caught.value.exit_code == 130 and made[0].kernel_client.interrupts == 1
+
+
+def test_busy_kernel_is_not_unreachable(two_profiles, monkeypatch):
+    def behaviour(runtime, code, hook):
+        raise TimeoutError("prelude queued")
+
+    fake_kernel(monkeypatch, behaviour)
+    with pytest.raises(GcError) as caught:
+        kernel.execute(profile(), "dev", "x")
+    assert caught.value.reason == "kernel_busy"
+
+
+def test_kernel_404_with_a_second_signal_is_runtime_gone(two_profiles, monkeypatch):
+    class NotFound(Exception):
+        status_code = 404
+
+    def behaviour(runtime, code, hook):
+        raise NotFound()
+
+    fake_kernel(monkeypatch, behaviour)
+    monkeypatch.setattr(kernel, "_status", lambda error: 404)
+    monkeypatch.setattr(kernel, "_gone", lambda *a: True)
+    with pytest.raises(GcError) as caught:
+        kernel.execute(profile(), "dev", "x")
+    assert caught.value.reason == "runtime_gone"
+
+
+# ---- A30: stdin only on request ------------------------------------------------------------------
+
+def test_exec_without_code_never_waits_on_stdin(two_profiles, run_cli, monkeypatch):
+    session("dev", "m-s-1")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(read=lambda: pytest.fail("stdin read"), isatty=lambda: False))
+    code, _, _, data = run_cli("exec", "dev", json_out=True)
+    assert code == 2 and "-f -" in data["error"]["message"]
+
+
+def test_exec_reads_stdin_with_f_dash(monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO("print(1)\n"))
+    assert runtimes._code_from(Namespace(file="-", code=[])) == "print(1)\n"
+
+
+# ---- A11, A17, A16: the keep-alive supervisor -------------------------------------------------------
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def supervise(monkeypatch, *, mode="both", max_hours=2.0, executes=None):
+    clock = Clock()
+    monkeypatch.setattr(keepalive.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(keepalive.time, "sleep", clock.sleep)
+    monkeypatch.setattr(keepalive.signal, "signal", lambda *a: None)
+    calls = []
+
+    def execute(*a, **k):
+        calls.append(a)
+        if executes:
+            return executes()
+        return kernel.ExecResult(0)
+
+    monkeypatch.setattr(kernel, "execute", execute)
+    keepalive.run(profile(), "dev", interval_minutes=20, mode=mode, max_hours=max_hours)
+    return keepalive.status(profile(), "dev"), calls
+
+
+def test_keepalive_without_a_ping_route_switches_to_exec(colab, monkeypatch):
+    colab["alpha"] = FakeApi("m-s-1", ping="unsupported", backend="public")
+    session("dev", "m-s-1")
+    state, calls = supervise(monkeypatch, max_hours=1)
+    assert state["effectiveMode"] == "exec" and state["stopReason"] == "max_hours" and len(calls) == 3
+    assert events("keepalive.degraded")
+
+
+def test_keepalive_degrades_after_ping_failures(colab, monkeypatch):
+    colab["alpha"] = FakeApi("m-s-1", ping="http-404")
+    session("dev", "m-s-1")
+    state, _ = supervise(monkeypatch, max_hours=2)
+    assert state["effectiveMode"] == "exec" and "degraded" in state and state["failures"] == 0
+
+
+def test_keepalive_stops_when_the_runtime_is_gone(colab, monkeypatch):
+    colab["alpha"] = FakeApi(proxy=False)
+    session("dev", "m-s-1")
+    state, calls = supervise(monkeypatch)
+    assert state["stopReason"] == "runtime_gone" and calls == [] and events("runtime.gone")
+
+
+def test_keepalive_gives_up_after_repeated_failures(colab, monkeypatch):
+    colab["alpha"] = FakeApi("m-s-1")
+    session("dev", "m-s-1")
+
+    def broken():
+        raise GcError("kernel_unreachable", "no")
+
+    state, _ = supervise(monkeypatch, mode="exec", executes=broken)
+    assert state["stopReason"] == "too_many_failures" and state["failures"] == keepalive.MAX_FAILURES
+
+
+def test_keepalive_counts_a_busy_kernel_as_alive(colab, monkeypatch):
+    colab["alpha"] = FakeApi("m-s-1")
+    session("dev", "m-s-1")
+
+    def busy():
+        raise GcError("kernel_busy", "busy")
+
+    state, _ = supervise(monkeypatch, mode="exec", max_hours=1, executes=busy)
+    assert state["failures"] == 0 and state["stopReason"] == "max_hours"
+
+
+def test_keepalive_stop_file_ends_it(colab, monkeypatch):
+    colab["alpha"] = FakeApi("m-s-1")
+    session("dev", "m-s-1")
+
+    def stop_after_first():
+        keepalive._stop_path(profile(), "dev").write_text("now")
+        return kernel.ExecResult(0)
+
+    state, calls = supervise(monkeypatch, mode="exec", executes=stop_after_first)
+    assert state["stopReason"] == "requested" and len(calls) == 1
+
+
+def test_keepalive_ping_mode_is_refused_on_public(colab):
+    cfg = Config.load()
+    cfg.profiles["alpha"]["backend"] = "public"
+    cfg.save("test")
+    with pytest.raises(GcError) as caught:
+        keepalive.start(profile(), "dev", interval_minutes=20, mode="ping", max_hours=1)
+    assert caught.value.reason == "bad_keepalive"
+
+
+def test_ps_flags_a_dead_supervisor(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-1")]
+    session("dev", "m-s-1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "running", "pid": 2 ** 30}))
+    _, _, _, data = run_cli("ps", json_out=True)
+    assert data["runtimes"][0]["keepaliveDead"] is True
+
+
+# ---- A16: ps pruning, orphans, repair; down --all; adopt ------------------------------------------
+
+def test_ps_prunes_only_with_a_second_signal(colab, run_cli):
+    session("one", "m-s-one")
+    session("two", "m-s-two")
+    colab["alpha"].live = [listing("m-s-other")]
+    colab["alpha"].proxy = None
+    colab["alpha"].meter = 2  # the meter counts one more than listed: something is still there
+    run_cli("ps", json_out=True)
+    assert set(runtimes._local_sessions(profile())) == {"one", "two"}
+    colab["alpha"].meter = 1
+    run_cli("ps", json_out=True)
+    assert runtimes._local_sessions(profile()) == {}
+
+
+def test_ps_closes_ledger_orphans_only_when_the_meter_agrees(colab, run_cli):
+    created("m-s-orphan")
+    colab["alpha"].live = [listing("m-s-1")]
+    colab["alpha"].meter = "down"
+    run_cli("ps")
+    assert any(i.get("endpoint") == "m-s-orphan" for i in ledger.open_items())
+    colab["alpha"].meter = None
+    run_cli("ps")
+    assert not any(i.get("endpoint") == "m-s-orphan" for i in ledger.open_items())
+
+
+def test_ps_repair_restores_a_lost_session(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-1")]
+    created("m-s-1", name="w1")
+    code, _, _, data = run_cli("ps", "--repair", json_out=True)
+    assert code == 0 and data["runtimes"][0]["name"] == "w1" and "w1" in runtimes._local_sessions(profile())
+
+
+def test_down_all_leaves_foreign_runtimes_unless_asked(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-mine"), listing("m-s-browser")]
+    created("m-s-mine")
+    code, _, _, data = run_cli("down", "--all", json_out=True)
+    assert code == 0 and colab["alpha"].unassigned == ["m-s-mine"] and data["skippedForeign"] == ["m-s-browser"]
+    code, _, _, data = run_cli("down", "--all", "--include-foreign", json_out=True)
+    assert colab["alpha"].unassigned == ["m-s-mine", "m-s-browser"]
+
+
+def test_down_all_profiles_with_a_label(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-a1"), listing("m-s-a2")]
+    colab["beta"].live = [listing("m-s-b1")]
+    created("m-s-a1", labels={"job": "7"})
+    created("m-s-a2", labels={"job": "8"})
+    created("m-s-b1", who="beta", labels={"job": "7"})
+    code, _, _, data = run_cli("down", "--all-profiles", "--label", "job=7", json_out=True)
+    assert code == 0 and colab["alpha"].unassigned == ["m-s-a1"] and colab["beta"].unassigned == ["m-s-b1"]
+    assert {r["profile"] for r in data["runtimes"]} == {"alpha", "beta"}
+
+
+def test_down_on_an_empty_listing_the_meter_contradicts_fails(colab, run_cli):  # A10
+    colab["alpha"].listing_error = GcError("listing_unverified", "meter counts 2")
+    code, _, _, data = run_cli("down", "--all", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "listing_unverified"
+
+
+def test_adopt_one_and_all_unnamed(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-aaa111"), listing("m-s-bbb222"), listing("m-g-gpu", variant=1, shape=5)]
+    code, _, _, data = run_cli("adopt", "m-s-aaa111", "--name", "nb", json_out=True)
+    assert code == 0 and data["name"] == "nb"
+    code, _, _, data = run_cli("adopt", "--all-unnamed", json_out=True)
+    assert [a["endpoint"] for a in data["adopted"]] == ["m-s-bbb222"] and data["skipped"][0]["endpoint"] == "m-g-gpu"
+    assert set(runtimes._local_sessions(profile())) == {"nb", data["adopted"][0]["name"]}
+    assert throttle.state(profile())["recentAssigns"] == 0  # adopting assigns nothing
+
+
+# ---- A13, A22, A32, A34: files -------------------------------------------------------------------------
+
+class Streamed:
+    def __init__(self, status, chunks=()):
+        self.status_code = status
+        self.chunks = chunks
+
+    def iter_content(self, size):
+        return iter(self.chunks)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+def test_get_streams_large_files_to_disk(two_profiles, monkeypatch, tmp_path):
+    state = SimpleNamespace(url="https://u", token="T")
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n: (None, state))
+    asked = []
+    monkeypatch.setattr("requests.get", lambda url, **k: (asked.append((url, k["stream"])),
+                                                           Streamed(200, [b"ab", b"cd"]))[1])
+    size = runtimes._download(profile(), "dev", "content/out.txt", tmp_path / "out.txt")
+    assert size == 4 and (tmp_path / "out.txt").read_bytes() == b"abcd"
+    assert asked == [("https://u/files/content/out.txt", True)]
+
+
+def test_get_falls_back_to_the_contents_api_on_404(two_profiles, monkeypatch, tmp_path):
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n: (None, SimpleNamespace(url="https://u", token="T")))
+    monkeypatch.setattr("requests.get", lambda url, **k: Streamed(404))
+
+    class Contents:
+        def _request(self, method, path, params=None):
+            if path.endswith("missing"):
+                raise FileNotFoundError(path)
+            return {"type": "file", "format": "base64", "content": "aGk="}
+
+    monkeypatch.setattr(runtimes, "_contents", lambda p, n: Contents())
+    assert runtimes._download(profile(), "dev", "content/.hidden", tmp_path / "h") == 2
+    with pytest.raises(GcError) as caught:
+        runtimes._download(profile(), "dev", "content/missing", tmp_path / "m")
+    assert caught.value.reason == "remote_not_found"
+
+
+def test_get_default_name_is_safe_on_windows(monkeypatch):
+    monkeypatch.setattr(runtimes.os, "name", "nt")
+    assert runtimes._local_name('a:b*c?.txt.') == "a_b_c_.txt"
+
+
+def test_upload_refuses_a_file_that_shrinks(two_profiles, monkeypatch):
+    monkeypatch.setattr(runtimes, "_contents", lambda p, n: SimpleNamespace(_request=lambda *a, **k: None))
+    monkeypatch.setattr(runtimes, "UPLOAD_CHUNK", 4)
+    with pytest.raises(GcError) as caught:
+        runtimes.upload_stream(profile(), "dev", "content/x", io.BytesIO(b"abcdef"), 100)
+    assert caught.value.reason == "upload_source_changed"
+
+
+def test_ssh_config_write_replaces_only_its_own_block(colab, run_cli, monkeypatch, tmp_path):
+    from gcprofile.config import data_dir
+
+    session("dev", "m-s-1")
+    monkeypatch.setattr(runtimes, "ssh_key", lambda p: tmp_path / "id_ed25519")
+    target = data_dir() / "ssh_config"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("Host other\n    User me\n\nHost gc-alpha-dev\n    HostName old\n    User old\n")
+    run_cli("ssh-config", "dev", "--write")
+    text = target.read_text()
+    assert "Host other\n    User me\n" in text and "HostName old" not in text and text.count("Host gc-alpha-dev") == 1
+
+
+# ---- A15, A21: measurements always close what they open ---------------------------------------------
+
+def test_lifetime_release_failure_fails_and_keeps_the_session(colab, run_cli, monkeypatch, tmp_path):
+    calls = {"n": 0}
+
+    def api(p, *a, **k):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise AuthRequired(p.name)  # signed out while it ran
+        return colab["alpha"]
+
+    monkeypatch.setattr("gcprofile.colab.api_for", api)
+    monkeypatch.setattr("gcprofile.measure.time.sleep", lambda s: None)
+    code, _, _, data = run_cli("measure", "lifetime", "--max-hours", "0.000000001", "--out", str(tmp_path),
+                               json_out=True)
+    assert code == 1 and data["error"]["reason"] == "auth_required" and data["released"]["error"]
+    assert any(name.startswith("life") for name in runtimes._local_sessions(profile()))
+    assert events("measure.finish")[-1]["ok"] is False
+    assert json.loads((tmp_path / data["run"] / "manifest.json").read_text())["released"]["error"]
+
+
+def test_measure_run_that_cannot_sign_in_opens_nothing(colab, run_cli, monkeypatch, tmp_path):
+    colab["alpha"] = AuthRequired("alpha")
+    runs = tmp_path / "runs"
+    code, _, _, data = run_cli("measure", "run", "--out", str(runs), json_out=True)
+    assert code == 1 and data["runs"][0]["error"]["reason"] == "auth_required"
+    assert not events("measure.start") and list(runs.iterdir()) == []
+
+
+# ---- A23: tailscale -----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("source, closed", [("minted", True), ("file", False)])
+def test_failed_leave_closes_only_ephemeral_joins(two_profiles, monkeypatch, source, closed):
+    from gcprofile import tailscale
+
+    ledger.record("tailscale.join", profile="alpha", endpoint="m-s-1", key="ts/m-s-1", hostname="h", keySource=source)
+    monkeypatch.setattr(runtimes, "_exec_capture", lambda *a, **k: (_ for _ in ()).throw(GcError("kernel_lost", "x")))
+    assert tailscale.leave_before_release(profile(), "dev", "m-s-1", Output(quiet=True)) is False
+    assert bool(events("tailscale.leave")) is closed
+
+
+def test_tailscale_up_deletes_the_staged_key_if_the_join_never_ran(two_profiles, monkeypatch, tmp_path, run_cli):
+    monkeypatch.delenv("TS_API_KEY_FILE", raising=False)
+    monkeypatch.delenv("TS_AUTH_KEY_FILE", raising=False)
+    session("dev", "m-s-1")
+    key = tmp_path / "key"
+    key.write_text("tskey-auth-abc123")
+    deleted = []
+
+    class Contents:
+        def _request(self, method, path, **kwargs):
+            if method == "DELETE":
+                deleted.append(path)
+
+    monkeypatch.setattr(runtimes, "_contents", lambda p, n: Contents())
+    results = iter([kernel.ExecResult(0, 'GCP_RESULT {"ok": true, "version": "1"}\n')])
+
+    def execute(profile_, name, code, *a, **k):
+        try:
+            return next(results)
+        except StopIteration:
+            raise GcError("kernel_lost", "went away") from None
+
+    monkeypatch.setattr(runtimes, "_exec_capture", execute)
+    code, _, _, data = run_cli("tailscale", "up", "dev", "--authkey-file", str(key), json_out=True)
+    assert code == 1 and len(deleted) == 1 and deleted[0].startswith("tmp/gc_ts_")
+    assert not events("tailscale.join")
+
+
+# ---- A27: the official CLI's own runtimes reach the ledger --------------------------------------------
+
+def test_colab_passthrough_ledgers_what_it_creates(colab, monkeypatch):
+    from gcprofile import upstream
+
+    monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
+    monkeypatch.setattr(upstream, "exec_passthrough", lambda p, argv: session("gpu1", "m-g-1") or 0)
+    assert cli.main(["colab", "--", "new", "-s", "gpu1"]) == 0
+    entry = events("runtime.create")[-1]
+    assert entry["endpoint"] == "m-g-1" and entry["purpose"] == "colab"
+
+
+def test_colab_new_honours_the_cooldown(colab, monkeypatch, capsys):
+    from gcprofile import upstream
+
+    monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
+    monkeypatch.setattr(upstream, "exec_passthrough", lambda p, argv: pytest.fail("must not assign"))
+    throttle.note_throttled(profile())
+    assert cli.main(["--json", "colab", "--", "new"]) == 1
+    assert json.loads(capsys.readouterr().out)["error"]["reason"] == "throttled"
+
+
+# ---- A29: the ledger and the meter history stay bounded -----------------------------------------------
+
+def test_ledger_compaction_keeps_open_items_and_recent_lines(isolated, monkeypatch):
+    from gcprofile.config import ledger_path
+
+    old = "2020-01-01T00:00:00Z"
+    ledger.record("runtime.create", endpoint="e1", key="e1", at=old)
+    ledger.record("runtime.release", endpoint="e1", key="e1", at=old)
+    ledger.record("runtime.create", endpoint="e2", key="e2", at=old)
+    monkeypatch.setattr(ledger, "COMPACT_BYTES", 1)
+    ledger.record("auth.login", profile="x")
+    live = [e["event"] + ":" + e.get("endpoint", "") for e in ledger.entries()]
+    assert live == ["runtime.create:e2", "auth.login:"]
+    archived = ledger_path().with_name("ledger.archive.jsonl").read_text().splitlines()
+    assert len(archived) == 2 and [i["endpoint"] for i in ledger.open_items()] == ["e2"]
+
+
+def test_usage_history_rolls_over(isolated, monkeypatch):
+    from gcprofile.config import usage_path
+
+    ledger.usage_sample("p", {"currentBalance": 1}, source="t")
+    monkeypatch.setattr(ledger, "COMPACT_BYTES", 1)
+    ledger.usage_sample("p", {"currentBalance": 2}, source="t")
+    assert [r["balance"] for r in ledger.usage_history()] == [2]
+    assert len(list(usage_path().parent.glob("usage-*.jsonl"))) == 1
+
+
+
+# ---- A12: the unproven public backend is named, not assumed ----------------------------------------
+
+def test_doctor_warns_about_the_public_backend(colab, run_cli):
+    cfg = Config.load()
+    cfg.profiles["beta"]["backend"] = "auto"
+    cfg.save("test")
+    code, _, _, data = run_cli("doctor", "--offline", json_out=True)
+    check = next(c for c in data["checks"] if c["check"] == "backend beta")
+    assert check["state"] == "warn" and "unverified" in check["detail"]
+    assert not any(c["check"] == "backend alpha" for c in data["checks"])
+
+
+def test_get_maps_an_unwritable_local_path(colab, run_cli, monkeypatch):
+    session("dev", "m-s-1")
+
+    def refuse(*a, **k):
+        raise OSError(22, "Invalid argument")
+
+    monkeypatch.setattr(runtimes, "_download", refuse)
+    code, _, _, data = run_cli("get", "dev", "x.txt", json_out=True)
+    assert code == 2 and data["error"]["reason"] == "local_write_failed"
+
+
+def test_concurrency_holds_until_refused_then_releases_all(colab, run_cli, tmp_path, monkeypatch):
+    api = colab["alpha"]
+    original = api.assign
+
+    def capped(**kwargs):
+        if len(api.live) >= 3:
+            raise GcError("too_many_assignments", "412")
+        return original(**kwargs)
+
+    api.assign = capped
+    code, _, _, data = run_cli("measure", "concurrency", "--out", str(tmp_path / "runs"), json_out=True)
+    assert code == 0 and data["maxHeld"] == 3 and data["limitReached"] is True
+    assert sorted(api.unassigned) == sorted(api.assigned) and api.live == []
+    monkeypatch.setattr(runtimes, "verify_gone", lambda *a, **k: None)  # the signals disagree
+    code, _, _, data = run_cli("measure", "concurrency", "--max", "1", "--out", str(tmp_path / "runs2"), json_out=True)
+    assert code == 1 and data["error"]["reason"] == "release_unverified" and data["releaseFailures"] == 1

@@ -103,3 +103,11 @@ def test_cli_flags_gc_profile_passes(capsys):
     out = CliRunner().invoke(app, ["ssh", "--help"]).output
     for flag in ("--proxy-mode", "--force", "-s", "-i"):
         assert flag in out, flag
+
+
+def test_compat_contract_holds():
+    # The same check `doctor` runs; it covers the kernel client's interrupt() and _manager.
+    from gcprofile.compat import contract_problems, kernel_client_class
+
+    assert contract_problems() == []
+    assert callable(kernel_client_class().interrupt)

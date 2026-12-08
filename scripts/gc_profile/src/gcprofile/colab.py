@@ -7,8 +7,13 @@ Two backends with one interface:
   (google-colab-cli#289) that it "will likely be turned down".
 * `PublicApi`: `colaboratory.googleapis.com/v1beta/runtimes`, the
   replacement. It needs a GCP quota project with the Colaboratory API
-  enabled (`gc_profile set NAME --quota-project P`). The meter stays on the
-  tunnel API (there is no public equivalent), and so does keep-alive.
+  enabled (`gc_profile set NAME --quota-project P`). UNVERIFIED: no account
+  of ours has reached it yet (403 SERVICE_DISABLED); the operation `:wait`
+  URL, the `connectionInfo`/`runtimeSpec` field names and DELETE semantics
+  are read from the announcement, not observed. There is no public meter:
+  `ccu_info` still calls the tunnel, so when the tunnel goes, every
+  meter-based check reports `meter_unavailable` instead of guessing. There
+  is no public keep-alive route either: keep-alive uses kernel activity.
 
 `api_for(profile)` picks one: profile `backend` (tunnel|public|auto), else
 `GC_PROFILE_BACKEND`, else tunnel. `auto` uses the tunnel until it answers
@@ -83,6 +88,9 @@ class ColabApiError(GcError):
             # 503 and Google's generic HTML page, for 10-30 minutes.
             if context == "assign" and status == 503:
                 reason = "throttled"
+        if context == "assign" and status == 429:
+            # Should Google move the throttle to 429, the cooldown must follow it.
+            reason = "throttled"
         if 300 <= status < 400:
             location = (headers or {}).get("Location", "") if headers is not None else ""
             reason = "auth_redirect" if "accounts.google.com" in location else "redirected"
@@ -145,7 +153,7 @@ def notebook_hash(value: uuid.UUID | None = None) -> str:
 
 
 def runtime_id_for(nbh: str) -> str:
-    """The public API's runtime id for the same UUID (`r-<uuid>`), kept for both backends."""
+    """The public API's runtime id for an nbh's UUID (`r-<uuid>`); tunnel runtimes have none."""
     return "r-" + nbh.rstrip(".").replace("_", "-")
 
 
@@ -245,6 +253,9 @@ class ColabApi:
     """The tunnel backend."""
 
     backend = "tunnel"
+    # An empty listing is believed only if the meter agrees; on the tunnel the
+    # meter is the same service, so "meter unreachable" also refuses.
+    meter_required = True
 
     def __init__(self, credentials, *, quota_project: str | None = None, retries: int = 3):
         from google.auth.transport.requests import AuthorizedSession
@@ -319,13 +330,34 @@ class ColabApi:
 
     def assignments(self) -> list[Assignment]:
         body = self._request("GET", f"{COLAB}/tun/m/assignments")
-        if body is None or body == {}:
-            return []
+        if body is None or body == {} or body == {"assignments": []}:
+            return self._empty_listing()
         if not isinstance(body, dict) or ("assignments" not in body) or not isinstance(body["assignments"], list):
             raise GcError("schema_changed", "Colab's runtime listing has an unexpected shape.",
                           hint="Colab changed its API. Nothing was pruned; run gc_profile doctor and report it.",
                           details={"keys": sorted(body) if isinstance(body, dict) else type(body).__name__})
         return [Assignment.from_listing(item) for item in body["assignments"]]
+
+    def _empty_listing(self) -> list[Assignment]:
+        """No runtimes, but only when the meter agrees.
+
+        A degraded edge answering an empty 2xx must not read as "nothing is
+        running": `down --all` would release nothing and report success, `ps`
+        would prune. JSON omits zero counts, so a missing count means 0.
+        """
+        try:
+            count = self.ccu_info().get("assignmentsCount") or 0
+        except GcError as error:
+            if not self.meter_required:
+                return []
+            raise GcError("listing_unverified", "Colab listed no runtimes and its meter cannot confirm that.",
+                          hint="Nothing was pruned or released; retry in a minute, or run gc_profile doctor.",
+                          details={"meter": error.reason}) from None
+        if isinstance(count, int) and count > 0:
+            raise GcError("listing_unverified", f"Colab listed no runtimes but its meter counts {count}.",
+                          hint="Nothing was pruned or released; retry in a minute, or run gc_profile doctor.",
+                          details={"assignmentsCount": count})
+        return []
 
     def assign(self, *, shape: str = "standard", nbh: str | None = None, variant: str | None = "DEFAULT",
                accelerator: str | None = "NONE") -> tuple[dict, str]:
@@ -352,7 +384,7 @@ class ColabApi:
             if not isinstance(probe, dict):
                 raise GcError("schema_changed", "Colab's assign preflight is not an object.")
             if probe.get("endpoint"):
-                return _with_id(probe, nbh), nbh
+                return probe, nbh
             xsrf = probe.get("token")
             if not xsrf:
                 raise GcError("assign_unexpected", "Colab's assign preflight returned no token.",
@@ -367,7 +399,7 @@ class ColabApi:
                         return landed, nbh
                     raise GcError("assign_unexpected", "Colab's assign reply had no endpoint.",
                                   details={"keys": sorted(result)})
-                return _with_id(result, nbh), nbh
+                return result, nbh
             except ColabApiError as error:
                 if error.reason == "throttled":
                     landed = self._find_quietly(nbh, shape)
@@ -400,7 +432,7 @@ class ColabApi:
         if SHAPES.get(shape):
             params["shape"] = SHAPES[shape]
         probe = self._request("GET", f"{COLAB}/tun/m/assign", params=params) or {}
-        return _with_id(probe, nbh) if isinstance(probe, dict) and probe.get("endpoint") else None
+        return probe if isinstance(probe, dict) and probe.get("endpoint") else None
 
     def unassign(self, endpoint: str, *, runtime_id: str | None = None) -> bool | None:
         """Release a runtime.
@@ -466,13 +498,22 @@ class ColabApi:
 
     # ---- liveness, from two independent signals ---------------------------------------------
 
-    def proxy_alive(self, url: str | None, token: str | None) -> bool | None:
+    def proxy_alive(self, url: str | None, token: str | None, expires: datetime | None = None) -> bool | None:
         """Ask the runtime itself (its Jupyter API through Colab's proxy).
 
-        True/False when it answered; None when it could not be asked.
+        True when it answers, False only on 404/410 (no such runtime behind
+        the proxy), None when it could not be asked. 401/403 are what an
+        expired proxy token gets (it lasts about an hour) and 5xx what a busy
+        edge gets: neither says the runtime is gone. A token known to be
+        expired is not even tried.
         """
         if not url or not token:
             return None
+        if expires is not None:
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            if expires <= datetime.now(timezone.utc):
+                return None
         try:
             response = requests.get(url.rstrip("/") + "/api/kernels",
                                     params={"authuser": "0", "colab-runtime-proxy-token": token},
@@ -482,28 +523,30 @@ class ColabApi:
             return None
         if response.status_code == 200:
             return True
-        if response.status_code in (401, 403, 404, 410, 502, 503):
+        if response.status_code in (404, 410):
             return False
         return None
 
     def confirm_gone(self, *, endpoint: str, url: str | None = None, token: str | None = None,
-                     runtime_id: str | None = None) -> bool:
-        """True only when two independent signals agree the runtime is gone.
+                     runtime_id: str | None = None, expires: datetime | None = None) -> bool | None:
+        """Whether two independent signals agree the runtime is gone.
 
-        Signal 1: it is missing from the listing. Signal 2: its own proxy no
-        longer answers, or - when it cannot be asked - the meter's runtime
-        count is not higher than what the listing shows.
+        Signal 1: it is missing from the listing. Signal 2: its own proxy
+        answers 404/410, or - when the proxy cannot be asked - the meter's
+        runtime count is not higher than what the listing shows. True: gone.
+        False: listed, answering, or the meter counts more. None: missing from
+        the listing but no second signal is available (meter unavailable).
         """
         live = self.assignments()
         if any(item.matches(endpoint, url, runtime_id) for item in live):
             return False
-        alive = self.proxy_alive(url, token)
+        alive = self.proxy_alive(url, token, expires)
         if alive is not None:
             return not alive
         try:
-            count = self.ccu_info().get("assignmentsCount")
+            count = self.ccu_info().get("assignmentsCount") or 0
         except GcError:
-            return False
+            return None
         return isinstance(count, int) and count <= len(live)
 
 
@@ -511,11 +554,13 @@ class PublicApi(ColabApi):
     """The public backend (colaboratory.googleapis.com), shaped like the tunnel one."""
 
     backend = "public"
+    # The meter is tunnel-only; once the tunnel is gone it cannot vouch for an empty listing.
+    meter_required = False
 
     def assignments(self) -> list[Assignment]:
         body = self._request("GET", f"{PUBLIC_API}/runtimes")
-        if body is None or body == {}:
-            return []
+        if body is None or body == {} or body == {"runtimes": []}:
+            return self._empty_listing()
         if not isinstance(body, dict) or not isinstance(body.get("runtimes", []), list):
             raise GcError("schema_changed", "The public API's runtime listing has an unexpected shape.",
                           details={"keys": sorted(body) if isinstance(body, dict) else type(body).__name__})
@@ -584,23 +629,33 @@ class PublicApi(ColabApi):
                     break
         if not runtime_id:
             return None
-        self._request("DELETE", f"{PUBLIC_API}/runtimes/{runtime_id}", params={"allowMissing": "true"},
-                      retry=True)
+        try:
+            self._request("DELETE", f"{PUBLIC_API}/runtimes/{runtime_id}", retry=True)
+        except ColabApiError as error:
+            if error.status == 404:
+                return None  # unproven, as on the tunnel: the caller confirms with the listing
+            raise
         return True
 
     def keep_alive(self, endpoint: str) -> str:
-        return "unsupported"
+        return "unsupported"  # no public keep-alive route; keepalive.py switches to exec
+
+
+def configured_backend(profile, backend: str | None = None) -> str:
+    """tunnel | public | auto: the argument, then the profile's `backend`, then GC_PROFILE_BACKEND."""
+    choice = (backend or (profile.raw.get("backend") if getattr(profile, "raw", None) else None)
+              or os.environ.get("GC_PROFILE_BACKEND") or "tunnel").lower()
+    if choice not in ("tunnel", "public", "auto"):
+        raise GcError("bad_backend", f"Unknown backend '{choice}'. Use tunnel, public or auto.", exit_code=2)
+    return choice
 
 
 def api_for(profile, credentials=None, *, retries: int = 3, backend: str | None = None):
     """The backend for a profile: profile `backend`, then GC_PROFILE_BACKEND, then tunnel."""
     from .oauth import load_credentials
 
+    choice = configured_backend(profile, backend)
     credentials = credentials or load_credentials(profile)
-    choice = (backend or (profile.raw.get("backend") if getattr(profile, "raw", None) else None)
-              or os.environ.get("GC_PROFILE_BACKEND") or "tunnel").lower()
-    if choice not in ("tunnel", "public", "auto"):
-        raise GcError("bad_backend", f"Unknown backend '{choice}'. Use tunnel, public or auto.", exit_code=2)
     if choice == "public":
         return PublicApi(credentials, quota_project=profile.quota_project, retries=retries)
     tunnel = ColabApi(credentials, quota_project=profile.quota_project, retries=retries)
@@ -614,12 +669,6 @@ def api_for(profile, credentials=None, *, retries: int = 3, backend: str | None 
             tunnel.close()
             return PublicApi(credentials, quota_project=profile.quota_project, retries=retries)
         return tunnel
-
-
-def _with_id(response: dict, nbh: str) -> dict:
-    response = dict(response)
-    response.setdefault("runtimeId", runtime_id_for(nbh))
-    return response
 
 
 def _decode(text: str, url: str = "") -> Any:

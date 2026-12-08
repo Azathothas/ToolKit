@@ -10,10 +10,18 @@ if (-not $uv) {
     exit 2
 }
 # Sync separately: a running gc_profile (a keep-alive, a long measurement) can
-# hold files uv wants to replace. Then run what is installed.
+# hold files uv wants to replace. Then run what is installed. A failed sync is
+# always reported, -q or not (new source on old packages fails at import with
+# nothing else saying why); with --json or GC_PROFILE_JSON=1 as a JSON line.
 & $uv.Source sync --frozen --quiet --project $PSScriptRoot 2>$null
-if ($LASTEXITCODE -ne 0 -and -not ($args -contains '-q' -or $args -contains '--quiet')) {
-    [Console]::Error.WriteLine('gc_profile: warning: could not update the environment (files in use?); running the installed version')
+if ($LASTEXITCODE -ne 0) {
+    $notice = 'could not update the environment (files in use?); running the installed version'
+    $words = if ($args -contains '--') { $args[0..([Array]::IndexOf($args, '--'))] } else { $args }
+    if ($env:GC_PROFILE_JSON -eq '1' -or $words -contains '--json') {
+        [Console]::Error.WriteLine('{"event": "env_sync_failed", "message": "' + $notice + '"}')
+    } else {
+        [Console]::Error.WriteLine("gc_profile: warning: $notice")
+    }
 }
 & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
 exit $LASTEXITCODE

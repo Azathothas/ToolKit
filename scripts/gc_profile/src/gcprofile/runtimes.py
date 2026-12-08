@@ -2,9 +2,11 @@
 
 Runtimes created here are written into the profile's own copy of the
 official CLI's sessions.json, so `gc_profile colab -- exec -s NAME` and every
-other official command work on them unchanged. Every assignment is written to
-the ledger the moment Colab returns it (and an interrupted one is reconciled
-and released), so nothing can be created and forgotten.
+other official command work on them unchanged. Every assignment is announced
+in the ledger before it is requested (`runtime.assigning`, keyed by its nbh)
+and recorded the moment Colab returns it, so even a process killed mid-assign
+leaves a trace that `ps` and `down --all` reconcile: nothing can be created
+and forgotten.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import uuid
@@ -22,35 +25,47 @@ from pathlib import Path, PurePosixPath
 
 from .config import NAME_RE, Config, Profile, config_path, profile_home, sessions_path
 from .errors import GcError, UsageError
-from .fsutil import atomic_write, no_window
-from .output import Output, kv, table
+from .fsutil import no_window
+from .output import Output, kv, rows_error, table
 
 SHAPE_ALIASES = {"standard": "standard", "std": "standard", "highmem": "highmem", "high-mem": "highmem",
                  "hm": "highmem", "high-ram": "highmem"}
 UPSTREAM_SHAPE = {"standard": "STANDARD", "highmem": "HIGH_RAM"}
 KEEPALIVE_MINUTES = (1.0, 240.0)
 UPLOAD_CHUNK = 8 << 20
+# Observed on Colab Pro: the 4th concurrent CPU runtime is refused with 412.
+RUNTIME_CAP = 3
+# An assign intent older than this, with no live process behind it, is settled by `ps` / `down --all`.
+STALE_INTENT = timedelta(minutes=30)
+LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,63}\Z")
 
 
 def add_commands(add) -> None:
-    p = add("up", "assign a CPU runtime (idempotent per name)", ("start", "new"))
+    p = add("up", "assign a CPU runtime (idempotent per name, across --profiles too)", ("start", "new"))
     p.add_argument("name_pos", nargs="?", metavar="NAME", help="session name (same as --name)")
     p.add_argument("--name", help="session name (default: random 6 hex)")
-    p.add_argument("--shape", default="standard", help="standard | highmem (default standard)")
+    p.add_argument("--shape", help="standard | highmem (default standard); an existing NAME of another "
+                                   "shape is refused")
     p.add_argument("--high-mem", action="store_true", help="same as --shape highmem")
     p.add_argument("--keepalive", type=float, nargs="?", const=20.0, metavar="MIN",
                    help="start a keep-alive supervisor (default every 20 min)")
+    p.add_argument("--max-hours", type=float, default=24.0,
+                   help="with --keepalive: stop it after this long (default 24, max 168)")
     p.add_argument("--wait", action="store_true", help="also start the kernel and wait until it answers")
     p.add_argument("--cpu", metavar="REGEX",
                    help="re-roll until /proc/cpuinfo's model matches (e.g. EPYC); rejected runtimes are released")
     p.add_argument("--max-tries", type=int, default=6, help="with --cpu: allocations to try (default 6)")
     p.add_argument("--profiles", help="failover list: the first of these profiles that can assign now "
                                       "(not throttled, under budget and the 3-runtime cap) gets the runtime")
-    p.add_argument("--force", action="store_true", help="ignore the local assign budget and cooldown")
+    p.add_argument("--label", action="append", default=[], metavar="K=V",
+                   help="tag the runtime in the ledger (repeatable); shown by ps, selectable by down --all --label")
+    p.add_argument("--force", action="store_true", help="ignore the local assign budget, cooldown and cap check")
 
     p = add("adopt", "give a runtime gc_profile did not start a local name (e.g. one opened in a browser)")
-    p.add_argument("endpoint", help="endpoint from gc_profile ps")
-    p.add_argument("--name", required=True)
+    p.add_argument("endpoint", nargs="?", help="endpoint from gc_profile ps")
+    p.add_argument("--name")
+    p.add_argument("--all-unnamed", action="store_true",
+                   help="adopt every listed runtime that has no local name (another machine's, a browser's)")
 
     p = add("ps", "list runtimes on the server, with local names and age", ("sessions",))
     p.add_argument("--all", action="store_true", help="every signed-in profile")
@@ -60,19 +75,24 @@ def add_commands(add) -> None:
     p = add("down", "release a runtime (unassign) and stop its keep-alive", ("stop",))
     p.add_argument("target", nargs="?", help="session name or endpoint (default: the only one)")
     p.add_argument("--all", action="store_true", help="every runtime gc_profile knows for the profile")
+    p.add_argument("--all-profiles", action="store_true", help="--all, for every signed-in profile")
     p.add_argument("--include-foreign", action="store_true",
                    help="with --all: also runtimes gc_profile did not create (browser notebooks, GPUs)")
+    p.add_argument("--label", action="append", default=[], metavar="K=V",
+                   help="with --all: only runtimes started with these labels")
 
-    p = add("exec", "run Python on a runtime's kernel: -- CODE, -f FILE, or stdin")
+    p = add("exec", "run Python on a runtime's kernel: -- CODE, -f FILE, or -f - (stdin)")
     p.add_argument("target", nargs="?", help="session name (default: the only one)")
     p.add_argument("code", nargs="*", help=argparse_hidden())
-    p.add_argument("-f", "--file")
-    p.add_argument("--timeout", type=float, default=0, help="idle timeout in seconds (0: none)")
+    p.add_argument("-f", "--file", help="file with the code; - reads stdin")
+    p.add_argument("--timeout", type=float, default=0,
+                   help="idle timeout in seconds (0: none); on timeout the cell is interrupted")
 
     p = add("sh", "run a bash command on a runtime through its kernel (no SSH needed)", ("shell",))
     p.add_argument("target", nargs="?")
     p.add_argument("cmd", nargs="*", help=argparse_hidden())
-    p.add_argument("--timeout", type=float, default=0, help="idle timeout in seconds (0: none)")
+    p.add_argument("--timeout", type=float, default=0,
+                   help="idle timeout in seconds (0: none); on timeout the command is interrupted")
 
     p = add("ssh", "Colab's own SSH into a runtime: interactive, or one command after --")
     p.add_argument("target", nargs="?")
@@ -89,12 +109,13 @@ def add_commands(add) -> None:
     p.add_argument("--write", action="store_true",
                    help="write ~/.gc_profiles.d/ssh_config (Include it from ~/.ssh/config)")
 
-    p = add("put", "upload a local file (default destination /content/NAME)")
+    p = add("put", "upload a local file (default destination /content/NAME; relative paths are under /content)")
     p.add_argument("target")
     p.add_argument("local")
     p.add_argument("remote", nargs="?")
 
-    p = add("get", "download a file from a runtime (default: into the current directory)")
+    p = add("get", "download a file from a runtime (relative paths are under /content; default: into the "
+                   "current directory)")
     p.add_argument("target")
     p.add_argument("remote")
     p.add_argument("local", nargs="?")
@@ -105,7 +126,7 @@ def add_commands(add) -> None:
     p.add_argument("target", nargs="?")
     p.add_argument("--interval", type=float, default=20.0, help="minutes between pings (default 20)")
     p.add_argument("--mode", choices=("ping", "exec", "both"), default="both",
-                   help="ping: keep-alive route; exec: no-op kernel execution; both (default)")
+                   help="ping: keep-alive route (tunnel backend only); exec: no-op kernel execution; both (default)")
     p.add_argument("--max-hours", type=float, default=24.0, help="stop after this long (default 24, max 168)")
 
     from . import measure, tailscale
@@ -133,15 +154,20 @@ def _api(profile: Profile, **kwargs):
 
 
 def _store(profile: Profile):
-    from colab_cli.state import StateStore
+    from .compat import state_store
 
     path = sessions_path(profile.name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    return StateStore(str(path))
+    return state_store(str(path))
 
 
 def _local_sessions(profile: Profile) -> dict:
     return _store(profile).list()
+
+
+def _liveness(state) -> dict:
+    """What confirm_gone needs from a local session (its proxy is the second signal)."""
+    return {"endpoint": state.endpoint, "url": state.url, "token": state.token, "expires": state.token_expires_at}
 
 
 def _pick(profile: Profile, target: str | None, *, assignments=None):
@@ -178,13 +204,19 @@ def _named(profile: Profile, target: str | None):
     return name, state, endpoint
 
 
-def _ledger_create_at(endpoint: str, records=None) -> str | None:
+def _created(endpoint: str, records=None) -> dict:
+    """The latest runtime.create for an endpoint; {} if gc_profile never recorded one."""
     from . import ledger
 
     for item in reversed(records if records is not None else ledger.entries()):
         if item.get("event") == "runtime.create" and item.get("endpoint") == endpoint:
-            return item.get("at")
-    return None
+            return item
+    return {}
+
+
+def _origin(created: dict) -> str | None:
+    """The backend a runtime was created through (lines from before backends existed are tunnel ones)."""
+    return (created.get("backend") or "tunnel") if created else None
 
 
 def _age(at: str | None) -> str | None:
@@ -198,14 +230,24 @@ def _age(at: str | None) -> str | None:
     return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
+def _labels(words: list[str] | None) -> dict | None:
+    labels = {}
+    for word in words or []:
+        key, sep, value = word.partition("=")
+        if not sep or not LABEL_RE.match(key) or len(value) > 200:
+            raise UsageError(f"--label '{word}' is not KEY=VALUE (key: letters, digits, . _ -).")
+        labels[key] = value
+    return labels or None
+
+
 def _write_session(profile: Profile, name: str, response: dict, shape: str):
-    from colab_cli.state import SessionState
+    from .compat import session_state
 
     proxy = response.get("runtimeProxyInfo") or {}
     expires = None
     if proxy.get("tokenExpiresInSeconds"):
         expires = datetime.now(timezone.utc) + timedelta(seconds=int(proxy["tokenExpiresInSeconds"]))
-    state = SessionState(
+    state = session_state(
         name=name, token=proxy.get("token", ""), url=proxy.get("url", ""), endpoint=response["endpoint"],
         token_expires_at=expires, variant="DEFAULT", accelerator=str(response.get("accelerator") or "NONE"),
         machine_shape=UPSTREAM_SHAPE[shape],
@@ -214,66 +256,126 @@ def _write_session(profile: Profile, name: str, response: dict, shape: str):
     return state
 
 
+def _check_cap(api, profile: Profile) -> None:
+    """Refuse locally at Colab's runtime cap: a refused POST still counts toward the throttle."""
+    try:
+        count = api.ccu_info().get("assignmentsCount") or 0
+    except GcError:
+        return  # no meter: Colab decides
+    if isinstance(count, int) and count >= RUNTIME_CAP:
+        raise GcError("too_many_assignments",
+                      f"Profile '{profile.name}' already holds {count} runtimes (Colab's cap is {RUNTIME_CAP}).",
+                      hint="Stop one (gc_profile down) or use another profile (gc_profile up --profiles a,b); "
+                           "--force asks Colab anyway.",
+                      details={"assignmentsCount": count, "local": True})
+
+
 def assign_tracked(api, profile: Profile, *, shape: str, name: str | None, purpose: str,
-                   run: str | None = None, force: bool = False) -> tuple[dict, str, float]:
+                   run: str | None = None, force: bool = False, labels: dict | None = None) -> tuple[dict, str, float]:
     """Assign a runtime and put it in the ledger before anything else can fail.
 
-    Refuses locally while the account is cooling down or over its assign
-    budget (see throttle.py). On an interruption or error mid-assign, the same
-    `nbh` is re-read: a runtime that landed anyway is released and recorded;
-    if that release fails it stays open in the ledger, loudly.
-    Returns (response, nbh, seconds).
+    Per profile and under one lock: refuse locally while the account is
+    cooling down, over its assign budget (see throttle.py) or at the runtime
+    cap; record `runtime.assigning` (closed by create / create_failed); POST.
+    On an interruption or error mid-assign, the same `nbh` is re-read: a
+    runtime that landed anyway is released and recorded; if that release
+    fails it stays open in the ledger, loudly. Returns (response, nbh, seconds).
     """
     from . import ledger, throttle
     from .colab import notebook_hash
 
-    if not force:
-        throttle.check(profile)
-    nbh = notebook_hash()
-    started = datetime.now(timezone.utc)
-    try:
-        response, nbh = api.assign(shape=shape, nbh=nbh)
-    except BaseException as error:
-        landed = None
+    with throttle.assign_lock(profile):
+        if not force:
+            throttle.check(profile)
+            _check_cap(api, profile)
+        nbh = notebook_hash()
+        intent = {"profile": profile.name, "name": name, "shape": shape, "nbh": nbh, "backend": api.backend,
+                  "purpose": purpose, "run": run, "labels": labels}
+        # Written before the POST: if this process is killed outright, ps and
+        # down --all find the runtime by this nbh.
+        ledger.record("runtime.assigning", **intent)
+        started = datetime.now(timezone.utc)
         try:
-            landed = api.find(nbh, shape=shape)
-        except BaseException:  # best effort; the original error is what matters
-            pass
-        if landed:
-            ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
-                          endpoint=landed["endpoint"], key=landed["endpoint"], shape=shape, nbh=nbh,
-                          runtimeId=landed.get("runtimeId"), backend=api.backend, purpose=purpose, run=run,
-                          note="landed during a failed or interrupted assign")
+            response, nbh = api.assign(shape=shape, nbh=nbh)
+        except BaseException as error:
+            landed = None
             try:
-                if api.unassign(landed["endpoint"], runtime_id=landed.get("runtimeId")):
-                    ledger.record("runtime.release", profile=profile.name, name=name, endpoint=landed["endpoint"],
-                                  key=landed["endpoint"], run=run, note="released after a failed assign")
-            except BaseException:
-                import sys as _sys
-
-                print(f"warn: runtime {landed['endpoint']} landed during a failed assign and could not be "
-                      f"released; it stays open in the ledger (gc_profile -p {profile.name} down "
-                      f"{landed['endpoint']})", file=_sys.stderr)
-        reason = error.reason if isinstance(error, GcError) else type(error).__name__
-        if reason == "throttled":
-            throttle.note_throttled(profile)
-        ledger.record("runtime.create_failed", profile=profile.name, name=name, shape=shape, nbh=nbh,
-                      reason=reason, status=getattr(error, "details", {}).get("status") if isinstance(error, GcError)
-                      else None, backend=getattr(api, "backend", None), run=run)
-        raise
-    throttle.note_success(profile)
-    seconds = round((datetime.now(timezone.utc) - started).total_seconds(), 2)
-    endpoint = response["endpoint"]
-    ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name, endpoint=endpoint,
-                  key=endpoint, shape=shape, serverShape=response.get("machineShape"), nbh=nbh,
-                  runtimeId=response.get("runtimeId"), backend=api.backend, seconds=seconds, purpose=purpose, run=run)
+                landed = api.find(nbh, shape=shape)
+            except BaseException:  # best effort; the original error is what matters
+                pass
+            if landed:
+                ledger.record("runtime.create", **intent, email=profile.email, endpoint=landed["endpoint"],
+                              key=landed["endpoint"], runtimeId=landed.get("runtimeId"),
+                              note="landed during a failed or interrupted assign")
+                try:
+                    if api.unassign(landed["endpoint"], runtime_id=landed.get("runtimeId")):
+                        ledger.record("runtime.release", profile=profile.name, name=name, endpoint=landed["endpoint"],
+                                      key=landed["endpoint"], run=run, note="released after a failed assign")
+                except BaseException:
+                    print(f"warn: runtime {landed['endpoint']} landed during a failed assign and could not be "
+                          f"released; it stays open in the ledger (gc_profile -p {profile.name} down "
+                          f"{landed['endpoint']})", file=sys.stderr)
+            reason = error.reason if isinstance(error, GcError) else type(error).__name__
+            if reason == "throttled":
+                throttle.note_throttled(profile)
+            ledger.record("runtime.create_failed", profile=profile.name, name=name, shape=shape, nbh=nbh,
+                          reason=reason, status=error.details.get("status") if isinstance(error, GcError) else None,
+                          backend=api.backend, run=run)
+            raise
+        throttle.note_success(profile)
+        seconds = round((datetime.now(timezone.utc) - started).total_seconds(), 2)
+        endpoint = response["endpoint"]
+        ledger.record("runtime.create", **intent, email=profile.email, endpoint=endpoint, key=endpoint,
+                      serverShape=response.get("machineShape"), runtimeId=response.get("runtimeId"), seconds=seconds)
     return response, nbh, seconds
 
 
+def reconcile_intents(api, profile: Profile, out: Output) -> list[str]:
+    """Settle assigns whose process died between the POST and the ledger.
+
+    A runtime that landed under the intent's nbh is recorded as created (so
+    it is managed and `down --all` releases it); an intent with nothing
+    behind it is closed as abandoned. Intents of a live process younger than
+    STALE_INTENT are still in progress and left alone. Returns the endpoints
+    found.
+    """
+    from . import ledger
+    from .keepalive import process_started
+
+    found = []
+    now = datetime.now(timezone.utc)
+    for item in ledger.open_items():
+        if (item.get("event") != "runtime.assigning" or item.get("profile") != profile.name
+                or item.get("backend", api.backend) != api.backend or not item.get("nbh")):
+            continue
+        at = ledger.parse_at(item.get("at"))
+        running = item.get("host") == socket.gethostname() and process_started(item.get("pid")) is not None
+        if running and at is not None and now - at < STALE_INTENT:
+            continue
+        try:
+            landed = api.find(item["nbh"], shape=item.get("shape") or "standard")
+        except GcError as error:
+            out.warn(f"could not reconcile an interrupted assign ({item['nbh']}): {error.reason}")
+            continue
+        fields = {k: item.get(k) for k in ("profile", "name", "shape", "nbh", "purpose", "run", "labels")}
+        if landed:
+            ledger.record("runtime.create", **fields, email=profile.email, endpoint=landed["endpoint"],
+                          key=landed["endpoint"], runtimeId=landed.get("runtimeId"), backend=api.backend,
+                          note="reconciled: the assigning process died before recording it")
+            out.warn(f"found {landed['endpoint']} from an interrupted assign ({item.get('name') or 'unnamed'}); "
+                     "it is in the ledger now")
+            found.append(landed["endpoint"])
+        else:
+            ledger.record("runtime.create_failed", profile=profile.name, name=item.get("name"), shape=item.get("shape"),
+                          nbh=item["nbh"], reason="abandoned", backend=api.backend, run=item.get("run"))
+    return found
+
+
 def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = None,
-                token: str | None = None, runtime_id: str | None = None, wait: float = 30.0) -> bool | None:
+                token: str | None = None, runtime_id: str | None = None, expires=None,
+                wait: float = 30.0) -> bool | None:
     """True only with two signals: a successful unassign (or the runtime's own
-    proxy no longer answering, or the meter agreeing) AND absence from the
+    proxy answering 404/410, or the meter agreeing) AND absence from the
     listing. None when the signals disagree after `wait` seconds."""
     import time as _time
 
@@ -287,12 +389,12 @@ def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = 
         if not present:
             if released is True:
                 return True
-            alive = api.proxy_alive(url, token)
+            alive = api.proxy_alive(url, token, expires)
             if alive is False:
                 return True
             if alive is None:
                 try:
-                    count = api.ccu_info().get("assignmentsCount")
+                    count = api.ccu_info().get("assignmentsCount") or 0
                 except GcError:
                     count = None
                 if isinstance(count, int) and count <= len(live):
@@ -304,12 +406,27 @@ def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = 
 
 def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, run: str | None = None,
                     state=None, runtime_id: str | None = None) -> dict:
-    """Unassign, verify with two signals, record. The ledger closes only on proof."""
+    """Unassign, verify with two signals, record. The ledger closes only on proof.
+
+    A runtime is released and verified through the backend that created it:
+    another backend's "released" or "not listed" says nothing about it.
+    """
     from . import ledger
 
+    created = _created(endpoint)
+    origin = _origin(created)
+    result = {"name": name, "endpoint": endpoint, "released": False, "verifiedGone": None, "error": None}
+    if origin and origin != api.backend:
+        result["error"] = {"reason": "backend_mismatch",
+                           "message": f"{endpoint} was created through the {origin} backend; this call uses "
+                                      f"{api.backend}, which cannot release or verify it.",
+                           "hint": f"gc_profile -p {profile.name} down {endpoint} uses the backend that created it."}
+        return result
+    if api.backend == "public":
+        runtime_id = runtime_id or created.get("runtimeId")
     url = getattr(state, "url", None)
     token = getattr(state, "token", None)
-    runtime_id = runtime_id or _ledger_runtime_id(endpoint)
+    expires = getattr(state, "token_expires_at", None)
     error = None
     released: bool | None = None
     try:
@@ -317,26 +434,22 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
     except GcError as failure:
         error = failure.as_dict()
     gone = verify_gone(api, endpoint=endpoint, released=released, url=url, token=token, runtime_id=runtime_id,
-                       wait=30 if error is None else 5)
+                       expires=expires, wait=30 if error is None else 5)
     tracked = any(i.get("endpoint") == endpoint for i in ledger.open_items())
     if gone is True and (released or tracked):
         ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
                       endpoint=endpoint, key=endpoint, verifiedGone=True, run=run)
+    if gone is True and error is not None:
+        # The unassign call failed, yet the runtime is verifiably gone: done, with a warning.
+        result["warning"] = error
+        error = None
     if error is None and gone is not True:
         error = {"reason": "release_unverified",
                  "message": f"{endpoint}: the release could not be confirmed (still listed, or the signals disagree); "
                             "it stays open in the ledger.",
                  "hint": f"Check with gc_profile -p {profile.name} ps, then retry gc_profile -p {profile.name} down {endpoint}."}
-    return {"name": name, "endpoint": endpoint, "released": bool(released), "verifiedGone": gone, "error": error}
-
-
-def _ledger_runtime_id(endpoint: str) -> str | None:
-    from . import ledger
-
-    for item in reversed(ledger.entries()):
-        if item.get("event") == "runtime.create" and item.get("endpoint") == endpoint:
-            return item.get("runtimeId")
-    return None
+    result.update(released=bool(released), verifiedGone=gone, error=error)
+    return result
 
 
 def _check_interval(minutes: float | None) -> None:
@@ -346,44 +459,79 @@ def _check_interval(minutes: float | None) -> None:
 
 # ---- up / ps / down ----------------------------------------------------------------------------
 
+def _cpu_pattern(args):
+    if not getattr(args, "cpu", None):
+        return None
+    try:
+        pattern = re.compile(args.cpu, re.I)
+    except re.error as error:
+        raise UsageError(f"--cpu is not a valid regular expression: {error}") from None
+    if not 1 <= args.max_tries <= 20:
+        raise UsageError("--max-tries must be 1-20.")
+    return pattern
+
+
+def _candidates(config: Config, args) -> list[Profile]:
+    if not args.profiles:
+        return [config.resolve(getattr(args, "profile", None))]
+    if getattr(args, "profile", None):
+        raise UsageError("Give either -p or --profiles, not both.")
+    words = [word.strip() for word in args.profiles.split(",") if word.strip()]
+    if not words:
+        raise UsageError("--profiles needs at least one profile, e.g. --profiles a,b")
+    resolved = {}
+    for word in words:
+        profile = config.resolve(word)
+        resolved.setdefault(profile.name, profile)
+    return list(resolved.values())
+
+
 def cmd_up(args, out: Output):
+    from contextlib import ExitStack
+
+    from .config import profile_dir
+    from .fsutil import locked
+
     config = Config.load()
-    shape = "highmem" if args.high_mem else SHAPE_ALIASES.get(args.shape.lower())
-    if shape is None:
+    wanted = "highmem" if args.high_mem else (SHAPE_ALIASES.get(args.shape.lower()) if args.shape else None)
+    if args.shape and wanted is None:
         raise UsageError(f"Unknown shape '{args.shape}'. Use standard or highmem.")
+    shape = wanted or "standard"
     name = args.name or args.name_pos or uuid.uuid4().hex[:6]
     if not NAME_RE.match(name):
         raise UsageError(f"'{name}' is not a valid session name.")
     _check_interval(args.keepalive)
-    if args.profiles:
-        candidates = [config.resolve(word.strip()) for word in args.profiles.split(",") if word.strip()]
-    else:
-        candidates = [config.resolve(getattr(args, "profile", None))]
-    skipped: list[dict] = []
-    for index, profile in enumerate(candidates):
-        try:
-            data = _up_one(profile, name, shape, args, out)
-        except GcError as error:
-            failover = error.reason in ("throttled", "assign_budget_exhausted", "too_many_assignments",
-                                        "unavailable", "auth_required", "token_revoked", "account_mismatch")
-            if not failover or index == len(candidates) - 1:
-                if skipped:
-                    error.details = {**error.details, "skippedProfiles": skipped}
-                raise
-            skipped.append({"profile": profile.name, "reason": error.reason})
-            out.warn(f"{profile.name}: {error.reason}; trying {candidates[index + 1].name}.")
-            continue
-        if skipped:
-            data["skippedProfiles"] = skipped
-        break
+    if not 0 < args.max_hours <= 168:
+        raise UsageError("--max-hours must be more than 0 and at most 168.")
+    _cpu_pattern(args)
+    _labels(args.label)
+    candidates = _candidates(config, args)
+    # One `up NAME` at a time across every candidate account: two concurrent
+    # ones - or a retry that fails over differently - would each assign. The
+    # locks are taken in a fixed order, so two calls never deadlock.
+    with ExitStack() as stack:
+        for profile in sorted(candidates, key=lambda p: p.name):
+            stack.enter_context(locked(profile_dir(profile.name) / "locks" / f"up-{name}.lock", timeout=600))
+        data = _up_existing(candidates, name, wanted, args, out) or _up_failover(candidates, name, shape, args, out)
     profile_used = config.resolve(data["profile"])
-    if args.wait:
-        out.info("Starting the kernel...")
-        result = _exec_capture(profile_used, name, "import platform, os; print(platform.node(), os.cpu_count())", 300)
-        data["kernel"] = {"ok": result.exit_code == 0, "output": result.stdout.strip()[-400:]}
-    if args.keepalive:
-        data["keepalive"] = _keepalive_start(profile_used, name, interval=args.keepalive, mode="both", max_hours=24,
-                                             out=out)
+    error, error_code = None, 1
+    try:
+        if args.wait:
+            out.info("Starting the kernel...")
+            result = _exec_capture(profile_used, name, "import platform, os; print(platform.node(), os.cpu_count())",
+                                   300)
+            data["kernel"] = {"ok": result.exit_code == 0, "output": result.stdout.strip()[-400:]}
+            if result.exit_code != 0:
+                raise GcError("kernel_not_ready", f"The kernel of '{name}' answered with exit {result.exit_code}.",
+                              details={"stderr": result.stderr[-400:]})
+        if args.keepalive:
+            data["keepalive"] = _keepalive_start(profile_used, name, interval=args.keepalive, mode="both",
+                                                 max_hours=args.max_hours, out=out)
+    except GcError as failure:
+        # The runtime exists and bills: the answer still names it, so it can be released or retried.
+        error, error_code = failure.as_dict(), failure.exit_code
+        error["details"] = {**error.get("details", {}), "profile": data["profile"], "name": name,
+                            "endpoint": data.get("endpoint"), "assigned": True}
 
     def human(d):
         rows = [("profile", d["profile"]), ("name", name), ("endpoint", d.get("endpoint")), ("shape", d.get("shape")),
@@ -393,7 +541,10 @@ def cmd_up(args, out: Output):
         if d.get("ratePerHour") is not None:
             rows.append(("account rate", f"{d['ratePerHour']} CU/h"))
         if d.get("cpuModel"):
-            rows.append(("cpu", f"{d['cpuModel']} (after {len(d['cpuAttempts'])} tries)"))
+            rows.append(("cpu", d["cpuModel"] + (f" (after {len(d['cpuAttempts'])} tries)" if d.get("cpuAttempts")
+                                                 else "")))
+        if d.get("labels"):
+            rows.append(("labels", ", ".join(f"{k}={v}" for k, v in d["labels"].items())))
         if d.get("kernel"):
             rows.append(("kernel", d["kernel"]["output"] or ("ok" if d["kernel"]["ok"] else "FAILED")))
         if d.get("keepalive"):
@@ -405,36 +556,89 @@ def cmd_up(args, out: Output):
                              f"gc_profile -p {p} down {name}"))
         print(kv(rows))
 
-    out.result(data, human)
+    out.result(data, human, error=error, exit_code=error_code)
 
 
-def _up_one(profile: Profile, name: str, shape: str, args, out: Output) -> dict:
-    from .config import profile_dir
-    from .fsutil import locked
+def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, out: Output) -> dict | None:
+    """The live runtime already called NAME in any candidate account, or None.
 
-    # One `up NAME` at a time per profile: two concurrent ones would both assign.
-    with locked(profile_dir(profile.name) / "locks" / f"up-{name}.lock", timeout=600):
+    A session missing from the listing is forgotten only when a second signal
+    agrees it is gone; otherwise assigning would make a duplicate.
+    """
+    from . import ledger
+
+    for profile in candidates:
+        existing = _local_sessions(profile).get(name)
+        if existing is None:
+            continue
         with _api(profile) as api:
-            existing = _local_sessions(profile).get(name)
-            if existing is not None:
-                live = api.refresh_proxy(existing.endpoint, url=existing.url)
-                if live is not None:
-                    out.info(f"'{name}' is already up ({live.endpoint}, {live.shape}).")
-                    return {"profile": profile.name, "name": name, "changed": False, **live.public()}
-                if not api.confirm_gone(endpoint=existing.endpoint, url=existing.url, token=existing.token):
+            live = api.refresh_proxy(existing.endpoint, url=existing.url)
+            if live is None:
+                gone = api.confirm_gone(**_liveness(existing))
+                if gone is False:
                     raise GcError("listing_inconsistent",
                                   f"'{name}' ({existing.endpoint}) is missing from Colab's listing but still answers.",
                                   hint="Refusing to assign a duplicate; retry in a minute, or down it first.")
-                from . import ledger
-
+                if gone is None:
+                    raise GcError("meter_unavailable",
+                                  f"'{name}' ({existing.endpoint}) is missing from Colab's listing and nothing "
+                                  "can confirm it is gone (its proxy cannot be asked, the meter is unavailable).",
+                                  hint="Refusing to assign a duplicate; retry in a minute, or down it first.")
                 _store(profile).remove(name)
                 ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=existing.endpoint,
                               key=existing.endpoint, note="confirmed gone at up")
-            response, seconds, attempts = _assign_matching(api, profile, name, shape, args, out)
-            meter = _safe_meter(api) or {}
+                continue
+        details = {"profile": profile.name, "name": name, "endpoint": live.endpoint, "shape": live.shape}
+        if shape and live.shape != shape:
+            raise GcError("session_exists_different_shape",
+                          f"'{name}' is already up in '{profile.name}' as {live.shape}, not {shape}.",
+                          hint=f"Use another name, or release it first: gc_profile -p {profile.name} down {name}",
+                          details=details)
+        data = {"profile": profile.name, "name": name, "changed": False, **live.public()}
+        pattern = _cpu_pattern(args)
+        if pattern is not None:
+            model = _cpu_model(profile, name)
+            if not pattern.search(model):
+                raise GcError("session_exists_different_cpu",
+                              f"'{name}' is already up in '{profile.name}' with a {model}, not /{args.cpu}/.",
+                              hint=f"Use another name, or release it first: gc_profile -p {profile.name} down {name}",
+                              details={**details, "cpuModel": model})
+            data["cpuModel"] = model
+        out.info(f"'{name}' is already up in '{profile.name}' ({live.endpoint}, {live.shape}).")
+        return data
+    return None
+
+
+FAILOVER = ("throttled", "assign_budget_exhausted", "too_many_assignments", "unavailable", "auth_required",
+            "token_revoked", "account_mismatch")
+
+
+def _up_failover(candidates: list[Profile], name: str, shape: str, args, out: Output) -> dict:
+    skipped: list[dict] = []
+    for index, profile in enumerate(candidates):
+        try:
+            data = _up_one(profile, name, shape, args, out)
+        except GcError as error:
+            if error.reason not in FAILOVER or index == len(candidates) - 1:
+                if skipped:
+                    error.details = {**error.details, "skippedProfiles": skipped}
+                raise
+            skipped.append({"profile": profile.name, "reason": error.reason})
+            out.warn(f"{profile.name}: {error.reason}; trying {candidates[index + 1].name}.")
+            continue
+        if skipped:
+            data["skippedProfiles"] = skipped
+        return data
+    raise AssertionError("unreachable: candidates is never empty")
+
+
+def _up_one(profile: Profile, name: str, shape: str, args, out: Output) -> dict:
+    with _api(profile) as api:
+        response, seconds, attempts = _assign_matching(api, profile, name, shape, args, out)
+        meter = _safe_meter(api) or {}
     data = {"profile": profile.name, "name": name, "changed": True, "endpoint": response["endpoint"],
             "shape": shape, "secondsToAssign": seconds, "backend": api.backend,
-            "url": (response.get("runtimeProxyInfo") or {}).get("url"),
+            "url": (response.get("runtimeProxyInfo") or {}).get("url"), "labels": _labels(getattr(args, "label", None)),
             "ratePerHour": meter.get("consumptionRateHourly"), "balance": meter.get("currentBalance")}
     if attempts:
         data["cpuAttempts"] = attempts
@@ -456,22 +660,21 @@ def _cpu_model(profile: Profile, name: str) -> str:
 
 
 def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Output):
-    """Assign; with --cpu, keep re-rolling (release + assign) until the CPU model matches."""
-    pattern = None
-    if args.cpu:
-        try:
-            pattern = re.compile(args.cpu, re.I)
-        except re.error as error:
-            raise UsageError(f"--cpu is not a valid regular expression: {error}") from None
-        if not 1 <= args.max_tries <= 20:
-            raise UsageError("--max-tries must be 1-20.")
+    """Assign; with --cpu, keep re-rolling (release + assign) until the CPU model matches.
+
+    A rejected runtime's session is removed only after its release is
+    verified; if it is not, re-rolling stops (with the session kept) rather
+    than leave a nameless runtime billing.
+    """
+    pattern = _cpu_pattern(args)
     tries = args.max_tries if pattern else 1
+    labels = _labels(getattr(args, "label", None))
     attempts: list[dict] = []
     for attempt in range(1, tries + 1):
         out.info(f"Assigning a {shape} CPU runtime for '{profile.name}' as '{name}'"
                  + (f" (try {attempt}/{tries}, want CPU /{args.cpu}/)" if pattern else "") + "...")
         response, _nbh, seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="up",
-                                                 force=getattr(args, "force", False))
+                                                 force=getattr(args, "force", False), labels=labels)
         _write_session(profile, name, response, shape)
         if pattern is None:
             return response, seconds, attempts
@@ -484,34 +687,78 @@ def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Ou
             out.info(f"Got {model}.")
             return response, seconds, attempts
         out.info(f"Got {model}; releasing and trying again.")
-        release_tracked(api, profile, response["endpoint"], name=name, runtime_id=response.get("runtimeId"))
+        released = release_tracked(api, profile, response["endpoint"], name=name,
+                                   state=_local_sessions(profile).get(name), runtime_id=response.get("runtimeId"))
+        attempts[-1]["release"] = {key: released[key] for key in ("released", "verifiedGone", "error")}
+        if released["error"]:
+            raise GcError("reroll_release_failed",
+                          f"Could not release the rejected runtime {response['endpoint']}; stopped re-rolling.",
+                          hint=f"It keeps the name '{name}': gc_profile -p {profile.name} down {name}",
+                          details={"profile": profile.name, "name": name, "endpoint": response["endpoint"],
+                                   "attempts": attempts})
         _store(profile).remove(name)
     raise GcError("cpu_not_matched", f"No {shape} runtime with a CPU matching /{args.cpu}/ in {tries} tries.",
                   hint="Raise --max-tries, loosen --cpu, or try later; see `measure summarize` for what Colab hands out.",
                   details={"attempts": attempts})
 
 
+def _adopt_name(endpoint: str, taken) -> str:
+    base = "a-" + re.sub(r"[^a-z0-9]", "", endpoint.lower())[-6:]
+    name, suffix = base, 2
+    while name in taken:
+        name, suffix = f"{base}-{suffix}", suffix + 1
+    return name
+
+
 def cmd_adopt(args, out: Output):
     from . import ledger
 
     profile = _resolve_profile(args)
-    if not NAME_RE.match(args.name):
+    if args.all_unnamed:
+        if args.endpoint or args.name:
+            raise UsageError("--all-unnamed names the runtimes itself; give no ENDPOINT or --name.")
+    elif not args.endpoint or not args.name:
+        raise UsageError("Give ENDPOINT --name NAME, or --all-unnamed.")
+    elif not NAME_RE.match(args.name):
         raise UsageError(f"'{args.name}' is not a valid session name.")
-    if args.name in _local_sessions(profile):
+    sessions = _local_sessions(profile)
+    if args.name in sessions:
         raise GcError("session_exists", f"'{args.name}' already names a runtime in '{profile.name}'.")
     with _api(profile) as api:
-        item = next((a for a in api.assignments() if a.endpoint == args.endpoint), None)
-    if item is None:
-        raise GcError("runtime_not_found", f"{args.endpoint} is not among '{profile.name}''s runtimes.",
-                      hint="See: gc_profile ps")
-    if item.shape not in UPSTREAM_SHAPE or not item.url or not item.token:
-        raise GcError("not_adoptable", f"{args.endpoint} ({item.variant}/{item.shape}) cannot be adopted.")
-    _write_session(profile, args.name, item.response(), item.shape)
-    if not any(i.get("endpoint") == item.endpoint for i in ledger.open_items()):
-        ledger.record("runtime.create", profile=profile.name, email=profile.email, name=args.name,
-                      endpoint=item.endpoint, key=item.endpoint, shape=item.shape, purpose="adopt")
-    out.result({"profile": profile.name, "name": args.name, **item.public()},
-               lambda d: print(f"adopted {d['endpoint']} as '{d['name']}'"))
+        live = api.assignments()
+        backend = api.backend
+    if args.all_unnamed:
+        named = {state.endpoint for state in sessions.values()}
+        picks = [item for item in live if item.endpoint not in named]
+    else:
+        picks = [item for item in live if item.endpoint == args.endpoint]
+        if not picks:
+            raise GcError("runtime_not_found", f"{args.endpoint} is not among '{profile.name}''s runtimes.",
+                          hint="See: gc_profile ps")
+    taken = set(sessions)
+    adopted, skipped = [], []
+    open_endpoints = {i.get("endpoint") for i in ledger.open_items()}
+    for item in picks:
+        if item.shape not in UPSTREAM_SHAPE or not item.url or not item.token:
+            if not args.all_unnamed:
+                raise GcError("not_adoptable", f"{item.endpoint} ({item.variant}/{item.shape}) cannot be adopted.")
+            skipped.append({"endpoint": item.endpoint, "variant": item.variant, "shape": item.shape})
+            continue
+        name = args.name or _adopt_name(item.endpoint, taken)
+        taken.add(name)
+        _write_session(profile, name, item.response(), item.shape)
+        if item.endpoint not in open_endpoints:
+            ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
+                          endpoint=item.endpoint, key=item.endpoint, shape=item.shape, backend=backend,
+                          runtimeId=item.runtime_id, purpose="adopt")
+        adopted.append({"name": name, **item.public()})
+    if not args.all_unnamed:
+        out.result({"profile": profile.name, **adopted[0]},
+                   lambda d: print(f"adopted {d['endpoint']} as '{d['name']}'"))
+        return
+    out.result({"profile": profile.name, "adopted": adopted, "skipped": skipped},
+               lambda d: print("\n".join(f"adopted {a['endpoint']} as '{a['name']}'" for a in d["adopted"])
+                               or "Nothing to adopt."))
 
 
 def _safe_meter(api) -> dict | None:
@@ -525,39 +772,44 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False) -> list[dic
     from . import keepalive, ledger
 
     with _api(profile) as api:
+        reconcile_intents(api, profile, out)
         live = api.assignments()
         sessions = _local_sessions(profile)
-        records = ledger.entries()
         for name, state in sessions.items():
             if any(item.matches(state.endpoint, state.url) for item in live):
                 continue
             # Missing from the listing: prune only when a second signal agrees.
-            if api.confirm_gone(endpoint=state.endpoint, url=state.url, token=state.token):
+            gone = api.confirm_gone(**_liveness(state))
+            if gone:
                 _store(profile).remove(name)
                 keepalive.stop(profile, name, quiet=True)
                 ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=state.endpoint,
                               key=state.endpoint, note="confirmed gone at ps (reclaimed or released elsewhere)")
                 out.warn(f"'{name}' ({state.endpoint}) is gone from the server; pruned it locally.")
+            elif gone is None:
+                out.warn(f"'{name}' ({state.endpoint}) is missing from Colab's listing and the meter is unavailable "
+                         "to confirm it is gone; kept.")
             else:
                 out.warn(f"'{name}' ({state.endpoint}) is missing from Colab's listing but still answers; kept.")
         sessions = _local_sessions(profile)
         live_endpoints = {a.endpoint for a in live}
-        open_runtimes = {i.get("endpoint"): i for i in ledger.open_items(ledger.entries())
+        open_runtimes = {i.get("endpoint"): i for i in ledger.open_items()
                          if i.get("event") == "runtime.create" and i.get("profile") == profile.name}
         orphans = [e for e in open_runtimes if e and e not in live_endpoints
                    and e not in {s.endpoint for s in sessions.values()}]
         if orphans:
-            try:
-                count = api.ccu_info().get("assignmentsCount")
-            except GcError:
-                count = None
-            if isinstance(count, int) and count <= len(live):
+            meter = _safe_meter(api)
+            count = None if meter is None else meter.get("assignmentsCount") or 0
+            if count is None:
+                out.warn(f"{len(orphans)} ledger runtime(s) are not listed and the meter is unavailable; kept open.")
+            elif isinstance(count, int) and count <= len(live):
                 for endpoint in orphans:
                     ledger.record("runtime.gone", profile=profile.name, name=open_runtimes[endpoint].get("name"),
                                   endpoint=endpoint, key=endpoint,
                                   note="not listed and the meter agrees (reclaimed or released elsewhere)")
             else:
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed but the meter disagrees; kept open.")
+        records = ledger.entries()
         if repair:
             for item in live:
                 known = next((i for i in reversed(records) if i.get("event") == "runtime.create"
@@ -571,10 +823,11 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False) -> list[dic
     rows = []
     for item in live:
         name = by_endpoint.get(item.endpoint)
-        created = _ledger_create_at(item.endpoint, records)
-        rows.append({"profile": profile.name, "name": name, **item.public(), "createdAt": created,
-                     "age": _age(created), "managed": created is not None,
-                     "keepalive": keepalive.status(profile, name) if name else None})
+        created = _created(item.endpoint, records)
+        ka = keepalive.status(profile, name) if name else None
+        rows.append({"profile": profile.name, "name": name, **item.public(), "createdAt": created.get("at"),
+                     "age": _age(created.get("at")), "managed": bool(created), "labels": created.get("labels"),
+                     "keepalive": ka, "keepaliveDead": (ka or {}).get("state") == "dead"})
     return rows
 
 
@@ -582,81 +835,142 @@ def cmd_ps(args, out: Output):
     from .cli import _signed_in
 
     config = Config.load()
-    targets = ([p for p in config.all_profiles() if _signed_in(p.name)] if args.all
-               else [config.resolve(getattr(args, "profile", None))])
     rows, problems = [], []
-    for profile in targets:
-        try:
-            rows.extend(_ps_rows(profile, out, repair=args.repair))
-        except GcError as error:
-            problems.append({"profile": profile.name, "error": error.as_dict()})
+    if args.all:
+        targets = [p for p in config.all_profiles() if _signed_in(p.name)]
+        for profile in targets:
+            try:
+                rows.extend(_ps_rows(profile, out, repair=args.repair))
+            except GcError as error:
+                problems.append({"profile": profile.name, "error": error.as_dict()})
+    else:
+        # One profile: its failure is the answer (never "ok, no runtimes").
+        targets = [config.resolve(getattr(args, "profile", None))]
+        rows = _ps_rows(targets[0], out, repair=args.repair)
 
     def human(d):
         if not d["runtimes"]:
             print("No runtimes.")
         else:
             print(table([[r["profile"], r["name"] or ("?" if r["managed"] else "(foreign)"), r["endpoint"], r["variant"],
-                          r["shape"], r["age"] or "-", (r["keepalive"] or {}).get("state", "-")] for r in d["runtimes"]],
-                        ["PROFILE", "NAME", "ENDPOINT", "KIND", "SHAPE", "AGE", "KEEPALIVE"]))
+                          r["shape"], r["age"] or "-", (r["keepalive"] or {}).get("state", "-"),
+                          ",".join(f"{k}={v}" for k, v in (r["labels"] or {}).items())] for r in d["runtimes"]],
+                        ["PROFILE", "NAME", "ENDPOINT", "KIND", "SHAPE", "AGE", "KEEPALIVE", "LABELS"]))
         for p in d["problems"]:
             print(f"{p['profile']}: {p['error']['message']}", file=sys.stderr)
+        if any(r["keepaliveDead"] for r in d["runtimes"]):
+            print("A keep-alive supervisor died (reboot, logoff, sleep?): gc_profile keepalive resume", file=sys.stderr)
 
-    out.result({"runtimes": rows, "problems": problems, "partial": bool(problems) and bool(rows)}, human)
-    return 1 if problems else 0
+    out.result({"runtimes": rows, "problems": problems, "partial": bool(problems)}, human,
+               error=rows_error(problems, total=len(targets), what="profiles"))
 
 
 def cmd_down(args, out: Output):
-    from . import keepalive, ledger
+    from .cli import _signed_in
 
-    if args.include_foreign and not args.all:
+    sweep = args.all or args.all_profiles
+    if args.include_foreign and not sweep:
         raise UsageError("--include-foreign only makes sense with --all.")
-    profile = _resolve_profile(args)
-    with _api(profile) as api:
-        live = api.assignments()
-        sessions = _local_sessions(profile)
-        by_endpoint = {s.endpoint: n for n, s in sessions.items()}
-        if args.all:
-            known = {i.get("endpoint") for i in ledger.entries()
-                     if i.get("event") == "runtime.create" and i.get("profile") == profile.name}
-            targets = [(by_endpoint.get(a.endpoint), a.endpoint) for a in live
-                       if args.include_foreign or a.endpoint in by_endpoint or a.endpoint in known]
-            skipped = [a.endpoint for a in live if (by_endpoint.get(a.endpoint), a.endpoint) not in targets]
-        else:
-            name, _state, endpoint = _pick(profile, args.target, assignments=live)
-            targets, skipped = [(name, endpoint)], []
-        results = []
-        for name, endpoint in targets:
-            if name:
-                keepalive.stop(profile, name, quiet=True)
-                from .tailscale import leave_before_release
-
-                leave_before_release(profile, name, endpoint, out)
-            out.info(f"Releasing {name or endpoint}...")
-            result = release_tracked(api, profile, endpoint, name=name, state=sessions.get(name) if name else None)
-            if name and result["error"] is None:
-                _store(profile).remove(name)
-            results.append(result)
-        meter = _safe_meter(api) or {}
-    data = {"profile": profile.name, "runtimes": results, "skippedForeign": skipped,
-            "ratePerHour": meter.get("consumptionRateHourly"), "balance": meter.get("currentBalance")}
+    if args.label and not sweep:
+        raise UsageError("--label selects among --all; name one runtime or add --all.")
+    if sweep and args.target:
+        raise UsageError("Give a NAME or --all, not both.")
+    if args.all_profiles and getattr(args, "profile", None):
+        raise UsageError("Give either -p or --all-profiles, not both.")
+    labels = _labels(args.label)
+    config = Config.load()
+    profiles = ([p for p in config.all_profiles() if _signed_in(p.name)] if args.all_profiles
+                else [config.resolve(getattr(args, "profile", None))])
+    results, skipped, problems, meter = [], [], [], {}
+    for profile in profiles:
+        try:
+            released, foreign, meter = _down_profile(profile, args, labels, out)
+        except GcError as error:
+            if not args.all_profiles:
+                raise
+            problems.append({"profile": profile.name, "error": error.as_dict()})
+            continue
+        results += released
+        skipped += foreign
+    single = not args.all_profiles
+    data = {"profile": profiles[0].name if single else None, "runtimes": results, "skippedForeign": skipped,
+            "problems": problems, "ratePerHour": meter.get("consumptionRateHourly") if single else None,
+            "balance": meter.get("currentBalance") if single else None}
+    failed = [r for r in results if r["error"] is not None or r["verifiedGone"] is not True] + problems
 
     def human(d):
         if not d["runtimes"]:
             print("Nothing to release.")
         for r in d["runtimes"]:
+            label = r["name"] or r["endpoint"]
             if r["error"]:
-                print(f"{r['name'] or r['endpoint']}: FAILED: {r['error']['message']}")
+                print(f"{label}: FAILED: {r['error']['message']}")
             else:
                 state = "released" if r["released"] else "was already gone"
-                print(f"{r['name'] or r['endpoint']}: {state}" + ("" if r["verifiedGone"] else " (still listed!)"))
+                print(f"{label}: {state}" + (f" (warning: {r['warning']['message']})" if r.get("warning") else ""))
         if d["skippedForeign"]:
             print(f"left alone (not created by gc_profile): {', '.join(d['skippedForeign'])}  "
                   "(add --include-foreign to release them too)")
+        for p in d["problems"]:
+            print(f"{p['profile']}: {p['error']['message']}", file=sys.stderr)
         if d["balance"] is not None:
             print(f"balance {d['balance']} CU, account rate now {d['ratePerHour']} CU/h")
 
-    out.result(data, human)
-    return 0 if all(r["error"] is None and r["verifiedGone"] for r in results) else 1
+    out.result(data, human, error=rows_error(failed, total=len(results) + len(problems), what="releases"))
+
+
+def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
+    """Release one profile's target(s). Returns (results, skipped foreign endpoints, meter)."""
+    from contextlib import ExitStack
+
+    from . import keepalive, ledger
+    from .tailscale import leave_before_release
+
+    sweep = args.all or args.all_profiles
+    with ExitStack() as stack:
+        api = stack.enter_context(_api(profile))
+        if sweep:
+            reconcile_intents(api, profile, out)
+        live = api.assignments()
+        sessions = _local_sessions(profile)
+        records = ledger.entries()
+        by_endpoint = {s.endpoint: n for n, s in sessions.items()}
+        skipped: list[str] = []
+        if sweep:
+            created = {i.get("endpoint"): i for i in records
+                       if i.get("event") == "runtime.create" and i.get("profile") == profile.name}
+            targets = []
+            for item in live:
+                ours = item.endpoint in by_endpoint or item.endpoint in created
+                if labels:
+                    have = (created.get(item.endpoint) or {}).get("labels") or {}
+                    if ours and labels.items() <= have.items():
+                        targets.append((by_endpoint.get(item.endpoint), item.endpoint))
+                elif ours or args.include_foreign:
+                    targets.append((by_endpoint.get(item.endpoint), item.endpoint))
+                if not ours and not args.include_foreign:
+                    skipped.append(item.endpoint)
+        else:
+            name, _state, endpoint = _pick(profile, args.target, assignments=live)
+            targets = [(name, endpoint)]
+        apis = {api.backend: api}
+        results = []
+        for name, endpoint in targets:
+            # Release through the backend that created it (see release_tracked).
+            origin = _origin(_created(endpoint, records)) or api.backend
+            if origin not in apis:
+                apis[origin] = stack.enter_context(_api(profile, backend=origin))
+            if name:
+                keepalive.stop(profile, name, quiet=True)
+                leave_before_release(profile, name, endpoint, out)
+            out.info(f"Releasing {name or endpoint}...")
+            result = release_tracked(apis[origin], profile, endpoint, name=name,
+                                     state=sessions.get(name) if name else None)
+            if name and result["error"] is None:
+                _store(profile).remove(name)
+            results.append({"profile": profile.name, **result})
+        meter = _safe_meter(api) or {}
+    return results, skipped, meter
 
 
 # ---- exec / sh -----------------------------------------------------------------------------------
@@ -678,15 +992,16 @@ def _code_from(args) -> str:
     if args.file:
         if words:
             raise UsageError("Give code either with -f FILE or after --, not both.")
+        if args.file == "-":
+            return sys.stdin.read()
         try:
             return Path(args.file).read_text(encoding="utf-8")
         except OSError as error:
             raise UsageError(f"Cannot read {args.file}: {error}") from None
     if words:
         return " ".join(words)
-    if not sys.stdin.isatty():
-        return sys.stdin.read()
-    raise UsageError("Give code after --, a file with -f, or pipe it on stdin.",
+    # Never read stdin uninvited: an agent's subprocess often has a stdin that never closes.
+    raise UsageError("Give code after --, a file with -f FILE, or -f - to read it from stdin.",
                      hint="PowerShell drops a bare --; quote it: gc_profile exec dev '--' 'print(1)'")
 
 
@@ -729,15 +1044,12 @@ def _run_code(args, out: Output, code: str):
 
     profile = _resolve_profile(args)
     name, _state, _endpoint = _named(profile, args.target)
-    if out.json:
-        result = kernel.execute(profile, name, code, timeout=args.timeout)
-        out.result({"profile": profile.name, "name": name, "remoteExitCode": result.exit_code,
-                    "stdout": result.stdout, "stderr": result.stderr})
-    else:
-        result = kernel.execute(profile, name, code, timeout=args.timeout,
-                                on_stdout=kernel.stream_to_console, on_stderr=kernel.stream_to_stderr)
-    # The process exit code is the remote code's, as with ssh; JSON says so explicitly.
-    return result.exit_code
+    streams = {} if out.json else {"on_stdout": kernel.stream_to_console, "on_stderr": kernel.stream_to_stderr}
+    result = kernel.execute(profile, name, code, timeout=args.timeout, **streams)
+    # The process exit code is the remote code's, as with ssh; JSON says so
+    # explicitly, with "ok": true meaning the code reached the runtime.
+    out.result({"profile": profile.name, "name": name, "remoteExitCode": result.exit_code,
+                "stdout": result.stdout, "stderr": result.stderr}, remote_exit_code=result.exit_code)
 
 
 def cmd_exec(args, out: Output):
@@ -900,8 +1212,15 @@ def _contents(profile: Profile, name: str):
 
 
 def _remote(path: str) -> str:
-    """Contents API paths are relative to the runtime's root (`/content/x` -> `content/x`)."""
-    return PurePosixPath(path).as_posix().lstrip("/")
+    """Contents API paths are relative to the runtime's root (`/content/x` -> `content/x`).
+
+    A relative path means /content/..., where exec and sh run, so
+    `sh dev -- 'echo x > out.txt'` and `get dev out.txt` name the same file.
+    """
+    posix = PurePosixPath(path)
+    if not posix.is_absolute():
+        posix = PurePosixPath("/content") / posix
+    return posix.as_posix().lstrip("/")
 
 
 def upload_stream(profile: Profile, name: str, remote: str, stream, size: int) -> None:
@@ -919,6 +1238,10 @@ def upload_stream(profile: Profile, name: str, remote: str, stream, size: int) -
         while True:
             piece = stream.read(UPLOAD_CHUNK)
             last = stream.tell() >= size
+            if not piece and not last:
+                raise GcError("upload_source_changed",
+                              f"The local file shrank during the upload (expected {size} bytes).",
+                              hint="Retry once nothing is writing to it; the remote copy is incomplete.")
             chunk = 1 if index == 1 else (-1 if last else index)
             payload = {"name": remote.rsplit("/", 1)[-1], "path": remote, "type": "file", "format": "base64",
                        "content": base64.b64encode(piece).decode("ascii"), "chunk": chunk}
@@ -937,15 +1260,13 @@ def upload_bytes(profile: Profile, name: str, remote: str, data: bytes) -> None:
 
 
 def cmd_put(args, out: Output):
-
     profile = _resolve_profile(args)
     name, _s, _e = _named(profile, args.target)
     local = Path(args.local)
     if not local.is_file():
         raise UsageError(f"{local} is not a file.")
-    remote = _remote(args.remote or f"/content/{local.name}")
-    if remote.endswith("/"):
-        remote += local.name
+    target = args.remote or f"/content/{local.name}"
+    remote = _remote(target + local.name if target.endswith("/") else target)
     size = local.stat().st_size
     with open(local, "rb") as stream:
         upload_stream(profile, name, remote, stream, size)
@@ -953,20 +1274,51 @@ def cmd_put(args, out: Output):
                lambda d: print(f"uploaded {d['local']} -> {d['remote']} ({d['bytes']} bytes)"))
 
 
-def cmd_get(args, out: Output):
+def _local_name(name: str) -> str:
+    """A remote file name usable here: Windows refuses < > : " / \\ | ? * and a trailing dot or space."""
+    if os.name != "nt":
+        return name or "download"
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).rstrip(" .") or "download"
+
+
+def _download(profile: Profile, name: str, remote: str, local: Path) -> int:
+    """Stream a remote file into `local` (atomically); returns its size.
+
+    Jupyter's /files route streams any size. It answers 404 for a hidden
+    file or a directory as well as a missing one, so the contents API decides
+    those (and carries a hidden file's bytes, in memory).
+    """
+    from urllib.parse import quote
+
     import requests
 
-    profile = _resolve_profile(args)
-    name, _s, _e = _named(profile, args.target)
-    remote = _remote(args.remote)
-    local = Path(args.local) if args.local else Path(PurePosixPath(remote).name)
-    if local.is_dir():
-        local = local / PurePosixPath(remote).name
-    client = _contents(profile, name)
+    from .colab import CLIENT_AGENT
+    from .fsutil import atomic_stream, atomic_write
+    from .kernel import _fresh_state
+
+    _store_, state = _fresh_state(profile, name)
+    url = f"{state.url.rstrip('/')}/files/{quote(remote, safe='/')}"
     try:
-        item = client._request("GET", remote, params={"format": "base64", "type": "file", "content": "1"})
+        with requests.get(url, params={"authuser": "0", "colab-runtime-proxy-token": state.token},
+                          headers={"X-Colab-Runtime-Proxy-Token": state.token, "X-Colab-Client-Agent": CLIENT_AGENT},
+                          stream=True, timeout=(30, 300), allow_redirects=False) as response:
+            if response.status_code == 200:
+                size = 0
+                with atomic_stream(local) as sink:
+                    for piece in response.iter_content(1 << 20):
+                        sink.write(piece)
+                        size += len(piece)
+                return size
+            if response.status_code != 404:
+                raise GcError("download_failed", f"Download of /{remote} failed: HTTP {response.status_code}.")
+    except requests.RequestException as error:
+        raise GcError("download_failed", f"Download of /{remote} failed: {error}") from None
+    try:
+        item = _contents(profile, name)._request("GET", remote, params={"format": "base64", "type": "file",
+                                                                       "content": "1"})
     except FileNotFoundError:
-        raise GcError("remote_not_found", f"/{remote} does not exist on '{name}'.") from None
+        raise GcError("remote_not_found", f"/{remote} does not exist on '{name}'.",
+                      hint="Relative paths are under /content.") from None
     except requests.RequestException as error:
         raise GcError("download_failed", f"Download of /{remote} failed: {error}") from None
     if item.get("type") != "file":
@@ -974,7 +1326,22 @@ def cmd_get(args, out: Output):
     content = item.get("content") or ""
     data = base64.b64decode(content) if item.get("format") == "base64" else content.encode("utf-8")
     atomic_write(local, data)
-    out.result({"profile": profile.name, "name": name, "remote": "/" + remote, "local": str(local), "bytes": len(data)},
+    return len(data)
+
+
+def cmd_get(args, out: Output):
+    profile = _resolve_profile(args)
+    name, _s, _e = _named(profile, args.target)
+    remote = _remote(args.remote)
+    local = Path(args.local) if args.local else Path(_local_name(PurePosixPath(remote).name))
+    if local.is_dir():
+        local = local / _local_name(PurePosixPath(remote).name)
+    try:
+        size = _download(profile, name, remote, local)
+    except OSError as error:
+        raise GcError("local_write_failed", f"Cannot write {local}: {error}",
+                      hint="Give a LOCAL path this machine accepts.", exit_code=2) from None
+    out.result({"profile": profile.name, "name": name, "remote": "/" + remote, "local": str(local), "bytes": size},
                lambda d: print(f"downloaded {d['remote']} -> {d['local']} ({d['bytes']} bytes)"))
 
 
@@ -984,7 +1351,8 @@ def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str,
     from . import keepalive
 
     status = keepalive.start(profile, name, interval_minutes=interval, mode=mode, max_hours=max_hours)
-    out.info(f"Keep-alive for '{name}': {status['state']} (pid {status.get('pid')}, every {interval:g} min, {mode}).")
+    out.info(f"Keep-alive for '{name}': {status['state']} (pid {status.get('pid')}, every {interval:g} min, {mode}). "
+             "It does not survive a reboot, logoff or sleep; gc_profile keepalive resume restarts it.")
     return status
 
 

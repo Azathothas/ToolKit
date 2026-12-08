@@ -44,11 +44,18 @@ case "$(uname -s)" in
 esac
 # Sync separately: on Windows a running gc_profile (a keep-alive, a long
 # measurement) can hold files uv wants to replace. Then run what is installed.
-quiet=
-for arg in "$@"; do
-    case $arg in -q | --quiet) quiet=1 ;; --) break ;; esac
-done
-if ! uv sync --frozen --quiet --project "$here" 2>/dev/null && [ -z "$quiet" ]; then
-    echo "gc_profile: warning: could not update the environment (files in use?); running the installed version" >&2
+# A failed sync is always reported, -q or not: after a pull that adds a
+# dependency, new source on old packages fails at import with nothing else
+# saying why. With --json (or GC_PROFILE_JSON=1) the notice is a JSON line.
+if ! uv sync --frozen --quiet --project "$here" 2>/dev/null; then
+    json=${GC_PROFILE_JSON:-}
+    for arg in "$@"; do
+        case $arg in --json) json=1 ;; --) break ;; esac
+    done
+    if [ "$json" = 1 ]; then
+        echo '{"event": "env_sync_failed", "message": "could not update the environment (files in use?); running the installed version"}' >&2
+    else
+        echo "gc_profile: warning: could not update the environment (files in use?); running the installed version" >&2
+    fi
 fi
 exec uv run --frozen --no-sync --quiet --project "$here" python -m gcprofile "$@"

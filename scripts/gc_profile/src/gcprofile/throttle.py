@@ -1,17 +1,21 @@
 """Per-account assign budget and cooldown, so gc_profile never feeds Colab's throttle.
 
 Observed live: after a burst of 6-10 assigns in about 20 minutes, Colab
-answers POST assign with 503 for 10-30 minutes, per account. Every further
+answers POST assign with 503 for 9-27 minutes, per account. Every further
 attempt during that window may extend it. So:
 
 * budget   - assigns (made or failed) per profile in a rolling window are
-             counted from the ledger; at the limit, gc_profile refuses
-             locally with `assign_budget_exhausted` and `retryAfterSeconds`.
+             counted from the ledger, once per `nbh`; at the limit,
+             gc_profile refuses locally with `assign_budget_exhausted` and
+             `retryAfterSeconds`. The default (5) stays under the observed
+             onset (6).
 * cooldown - a throttled assign writes <profile>/cooldown.json; every
-             process honours it until it expires (15 min, doubling to 60).
+             process honours it until it expires (30 min, doubling to 60).
+* lock     - `assign_lock()` serializes check + POST + record per profile,
+             so parallel `up`s cannot all pass the check and burst together.
 
-`GC_PROFILE_ASSIGN_BUDGET` (default 8) and `GC_PROFILE_ASSIGN_WINDOW_MIN`
-(default 20) tune the budget; `--force` (where offered) skips both checks.
+`GC_PROFILE_ASSIGN_BUDGET` (default 5) and `GC_PROFILE_ASSIGN_WINDOW_MIN`
+(default 20) tune the budget; `--force` (where offered) skips the checks.
 """
 
 from __future__ import annotations
@@ -21,10 +25,13 @@ from datetime import datetime, timedelta, timezone
 
 from .config import Profile, profile_dir
 from .errors import GcError
-from .fsutil import iso, read_json, write_json
+from .fsutil import iso, locked, read_json, write_json
 
-COOLDOWN_FIRST = timedelta(minutes=15)
+COOLDOWN_FIRST = timedelta(minutes=30)
 COOLDOWN_MAX = timedelta(minutes=60)
+DEFAULT_BUDGET = 5
+# Long enough for the slowest assign (the public API's operation waits 10 min).
+ASSIGN_LOCK_SECONDS = 900
 
 
 def _int_env(name: str, default: int, low: int, high: int) -> int:
@@ -36,7 +43,7 @@ def _int_env(name: str, default: int, low: int, high: int) -> int:
 
 
 def budget() -> tuple[int, timedelta]:
-    return (_int_env("GC_PROFILE_ASSIGN_BUDGET", 8, 1, 100),
+    return (_int_env("GC_PROFILE_ASSIGN_BUDGET", DEFAULT_BUDGET, 1, 100),
             timedelta(minutes=_int_env("GC_PROFILE_ASSIGN_WINDOW_MIN", 20, 1, 240)))
 
 
@@ -58,13 +65,17 @@ def state(profile: Profile, *, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     limit, window = budget()
     since = now - window
-    recent = []
-    for item in ledger.entries():
-        if item.get("profile") != profile.name or item.get("event") not in ("runtime.create", "runtime.create_failed"):
+    # One attempt per nbh: a runtime that landed during a failed assign writes
+    # both create and create_failed. Adoptions assign nothing.
+    attempts: dict = {}
+    for index, item in enumerate(ledger.entries()):
+        if (item.get("profile") != profile.name or item.get("purpose") == "adopt"
+                or item.get("event") not in ("runtime.create", "runtime.create_failed")):
             continue
         at = _parse(item.get("at"))
         if at and at >= since:
-            recent.append(at)
+            attempts.setdefault(item.get("nbh") or index, at)
+    recent = list(attempts.values())
     cooldown = read_json(_path(profile), default={}) or {}
     until = _parse(cooldown.get("until"))
     retry_after = 0
@@ -91,6 +102,11 @@ def check(profile: Profile) -> None:
                       f"{current['windowMinutes']} min; more would likely get it throttled.",
                       hint="Use another profile, wait, or raise GC_PROFILE_ASSIGN_BUDGET; --force ignores this.",
                       details={"retryAfterSeconds": current["retryAfterSeconds"], "perAccount": True})
+
+
+def assign_lock(profile: Profile):
+    """Held around budget check + assign + ledger record, per profile."""
+    return locked(profile_dir(profile.name) / "locks" / "assign.lock", timeout=ASSIGN_LOCK_SECONDS)
 
 
 def note_throttled(profile: Profile) -> dict:

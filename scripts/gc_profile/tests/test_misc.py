@@ -129,6 +129,8 @@ def test_ssh_quote_and_remote_paths():
     assert _ssh_quote("C:/Users/A B/key") == '"C:/Users/A B/key"'
     assert _ssh_quote("C:/x/key") == "C:/x/key"
     assert _remote("/content/a.txt") == "content/a.txt"
+    assert _remote("out.txt") == "content/out.txt"  # where exec and sh run
+    assert _remote("/tmp/x") == "tmp/x"
 
 
 def test_keepalive_process_identity():
@@ -218,7 +220,11 @@ def test_up_cpu_reroll_releases_mismatches(two_profiles, monkeypatch):
     monkeypatch.setattr(runtimes, "assign_tracked", lambda *a, **k: ({"endpoint": next(endpoints)}, "nbh", 1.0))
     monkeypatch.setattr(runtimes, "_write_session", lambda *a, **k: None)
     monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: next(models))
-    monkeypatch.setattr(runtimes, "release_tracked", lambda api, p, endpoint, name, **kw: released.append(endpoint))
+    def release(api, p, endpoint, name, **kw):
+        released.append(endpoint)
+        return {"released": True, "verifiedGone": True, "error": None}
+
+    monkeypatch.setattr(runtimes, "release_tracked", release)
     args = Namespace(cpu="epyc", max_tries=5)
     response, _s, attempts = runtimes._assign_matching(None, profile, "dev", "highmem", args, Output(quiet=True))
     assert response["endpoint"] == "m-hm-3" and released == ["m-hm-1", "m-hm-2"]
@@ -236,7 +242,8 @@ def test_up_cpu_reroll_gives_up(two_profiles, monkeypatch):
     monkeypatch.setattr(runtimes, "assign_tracked", lambda *a, **k: ({"endpoint": "m-x"}, "nbh", 1.0))
     monkeypatch.setattr(runtimes, "_write_session", lambda *a, **k: None)
     monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: "Intel")
-    monkeypatch.setattr(runtimes, "release_tracked", lambda *a, **k: None)
+    monkeypatch.setattr(runtimes, "release_tracked",
+                        lambda *a, **k: {"released": True, "verifiedGone": True, "error": None})
     with pytest.raises(GcError) as caught:
         runtimes._assign_matching(None, profile, "dev", "standard", Namespace(cpu="EPYC", max_tries=2),
                                   Output(quiet=True))

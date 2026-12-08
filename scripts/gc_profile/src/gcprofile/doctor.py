@@ -77,26 +77,9 @@ def _host_checks() -> list[dict]:
 
 def _contract_check() -> dict:
     """The upstream internals gc_profile drives still exist with the expected shape."""
-    import inspect
+    from .compat import contract_problems
 
-    problems = []
-    try:
-        from .compat import colab_runtime_class, exit_code_helpers
-
-        runtime = colab_runtime_class()
-        if list(inspect.signature(runtime._execute_streaming).parameters) != ["self", "code", "output_hook", "timeout"]:
-            problems.append("ColabRuntime._execute_streaming signature changed")
-        exit_code_helpers()
-        from colab_cli.contents import ContentsClient
-        from colab_cli.state import SessionState, StateStore  # noqa: F401
-
-        if list(inspect.signature(ContentsClient._request).parameters)[:3] != ["self", "method", "path"]:
-            problems.append("ContentsClient._request signature changed")
-        required = {n for n, f in SessionState.model_fields.items() if f.is_required()}
-        if not required <= {"name", "token", "url", "endpoint"}:
-            problems.append(f"SessionState requires new fields {sorted(required)}")
-    except Exception as error:  # noqa: BLE001 (report, never crash doctor)
-        problems.append(f"{type(error).__name__}: {error}")
+    problems = contract_problems()
     return _check("upstream contract", not problems, "; ".join(problems) or "every internal gc_profile uses is present",
                   fix="The pinned google-colab-cli changed under gc_profile; see compat.py's pin-bump procedure.")
 
@@ -150,6 +133,18 @@ def _profile_checks(profile, *, online: bool, probe_keepalive: bool = False) -> 
                          f"{state['recentAssigns']}/{state['budget']} assigns in {state['windowMinutes']} min"
                          + (f", cooling down until {state['cooldownUntil']}" if state["cooldownUntil"] else ""),
                          level="warn", fix=f"wait {state['retryAfterSeconds']}s or use another profile"))
+    from .colab import configured_backend
+
+    try:
+        backend = configured_backend(profile)
+    except GcError as error:
+        checks.append(_check(f"backend {profile.name}", False, error.message))
+    else:
+        if backend != "tunnel":
+            checks.append(_check(f"backend {profile.name}", False,
+                                 f"{backend}: the public backend is unverified (never observed assigning or "
+                                 "releasing; no meter, no keep-alive route)", level="warn",
+                                 fix=f"gc_profile set {profile.name} --backend tunnel while the tunnel works"))
     if not online:
         return checks
     try:
@@ -195,7 +190,10 @@ def _colab_checks(profile, credentials, *, probe_keepalive: bool = False) -> lis
     with PublicApi(credentials, quota_project=profile.quota_project) as public:
         try:
             public.assignments()
-            checks.append(_check(f"public API {name}", True, "reachable (the 1.0 backend works for this profile)"))
+            # Reachable is not proven: assign, release and their replies have never been observed.
+            checks.append(_check(f"public API {name}", False, "reachable, but the public backend is unverified "
+                                 "(assign/release never observed live; colab.py lists the guesses)", level="warn",
+                                 fix="Keep the tunnel backend while it works; try one up/down before relying on it."))
         except GcError as error:
             hint = ("Set a quota project with the Colaboratory API enabled: gc_profile set "
                     f"{name} --quota-project PROJECT") if not profile.quota_project else error.hint
@@ -225,8 +223,10 @@ def run(args, out: Output):
                                       probe_keepalive=getattr(args, "probe_keepalive", False))
     open_items = ledger.open_items()
     runtimes = [i for i in open_items if i["event"] == "runtime.create"]
-    checks.append(_check("ledger", not runtimes,
-                         f"{len(runtimes)} runtime(s) created and not recorded as released" if runtimes
+    intents = [i for i in open_items if i["event"] == "runtime.assigning"]
+    checks.append(_check("ledger", not runtimes and not intents,
+                         f"{len(runtimes)} runtime(s) created and not recorded as released, {len(intents)} "
+                         "assign(s) interrupted before Colab answered" if runtimes or intents
                          else f"nothing left open ({data_dir() / 'ledger.jsonl'})",
                          level="warn", fix="gc_profile ps --all  (closes what is confirmed gone), then gc_profile down ENDPOINT"))
     if config is not None:
@@ -244,5 +244,8 @@ def run(args, out: Output):
             if c.get("fix"):
                 print(f"       fix: {c['fix']}")
 
-    out.result({"checks": checks, "failed": len(failed)}, human)
-    return 1 if failed else 0
+    error = None
+    if failed:
+        error = {"reason": "checks_failed", "message": f"{len(failed)} check(s) failed: "
+                 + ", ".join(c["check"] for c in failed) + ".", "hint": "See each check's fix."}
+    out.result({"checks": checks, "failed": len(failed)}, human, error=error)
