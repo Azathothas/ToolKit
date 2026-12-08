@@ -118,12 +118,15 @@ The runsc failure is worth reporting to PodUtils/podvm with `podutils.json`.
 | idle lifetime, no keep-alive (`acct1`) | reclaimed between minute **176.3 and 181.4**; one `doctor` keep-alive ping hit it at about minute 70 (`NOTE.json`), which evidently did not reset anything |
 | idle lifetime, ping keep-alive only (every 20 min) | reclaimed between minute **181.4 and 186.4**, every ping answered 200: the route does not keep a runtime alive. One stray exec reached it at about minute 182 (`NOTE.json`), probably too late |
 | lifetime, exec keep-alive (a no-op cell every 20 min) | **never reclaimed**: present at all 96 polls up to its 8 h cap (minute 483.4), then released and verified gone; 0.08 CU/h throughout (`experiments/20261208T095212Z-acct2-lifetime-standard-exec/`) |
+| lifetime, Colab SSH only (`gc_profile ssh NAME -- CMD` every 20 min, no kernel execution after the warm-up) | **never reclaimed**: present at all 72 polls up to its 6 h cap (minute 362.4), then released and verified gone; each SSH call was proven to reach the runtime (`NOTE.json`) (`experiments/20261208T144605Z-acct1-lifetime-standard-none-d2b1/`) |
 
 So Colab reclaims a CPU runtime about **3 h after its kernel last ran
 something** (the earliest at minute 176.3: gc_profile's `expectedReclaimAt`
-uses 175); keep-alive pings do not count, kernel executions do. That SSH
-traffic does not count either is an **assumption**, not measured yet (no run
-held a runtime with SSH traffic alone; an experiment may follow). How long an
+uses 175); keep-alive pings do not count, kernel executions do, and so does
+**Colab's own SSH** (`gc_profile ssh`, which goes through Colab's proxy): a
+runtime that got only SSH commands every 20 min outlived its 6 h cap.
+SSH over a runtime's tailnet node (which never passes Colab's proxy) is being
+measured separately. How long an
 exec-kept runtime lasts at most is not measured beyond 8 h (the cap of the one run, which Colab never reclaimed).
 
 ## Fleet probe (`fleet/`)
