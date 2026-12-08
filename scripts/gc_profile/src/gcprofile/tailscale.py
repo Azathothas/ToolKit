@@ -152,6 +152,37 @@ print('GCP_RESULT ' + json.dumps({'ok': r.returncode == 0, 'backend': info.get('
 """
 
 
+def joined_hostname(endpoint: str) -> str | None:
+    """The hostname a runtime joined with, if the ledger has it as still joined."""
+    from . import ledger
+
+    for item in ledger.open_items():
+        if item.get("event") == "tailscale.join" and item.get("endpoint") == endpoint:
+            return item.get("hostname")
+    return None
+
+
+def leave_before_release(profile, name: str, endpoint: str, out: Output) -> bool | None:
+    """Log a runtime out of the tailnet before it is released, so its node goes
+    away now instead of lingering offline. Best effort; None if it never joined."""
+    from . import ledger
+    from .measure import parse_result
+    from .runtimes import _exec_capture
+
+    hostname = joined_hostname(endpoint)
+    if hostname is None:
+        return None
+    out.info(f"Leaving the tailnet as {hostname}...")
+    try:
+        result = _exec_capture(profile, name, GUEST_DOWN, 120, history=False)
+        ok = bool((parse_result(result.stdout or "") or {}).get("ok"))
+    except GcError:
+        ok = False
+    ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
+                  hostname=hostname, ok=ok, note="left before release")
+    return ok
+
+
 def cmd_tailscale(args, out: Output):
     from . import ledger
     from .measure import parse_result
@@ -159,7 +190,8 @@ def cmd_tailscale(args, out: Output):
 
     profile = Config.load().resolve(getattr(args, "profile", None))
     name, _state, endpoint = _named(profile, args.target)
-    hostname = args.hostname or re.sub(r"[^a-z0-9-]", "-", f"gc-{profile.name}-{name}".lower())[:63]
+    hostname = args.hostname or (joined_hostname(endpoint) if args.action != "up" else None) \
+        or re.sub(r"[^a-z0-9-]", "-", f"gc-{profile.name}-{name}".lower())[:63]
     if args.action == "up":
         api_key = _read_key(args.api_key_file, "TS_API_KEY_FILE", "tskey-api-")
         if api_key:

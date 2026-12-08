@@ -478,6 +478,9 @@ def cmd_down(args, out: Output):
         for name, endpoint in targets:
             if name:
                 keepalive.stop(profile, name, quiet=True)
+                from .tailscale import leave_before_release
+
+                leave_before_release(profile, name, endpoint, out)
             out.info(f"Releasing {name or endpoint}...")
             result = release_tracked(api, profile, endpoint, name=name)
             if name and result["error"] is None:
