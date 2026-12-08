@@ -20,8 +20,6 @@ import contextlib
 import http.server
 import json
 import secrets as pysecrets
-import socket
-import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -67,7 +65,9 @@ def _flow(redirect_uri: str, *, code_verifier: str | None = None, state: str | N
 
 
 def _auth_url(flow, *, email: str | None, remote: bool) -> tuple[str, str]:
-    extra = {"prompt": "consent", "access_type": "offline", "include_granted_scopes": "true"}
+    # No include_granted_scopes: the client is shared with gcloud, and merging
+    # earlier grants would widen what this profile's token can do.
+    extra = {"prompt": "consent", "access_type": "offline"}
     if remote:
         extra["token_usage"] = "remote"
     if email:
@@ -101,8 +101,13 @@ class Identity:
 def userinfo(credentials) -> Identity:
     from google.auth.transport.requests import AuthorizedSession
 
-    with AuthorizedSession(credentials) as session:
-        response = session.get(USERINFO_URL, timeout=HTTP_TIMEOUT)
+    import requests
+
+    try:
+        with AuthorizedSession(credentials) as session:
+            response = session.get(USERINFO_URL, timeout=HTTP_TIMEOUT)
+    except (requests.RequestException, OSError) as error:
+        raise GcError("network", f"Could not reach Google userinfo: {error}") from None
     if response.status_code != 200:
         raise GcError("identity_unavailable", f"Google userinfo returned HTTP {response.status_code}.")
     body = response.json()
@@ -160,6 +165,12 @@ def load_credentials(profile: Profile, *, refresh: bool = True):
     raw = store.get(TOKEN_SECRET)
     if raw is None:
         raise AuthRequired(profile.name)
+    account = load_account(profile) or {}
+    if profile.email and account.get("email") and account["email"].casefold() != profile.email.casefold():
+        # The profile's email changed (or the name was reused) after sign-in:
+        # never act as the old account under the new label.
+        raise AuthRequired(profile.name, f"'{profile.name}' expects {profile.email} but its grant is for "
+                           f"{account['email']}.", reason="account_mismatch")
     try:
         info = json.loads(raw)
         credentials = Credentials.from_authorized_user_info(info)
@@ -212,12 +223,16 @@ def logout(profile: Profile, *, revoke: bool) -> dict:
 
 # ---- verification shared by every flow -----------------------------------------------------
 
-def finish(profile: Profile, credentials, *, allow_other_email: bool = False) -> tuple[dict, Identity]:
+def finish(profile: Profile, credentials, *, allow_other_email: bool = False,
+           before_save: Callable[[str], None] | None = None) -> tuple[dict, Identity]:
+    """Verify who signed in, run the caller's last check, then (and only then) save."""
     identity = userinfo(credentials)
     if profile.email and identity.email.casefold() != profile.email.casefold() and not allow_other_email:
         raise GcError("account_mismatch",
                       f"Signed in as {identity.email}, but profile '{profile.name}' is {profile.email}. Nothing was saved.",
                       hint="Sign in with the right Google account, or pass --adopt-email to rebind the profile.")
+    if before_save is not None:
+        before_save(identity.email)
     return save_credentials(profile, credentials, identity), identity
 
 
@@ -263,21 +278,26 @@ def _extract_code(text: str) -> str:
 # ---- loopback flow --------------------------------------------------------------------------
 
 class _CodeCatcher(http.server.BaseHTTPRequestHandler):
+    """Answers the browser's redirect. Hits without the right `state` are
+    answered and ignored, so a stray local page cannot end a sign-in."""
+
     result: dict = {}
     expected_state = ""
+    timeout = 10  # per connection: a silent client cannot stall the loop
 
     def do_GET(self):  # noqa: N802 (stdlib name)
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        if "code" not in query and "error" not in query:
+        state_ok = pysecrets.compare_digest(query.get("state", [""])[0], self.expected_state)
+        if not state_ok or ("code" not in query and "error" not in query):
             self.send_response(404)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        state_ok = pysecrets.compare_digest(query.get("state", [""])[0], self.expected_state)
-        if state_ok and "code" in query:
+        if "code" in query:
             type(self).result = {"code": query["code"][0]}
             body = b"<h2>gc_profile: signed in.</h2><p>You can close this tab and return to the terminal.</p>"
         else:
-            type(self).result = {"error": query.get("error", ["state_mismatch"])[0]}
+            type(self).result = {"error": query["error"][0]}
             body = b"<h2>gc_profile: sign-in failed.</h2><p>Return to the terminal for details.</p>"
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -291,25 +311,31 @@ class _CodeCatcher(http.server.BaseHTTPRequestHandler):
 
 def login_loopback(profile: Profile, *, announce: Callable[[str], None], open_browser: bool,
                    timeout: float = 600, port: int = 0):
-    flow = _flow("http://localhost")
-    server = http.server.HTTPServer(("127.0.0.1", port), _CodeCatcher)
-    server.timeout = 1
-    actual_port = server.server_address[1]
-    flow.redirect_uri = f"http://localhost:{actual_port}/"
+    try:
+        server = http.server.HTTPServer(("127.0.0.1", port), _CodeCatcher)
+    except OSError as error:
+        raise GcError("port_unavailable", f"Cannot listen on 127.0.0.1:{port}: {error}",
+                      hint="Pick another --port, or omit it for any free port.", exit_code=2) from None
+    server.timeout = 0.5
+    # 127.0.0.1, not "localhost": the browser must reach exactly the socket
+    # bound here, never an IPv6 ::1 that nothing listens on.
+    flow = _flow(f"http://127.0.0.1:{server.server_address[1]}/")
     url, state = _auth_url(flow, email=profile.email, remote=False)
     _CodeCatcher.expected_state = state
     _CodeCatcher.result = {}
-    announce(url)
-    if open_browser:
-        with contextlib.suppress(Exception):
-            import webbrowser
+    try:
+        announce(url)
+        if open_browser:
+            with contextlib.suppress(Exception):
+                import webbrowser
 
-            webbrowser.open(url, new=1, autoraise=True)
-    deadline = time.monotonic() + timeout
-    thread = threading.Thread(target=_serve_until, args=(server, deadline), daemon=True)
-    thread.start()
-    thread.join()
-    server.server_close()
+                webbrowser.open(url, new=1, autoraise=True)
+        # Served on the main thread with a short poll, so Ctrl+C works at once.
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not _CodeCatcher.result:
+            server.handle_request()
+    finally:
+        server.server_close()
     result = _CodeCatcher.result
     if "code" not in result:
         if "error" in result:
@@ -317,14 +343,3 @@ def login_loopback(profile: Profile, *, announce: Callable[[str], None], open_br
         raise GcError("oauth_timeout", f"No sign-in arrived within {timeout:.0f}s.",
                       hint="Run login again, or use --paste on a machine without a local browser.")
     return _exchange(flow, result["code"])
-
-
-def _serve_until(server, deadline: float) -> None:
-    while time.monotonic() < deadline and not _CodeCatcher.result:
-        server.handle_request()
-
-
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]

@@ -87,11 +87,11 @@ def run(args, out: Output):
     from . import keepalive, ledger
 
     open_items = ledger.open_items()
-    runtimes = [i for i in open_items if i["event"] in ("runtime.create", "runtime.adopt")]
+    runtimes = [i for i in open_items if i["event"] == "runtime.create"]
     checks.append(_check("ledger", not runtimes,
                          f"{len(runtimes)} runtime(s) created and not recorded as released" if runtimes
                          else f"nothing left open ({data_dir() / 'ledger.jsonl'})",
-                         level="warn", fix="gc_profile ps --all  (it reconciles), then gc_profile down NAME"))
+                         level="warn", fix="gc_profile ps --all  (closes what is gone), then gc_profile down ENDPOINT"))
     if config is not None:
         for profile in config.all_profiles():
             for status in keepalive.all_status(profile):

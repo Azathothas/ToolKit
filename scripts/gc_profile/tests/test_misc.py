@@ -104,6 +104,51 @@ def test_official_cli_sees_isolated_home(two_profiles):
 
 # ---- measure helpers ------------------------------------------------------------------------
 
+def test_parse_exit():
+    assert measure.parse_exit("x\nGCP_EXIT 3\n") == 3
+    assert measure.parse_exit("GCP_RESULT {}") is None
+
+
+def test_summarize_skips_experiments(tmp_path):
+    for name, kind in (("a", "measure"), ("b", "lifetime"), ("c", "concurrency")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "manifest.json").write_text(json.dumps({"kind": kind}))
+    assert [p.name for p in measure._run_dirs([str(tmp_path)])] == ["a"]
+
+
+def test_unknown_measure_step_is_refused_before_anything():
+    from gcprofile.errors import UsageError
+
+    with pytest.raises(UsageError):
+        measure._steps("probe,bogus")
+
+
+def test_ssh_quote_and_remote_paths():
+    from gcprofile.runtimes import _remote, _ssh_quote
+
+    assert _ssh_quote("C:/Users/A B/key") == '"C:/Users/A B/key"'
+    assert _ssh_quote("C:/x/key") == "C:/x/key"
+    assert _remote("/content/a.txt") == "content/a.txt"
+
+
+def test_keepalive_process_identity():
+    from gcprofile import keepalive
+
+    assert keepalive.process_started(os.getpid()) not in (None,)
+    assert keepalive.process_started(0) is None
+    state = {"pid": os.getpid(), "pidStarted": "definitely-not-the-start-time"}
+    if keepalive.process_started(os.getpid()) != "unknown":
+        assert keepalive._is_ours(state) is False
+
+
+def test_keepalive_status_none(two_profiles):
+    from gcprofile import keepalive
+
+    profile = Config.load().resolve("alpha")
+    assert keepalive.status(profile, "nothing")["state"] == "none"
+    assert keepalive.stop(profile, "nothing")["changed"] is False
+
+
 def test_parse_result_takes_last_marker():
     text = "noise\nGCP_RESULT {\"a\": 1}\nmore\nGCP_RESULT {\"a\": 2}\ntrailer"
     assert measure.parse_result(text) == {"a": 2}

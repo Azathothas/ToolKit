@@ -87,9 +87,11 @@ def build_parser() -> Parser:
     p.add_argument("--remove-alias", action="append", default=[])
     p.add_argument("--notes")
     p.add_argument("--quota-project", help="GCP project for the public Colab API ('' clears)")
-    p = add("remove", "remove a profile (--purge also deletes its token and home)", ("rm",))
+    p = add("remove", "remove a profile (--purge also deletes its grant and home)", ("rm",))
     p.add_argument("name")
-    p.add_argument("--purge", action="store_true")
+    p.add_argument("--purge", action="store_true", help="delete the profile's directory (grant, home, logs)")
+    p.add_argument("--revoke", action="store_true",
+                   help="also revoke the grant at Google (see `logout --help`: this can sign gcloud out too)")
     p = add("rename", "rename a profile and move its directory")
     p.add_argument("old")
     p.add_argument("new")
@@ -115,7 +117,9 @@ def build_parser() -> Parser:
     p.add_argument("--port", type=int, default=0, help="loopback port (default: any free port)")
     p.add_argument("--adopt-email", action="store_true", help="accept a different account and rebind the profile")
     p = add("logout", "forget the profile's Google grant")
-    p.add_argument("--revoke", action="store_true", help="also revoke the grant at Google")
+    p.add_argument("--revoke", action="store_true",
+                   help="also revoke it at Google. The OAuth client is shared with gcloud and the official CLI, "
+                        "so revoking may sign this account out of those too")
     p = add("whoami", "verify the stored grant online and show the account", ("auth",))
     p.add_argument("--all", action="store_true", help="every profile")
 
@@ -138,8 +142,7 @@ def build_parser() -> Parser:
     p.add_argument("--tail", type=int, default=30)
     p = add("doctor", "check the host, dependencies, profiles, grants and leftovers")
     p.add_argument("--offline", action="store_true", help="skip the live Colab check per profile")
-    p = add("colab", "run the official colab CLI inside the profile (args after --)")
-    p.add_argument("args", nargs=argparse.REMAINDER)
+    add("colab", "run the official colab CLI inside the profile (everything after `colab`)")
     add("version", "print the version")
     return parser
 
@@ -170,30 +173,20 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    json_mode = "--json" in argv or os.environ.get("GC_PROFILE_JSON") == "1"
-    out = Output(json_mode=json_mode, quiet="-q" in argv or "--quiet" in argv)
+    head, tail = split_argv(argv)
+    env_json = os.environ.get("GC_PROFILE_JSON") == "1"
+    # Only gc_profile's own words decide the output mode, never the remote code.
+    out = Output(json_mode="--json" in head or env_json, quiet="-q" in head or "--quiet" in head)
     try:
-        # `colab` passes everything after it through untouched.
-        index = _command_index(argv)
-        if index is not None and argv[index] == "colab":
-            head, tail = argv[:index + 1], argv[index + 1:]
-            if tail[:1] == ["--"]:
-                tail = tail[1:]
-            args = build_parser().parse_args(head)
-            args.args = tail
-        else:
-            args = build_parser().parse_args(argv)
+        args = build_parser().parse_args(head)
+        if tail is not None:
+            args.tail = tail
         if getattr(args, "config", None):
-            os.environ["GC_PROFILES_CONFIG"] = args.config
-        out = Output(json_mode=args.json or json_mode, quiet=args.quiet)
+            os.environ["GC_PROFILES_CONFIG"] = os.path.abspath(os.path.expanduser(args.config))
+        out = Output(json_mode=args.json or env_json, quiet=args.quiet)
         if not getattr(args, "command", None):
             args.command = "list"
-        handler = HANDLERS.get(args.command)
-        if handler is None:
-            from . import runtimes  # noqa: F401  (registers its handlers)
-
-            handler = HANDLERS[args.command]
-        code = handler(args, out)
+        code = HANDLERS[args.command](args, out)
         return EXIT_OK if code is None else int(code)
     except GcError as error:
         out.error(error.as_dict(), error.exit_code)
@@ -203,11 +196,41 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except SystemExit as exit_:
         return int(exit_.code or 0) if isinstance(exit_.code, int) or exit_.code is None else EXIT_CANNOT_RUN
+    except Exception as error:  # a bug: still one JSON object, still a clean exit code
+        if os.environ.get("GC_PROFILE_DEBUG") == "1":
+            import traceback
+
+            traceback.print_exc()
+        out.error({"reason": "internal", "message": f"{type(error).__name__}: {error}",
+                   "hint": "Set GC_PROFILE_DEBUG=1 for the traceback, and report it."}, 1)
+        return 1
 
 
 # ---- helpers ----------------------------------------------------------------------------------
 
 _VALUE_OPTIONS = {"-p", "--profile", "--config"}
+# Commands whose trailing words after `--` are remote code or another CLI's argv.
+TAIL_COMMANDS = {"exec", "sh", "shell", "ssh", "colab"}
+
+
+def split_argv(argv: list[str]) -> tuple[list[str], list[str] | None]:
+    """Split off what belongs to the runtime or the official CLI.
+
+    `colab`: everything after the word. `exec`/`sh`/`ssh`: everything after the
+    first `--`. The head is parsed by argparse; the tail is never inspected,
+    so `sh dev -- echo --json -p x` runs exactly that on the runtime.
+    """
+    index = _command_index(argv)
+    if index is None or argv[index] not in TAIL_COMMANDS:
+        return argv, None
+    if argv[index] == "colab":
+        tail = argv[index + 1:]
+        return argv[:index + 1], tail[1:] if tail[:1] == ["--"] else tail
+    try:
+        separator = argv.index("--", index + 1)
+    except ValueError:
+        return argv, None
+    return argv[:separator], argv[separator + 1:]
 
 
 def _command_index(argv: list[str]) -> int | None:
@@ -308,11 +331,14 @@ def cmd_show(args, out: Output):
 def cmd_add(args, out: Output):
     config = Config.load()
     config.add(args.name, email=args.email, aliases=_split(args.alias), notes=args.notes)
+    moved = _set_aside(args.name)
     config.save(f"add-{args.name}")
     ensure_profile_layout(args.name)
     _ledger_profile("add", args.name)
+    if moved:
+        out.warn(f"Data left by an earlier '{args.name}' (its grant included) was moved to {moved}.")
     out.info(f"Added profile '{args.name}'. Sign it in: gc_profile -p {args.name} login")
-    out.result({"added": args.name, "default": config.default})
+    out.result({"added": args.name, "default": config.default, "setAside": moved})
 
 
 @command("set")
@@ -344,22 +370,36 @@ def cmd_set(args, out: Output):
 
 @command("remove")
 def cmd_remove(args, out: Output):
+    from . import oauth
+
     config = Config.load()
     profile = config.resolve(args.name)
-    if args.purge and _signed_in(profile.name):
-        from . import oauth
-
-        oauth.logout(profile, revoke=True)
+    _refuse_if_busy(profile, "remove")
+    revoked = None
+    if args.revoke and _signed_in(profile.name):
+        revoked = oauth.logout(profile, revoke=True)["revoked"]
     config.remove(profile.name)
-    config.save(f"remove-{profile.name}")
     purged = False
     if args.purge and profile_dir(profile.name).exists():
-        shutil.rmtree(profile_dir(profile.name))
+        # Delete first, then save: a failed delete (a file held open on
+        # Windows) leaves the profile listed rather than half-removed.
+        try:
+            shutil.rmtree(profile_dir(profile.name))
+        except OSError as error:
+            raise GcError("purge_failed", f"Could not delete {profile_dir(profile.name)}: {error}",
+                          hint="Close whatever holds a file there, then retry. The profile is still listed.") from None
         purged = True
+    config.save(f"remove-{profile.name}")
     _ledger_profile("remove", profile.name)
-    out.result({"removed": profile.name, "purged": purged, "default": config.default},
-               lambda d: print(f"Removed '{d['removed']}'" + (" and deleted its data." if purged else
-                                                              f". Its data stays in {profile_dir(profile.name)}.")))
+    data = {"removed": profile.name, "purged": purged, "revoked": revoked, "default": config.default}
+
+    def human(d):
+        print(f"Removed '{d['removed']}'" + (" and deleted its data." if purged else
+                                             f". Its data stays in {profile_dir(profile.name)}."))
+        if d["default"]:
+            print(f"Default profile: {d['default']}")
+
+    out.result(data, human)
 
 
 @command("rename")
@@ -373,18 +413,30 @@ def cmd_rename(args, out: Output):
         raise UsageError(f"'{args.new}' is not a valid profile name.")
     old_dir, new_dir = profile_dir(profile.name), profile_dir(args.new)
     if new_dir.exists():
-        raise GcError("profile_dir_exists", f"{new_dir} already exists.")
+        raise GcError("profile_dir_exists", f"{new_dir} already exists.",
+                      hint="Move or delete it first; gc_profile never merges two profile directories.")
+    _refuse_if_busy(profile, "rename")
     config.rename(profile.name, args.new)
-    config.save(f"rename-{profile.name}")
+    payloads: dict = {}
     if old_dir.exists():
-        # Sealed secrets are bound to their directory: re-seal them in place.
+        # Sealed secrets are bound to their directory: move, then re-seal in
+        # place. The profiles file is written last, so a failed move leaves
+        # everything as it was.
         old_store = SecretStore(old_dir)
         payloads = {name: old_store.get(name) for name in old_store.names()}
-        old_dir.rename(new_dir)
-        new_store = SecretStore(new_dir)
-        for name, value in payloads.items():
-            if value is not None:
-                new_store.put(name, value)
+        try:
+            old_dir.rename(new_dir)
+        except OSError as error:
+            raise GcError("rename_failed", f"Could not move {old_dir}: {error}",
+                          hint="Close whatever holds a file there (an official CLI process?), then retry.") from None
+        _reseal(new_dir, payloads)
+    try:
+        config.save(f"rename-{profile.name}")
+    except GcError:
+        if new_dir.exists() and not old_dir.exists():
+            new_dir.rename(old_dir)
+            _reseal(old_dir, payloads)
+        raise
     _ledger_profile("rename", args.new, previous=profile.name)
     out.result({"renamed": profile.name, "to": args.new}, lambda d: print(f"Renamed '{d['renamed']}' to '{d['to']}'."))
 
@@ -438,6 +490,44 @@ def cmd_path(args, out: Output):
     out.result(data, lambda d: print(kv(list(d.items()))))
 
 
+def _reseal(folder, payloads: dict) -> None:
+    from .secrets import SecretStore
+
+    store = SecretStore(folder)
+    for name, value in payloads.items():
+        if value is not None:
+            store.put(name, value)
+
+
+def _refuse_if_busy(profile, action: str) -> None:
+    """A profile with live runtimes or keep-alives cannot be renamed or removed."""
+    from . import keepalive
+    from .runtimes import _local_sessions
+
+    running = [s["name"] for s in keepalive.all_status(profile) if s.get("state") == "running"]
+    sessions = list(_local_sessions(profile))
+    if running or sessions:
+        raise GcError("profile_busy",
+                      f"Cannot {action} '{profile.name}' while it has runtimes {sessions} and keep-alives {running}.",
+                      hint=f"Release them first: gc_profile -p {profile.name} down NAME  (see: gc_profile -p {profile.name} ps)")
+
+
+def _set_aside(name: str) -> str | None:
+    """Move a removed profile's leftover directory out of the way of a new one."""
+    from .fsutil import stamp
+
+    folder = profile_dir(name)
+    if not folder.exists():
+        return None
+    target = folder.parent / ".removed" / f"{name}-{stamp()}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.rename(target)
+    except OSError as error:
+        raise GcError("profile_dir_busy", f"{folder} holds an earlier profile's data and cannot be moved: {error}") from None
+    return str(target)
+
+
 def _ledger_profile(action: str, name: str, **extra) -> None:
     from . import ledger
 
@@ -468,7 +558,8 @@ def cmd_login(args, out: Output):
         if not sys.stdin.isatty():
             raise GcError("not_interactive", "--paste needs a terminal to read the code from.",
                           hint="Use --print-url, then --code CODE.")
-        code = input("Paste the authorization code: ")
+        print("Paste the authorization code: ", end="", file=sys.stderr, flush=True)
+        code = sys.stdin.readline()
         credentials = oauth.complete_remote(profile, code)
     else:
         def announce(url: str) -> None:
@@ -483,7 +574,14 @@ def cmd_login(args, out: Output):
 
         credentials = oauth.login_loopback(profile, announce=announce, open_browser=not args.no_browser,
                                            timeout=args.timeout, port=args.port)
-    account, identity = oauth.finish(profile, credentials, allow_other_email=args.adopt_email)
+    def check_unique(email: str) -> None:
+        for other in config.all_profiles():
+            if other.name != profile.name and other.email and other.email.casefold() == email.casefold():
+                raise GcError("email_in_use", f"{email} already belongs to profile '{other.name}'. Nothing was saved.",
+                              hint=f"Use that profile (gc_profile -p {other.name} ...) or change its email first.")
+
+    account, identity = oauth.finish(profile, credentials, allow_other_email=args.adopt_email,
+                                     before_save=check_unique)
     if args.adopt_email or not profile.email:
         config = Config.load()
         config.profiles[profile.name]["email"] = identity.email
@@ -520,6 +618,15 @@ def cmd_whoami(args, out: Output):
                        matches=(profile.email or identity.email).casefold() == identity.email.casefold(),
                        expiry=credentials.expiry.isoformat() + "Z" if credentials.expiry else None,
                        scopes=sorted(credentials.granted_scopes or credentials.scopes or []))
+            if profile.quota_project:
+                # The public API (needs a quota project) is the only place the tier is published.
+                from .colab import ColabApi
+
+                with ColabApi(credentials, quota_project=profile.quota_project) as api:
+                    try:
+                        row["subscription"] = api.public("subscription")
+                    except GcError as error:
+                        row["subscription"] = {"error": error.as_dict()}
         except GcError as error:
             row.update(ok=False, error=error.as_dict())
         rows.append(row)
@@ -569,7 +676,8 @@ def cmd_usage(args, out: Output):
     config = Config.load()
     if args.history:
         profile = None if args.all else config.resolve(getattr(args, "profile", None)).name
-        rows = ledger.usage_history(profile)[-args.limit:]
+        rows = ledger.usage_history(profile)
+        rows = rows[-args.limit:] if args.limit > 0 else rows
         for row in rows:
             row.pop("raw", None)
 
@@ -590,8 +698,10 @@ def cmd_usage(args, out: Output):
         rows = [_usage_row(p, record=not args.no_record, raw=args.raw) for p in targets]
 
     def human(d):
-        print(table([[r["profile"], f"{r['balance']:.2f}" if r.get("ok") else "-",
-                      f"{r['ratePerHour']:.2f}" if r.get("ok") else "-", r.get("assignments", "-"),
+        def number(value):
+            return f"{value:.2f}" if isinstance(value, (int, float)) else "-"
+
+        print(table([[r["profile"], number(r.get("balance")), number(r.get("ratePerHour")), r.get("assignments", "-"),
                       r.get("hoursLeft") if r.get("hoursLeft") is not None else "-",
                       "" if r.get("ok") else r["error"]["reason"]] for r in d["profiles"]],
                     ["PROFILE", "BALANCE (CU)", "RATE (CU/h)", "RUNTIMES", "HOURS LEFT", "PROBLEM"]))
@@ -607,7 +717,9 @@ def cmd_usage(args, out: Output):
 def cmd_ledger(args, out: Output):
     from . import ledger
 
-    rows = ledger.open_items() if args.open else ledger.entries()[-args.tail:]
+    rows = ledger.open_items() if args.open else ledger.entries()
+    if not args.open and args.tail > 0:
+        rows = rows[-args.tail:]
 
     def human(d):
         if not d["entries"]:
@@ -625,10 +737,17 @@ def cmd_ledger(args, out: Output):
 def cmd_colab(args, out: Output):
     from . import upstream
 
+    from . import oauth
+
     profile = profile_from(args)
-    if not args.args:
+    tail = getattr(args, "tail", None) or []
+    if not tail:
         raise UsageError("Give the official CLI's arguments after 'colab', e.g. gc_profile colab -- sessions")
-    return upstream.exec_passthrough(profile, args.args)
+    if not any(word in ("-h", "--help", "version", "readme", "skill") for word in tail[:2]):
+        # Fail fast here: the official CLI would otherwise run its own sign-in,
+        # which checks no email and could bind the profile to another account.
+        oauth.load_credentials(profile)
+    return upstream.exec_passthrough(profile, tail)
 
 
 @command("version")

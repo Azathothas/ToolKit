@@ -20,7 +20,13 @@ def test_notebook_hash_matches_official_cli():
 def test_decode_strips_xssi():
     assert _decode(")]}'\n{\"a\": 1}") == {"a": 1}
     assert _decode("") is None
-    assert _decode("not json")["_text"] == "not json"
+
+
+def test_decode_refuses_non_json_200():
+    # A login page served with 200 must not read as "no runtimes".
+    with pytest.raises(GcError) as caught:
+        _decode("<html>sign in</html>", "https://colab.research.google.com/tun/m/assignments?authuser=0")
+    assert caught.value.reason == "unexpected_reply"
 
 
 def test_assignment_from_listing_hides_token():
@@ -129,6 +135,31 @@ def test_assign_412_maps_to_too_many():
 def test_retryable_get_then_success():
     api = api_with([FakeResponse(503, ""), FakeResponse(200, {"assignments": []})])
     assert api.assignments() == []
+
+
+def test_unassign_is_idempotent_on_404():
+    api = api_with([FakeResponse(404, "")])
+    assert api.unassign("m-s-gone") is False
+
+
+def test_unassign_retries_5xx_post():
+    api = api_with([FakeResponse(200, {"token": "t"}), FakeResponse(503, ""), FakeResponse(200, {})])
+    assert api.unassign("m-s-1") is True
+
+
+def test_assign_final_reconcile_adopts_landed_runtime():
+    api = api_with([
+        FakeResponse(200, {"token": "t1"}), FakeResponse(502, ""),          # attempt 1
+        FakeResponse(200, {"token": "t2"}), FakeResponse(502, ""),          # attempt 2 (retries=1)
+        FakeResponse(200, {"endpoint": "m-s-late"}),                         # last-word reconcile
+    ], retries=1)
+    response, _ = api.assign()
+    assert response["endpoint"] == "m-s-late"
+
+
+def test_find_returns_none_without_endpoint():
+    api = api_with([FakeResponse(200, {"token": "x"})])
+    assert api.find("nbh") is None
 
 
 def test_unknown_shape_refused():

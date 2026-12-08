@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from gcprofile.cli import _command_index, _split
+from gcprofile.cli import _command_index, _split, split_argv
 
 
 def test_list_empty_text(run_cli):
@@ -132,6 +132,67 @@ def test_version_json(run_cli):
 ])
 def test_command_index(argv, expected):
     assert _command_index(argv) == expected
+
+
+@pytest.mark.parametrize("argv, head, tail", [
+    (["sh", "dev", "--", "echo", "--json", "-p", "x"], ["sh", "dev"], ["echo", "--json", "-p", "x"]),
+    (["-p", "a", "exec", "--", "print(1)"], ["-p", "a", "exec"], ["print(1)"]),
+    (["exec", "dev", "-f", "x.py"], ["exec", "dev", "-f", "x.py"], None),
+    (["colab", "--", "sessions", "--json"], ["colab"], ["sessions", "--json"]),
+    (["colab", "sessions"], ["colab"], ["sessions"]),
+    (["list", "--", "x"], ["list", "--", "x"], None),
+])
+def test_split_argv(argv, head, tail):
+    assert split_argv(argv) == (head, tail)
+
+
+def test_json_flag_inside_remote_command_is_not_ours(capsys, two_profiles):
+    from gcprofile.cli import main
+
+    code = main(["sh", "nosuch", "--", "echo", "--json"])
+    captured = capsys.readouterr()
+    assert code != 0 and not captured.out.lstrip().startswith("{")
+
+
+def test_exec_options_after_target_are_parsed(capsys, two_profiles):
+    from gcprofile.cli import build_parser
+
+    args = build_parser().parse_args(["exec", "dev", "-f", "x.py", "--timeout", "5"])
+    assert (args.target, args.file, args.timeout, args.code) == ("dev", "x.py", 5.0, [])
+
+
+def test_internal_error_is_one_json_object(capsys, monkeypatch, two_profiles):
+    from gcprofile import cli
+
+    def boom(args, out):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setitem(cli.HANDLERS, "list", boom)
+    assert cli.main(["list", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["error"]["reason"] == "internal" and "kaboom" in data["error"]["message"]
+
+
+def test_add_sets_aside_leftover_data(run_cli, two_profiles):
+    from gcprofile.config import ensure_profile_layout, profile_dir
+    from gcprofile.secrets import SecretStore
+
+    SecretStore(ensure_profile_layout("gamma")).put("token", b"old account")
+    code, _, _, data = run_cli("add", "gamma", "--email", "g@example.com", json_out=True)
+    assert code == 0 and data["setAside"]
+    assert not SecretStore(profile_dir("gamma")).exists("token")
+
+
+def test_remove_refuses_with_live_session(run_cli, two_profiles):
+    from gcprofile.config import sessions_path
+
+    path = sessions_path("alpha")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"dev": {"name": "dev", "token": "t", "url": "u", "endpoint": "m-s-1"}}))
+    code, _, _, data = run_cli("remove", "alpha", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "profile_busy"
+    code, _, _, data = run_cli("rename", "alpha", "omega", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "profile_busy"
 
 
 def test_split():

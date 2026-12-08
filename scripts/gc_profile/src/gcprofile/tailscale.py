@@ -8,8 +8,9 @@ Keys: prefer minting a fresh key per runtime through the Tailscale API
 (`--api-key-file`, needs the `auth_keys` scope): single-use, ephemeral,
 pre-authorized and tagged, so the node vanishes when the runtime does and a
 reusable key never leaves this machine. `--authkey-file` sends an existing
-key instead. A key is written to /run on the guest with mode 600 and
-deleted right after `tailscale up`; it is never printed or logged here.
+key instead. The key travels as a file through the Jupyter contents API, is
+moved to /run with mode 600 and deleted right after `tailscale up`: it never
+appears in kernel code, the kernel's history, a log, or this tool's output.
 """
 
 from __future__ import annotations
@@ -72,8 +73,8 @@ def mint_key(api_key: str, tags: list[str], description: str) -> str:
     return response.json()["key"]
 
 
-def guest_up_code(key: str, hostname: str, ssh: bool) -> str:
-    """Kernel code that installs the pinned tailscale and joins. The key never hits argv or logs."""
+def guest_up_code(staged_key: str, hostname: str, ssh: bool) -> str:
+    """Kernel code that installs the pinned tailscale and joins with the staged key file."""
     flags = ["--hostname", hostname, "--accept-dns=false", "--accept-routes=false", "--timeout=120s"]
     if ssh:
         flags.append("--ssh")
@@ -99,7 +100,7 @@ if not os.path.exists(binary):
                 tar.extract(member, base)
     os.unlink(path)
 sock = '/run/gc_tailscaled.sock'
-if subprocess.run([binary, '--socket', sock, 'status'], capture_output=True).returncode not in (0, 1):
+if not os.path.exists(sock):
     subprocess.Popen(['setsid', os.path.join(base, 'tailscaled'), '--tun=userspace-networking', '--state=mem:',
                       '--socket', sock, '--socks5-server=localhost:1055', '--outbound-http-proxy-listen=localhost:1055'],
                      stdout=open('/var/log/gc_tailscaled.log', 'ab'), stderr=subprocess.STDOUT, start_new_session=True)
@@ -107,10 +108,16 @@ if subprocess.run([binary, '--socket', sock, 'status'], capture_output=True).ret
         if os.path.exists(sock):
             break
         time.sleep(0.2)
+staged = {staged_key!r}
 keyfile = '/run/gc_ts.key'
+try:
+    data = open(staged, 'rb').read().strip()
+finally:
+    os.unlink(staged)
 fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-os.write(fd, {key!r}.encode())
+os.write(fd, data)
 os.close(fd)
+del data
 try:
     r = subprocess.run([binary, '--socket', sock, 'up', '--auth-key=file:' + keyfile] + {flags!r},
                        capture_output=True, text=True)
@@ -148,10 +155,10 @@ print('GCP_RESULT ' + json.dumps({'ok': r.returncode == 0, 'backend': info.get('
 def cmd_tailscale(args, out: Output):
     from . import ledger
     from .measure import parse_result
-    from .runtimes import _exec_capture, _pick
+    from .runtimes import _contents, _exec_capture, _named
 
     profile = Config.load().resolve(getattr(args, "profile", None))
-    name, _state, endpoint = _pick(profile, args.target)
+    name, _state, endpoint = _named(profile, args.target)
     hostname = args.hostname or re.sub(r"[^a-z0-9-]", "-", f"gc-{profile.name}-{name}".lower())[:63]
     if args.action == "up":
         api_key = _read_key(args.api_key_file, "TS_API_KEY_FILE", "tskey-api-")
@@ -166,8 +173,16 @@ def cmd_tailscale(args, out: Output):
         if not key:
             raise UsageError("Give --api-key-file (preferred) or --authkey-file.")
         out.info(f"Joining {hostname} to the tailnet (userspace networking, key: {source})...")
-        result = _exec_capture(profile, name, guest_up_code(key, hostname, not args.no_ssh), 600)
+        import base64
+        import secrets
+
+        staged = f"tmp/gc_ts_{secrets.token_hex(8)}.key"
+        _contents(profile, name)._request("PUT", staged, json_data={
+            "name": staged.rsplit("/", 1)[-1], "path": staged, "type": "file", "format": "base64",
+            "content": base64.b64encode(key.encode()).decode("ascii")})
         del key
+        result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh), 600,
+                               history=False)
         data = parse_result(result.stdout or "") or {"ok": False}
         if data.get("ok"):
             ledger.record("tailscale.join", profile=profile.name, name=name, endpoint=endpoint,
@@ -175,12 +190,12 @@ def cmd_tailscale(args, out: Output):
         else:
             data["tail"] = (result.stdout or "")[-600:]
     elif args.action == "down":
-        result = _exec_capture(profile, name, GUEST_DOWN, 120)
+        result = _exec_capture(profile, name, GUEST_DOWN, 120, history=False)
         data = parse_result(result.stdout or "") or {"ok": False}
         ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
                       hostname=hostname, ok=data.get("ok"))
     else:
-        result = _exec_capture(profile, name, GUEST_STATUS, 120)
+        result = _exec_capture(profile, name, GUEST_STATUS, 120, history=False)
         data = parse_result(result.stdout or "") or {"ok": False}
     out.result({"profile": profile.name, "name": name, "hostname": hostname, **data},
                lambda d: print(kv([(k, json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in d.items()])))

@@ -2,18 +2,20 @@
 
 Two signals, either or both (`--mode`):
   ping - GET /tun/m/<endpoint>/keep-alive/ (what the Colab web UI sends);
-  exec - a one-line kernel execution, since the backend judges liveness by
-         kernel activity and SSH or tunnel traffic alone does not count.
+  exec - a no-op kernel execution, kept out of the kernel's history, since the
+         backend judges liveness by kernel activity and SSH traffic alone
+         does not count. A kernel busy with the user's own cell counts as alive.
 
 The supervisor stops by itself when the runtime is gone, after repeated
-failures, or after --max-hours, and every start and stop is in the ledger.
-State lives in <profile>/keepalive/<name>.json and its log beside it.
+failures, or after --max-hours; `stop` asks it to exit through a stop file
+and only force-terminates a process whose start time still matches the one
+recorded, so a reused PID is never killed. Every start and stop is in the
+ledger. State lives in <profile>/keepalive/<name>.json, its log beside it.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import signal
 import subprocess
@@ -26,6 +28,8 @@ from .errors import GcError
 from .fsutil import iso, read_json, write_json
 
 MAX_FAILURES = 4
+STOP_POLL = 2.0
+STOP_WAIT = 15.0
 
 
 def _dir(profile: Profile) -> Path:
@@ -38,35 +42,84 @@ def _state_path(profile: Profile, name: str) -> Path:
     return _dir(profile) / f"{name}.json"
 
 
+def _stop_path(profile: Profile, name: str) -> Path:
+    return _dir(profile) / f"{name}.stop"
+
+
 def _log_path(profile: Profile, name: str) -> Path:
     return _dir(profile) / f"{name}.log"
 
 
-def _alive(pid: int | None) -> bool:
+# ---- process identity (pid + start time, so a reused pid never matches) --------------------
+
+def process_started(pid: int | None) -> str | None:
+    """An opaque start-time token for a live pid, or None if it is not running."""
     if not pid:
-        return False
+        return None
     if os.name == "nt":
         import ctypes
+        from ctypes import wintypes
 
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        STILL_ACTIVE = 259
-        kernel = ctypes.windll.kernel32
-        handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        handle = kernel.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
-            return False
+            return None
         try:
-            code = ctypes.c_ulong()
-            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
-            return code.value == STILL_ACTIVE
+            code = wintypes.DWORD()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+                return None
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not kernel.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                return "unknown"
+            created = times[0]
+            return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
         finally:
             kernel.CloseHandle(handle)
     try:
         os.kill(int(pid), 0)
-        return True
     except (ProcessLookupError, PermissionError, OSError):
+        return None
+    try:
+        # Field 22 of /proc/PID/stat is the start time in clock ticks since boot.
+        stat = Path(f"/proc/{int(pid)}/stat").read_text()
+        return stat.rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return "unknown"
+
+
+def _is_ours(state: dict) -> bool:
+    started = process_started(state.get("pid"))
+    if started is None:
+        return False
+    recorded = state.get("pidStarted")
+    return recorded in (None, "unknown") or started in ("unknown", recorded)
+
+
+def _terminate(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        handle = kernel.OpenProcess(0x0001, False, int(pid))  # PROCESS_TERMINATE
+        if not handle:
+            return False
+        try:
+            return bool(kernel.TerminateProcess(handle, 1))
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+        return True
+    except OSError:
         return False
 
+
+# ---- status / start / stop ----------------------------------------------------------------
 
 def status(profile: Profile, name: str | None) -> dict:
     if not name:
@@ -74,8 +127,7 @@ def status(profile: Profile, name: str | None) -> dict:
     data = read_json(_state_path(profile, name), default=None)
     if not isinstance(data, dict):
         return {"name": name, "state": "none"}
-    running = data.get("state") == "running" and _alive(data.get("pid"))
-    if data.get("state") == "running" and not running:
+    if data.get("state") == "running" and not _is_ours(data):
         data["state"] = "dead"
     return {"name": name, **data}
 
@@ -90,26 +142,28 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
     current = status(profile, name)
     if current.get("state") == "running":
         return {**current, "changed": False}
-    if not 1 <= interval_minutes <= 240:
-        raise GcError("bad_interval", "--interval must be between 1 and 240 minutes.", exit_code=2)
+    if not 1 <= interval_minutes <= 240 or not 0 < max_hours <= 168:
+        raise GcError("bad_keepalive", "Keep-alive needs 1-240 minute intervals and at most 168 hours.", exit_code=2)
+    with contextlib.suppress(FileNotFoundError):
+        _stop_path(profile, name).unlink()
     argv = [sys.executable, "-m", "gcprofile", "-p", profile.name, "-q", "keepalive", "run", name,
             "--interval", str(interval_minutes), "--mode", mode, "--max-hours", str(max_hours)]
-    log = open(_log_path(profile, name), "a", encoding="utf-8")
-    kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "close_fds": True}
-    if os.name == "nt":
-        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                 | subprocess.CREATE_NO_WINDOW)
-        try:
-            # Break away from the caller's job so closing the terminal (or an
-            # agent's sandbox job) does not kill the supervisor.
-            process = subprocess.Popen(argv, creationflags=flags | 0x01000000, **kwargs)
-        except OSError:
-            process = subprocess.Popen(argv, creationflags=flags, **kwargs)
-    else:
-        process = subprocess.Popen(argv, start_new_session=True, **kwargs)
-    log.close()
-    state = {"state": "running", "pid": process.pid, "startedAt": iso(), "intervalMinutes": interval_minutes,
-             "mode": mode, "maxHours": max_hours, "pings": 0, "failures": 0}
+    env = dict(os.environ)
+    with open(_log_path(profile, name), "a", encoding="utf-8") as log:
+        kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "close_fds": True, "env": env}
+        if os.name == "nt":
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            try:
+                # Break away from the caller's job so closing the terminal (or
+                # an agent's sandbox job) does not take the supervisor with it.
+                process = subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **kwargs)
+            except OSError:
+                process = subprocess.Popen(argv, creationflags=flags, **kwargs)
+        else:
+            process = subprocess.Popen(argv, start_new_session=True, **kwargs)
+    state = {"state": "running", "pid": process.pid, "pidStarted": process_started(process.pid),
+             "startedAt": iso(), "intervalMinutes": interval_minutes, "mode": mode, "maxHours": max_hours,
+             "pings": 0, "failures": 0}
     write_json(_state_path(profile, name), state)
     ledger.record("keepalive.start", profile=profile.name, name=name, key=f"{profile.name}/{name}",
                   keepalivePid=process.pid, intervalMinutes=interval_minutes, mode=mode)
@@ -117,33 +171,33 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
 
 
 def stop(profile: Profile, name: str, *, quiet: bool = False) -> dict:
+    """Ask the supervisor to exit; terminate it only if it is provably ours and stuck."""
     from . import ledger
 
     current = status(profile, name)
-    pid = current.get("pid")
-    stopped = False
-    if current.get("state") == "running" and pid:
-        with contextlib.suppress(OSError):
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-            else:
-                os.kill(int(pid), signal.SIGTERM)
-            stopped = True
-    if current.get("state") in ("running", "dead"):
-        current["state"] = "stopped"
-        current["stoppedAt"] = iso()
-        write_json(_state_path(profile, name), {k: v for k, v in current.items() if k != "name"})
+    if current.get("state") not in ("running", "dead"):
+        return {"name": name, "state": current.get("state", "none"), "changed": False}
+    terminated = False
+    if current["state"] == "running":
+        _stop_path(profile, name).write_text(iso(), encoding="utf-8")
+        deadline = time.monotonic() + STOP_WAIT
+        while time.monotonic() < deadline and _is_ours(current):
+            time.sleep(0.25)
+        if _is_ours(current):
+            terminated = _terminate(current["pid"])
+    final = read_json(_state_path(profile, name), default={}) or {}
+    if final.get("state") != "stopped":
+        # The supervisor was dead or had to be terminated: record the stop here.
+        final.update(state="stopped", stoppedAt=iso(), stopReason="terminated" if terminated else "dead")
+        write_json(_state_path(profile, name), final)
         ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}",
-                      reason="requested" if not quiet else "runtime released")
-    return {"name": name, "state": current.get("state", "none"), "killed": stopped}
+                      reason="runtime released" if quiet else final["stopReason"])
+    with contextlib.suppress(FileNotFoundError):
+        _stop_path(profile, name).unlink()
+    return {"name": name, "state": "stopped", "terminated": terminated, "changed": True}
 
 
-def _update(profile: Profile, name: str, **fields) -> None:
-    path = _state_path(profile, name)
-    data = read_json(path, default={}) or {}
-    data.update(fields)
-    write_json(path, data)
-
+# ---- the supervisor --------------------------------------------------------------------------
 
 def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float) -> int:
     """The supervisor loop (runs detached; output goes to the .log file)."""
@@ -151,63 +205,79 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     from .colab import ColabApi
     from .runtimes import _local_sessions
 
+    path = _state_path(profile, name)
     deadline = time.monotonic() + max_hours * 3600
-    failures = 0
-    pings = 0
+    failures = pings = 0
     reason = "max_hours"
+    signalled = {"flag": False}
 
     def log(message: str) -> None:
         print(f"{iso()} {message}", flush=True)
 
-    stopping = {"flag": False}
+    def update(**fields) -> None:
+        # Re-read each time: `start` writes the pid record right after spawning us.
+        current = read_json(path, default={}) or {}
+        current.update(fields)
+        write_json(path, current)
 
-    def on_signal(*_):
-        stopping["flag"] = True
+    def stop_requested() -> bool:
+        return signalled["flag"] or _stop_path(profile, name).exists()
 
     with contextlib.suppress(ValueError, OSError):
-        signal.signal(signal.SIGTERM, on_signal)
-    log(f"keep-alive for {profile.name}/{name}: every {interval_minutes:g} min, mode={mode}")
-    while time.monotonic() < deadline and not stopping["flag"]:
-        state = _local_sessions(profile).get(name)
-        if state is None:
+        signal.signal(signal.SIGTERM, lambda *_: signalled.__setitem__("flag", True))
+    log(f"keep-alive for {profile.name}/{name}: every {interval_minutes:g} min, mode={mode}, pid {os.getpid()}")
+    while True:
+        if time.monotonic() >= deadline:
+            reason = "max_hours"
+            break
+        if stop_requested():
+            reason = "requested"
+            break
+        session = _local_sessions(profile).get(name)
+        if session is None:
             reason = "session_removed"
             break
         ok = False
+        notes = []
         try:
             with ColabApi(oauth.load_credentials(profile)) as api:
-                if not any(a.endpoint == state.endpoint for a in api.assignments()):
+                if api.refresh_proxy(session.endpoint) is None:
                     reason = "runtime_gone"
-                    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=state.endpoint,
-                                  key=state.endpoint, note="seen by keep-alive")
+                    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=session.endpoint,
+                                  key=session.endpoint, note="seen by keep-alive")
                     break
                 if mode in ("ping", "both"):
-                    code = api.keep_alive(state.endpoint)
-                    log(f"ping {state.endpoint}: HTTP {code}")
+                    code = api.keep_alive(session.endpoint)
+                    notes.append(f"ping HTTP {code}")
                     ok = code < 400
             if mode in ("exec", "both"):
-                result = kernel.execute(profile, name, "pass", timeout=120)
-                log(f"exec: exit {result.exit_code}")
-                ok = result.exit_code == 0 if mode == "exec" else (ok or result.exit_code == 0)
+                try:
+                    result = kernel.execute(profile, name, "pass", timeout=120, prelude=False, history=False)
+                    notes.append(f"exec exit {result.exit_code}")
+                    ok = ok or result.exit_code == 0
+                except GcError as error:
+                    if error.reason == "exec_idle_timeout":
+                        notes.append("exec queued behind a running cell (kernel busy: alive)")
+                        ok = True
+                    else:
+                        raise
         except GcError as error:
-            log(f"error: {error.reason}: {error.message}")
+            notes.append(f"error {error.reason}: {error.message}")
         except Exception as error:  # the supervisor must outlive one bad cycle
-            log(f"error: {type(error).__name__}: {error}")
+            notes.append(f"error {type(error).__name__}: {error}")
         pings += 1
         failures = 0 if ok else failures + 1
-        _update(profile, name, pings=pings, failures=failures,
-                **({"lastOkAt": iso()} if ok else {"lastErrorAt": iso()}))
+        log("; ".join(notes) or "no signal sent")
+        update(pings=pings, failures=failures, **({"lastOkAt": iso()} if ok else {"lastErrorAt": iso()}))
         if failures >= MAX_FAILURES:
             reason = "too_many_failures"
             break
-        slept = 0.0
-        while slept < interval_minutes * 60 and not stopping["flag"]:
-            time.sleep(min(5.0, interval_minutes * 60 - slept))
-            slept += 5.0
-    else:
-        if stopping["flag"]:
-            reason = "signal"
+        wake = time.monotonic() + interval_minutes * 60
+        while time.monotonic() < min(wake, deadline) and not stop_requested():
+            time.sleep(STOP_POLL)
     log(f"stopping: {reason}")
-    _update(profile, name, state="stopped", stoppedAt=iso(), stopReason=reason)
-    if reason != "signal":
-        ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}", reason=reason)
+    update(state="stopped", stoppedAt=iso(), stopReason=reason)
+    ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}", reason=reason)
+    with contextlib.suppress(FileNotFoundError):
+        _stop_path(profile, name).unlink()
     return 0

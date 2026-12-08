@@ -54,6 +54,7 @@ def test_single_profile_is_implicit_default(isolated):
     ({"x": {"email": "not-an-email"}}, "not an email"),
     ({"x": {"aliases": "nope"}}, "list of strings"),
     ({"x": {"aliases": ["all"]}}, "unreserved"),
+    ({"sh": {}}, "reserved"),
     ({"x.": {}}, "name must match"),
 ])
 def test_validate_rejects(profiles, fragment):

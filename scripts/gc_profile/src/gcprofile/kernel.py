@@ -57,16 +57,48 @@ def _fresh_state(profile: Profile, name: str):
     return store, state
 
 
+def _runtime_class():
+    from colab_cli.runtime import ColabRuntime
+
+    class Runtime(ColabRuntime):
+        """ColabRuntime whose executions can stay out of the kernel's history.
+
+        `store_history=False` keeps a cell out of IPython's In/_ih and the
+        history database, which matters for cells that carry a key.
+        """
+
+        store_history = True
+
+        def _execute_streaming(self, code, output_hook, timeout):
+            client = self.kernel_client._manager.client
+            original = client.execute
+            client.execute = lambda c, allow_stdin=False: original(c, allow_stdin=allow_stdin,
+                                                                     store_history=self.store_history)
+            try:
+                return super()._execute_streaming(code, output_hook, timeout)
+            finally:
+                del client.execute
+
+    return Runtime
+
+
+def _status(error: Exception) -> int | None:
+    from colab_cli.utils import get_status_code
+
+    return get_status_code(error)
+
+
 def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
             on_stdout: Callable[[str], None] | None = None,
-            on_stderr: Callable[[str], None] | None = None) -> ExecResult:
+            on_stderr: Callable[[str], None] | None = None,
+            prelude: bool = True, history: bool = True) -> ExecResult:
     """Execute `code`; stream text through the callbacks; return exit code and captured text.
 
     `timeout` is an idle limit in seconds (no message for that long fails); 0 waits forever.
+    `prelude` changes into /content first (as `colab exec` does); `history=False`
+    keeps the cell out of the kernel's input history.
     """
     from colab_cli.commands.execution import _exit_code_from_outputs, _is_systemexit
-    from colab_cli.runtime import ColabRuntime
-    from colab_cli.utils import is_terminal_error
 
     store, state = _fresh_state(profile, name)
 
@@ -78,8 +110,9 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         state.session_id = session_id
         store.add(state)
 
-    runtime = ColabRuntime(state.url, state.token, kernel_id=state.kernel_id, session_id=state.session_id,
-                           on_kernel_started=on_kernel, on_session_started=on_session)
+    runtime = _runtime_class()(state.url, state.token, kernel_id=state.kernel_id, session_id=state.session_id,
+                               on_kernel_started=on_kernel, on_session_started=on_session)
+    runtime.store_history = history
     result = ExecResult(exit_code=0)
     out_parts: list[str] = []
     err_parts: list[str] = []
@@ -112,11 +145,12 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
 
     try:
         try:
-            runtime.execute_code(PRELUDE, timeout=120)
+            # The prelude doubles as the connection check (it starts the kernel).
+            runtime.execute_code(PRELUDE if prelude else "pass", timeout=120)
         except Exception as error:
-            if is_terminal_error(error):
+            if _status(error) in (401, 404) and _gone(profile, state.endpoint):
                 store.remove(name)
-                raise GcError("runtime_gone", f"Runtime '{name}' is lost (the server answered 401/404).",
+                raise GcError("runtime_gone", f"Runtime '{name}' is gone from the server.",
                               hint="Start a new one: gc_profile up") from None
             raise GcError("kernel_unreachable", f"Could not reach the kernel of '{name}': {error}") from None
         state.running = "gc_profile exec"
@@ -138,6 +172,19 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     result.stdout = "".join(out_parts)
     result.stderr = "".join(err_parts)
     return result
+
+
+def _gone(profile: Profile, endpoint: str) -> bool:
+    """Confirm with the server before forgetting a session: a 404 from the
+    kernel proxy alone can be transient."""
+    from .colab import ColabApi
+    from .oauth import load_credentials
+
+    try:
+        with ColabApi(load_credentials(profile)) as api:
+            return api.refresh_proxy(endpoint) is None
+    except GcError:
+        return False
 
 
 def _strip_ansi(text: str) -> str:

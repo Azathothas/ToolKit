@@ -7,8 +7,16 @@ requires-python = ">=3.12"
 license = "0BSD"
 dependencies = [
     # The official CLI, pinned exactly: gc_profile drives its client and runs
-    # it as a subprocess inside each profile's isolated home.
+    # it as a subprocess inside each profile's isolated home. Its internals
+    # (state, runtime, ssh bridge) are used directly, so moving this pin is a
+    # code change, not a version bump.
     "google-colab-cli==0.8.1",
+    # Imported directly by gc_profile; versions come from uv.lock.
+    "filelock>=3.20",
+    "google-auth>=2.40",
+    "google-auth-oauthlib>=1.2",
+    "keyring>=25",
+    "requests>=2.32",
 ]
 
 [project.scripts]

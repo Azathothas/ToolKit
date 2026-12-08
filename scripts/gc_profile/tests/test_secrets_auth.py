@@ -119,22 +119,36 @@ def test_loopback_catches_code_and_checks_state(two_profiles, monkeypatch):
     assert seen["code"] == "THECODE" and result in ("creds", "THECODE")
 
 
-def test_loopback_rejects_wrong_state(two_profiles, monkeypatch):
+def test_loopback_ignores_forged_state_then_accepts_real(two_profiles, monkeypatch):
+    import urllib.error
     import urllib.parse
 
     profile = Config.load().resolve("alpha")
-    monkeypatch.setattr(oauth, "_exchange", lambda flow, code: "creds")
+    seen = {}
+    monkeypatch.setattr(oauth, "_exchange", lambda flow, code: seen.setdefault("code", code))
 
     def announce(url):
-        redirect = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["redirect_uri"][0]
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        redirect, state = query["redirect_uri"][0], query["state"][0]
+        assert redirect.startswith("http://127.0.0.1:")
 
         def hit():
-            urllib.request.urlopen(f"{redirect.replace('localhost', '127.0.0.1')}?state=forged&code=X", timeout=10).read()
+            try:
+                urllib.request.urlopen(f"{redirect}?state=forged&code=EVIL", timeout=10).read()
+            except urllib.error.HTTPError as error:
+                seen["forged_status"] = error.code
+            urllib.request.urlopen(f"{redirect}?state={state}&code=GOOD", timeout=10).read()
         threading.Thread(target=hit, daemon=True).start()
 
+    oauth.login_loopback(profile, announce=announce, open_browser=False, timeout=20)
+    assert seen == {"forged_status": 404, "code": "GOOD"}
+
+
+def test_loopback_times_out_cleanly(two_profiles):
+    profile = Config.load().resolve("alpha")
     with pytest.raises(GcError) as caught:
-        oauth.login_loopback(profile, announce=announce, open_browser=False, timeout=20)
-    assert caught.value.reason == "oauth_denied"
+        oauth.login_loopback(profile, announce=lambda url: None, open_browser=False, timeout=1)
+    assert caught.value.reason == "oauth_timeout"
 
 
 class FakeCreds:
@@ -172,6 +186,29 @@ def test_finish_requires_colab_scope(two_profiles, monkeypatch):
     with pytest.raises(GcError) as caught:
         oauth.finish(profile, creds)
     assert caught.value.reason == "scope_missing"
+
+
+def test_load_credentials_refuses_grant_for_another_email(two_profiles):
+    from gcprofile.fsutil import write_json
+
+    profile = Config.load().resolve("alpha")
+    SecretStore(ensure_profile_layout("alpha")).put("token", FakeCreds().to_json().encode())
+    write_json(oauth.account_path(profile), {"email": "someone-else@example.com"})
+    with pytest.raises(GcError) as caught:
+        oauth.load_credentials(profile)
+    assert caught.value.reason == "account_mismatch"
+
+
+def test_finish_runs_before_save_check(two_profiles, monkeypatch):
+    profile = Config.load().resolve("alpha")
+    monkeypatch.setattr(oauth, "userinfo", lambda c: oauth.Identity("alpha@example.com", "1", True))
+
+    def refuse(email):
+        raise GcError("email_in_use", "taken")
+
+    with pytest.raises(GcError):
+        oauth.finish(profile, FakeCreds(), before_save=refuse)
+    assert not SecretStore(profile_dir("alpha")).exists("token")
 
 
 def test_logout_removes_everything(two_profiles, monkeypatch):

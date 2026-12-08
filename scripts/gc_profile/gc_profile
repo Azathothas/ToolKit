@@ -5,18 +5,36 @@
 # separate environment per OS so the two never overwrite each other's .venv.
 # SPDX-License-Identifier: 0BSD
 set -eu
+
+# Resolve a symlinked launcher (e.g. ~/bin/gc_profile) to the checkout.
+# `readlink -f` is missing on older macOS, so follow links by hand.
 self=$0
-if command -v readlink >/dev/null 2>&1; then
-    resolved=$(readlink -f -- "$self" 2>/dev/null || true)
-    [ -n "$resolved" ] && self=$resolved
-fi
+while [ -L "$self" ]; do
+    link=$(readlink -- "$self")
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname -- "$self")/$link ;;
+    esac
+done
 here=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P)
+
 if ! command -v uv >/dev/null 2>&1; then
     echo "gc_profile: uv is required (https://docs.astral.sh/uv/getting-started/installation/)." >&2
     exit 2
 fi
+
 case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) ;;  # Git Bash on Windows shares the Windows .venv
+    MINGW* | MSYS* | CYGWIN*)
+        # Git Bash rewrites arguments that look like POSIX paths
+        # (/content/x -> C:/Program Files/Git/content/x); runtime paths must
+        # reach gc_profile untouched. The Windows .venv is shared.
+        MSYS_NO_PATHCONV=1
+        MSYS2_ARG_CONV_EXCL='*'
+        export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+        if command -v cygpath >/dev/null 2>&1; then
+            here=$(cygpath -w "$here")
+        fi
+        ;;
     *)
         if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && [ -d "$here/.venv/Scripts" ]; then
             UV_PROJECT_ENVIRONMENT="$here/.venv-$(uname -s | tr '[:upper:]' '[:lower:]')"

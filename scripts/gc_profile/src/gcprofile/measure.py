@@ -118,7 +118,7 @@ def _run_code(script: str, args: list[str]) -> str:
     argv = ["python3", f"{GUEST_DIR}/{script}", *args]
     return ("import subprocess, sys\n"
             f"_p = subprocess.Popen({argv!r}, cwd='/content', stdout=subprocess.PIPE, "
-            "stderr=subprocess.STDOUT, text=True, bufsize=1)\n"
+            "stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1)\n"
             "for _line in _p.stdout:\n"
             "    print(_line, end='', flush=True)\n"
             "_p.wait()\n"
@@ -142,6 +142,17 @@ def _exec(profile: Profile, name: str, code: str, *, log: Path | None = None,
         if handle:
             handle.close()
     return result.exit_code, result.stdout + (("\n[stderr]\n" + result.stderr) if result.stderr else "")
+
+
+def parse_exit(text: str) -> int | None:
+    """The guest script's own exit status (the kernel cell itself exits 0)."""
+    for line in reversed(text.splitlines()):
+        if line.startswith("GCP_EXIT "):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
 
 
 def parse_result(text: str) -> dict | None:
@@ -173,20 +184,24 @@ def _meter(api, run_dir: Path | None, label: str, profile: Profile) -> dict | No
     return info
 
 
-def _measure_one(profile: Profile, shape: str, args, out: Output, root: Path, index: int) -> dict:
+def _steps(value: str) -> list[str]:
+    steps = [s.strip() for s in value.split(",") if s.strip()]
+    for step in steps:
+        if step not in STEPS:
+            raise UsageError(f"Unknown step '{step}'. Use: {', '.join(STEPS)}")
+    return steps
+
+
+def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Output, root: Path, index: int) -> dict:
     from . import ledger
     from .colab import ColabApi
     from .oauth import load_credentials
-    from .runtimes import _local_sessions, _store, _write_session
+    from .runtimes import _local_sessions, _store, _write_session, assign_tracked, release_tracked
 
     run_id = f"{stamp()}-{profile.name}-{shape}-{index}"
     run_dir = root / run_id
     run_dir.mkdir(parents=True)
-    steps = [s.strip() for s in args.only.split(",") if s.strip()]
-    for step in steps:
-        if step not in STEPS:
-            raise UsageError(f"Unknown step '{step}'. Use: {', '.join(STEPS)}")
-    manifest: dict = {"schema": 1, "run": run_id, "profile": profile.name, "email": profile.email,
+    manifest: dict = {"schema": 1, "kind": "measure", "run": run_id, "profile": profile.name, "email": profile.email,
                       "shape": shape, "steps": steps, "repeats": args.repeats, "quick": args.quick,
                       "startedAt": iso(), "timings": {}, "results": {}}
     ledger.record("measure.start", profile=profile.name, run=run_id, key=run_id, shape=shape, steps=",".join(steps))
@@ -202,21 +217,13 @@ def _measure_one(profile: Profile, shape: str, args, out: Output, root: Path, in
             manifest["endpoint"] = state.endpoint
         else:
             out.info(f"[{run_id}] assigning a {shape} runtime...")
-            t0 = time.monotonic()
-            try:
-                response, nbh = api.assign(shape=shape)
-            except GcError as error:
-                ledger.record("runtime.create_failed", profile=profile.name, name=name, shape=shape,
-                              reason=error.reason, status=error.details.get("status"), run=run_id)
-                raise
-            manifest["timings"]["assignSeconds"] = round(time.monotonic() - t0, 2)
-            endpoint = response["endpoint"]
-            manifest["endpoint"] = endpoint
+            response, _nbh, seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="measure",
+                                                     run=run_id)
+            created = True
+            manifest["timings"]["assignSeconds"] = seconds
+            manifest["endpoint"] = response["endpoint"]
             manifest["serverShape"] = response.get("machineShape")
             _write_session(profile, name, response, shape)
-            created = True
-            ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name, endpoint=endpoint,
-                          key=endpoint, shape=shape, nbh=nbh, run=run_id, purpose="measure")
         manifest["session"] = name
         manifest["meterUp"] = _meter(api, run_dir, "up", profile)
 
@@ -238,51 +245,72 @@ def _measure_one(profile: Profile, shape: str, args, out: Output, root: Path, in
             code, text = _exec(profile, name, _run_code(f"{step}.py", script_args), log=run_dir / f"{step}.log")
             seconds = round(time.monotonic() - t0, 2)
             result = parse_result(text)
+            guest_exit = parse_exit(text)
             manifest["timings"][f"{step}Seconds"] = seconds
-            manifest["results"][step] = {"ok": result is not None, "exitCode": code}
+            manifest["results"][step] = {"ok": result is not None and guest_exit == 0, "kernelExit": code,
+                                         "guestExit": guest_exit}
             if result is not None:
                 write_json(run_dir / f"{step}.json", result)
             else:
-                out.warn(f"[{run_id}] {step} produced no result (exit {code}); see {run_dir / (step + '.log')}")
+                out.warn(f"[{run_id}] {step} produced no result (guest exit {guest_exit}); "
+                         f"see {run_dir / (step + '.log')}")
             _meter(api, run_dir, f"after-{step}", profile)
         manifest["meterEnd"] = _meter(api, run_dir, "end", profile)
     except GcError as error:
         manifest["error"] = error.as_dict()
         out.warn(f"[{run_id}] {error.message}")
+    except BaseException as error:  # Ctrl+C or a bug: still release below, then re-raise
+        manifest["error"] = {"reason": type(error).__name__, "message": str(error)}
+        raise
     finally:
         if created and not args.keep:
-            try:
-                out.info(f"[{run_id}] releasing {manifest.get('endpoint')}...")
-                api.unassign(manifest["endpoint"])
-                gone = not any(a.endpoint == manifest["endpoint"] for a in api.assignments())
+            out.info(f"[{run_id}] releasing {manifest.get('endpoint')}...")
+            released = release_tracked(api, profile, manifest["endpoint"], name=name, run=run_id)
+            if released["error"] is None:
                 _store(profile).remove(name)
-                ledger.record("runtime.release", profile=profile.name, name=name, endpoint=manifest["endpoint"],
-                              key=manifest["endpoint"], verifiedGone=gone, run=run_id)
-                manifest["released"] = {"at": iso(), "verifiedGone": gone}
-            except GcError as error:
-                manifest["released"] = {"error": error.as_dict()}
-                out.warn(f"[{run_id}] RELEASE FAILED for {manifest.get('endpoint')}: {error.message} "
-                         f"(run: gc_profile -p {profile.name} down --all)")
+            else:
+                out.warn(f"[{run_id}] RELEASE FAILED for {manifest['endpoint']}: {released['error']['message']} "
+                         f"(retry: gc_profile -p {profile.name} down {manifest['endpoint']})")
+            manifest["released"] = {"at": iso(), **released}
         manifest["meterAfter"] = _meter(api, run_dir, "after", profile)
         api.close()
         manifest["finishedAt"] = iso()
+        release_ok = not created or args.keep or ((manifest.get("released") or {}).get("error") is None
+                                                  and (manifest.get("released") or {}).get("verifiedGone") is not False)
+        steps_ok = all((manifest["results"].get(step) or {}).get("ok") for step in steps)
+        manifest["ok"] = "error" not in manifest and release_ok and steps_ok
         write_json(run_dir / "manifest.json", manifest)
-        ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id,
-                      ok="error" not in manifest, dir=str(run_dir))
-    return {"run": run_id, "dir": str(run_dir), "ok": "error" not in manifest, "endpoint": manifest.get("endpoint"),
-            "ratePerHour": (manifest.get("meterUp") or {}).get("consumptionRateHourly")}
+        ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id, ok=manifest["ok"],
+                      dir=str(run_dir))
+    return {"run": run_id, "dir": str(run_dir), "ok": manifest["ok"], "endpoint": manifest.get("endpoint"),
+            "session": name if args.keep or args.reuse else None,
+            "ratePerHour": (manifest.get("meterUp") or {}).get("consumptionRateHourly"),
+            "error": manifest.get("error")}
 
 
 def cmd_run(args, out: Output):
+    from .runtimes import _local_sessions
+
+    steps = _steps(args.only)
     profile = Config.load().resolve(getattr(args, "profile", None))
+    shapes = _shapes(args.shape)
+    if args.reuse:
+        state = _local_sessions(profile).get(args.reuse)
+        if state is None:
+            raise GcError("session_not_found", f"No session '{args.reuse}' to reuse.")
+        shapes = ["highmem" if state.machine_shape == "HIGH_RAM" else "standard"]
     root = _out_root(args.out)
     runs = []
-    for shape in _shapes(args.shape):
-        for index in range(1, max(1, args.count) + 1):
-            runs.append(_measure_one(profile, shape, args, out, root, index))
+    for shape in shapes:
+        for index in range(1, (1 if args.reuse else max(1, args.count)) + 1):
+            try:
+                runs.append(_measure_one(profile, shape, steps, args, out, root, index))
+            except GcError as error:  # e.g. sign-in: keep the runs already done in the answer
+                runs.append({"run": None, "shape": shape, "ok": False, "error": error.as_dict()})
     out.result({"profile": profile.name, "runs": runs},
-               lambda d: print(table([[r["run"], "ok" if r["ok"] else "FAILED", r["endpoint"], r["ratePerHour"]]
-                                      for r in d["runs"]], ["RUN", "STATE", "ENDPOINT", "CU/h"])))
+               lambda d: print(table([[r["run"], "ok" if r["ok"] else "FAILED", r.get("endpoint"), r.get("ratePerHour"),
+                                       (r.get("error") or {}).get("message", "")]
+                                      for r in d["runs"]], ["RUN", "STATE", "ENDPOINT", "CU/h", "ERROR"])))
     return 0 if all(r["ok"] for r in runs) else 1
 
 
@@ -296,7 +324,8 @@ def _run_dirs(paths: list[str]) -> list[Path]:
             found.append(root)
         elif root.is_dir():
             found.extend(sorted(p.parent for p in root.glob("*/manifest.json")))
-    return found
+    # Lifetime and concurrency experiments have their own shape; keep them out.
+    return [p for p in found if (read_json(p / "manifest.json", default={}) or {}).get("kind", "measure") == "measure"]
 
 
 def _get(data: dict | None, *path, default=None):
@@ -387,8 +416,12 @@ def cmd_lifetime(args, out: Output):
     from . import keepalive, ledger
     from .colab import ColabApi
     from .oauth import load_credentials
-    from .runtimes import _exec_capture, _store, _write_session
+    from .runtimes import _check_interval, _exec_capture, _store, _write_session, assign_tracked, release_tracked
 
+    if args.keepalive != "none":
+        _check_interval(args.interval)
+    if not 0 < args.poll <= 120 or not 0 < args.max_hours <= 168:
+        raise UsageError("--poll must be 0-120 minutes and --max-hours 0-168.")
     profile = Config.load().resolve(getattr(args, "profile", None))
     shape = _shapes(args.shape)[0]
     root = _out_root(args.out)
@@ -398,57 +431,68 @@ def cmd_lifetime(args, out: Output):
     name = f"life{uuid.uuid4().hex[:4]}"
     manifest = {"schema": 1, "kind": "lifetime", "run": run_id, "profile": profile.name, "shape": shape,
                 "keepalive": args.keepalive, "intervalMinutes": args.interval, "pollMinutes": args.poll,
-                "warmup": args.warmup, "startedAt": iso()}
+                "warmup": args.warmup, "maxHours": args.max_hours, "startedAt": iso()}
     ledger.record("measure.start", profile=profile.name, run=run_id, key=run_id, shape=shape, kind="lifetime")
-    with ColabApi(load_credentials(profile)) as api:
-        response, nbh = api.assign(shape=shape)
+    endpoint = None
+    gone_at = None
+    start = time.monotonic()
+    try:
+        with ColabApi(load_credentials(profile)) as api:
+            response, _nbh, _seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="lifetime",
+                                                      run=run_id)
         endpoint = response["endpoint"]
         _write_session(profile, name, response, shape)
-        ledger.record("runtime.create", profile=profile.name, name=name, endpoint=endpoint, key=endpoint,
-                      shape=shape, nbh=nbh, run=run_id, purpose="lifetime")
         manifest.update(endpoint=endpoint, session=name, assignedAt=iso())
         write_json(run_dir / "manifest.json", manifest)
-    if args.warmup:
-        result = _exec_capture(profile, name, "print('warm')", 600)
-        manifest["warmupExit"] = result.exit_code
-    if args.keepalive != "none":
-        keepalive.start(profile, name, interval_minutes=args.interval, mode=args.keepalive, max_hours=args.max_hours)
-    out.info(f"[{run_id}] holding {endpoint}; polling every {args.poll:g} min (keep-alive: {args.keepalive}).")
-    start = time.monotonic()
-    deadline = start + args.max_hours * 3600
-    gone_at = None
-    while time.monotonic() < deadline:
-        time.sleep(args.poll * 60)
-        try:
-            with ColabApi(load_credentials(profile)) as api:
-                present = any(a.endpoint == endpoint for a in api.assignments())
-                meter = api.ccu_info()
-        except GcError as error:
-            append_jsonl(run_dir / "polls.jsonl", {"at": iso(), "error": error.reason})
-            continue
-        elapsed = round((time.monotonic() - start) / 60, 1)
-        append_jsonl(run_dir / "polls.jsonl", {"at": iso(), "minutes": elapsed, "present": present,
-                                               "balance": meter.get("currentBalance"),
-                                               "rate": meter.get("consumptionRateHourly")})
-        if not present:
-            gone_at = elapsed
-            break
-    manifest["finishedAt"] = iso()
-    manifest["survivedMinutes"] = gone_at if gone_at is not None else round((time.monotonic() - start) / 60, 1)
-    manifest["reclaimed"] = gone_at is not None
-    if gone_at is None:
-        with ColabApi(load_credentials(profile)) as api:
-            api.unassign(endpoint)
-        ledger.record("runtime.release", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, run=run_id)
-    else:
-        ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, run=run_id,
-                      note=f"reclaimed after {gone_at} min")
-    keepalive.stop(profile, name, quiet=True)
-    _store(profile).remove(name)
-    write_json(run_dir / "manifest.json", manifest)
-    ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id, ok=True, dir=str(run_dir))
+        if args.warmup:
+            manifest["warmupExit"] = _exec_capture(profile, name, "print('warm')", 600).exit_code
+        if args.keepalive != "none":
+            keepalive.start(profile, name, interval_minutes=args.interval, mode=args.keepalive,
+                            max_hours=args.max_hours)
+        out.info(f"[{run_id}] holding {endpoint}; polling every {args.poll:g} min (keep-alive: {args.keepalive}).")
+        start = time.monotonic()
+        deadline = start + args.max_hours * 3600
+        while time.monotonic() < deadline:
+            time.sleep(args.poll * 60)
+            try:
+                with ColabApi(load_credentials(profile)) as api:
+                    present = api.refresh_proxy(endpoint) is not None
+                    meter = api.ccu_info()
+            except GcError as error:
+                append_jsonl(run_dir / "polls.jsonl", {"at": iso(), "error": error.reason})
+                continue
+            elapsed = round((time.monotonic() - start) / 60, 1)
+            append_jsonl(run_dir / "polls.jsonl", {"at": iso(), "minutes": elapsed, "present": present,
+                                                   "balance": meter.get("currentBalance"),
+                                                   "rate": meter.get("consumptionRateHourly"),
+                                                   "keepalive": keepalive.status(profile, name).get("state")})
+            if not present:
+                gone_at = elapsed
+                break
+    except BaseException as error:
+        manifest["error"] = (error.as_dict() if isinstance(error, GcError)
+                             else {"reason": type(error).__name__, "message": str(error)})
+        if not isinstance(error, GcError):
+            raise
+    finally:
+        manifest["finishedAt"] = iso()
+        manifest["survivedMinutes"] = gone_at if gone_at is not None else round((time.monotonic() - start) / 60, 1)
+        manifest["reclaimed"] = gone_at is not None
+        keepalive.stop(profile, name, quiet=True)
+        if endpoint is not None:
+            if gone_at is None:
+                with ColabApi(load_credentials(profile)) as api:
+                    manifest["released"] = release_tracked(api, profile, endpoint, name=name, run=run_id)
+            else:
+                ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint,
+                              run=run_id, note=f"reclaimed after {gone_at} min")
+        _store(profile).remove(name)
+        write_json(run_dir / "manifest.json", manifest)
+        ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id, ok="error" not in manifest,
+                      dir=str(run_dir))
     out.result(manifest, lambda d: print(f"{run_id}: {'reclaimed after' if d['reclaimed'] else 'still up after'} "
                                          f"{d['survivedMinutes']} min"))
+    return 0 if "error" not in manifest else 1
 
 
 # ---- concurrency ----------------------------------------------------------------------------------
@@ -457,6 +501,7 @@ def cmd_concurrency(args, out: Output):
     from . import ledger
     from .colab import ColabApi
     from .oauth import load_credentials
+    from .runtimes import assign_tracked, release_tracked
 
     profile = Config.load().resolve(getattr(args, "profile", None))
     shape = _shapes(args.shape)[0]
@@ -466,33 +511,41 @@ def cmd_concurrency(args, out: Output):
     ledger.record("measure.start", profile=profile.name, run=run_id, key=run_id, kind="concurrency")
     held: list[str] = []
     refusal = None
-    with ColabApi(load_credentials(profile), retries=0) as api:
+    releases: list[dict] = []
+    with ColabApi(load_credentials(profile), retries=1) as api:
         try:
             for index in range(args.max):
                 try:
-                    response, nbh = api.assign(shape=shape)
+                    response, _nbh, _s = assign_tracked(api, profile, shape=shape, name=None, purpose="concurrency",
+                                                        run=run_id)
                 except GcError as error:
                     refusal = {"after": index, **error.as_dict()}
                     break
                 held.append(response["endpoint"])
-                ledger.record("runtime.create", profile=profile.name, name=None, endpoint=response["endpoint"],
-                              key=response["endpoint"], shape=shape, nbh=nbh, run=run_id, purpose="concurrency")
                 meter = api.ccu_info()
                 append_jsonl(run_dir / "steps.jsonl", {"at": iso(), "held": len(held),
-                                                       "rate": meter.get("consumptionRateHourly")})
-                out.info(f"[{run_id}] holding {len(held)} (rate {meter.get('consumptionRateHourly')} CU/h)")
+                                                       "rate": meter.get("consumptionRateHourly"),
+                                                       "assignments": meter.get("assignmentsCount")})
+                out.info(f"[{run_id}] holding {len(held)} (account rate {meter.get('consumptionRateHourly')} CU/h)")
         finally:
             for endpoint in held:
-                try:
-                    api.unassign(endpoint)
-                    ledger.record("runtime.release", profile=profile.name, endpoint=endpoint, key=endpoint, run=run_id)
-                except GcError as error:
-                    out.warn(f"release of {endpoint} failed: {error.message}")
-    result = {"run": run_id, "shape": shape, "maxHeld": len(held), "refusal": refusal, "limitReached": refusal is not None}
+                releases.append(release_tracked(api, profile, endpoint, name=None, run=run_id))
+    failed = [r for r in releases if r["error"] is not None or r["verifiedGone"] is False]
+    result = {"kind": "concurrency", "run": run_id, "shape": shape, "maxHeld": len(held), "refusal": refusal,
+              "limitReached": bool(refusal and refusal.get("reason") == "too_many_assignments"),
+              "releases": releases, "releaseFailures": len(failed)}
     write_json(run_dir / "manifest.json", result)
-    ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id, ok=True, dir=str(run_dir))
-    out.result(result, lambda d: print(f"held {d['maxHeld']} {shape} runtimes at once; "
-                                       + (f"refused with {d['refusal']['reason']}" if d["refusal"] else "no refusal")))
+    ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id, ok=not failed, dir=str(run_dir))
+
+    def human(d):
+        print(f"held {d['maxHeld']} {shape} runtime(s) at once; "
+              + (f"then refused: {d['refusal']['reason']} ({d['refusal']['message']})" if d["refusal"]
+                 else "no refusal up to --max"))
+        for r in failed:
+            print(f"RELEASE FAILED: {r['endpoint']} - retry with gc_profile down {r['endpoint']}")
+
+    out.result(result, human)
+    return 1 if failed else 0
 
 
 def register():

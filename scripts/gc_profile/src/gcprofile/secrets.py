@@ -62,7 +62,10 @@ class SecretStore:
         if len(value) > _MAX_SECRET:
             raise ValueError("secret too large")
         ensure_private_dir(self.root)
-        payload = value if os.name != "nt" else bytes(_dpapi(bytearray(value), self._entropy(name), decrypt=False))
+        try:
+            payload = value if os.name != "nt" else bytes(_dpapi(bytearray(value), self._entropy(name), decrypt=False))
+        except DpapiError as error:
+            raise GcError("secret_unwritable", f"Windows DPAPI refused to seal {name}: {error}") from None
         atomic_write(self._path(name), payload, private=True)
 
     def delete(self, name: str) -> bool:
@@ -98,8 +101,8 @@ def _apis():
     if os.name != "nt":
         raise DpapiError("DPAPI is Windows-only")
     try:
-        crypt = ctypes.WinDLL("crypt32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
-        kernel = ctypes.WinDLL("kernel32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
+        crypt = ctypes.WinDLL("crypt32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
     except OSError as error:
         raise DpapiError(str(error)) from None
     blob = ctypes.POINTER(_Blob)

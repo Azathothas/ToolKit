@@ -34,11 +34,9 @@ EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+\Z")
 RESERVED = frozenset({
     "all", "none", "default", "help", "version", "list", "ls", "show", "info", "add", "set", "remove", "rm",
     "rename", "alias", "unalias", "use", "import-ag", "path", "login", "logout", "whoami", "auth",
-    "usage", "up", "start", "new", "ps", "sessions", "down", "stop", "exec", "run", "ssh", "ssh-config",
-    "put", "get", "keepalive", "measure", "colab", "doctor", "ledger", "proxy", "tailscale", "shell",
+    "usage", "up", "start", "new", "ps", "sessions", "down", "stop", "exec", "run", "sh", "shell", "ssh",
+    "ssh-config", "put", "get", "keepalive", "measure", "colab", "doctor", "ledger", "proxy", "tailscale",
 })
-
-PROFILE_KEYS = ("email", "aliases", "notes", "quotaProject", "keepalive", "tags")
 
 
 @dataclass
@@ -50,10 +48,6 @@ class Profile:
     quota_project: str | None = None
     keepalive: dict = field(default_factory=dict)
     raw: dict = field(default_factory=dict)
-
-    @property
-    def label(self) -> str:
-        return f"{self.name} ({', '.join(self.aliases)})" if self.aliases else self.name
 
 
 def config_path() -> Path:
@@ -251,7 +245,7 @@ def validate(data: dict) -> list[str]:
     seen: dict[str, str] = {}
     for name, entry in profiles.items():
         where = f"profile '{name}'"
-        if not NAME_RE.match(name or "") or name.endswith("."):
+        if not NAME_RE.match(name or ""):
             problems.append(f"{where}: name must match {NAME_RE.pattern}")
         if name.casefold() in RESERVED:
             problems.append(f"{where}: '{name}' is a reserved word")

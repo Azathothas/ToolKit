@@ -21,7 +21,6 @@ from .fsutil import append_jsonl, iso, read_jsonl
 EVENTS = {
     "runtime.create": "a runtime was assigned",
     "runtime.create_failed": "an assignment attempt failed",
-    "runtime.adopt": "an existing server runtime was given a local name",
     "runtime.release": "a runtime was unassigned by gc_profile",
     "runtime.gone": "a runtime disappeared without gc_profile releasing it",
     "keepalive.start": "a keep-alive supervisor started",
@@ -34,7 +33,7 @@ EVENTS = {
     "auth.logout": "a profile signed out",
     "profile.change": "the profiles file changed",
 }
-OPENERS = {"runtime.create": "runtime", "runtime.adopt": "runtime", "keepalive.start": "keepalive",
+OPENERS = {"runtime.create": "runtime", "keepalive.start": "keepalive",
            "tailscale.join": "tailscale", "measure.start": "measure"}
 CLOSERS = {"runtime.release": "runtime", "runtime.gone": "runtime", "keepalive.stop": "keepalive",
            "tailscale.leave": "tailscale", "measure.finish": "measure"}

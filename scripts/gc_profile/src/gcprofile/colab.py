@@ -26,7 +26,16 @@ COLAB = "https://colab.research.google.com"
 PUBLIC_API = "https://colaboratory.googleapis.com/v1beta"
 XSSI = ")]}'\n"
 CLIENT_AGENT = "colab-cli"
-TIMEOUT = (10, float(os.environ.get("COLAB_CLI_REQUEST_TIMEOUT", "120")))
+def _read_timeout() -> float:
+    # Honour the official CLI's knob, but never crash on a bad value.
+    try:
+        value = float(os.environ.get("COLAB_CLI_REQUEST_TIMEOUT", "120"))
+    except ValueError:
+        return 120.0
+    return value if 5 <= value <= 3600 else 120.0
+
+
+TIMEOUT = (10, _read_timeout())
 
 SHAPES = {"standard": None, "highmem": "hm"}
 SHAPE_NAMES = {0: "standard", 1: "highmem"}
@@ -154,7 +163,7 @@ class ColabApi:
                     continue
                 raise GcError("network", f"{method} {url.split('?')[0]} failed: {error}") from None
             if response.status_code in ok_statuses:
-                return _decode(response.text)
+                return _decode(response.text, url)
             if retry and response.status_code in RETRYABLE and attempt + 1 < attempts:
                 delay = _retry_after(response) or min(2 ** attempt * 3, 30)
                 time.sleep(delay)
@@ -214,15 +223,49 @@ class ColabApi:
                     raise
                 last = error
             time.sleep(min(10 * 2 ** attempt, 60))
+        # Last word: a POST that failed ambiguously may still have landed.
+        try:
+            landed = self.find(nbh, shape=shape)
+        except GcError:
+            landed = None
+        if landed:
+            return landed, nbh
         assert last is not None
         raise last
 
-    def unassign(self, endpoint: str) -> None:
+    def find(self, nbh: str, *, shape: str = "standard") -> dict | None:
+        """Reconcile: the assignment bound to `nbh`, if an earlier POST landed."""
+        params = {"nbh": nbh, "variant": "DEFAULT", "accelerator": "NONE"}
+        if SHAPES.get(shape):
+            params["shape"] = SHAPES[shape]
+        probe = self._request("GET", f"{COLAB}/tun/m/assign", params=params) or {}
+        return probe if probe.get("endpoint") else None
+
+    def unassign(self, endpoint: str) -> bool:
+        """Release a runtime. Idempotent: returns False when it was already gone."""
         url = f"{COLAB}/tun/m/unassign/{endpoint}"
-        probe = self._request("GET", url) or {}
+        try:
+            probe = self._request("GET", url) or {}
+        except ColabApiError as error:
+            if error.status == 404:
+                return False
+            raise
         token = probe.get("token")
         headers = {"X-Goog-Colab-Token": token} if token else {}
-        self._request("POST", url, headers=headers, retry=False)
+        for attempt in range(self.retries + 1):
+            try:
+                self._request("POST", url, headers=headers, retry=False)
+                return True
+            except ColabApiError as error:
+                if error.status == 404:
+                    return False
+                if error.status not in (500, 502, 503, 504) or attempt == self.retries:
+                    raise
+            except GcError as error:
+                if error.reason != "network" or attempt == self.retries:
+                    raise
+            time.sleep(min(3 * 2 ** attempt, 20))
+        return True
 
     def keep_alive(self, endpoint: str) -> int:
         """Ping the runtime's keep-alive route; returns the HTTP status.
@@ -254,7 +297,7 @@ class ColabApi:
         return None
 
 
-def _decode(text: str) -> Any:
+def _decode(text: str, url: str = "") -> Any:
     if text.startswith(XSSI):
         text = text[len(XSSI):]
     text = text.strip()
@@ -263,7 +306,10 @@ def _decode(text: str) -> Any:
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        return {"_text": _short(text)}
+        # A login page or an edge error page with HTTP 200 must not read as
+        # "no runtimes": callers would prune live sessions on it.
+        raise GcError("unexpected_reply", f"{url.split('?')[0] or 'Colab'} answered 200 with non-JSON.",
+                      details={"body": _short(text, 300)}) from None
 
 
 def _retry_after(response) -> float | None:
