@@ -41,6 +41,9 @@ def add_commands(add) -> None:
     p.add_argument("--keepalive", type=float, nargs="?", const=20.0, metavar="MIN",
                    help="start a keep-alive supervisor (default every 20 min)")
     p.add_argument("--wait", action="store_true", help="also start the kernel and wait until it answers")
+    p.add_argument("--cpu", metavar="REGEX",
+                   help="re-roll until /proc/cpuinfo's model matches (e.g. EPYC); rejected runtimes are released")
+    p.add_argument("--max-tries", type=int, default=6, help="with --cpu: allocations to try (default 6)")
 
     p = add("ps", "list runtimes on the server, with local names and age", ("sessions",))
     p.add_argument("--all", action="store_true", help="every signed-in profile")
@@ -302,14 +305,15 @@ def cmd_up(args, out: Output):
                 _store(profile).remove(name)
                 ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=existing.endpoint,
                               key=existing.endpoint, note="missing on the server at up")
-            out.info(f"Assigning a {shape} CPU runtime for '{profile.name}' as '{name}'...")
-            response, nbh, seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="up")
-            _write_session(profile, name, response, shape)
+            response, seconds, attempts = _assign_matching(api, profile, name, shape, args, out)
             meter = _safe_meter(api) or {}
             data = {"profile": profile.name, "name": name, "changed": True, "endpoint": response["endpoint"],
                     "shape": shape, "secondsToAssign": seconds,
                     "url": (response.get("runtimeProxyInfo") or {}).get("url"),
                     "ratePerHour": meter.get("consumptionRateHourly"), "balance": meter.get("currentBalance")}
+            if attempts:
+                data["cpuAttempts"] = attempts
+                data["cpuModel"] = attempts[-1]["cpu"]
     if args.wait:
         out.info("Starting the kernel...")
         result = _exec_capture(profile, name, "import platform, os; print(platform.node(), os.cpu_count())", 300)
@@ -325,6 +329,8 @@ def cmd_up(args, out: Output):
             rows.append(("assigned in", f"{d['secondsToAssign']}s"))
         if d.get("ratePerHour") is not None:
             rows.append(("account rate", f"{d['ratePerHour']} CU/h"))
+        if d.get("cpuModel"):
+            rows.append(("cpu", f"{d['cpuModel']} (after {len(d['cpuAttempts'])} tries)"))
         if d.get("kernel"):
             rows.append(("kernel", d["kernel"]["output"] or ("ok" if d["kernel"]["ok"] else "FAILED")))
         if d.get("keepalive"):
@@ -333,6 +339,54 @@ def cmd_up(args, out: Output):
         print(kv(rows))
 
     out.result(data, human)
+
+
+CPU_PROBE = ("import re\n"
+             "_m = re.search(r'^model name\\s*:\\s*(.+)$', open('/proc/cpuinfo').read(), re.M)\n"
+             "print('GC_CPU', _m.group(1).strip() if _m else 'unknown')\n")
+
+
+def _cpu_model(profile: Profile, name: str) -> str:
+    result = _exec_capture(profile, name, CPU_PROBE, 300, prelude=False, history=False)
+    for line in result.stdout.splitlines():
+        if line.startswith("GC_CPU "):
+            return line[len("GC_CPU "):].strip()
+    return "unknown"
+
+
+def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Output):
+    """Assign; with --cpu, keep re-rolling (release + assign) until the CPU model matches."""
+    pattern = None
+    if args.cpu:
+        try:
+            pattern = re.compile(args.cpu, re.I)
+        except re.error as error:
+            raise UsageError(f"--cpu is not a valid regular expression: {error}") from None
+        if not 1 <= args.max_tries <= 20:
+            raise UsageError("--max-tries must be 1-20.")
+    tries = args.max_tries if pattern else 1
+    attempts: list[dict] = []
+    for attempt in range(1, tries + 1):
+        out.info(f"Assigning a {shape} CPU runtime for '{profile.name}' as '{name}'"
+                 + (f" (try {attempt}/{tries}, want CPU /{args.cpu}/)" if pattern else "") + "...")
+        response, _nbh, seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="up")
+        _write_session(profile, name, response, shape)
+        if pattern is None:
+            return response, seconds, attempts
+        try:
+            model = _cpu_model(profile, name)
+        except GcError as error:
+            model = f"unknown ({error.reason})"
+        attempts.append({"endpoint": response["endpoint"], "cpu": model})
+        if pattern.search(model):
+            out.info(f"Got {model}.")
+            return response, seconds, attempts
+        out.info(f"Got {model}; releasing and trying again.")
+        release_tracked(api, profile, response["endpoint"], name=name)
+        _store(profile).remove(name)
+    raise GcError("cpu_not_matched", f"No {shape} runtime with a CPU matching /{args.cpu}/ in {tries} tries.",
+                  hint="Raise --max-tries, loosen --cpu, or try later; see `measure summarize` for what Colab hands out.",
+                  details={"attempts": attempts})
 
 
 def _safe_meter(api) -> dict | None:

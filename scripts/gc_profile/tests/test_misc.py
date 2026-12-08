@@ -203,3 +203,41 @@ def test_summarize_run_reads_fixture(tmp_path):
 def test_guest_sources_are_packaged():
     for name in measure.GUEST_FILES:
         assert measure.guest_source(name), name
+
+
+def test_up_cpu_reroll_releases_mismatches(two_profiles, monkeypatch):
+    from argparse import Namespace
+
+    from gcprofile import runtimes
+    from gcprofile.output import Output
+
+    profile = Config.load().resolve("alpha")
+    models = iter(["Intel(R) Xeon(R) CPU @ 2.20GHz", "Intel(R) Xeon(R) CPU @ 2.20GHz", "AMD EPYC 7B12"])
+    endpoints = iter(["m-hm-1", "m-hm-2", "m-hm-3"])
+    released = []
+    monkeypatch.setattr(runtimes, "assign_tracked", lambda *a, **k: ({"endpoint": next(endpoints)}, "nbh", 1.0))
+    monkeypatch.setattr(runtimes, "_write_session", lambda *a, **k: None)
+    monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: next(models))
+    monkeypatch.setattr(runtimes, "release_tracked", lambda api, p, endpoint, name: released.append(endpoint))
+    args = Namespace(cpu="epyc", max_tries=5)
+    response, _s, attempts = runtimes._assign_matching(None, profile, "dev", "highmem", args, Output(quiet=True))
+    assert response["endpoint"] == "m-hm-3" and released == ["m-hm-1", "m-hm-2"]
+    assert [a["cpu"] for a in attempts][-1] == "AMD EPYC 7B12"
+
+
+def test_up_cpu_reroll_gives_up(two_profiles, monkeypatch):
+    from argparse import Namespace
+
+    from gcprofile import runtimes
+    from gcprofile.errors import GcError
+    from gcprofile.output import Output
+
+    profile = Config.load().resolve("alpha")
+    monkeypatch.setattr(runtimes, "assign_tracked", lambda *a, **k: ({"endpoint": "m-x"}, "nbh", 1.0))
+    monkeypatch.setattr(runtimes, "_write_session", lambda *a, **k: None)
+    monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: "Intel")
+    monkeypatch.setattr(runtimes, "release_tracked", lambda *a, **k: None)
+    with pytest.raises(GcError) as caught:
+        runtimes._assign_matching(None, profile, "dev", "standard", Namespace(cpu="EPYC", max_tries=2),
+                                  Output(quiet=True))
+    assert caught.value.reason == "cpu_not_matched" and len(caught.value.details["attempts"]) == 2
