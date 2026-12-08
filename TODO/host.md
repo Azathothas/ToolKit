@@ -1077,3 +1077,80 @@ On a host run with `--ssh-password-login yes --incus-admin-user`: no drift,
 
 **Closed 2026-12-06.** Built as above; a friend's server converged with it, and
 the ML-DSA-87 path checked against OpenSSH master as described in the premise.
+
+---
+
+## HOST-19. Dropping --incus fails unit firewall on its own route rule
+
+**Source** the operator's fleet, a Debian 13 host whose arguments dropped `--incus`, 2026-12-08
+**Category** host, **Priority** P2, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+Unit firewall failed with exit 1 and `ERROR: Invalid syntax` from ufw. The
+loop that drops rules this script owns and no longer wants ran
+`ufw delete route allow in on incusbr0 out on eth0` for the egress rule of
+`--incus`, and ufw has no such form.
+
+## Premise
+
+Measured, in a privileged Debian 13 container (ufw 0.36.2) with systemd as
+PID 1: `ufw show added` lists the rule as
+`ufw route allow in on incusbr0 out on eth0 comment 'host-incus-egress'`, and
+the loop built `ufw delete` + that line. ufw's form is `ufw route delete
+allow ...`. The add side is consistent: it runs `ufw route allow ...`, and the
+line it compares against `ufw show added` matched byte for byte, so a second
+run with `--incus` found no drift.
+
+## Approach
+
+In the delete loop of `unit_firewall`, a spec that starts with `route ` runs
+`ufw route delete ${fw_spec#route }`; every other spec runs `ufw delete` as
+before. The rollback arming and the `changed` line are unchanged.
+
+## Consumers
+
+The operator's fleet (`vps-setup`), which pins host.sh by commit. Not a break:
+a run that failed now succeeds, and nothing else changes.
+
+## Prove
+
+```bash
+sh host.sh --only firewall --incus
+sh host.sh --only firewall
+sh host.sh --check --only firewall
+```
+
+In the container: the second exits 0 with `delete: route allow in on incusbr0
+out on eth0`, `ufw show added` lists no `incusbr0` rule, and the third finds no
+drift. The previous commit's host.sh exits 1 on the second, as live.
+
+---
+
+## Closing
+
+**Closed 2026-12-08.** Built as above and driven in a privileged `debian:trixie`
+container with systemd and ufw 0.36.2, on a Linux box; the container and its
+image removed afterwards. The output, trimmed to the lines that
+decide it (ufw's usage text after the error is left out):
+
+```text
+===== OLD code (bdec288), --incus dropped
+host:   + ufw delete route allow in on incusbr0 out on eth0
+ERROR: Invalid syntax
+host: [!] exit 1 from: ufw delete route allow in on incusbr0 out on eth0
+firewall    failed   stopped with exit 1 (see the log above)
+failed: 1  drift: 0
+old exit=1
+===== NEW code, --incus dropped
+host:   + ufw route delete allow in on incusbr0 out on eth0
+Rule deleted
+Rule deleted (v6)
+firewall    changed  delete: route allow in on incusbr0 out on eth0
+failed: 0  drift: 0
+new exit=0
+firewall    ok
+check-without-incus exit=0
+```

@@ -1287,8 +1287,13 @@ unit_firewall() {
     [ "$fw_own" = 1 ] || continue
     changed "delete: $fw_spec"
     arm_rollback
+    # A route rule is listed as `ufw route allow ...`, and ufw deletes it as
+    # `ufw route delete allow ...`: `ufw delete route ...` is invalid syntax.
     # shellcheck disable=SC2086
-    run ufw delete $fw_spec
+    case $fw_spec in
+      'route '*) run ufw route delete ${fw_spec#route } ;;
+      *) run ufw delete $fw_spec ;;
+    esac
   done < "$RUN_DIR/ufw-have"
   if [ "$(sed -n 's/^LOGLEVEL=//p' /etc/ufw/ufw.conf 2>/dev/null)" != low ]; then
     changed "logging low"

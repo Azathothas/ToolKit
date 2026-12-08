@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 286  open 10  blocked 0  done 276
+total 287  open 10  blocked 0  done 277
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 4 | 0 | 133 | 137 |
+| P2 | 4 | 0 | 134 | 138 |
 | P3 | 6 | 0 | 39 | 45 |
-| **all** | **10** | **0** | **276** | **286** |
+| **all** | **10** | **0** | **277** | **287** |
 
 ---
 
@@ -74,6 +74,7 @@ total 286  open 10  blocked 0  done 276
 | HOST-16 | P3 | S | done | A host has no telemetry beyond traffic counters | [`host.md`](host.md) |
 | HOST-17 | P2 | S | done | Host keys and account keys are not post-quantum | [`host.md`](host.md) |
 | HOST-18 | P3 | S | done | A host for someone else cannot be converged before its owner has a key | [`host.md`](host.md) |
+| HOST-19 | P2 | S | done | Dropping --incus fails unit firewall on its own route rule | [`host.md`](host.md) |
 | TOOL-01 | P1 | M | done | A record checker, so the counts cannot disagree with the rows | [`tooling.md`](tooling.md) |
 | TOOL-02 | P1 | S | done | One command that runs the whole local gate | [`tooling.md`](tooling.md) |
 | TOOL-03 | P0 | S | done | `git-sync.ps1` bound a gate string to the author identity | [`tooling.md`](tooling.md) |

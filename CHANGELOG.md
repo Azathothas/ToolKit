@@ -21,6 +21,14 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-08
+
+### 2026-12-08T02:26:31Z: `host.sh` unit firewall deletes its own route rule with ufw's route syntax
+
+**Record:** `HOST-19` in [`TODO/host.md`](TODO/host.md): dropping `--incus` ran
+`ufw delete route allow ...`, which ufw refuses; it now runs `ufw route delete allow ...`.
+**Deployed:** no deploy, and no tag. The operator's fleet pins it by commit.
+
 ## 2026-12-06
 
 ### 2026-12-06T03:43:09Z: `host.sh` converges a host for someone else, and is ready for ML-DSA-87 + P-384
