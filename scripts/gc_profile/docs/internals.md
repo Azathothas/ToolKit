@@ -74,17 +74,21 @@ edges answer 411.
 
 | call | request | reply |
 | --- | --- | --- |
-| meter | `GET /tun/m/ccu-info` | `currentBalance`, `consumptionRateHourly`, `assignmentsCount`, ... (kept raw) |
+| meter | `GET /tun/m/ccu-info` | `currentBalance`, `consumptionRateHourly`, `assignmentsCount`, and (**observed**) `eligibleGpus`, `ineligibleGpus`, `eligibleTpus` - all kept raw |
 | list | `GET /tun/m/assignments` | `assignments[]`: `endpoint`, `variant` (0 CPU), `machineShape` (0 standard, 1 high-RAM), `accelerator`, `runtimeProxyInfo{url, token, tokenExpiresInSeconds}` |
 | assign | `GET /tun/m/assign?nbh=…&variant=DEFAULT&accelerator=NONE[&shape=hm]`, then the same URL as POST with `X-Goog-Colab-Token: <token from the GET>` | the GET returns either an XSRF `token` or an existing assignment; the POST returns `endpoint` and `runtimeProxyInfo` |
-| unassign | `GET /tun/m/unassign/<endpoint>`, then POST with its token | empty |
-| keep-alive | `GET /tun/m/<endpoint>/keep-alive/` with `X-Colab-Tunnel: Google` | what the web UI pings; the official CLI removed its pinger in 2026-09 |
+| unassign | `GET /tun/m/unassign/<endpoint>`, then POST with its token | **observed**: HTTP 204, no body; a second unassign of the same endpoint is a 404 |
+| keep-alive | `GET /tun/m/<endpoint>/keep-alive/` with `X-Colab-Tunnel: Google` | **observed**: HTTP 200; what the web UI pings, the official CLI removed its pinger in 2026-09 |
 
 - `nbh` is the UUID's text with `-` replaced by `_`, padded with `.` to 44
   characters. It binds an assignment, so `assign` re-GETs with the **same**
   `nbh` after an ambiguous POST failure. A slow success is adopted rather than
   doubled.
-- 412 means too many runtimes or a temporary limit. 502/503/504 mean no
+- 412 means too many runtimes or a temporary limit. **Observed** on Colab
+  Pro: the 4th concurrent CPU runtime is refused with 412; three is the cap.
+- Endpoints encode shape and region: `m-s-usc1b7-…` (standard, us-central1),
+  `m-hm-ase1a0-…` (high-RAM, asia-southeast1) were assigned minutes apart:
+  the region is Colab's choice, not the caller's. 502/503/504 mean no
   capacity. 401 means sign in again.
 - The runtime proxy token lasts about an hour. `kernel.py` refreshes it from
   `assignments` when it is within 5 minutes of expiry.
