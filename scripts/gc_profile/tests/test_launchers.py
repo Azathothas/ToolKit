@@ -3,12 +3,14 @@
 The stand-in fails `sync` (as when a running gc_profile holds files), answers
 `sync --check` with FAKE_UV_CHECK's exit code (default 1: the installed packages
 differ from uv.lock), records every call in a marker file, and for `run` either
-records the stdin it was handed (FAKE_UV_STDIN) or runs `python -m gcprofile ...`
-from this checkout.
+records the stdin it was handed (FAKE_UV_STDIN) or its arguments (FAKE_UV_ARGV),
+or runs `python -m gcprofile ...` from this checkout.
 Every launch gets an environment built here (PATH, GC_PROFILES_CONFIG, HOME,
 USERPROFILE all inside tmp_path), passed with env=, and every test checks the
 marker before trusting a result: a real uv must never run against the real
-profiles. Each launcher is tested with every shell found on this machine.
+profiles. Each launcher is tested with every shell found on this machine,
+including the sh launcher under Git for Windows' sh (how Git Bash users and
+scripts run it on Windows), whose MSYS branch only runs there.
 """
 
 import json
@@ -25,7 +27,7 @@ NOTE = "café 中文"  # survives neither cp437/cp1252 decoding nor 5.1's ASCII 
 CODE = "print('café 中文')\nx = 1\n".encode()  # LF only, no trailing CRLF: byte-exact or not at all
 
 FAKE_UV = r'''
-import os, subprocess, sys
+import json, os, subprocess, sys
 args = sys.argv[1:]
 check = args[:1] == ["sync"] and "--check" in args
 with open(os.environ["FAKE_UV_MARKER"], "a", encoding="utf-8") as f:
@@ -36,6 +38,10 @@ if check:  # only the dependencies, as locked: the project's own editable reinst
 if args[:1] == ["sync"]:
     sys.exit(1)
 rest = args[args.index("-m") + 2:]
+if os.environ.get("FAKE_UV_ARGV"):  # record what `uv run` was given
+    with open(os.environ["FAKE_UV_ARGV"], "w", encoding="utf-8") as f:
+        json.dump(args, f)
+    sys.exit(0)
 if os.environ.get("FAKE_UV_STDIN"):  # record what the launcher handed on, byte for byte
     with open(os.environ["FAKE_UV_STDIN"], "wb") as f:
         f.write(sys.stdin.buffer.read())
@@ -72,10 +78,12 @@ def sandbox(tmp_path):
     (bin_dir / "fake_uv.py").write_text(FAKE_UV, encoding="utf-8")
     if sys.platform == "win32":
         (bin_dir / "uv.cmd").write_bytes(f'@"{sys.executable}" "%~dp0fake_uv.py" %*\r\n'.encode())
-    else:
-        script = bin_dir / "uv"
-        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$(dirname "$0")/fake_uv.py" "$@"\n')
-        script.chmod(0o755)
+    # What a POSIX sh finds, Git for Windows' sh included (MSYS runs a file with a #! line). Absolute
+    # paths: under the launcher's MSYS2_ARG_CONV_EXCL a /tmp/... argument would reach Python unconverted.
+    script = bin_dir / "uv"
+    script.write_bytes(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "{(bin_dir / "fake_uv.py").as_posix()}" '
+                       '"$@"\n'.encode())
+    script.chmod(0o755)
     config = tmp_path / "gc_profiles.json"
     config.write_text(json.dumps({"version": 1, "default": "p1", "settings": {},
                                   "profiles": {"p1": {"email": "p1@example.com", "notes": NOTE}}}),
@@ -92,10 +100,23 @@ def powershell(shell: str) -> list[str]:
     return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "gc_profile.ps1")]
 
 
+def git_sh() -> str | None:
+    """Git for Windows' sh.exe (beside the git on PATH), never WSL's bash.exe."""
+    git = shutil.which("git")
+    if sys.platform != "win32" or not git:
+        return None
+    for parent in list(Path(git).resolve().parents)[:3]:
+        if (parent / "bin" / "sh.exe").is_file():
+            return str(parent / "bin" / "sh.exe")
+    return None
+
+
 def launchers() -> list[list[str]]:
     found = [powershell(shell) for shell in POWERSHELLS]
     if sys.platform == "win32":
         found.append(["cmd.exe", "/d", "/c", str(ROOT / "gc_profile.cmd")])
+        if git_sh():
+            found.append([git_sh(), str(ROOT / "gc_profile")])
     else:
         found.append(["sh", str(ROOT / "gc_profile")])
     return found
@@ -178,3 +199,15 @@ def test_a_stdin_that_never_closes_does_not_hold_up_a_command(sandbox, shell):  
         proc.kill()
         proc.communicate()
     assert code == 0 and "run" in sandbox.calls()
+
+
+@pytest.mark.parametrize("launcher", [argv for argv in launchers() if argv[-1].endswith("gc_profile")], ids=ids)
+def test_the_sh_launcher_hands_runtime_paths_on_untouched(sandbox, launcher):  # F4
+    """Under Git Bash, MSYS would rewrite /content/x into C:/Program Files/Git/content/x; the project
+    path, on the other hand, must reach a Windows uv as a Windows path."""
+    recorded = sandbox.root / "argv.json"
+    result = sandbox.launch([*launcher, "sh", "dev", "--", "ls", "/content/x"], FAKE_UV_ARGV=str(recorded))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 1:] == ["gcprofile", "sh", "dev", "--", "ls", "/content/x"]
+    assert Path(args[args.index("--project") + 1]).resolve() == ROOT.resolve()

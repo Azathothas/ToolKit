@@ -146,7 +146,8 @@ def build_parser() -> Parser:
     p = add("doctor", "check the host, dependencies, profiles, grants and leftovers")
     p.add_argument("--offline", action="store_true", help="skip the live Colab check per profile")
     p.add_argument("--probe-keepalive", action="store_true",
-                   help="also ping one live runtime's keep-alive route (this counts as activity)")
+                   help="also ping one live runtime's keep-alive route to see it answer (measured: the ping does not "
+                        "count as activity)")
     add("colab", "run the official colab CLI inside the profile (everything after `colab`)")
     add("version", "print the version")
     return parser

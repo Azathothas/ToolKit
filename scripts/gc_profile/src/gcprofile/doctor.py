@@ -176,8 +176,8 @@ def _colab_checks(profile, credentials, *, probe_keepalive: bool = False) -> lis
         except GcError as error:
             checks.append(_check(f"meter {name}", False, f"{error.reason}: {error.message}", fix=error.hint,
                                  level="warn"))
-        # The keep-alive route is an activity signal: pinging it changes what
-        # Colab sees, so doctor only does it when asked (--probe-keepalive).
+        # Pinging the keep-alive route touches a live runtime, so doctor does it only when asked
+        # (--probe-keepalive). Measured: the ping does not count as activity (it delays no reclaim).
         sessions = _local_sessions(profile) if probe_keepalive else {}
         probe = next((s for s in sessions.values() if any(a.endpoint == s.endpoint for a in live)), None)
         if probe is not None:
@@ -236,14 +236,20 @@ def run(args, out: Output):
             statuses = keepalive.all_status(profile)
             sessions = _local_sessions(profile) if any(keepalive.gave_up(s) for s in statuses) else {}
             for status in statuses:
+                fix = f"gc_profile -p {profile.name} keepalive resume"
                 if status.get("state") == "dead":
                     problem = "supervisor died"
                 elif keepalive.gave_up(status) and status["name"] in sessions:
                     problem = f"supervisor gave up ({status['stopReason']}) while the runtime still has a session"
+                elif keepalive.ping_only(status):
+                    problem = ("supervisor runs in ping mode, which does not keep Colab from reclaiming the runtime "
+                               "(about 3 h without kernel activity)")
+                    fix = (f"gc_profile -p {profile.name} keepalive stop {status['name']}, then "
+                           f"gc_profile -p {profile.name} keepalive start {status['name']}")
                 else:
                     continue
                 checks.append(_check(f"keepalive {profile.name}/{status['name']}", False, problem,
-                                     level="warn", fix=f"gc_profile -p {profile.name} keepalive resume"))
+                                     level="warn", fix=fix))
     failed = [c for c in checks if c["state"] == "error"]
 
     def human(d):

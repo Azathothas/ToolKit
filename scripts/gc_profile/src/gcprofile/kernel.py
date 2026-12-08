@@ -10,6 +10,7 @@ streams output as it arrives, and returns the exit code the same way.
 from __future__ import annotations
 
 import sys
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -23,6 +24,8 @@ REFRESH_MARGIN = timedelta(minutes=5)
 CONNECT_TIMEOUT = 120
 # Partial output kept in an error's details (JSON mode has no other copy).
 PARTIAL_CHARS = 256 * 1024
+# While our cell runs, the kernel is busy, which is activity: noted this often (seconds).
+ACTIVITY_BEAT = 60.0
 
 
 @dataclass
@@ -52,7 +55,7 @@ def _fresh_state(profile: Profile, name: str):
                 gone = api.confirm_gone(endpoint=state.endpoint, url=state.url, token=state.token,
                                         expires=state.token_expires_at)
                 if gone:
-                    store.remove(name)
+                    _forget_gone(profile, name, state.endpoint)
                     raise GcError("runtime_gone", f"Runtime '{name}' ({state.endpoint}) is gone from the server.",
                                   hint="Start a new one: gc_profile up")
                 if gone is None:
@@ -185,6 +188,13 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
                 details[f"{key}Truncated"] = True
         return details
 
+    done = threading.Event()
+
+    def beat() -> None:
+        # A long cell keeps the kernel busy: activity a later `ps` should see, not "reclaim due".
+        while not done.wait(ACTIVITY_BEAT):
+            note_activity(profile, state.endpoint)
+
     try:
         try:
             # The prelude doubles as the connection check (it starts the kernel).
@@ -197,12 +207,13 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
                                "The check stays queued and runs when the kernel is free.") from None
         except Exception as error:
             if _status(error) in (401, 404) and _gone(profile, state.endpoint, state.url, state.token):
-                store.remove(name)
+                _forget_gone(profile, name, state.endpoint)
                 raise GcError("runtime_gone", f"Runtime '{name}' is gone from the server.",
                               hint="Start a new one: gc_profile up") from None
             raise GcError("kernel_unreachable", f"Could not reach the kernel of '{name}': {error}") from None
         ran = True  # the kernel ran our first cell: that is activity, and so is everything until we leave
         note_activity(profile, state.endpoint)
+        threading.Thread(target=beat, daemon=True).start()
         _update(store, name, running="gc_profile exec")
         try:
             outputs = runtime.execute_code(code, output_hook=hook, timeout=timeout or None)
@@ -223,6 +234,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         result.outputs = outputs
         result.exit_code = _exit_code_from_outputs(outputs)
     finally:
+        done.set()
         try:
             if ran:
                 note_activity(profile, state.endpoint)
@@ -262,6 +274,12 @@ def _gone(profile: Profile, endpoint: str, url: str | None = None, token: str | 
         return False
 
 
+def _forget_gone(profile: Profile, name: str, endpoint: str) -> None:
+    from .runtimes import forget_gone
+
+    forget_gone(profile, name, endpoint, note="confirmed gone at exec")
+
+
 def _activity_path(profile: Profile, endpoint: str):
     import re
 
@@ -284,6 +302,16 @@ def note_activity(profile: Profile, endpoint: str) -> None:
         atomic_write(path, iso().encode("ascii"))
     except (OSError, GcError):
         pass  # best effort: it only refines an estimate
+
+
+def forget_activity(profile: Profile, endpoint: str) -> None:
+    """Drop a runtime's activity file once it is released or confirmed gone."""
+    import contextlib
+
+    path = _activity_path(profile, endpoint)
+    if path is not None:
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def last_activity(profile: Profile, endpoint: str) -> str | None:

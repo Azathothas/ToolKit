@@ -364,6 +364,32 @@ def test_gvisor_signals_ignore_wsl_9p_shares():
     assert probe.gvisor_signals("", "#1 SMP Sun Jan 10 15:06:54 PST 2016", [])["unameVersionIsGvisorDefault"] is True
 
 
+def test_parse_kernel_cmdline_flags_values_quotes_and_duplicates():
+    params = probe.parse_kernel_cmdline('BOOT_IMAGE=/vmlinuz ro quiet dm-mod.create="vroot,,,ro, 0 1 verity" '
+                                        'console=ttyS0 console=tty1\n')
+    assert params["ro"] is True and params["quiet"] is True
+    assert params["BOOT_IMAGE"] == "/vmlinuz"
+    assert params["dm-mod.create"] == "vroot,,,ro, 0 1 verity"
+    assert params["console"] == "tty1"
+    assert probe.parse_kernel_cmdline(None) == {} and probe.parse_kernel_cmdline("") == {}
+
+
+def test_kernel_hardening_tells_cos_from_a_plain_kernel():
+    cos = probe.kernel_hardening(
+        "Linux version 6.1.100+ (builder@localhost) (Chromium OS 17.0_pre498229-r33 clang version 17.0.0) #1 SMP",
+        probe.parse_kernel_cmdline('dm-mod.create="vroot,,,ro, 0 4077568 verity payload=PARTUUID=x" '
+                                   'loadpin.enforce=1 module.sig_enforce=1 lsm=lockdown,loadpin,safesetid '
+                                   'lockdown=integrity mitigations=auto,nosmt spectre_v2=on'))
+    assert cos["cos"] and cos["dmVerity"] and cos["loadpin"] and cos["moduleSigEnforce"]
+    assert cos["lockdown"] == "integrity"
+    assert cos["mitigations"] == {"mitigations": "auto,nosmt", "spectre_v2": "on"}
+    plain = probe.kernel_hardening("Linux version 6.8.0-45-generic (buildd@lcy02-amd64-075) (gcc 13.2.0) #45-Ubuntu",
+                                   probe.parse_kernel_cmdline("BOOT_IMAGE=/boot/vmlinuz-6.8.0-45-generic "
+                                                              "root=UUID=abc ro quiet splash"))
+    assert plain == {"cos": False, "dmVerity": False, "loadpin": False, "moduleSigEnforce": False,
+                     "lockdown": None, "mitigations": {}}
+
+
 def test_build_perf_event_attr_layout():
     raw = probe.build_perf_event_attr(0, 1)  # PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS
     assert len(raw) == 128

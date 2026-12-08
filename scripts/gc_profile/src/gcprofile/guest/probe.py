@@ -802,6 +802,48 @@ def gvisor_signals(dmesg_text, uname_version, mounts):
     return signals
 
 
+MITIGATION_PARAMS = (
+    "mitigations", "spectre_v2", "spectre_v2_user", "spec_store_bypass_disable", "pti", "nopti", "mds",
+    "tsx_async_abort", "l1tf", "retbleed", "srbds", "mmio_stale_data", "nospectre_v1", "nospectre_v2",
+    "gather_data_sampling", "spec_rstack_overflow",
+)
+
+
+def parse_kernel_cmdline(text):
+    """/proc/cmdline as {key: value}, True for a bare flag; a later duplicate wins.
+
+    A double-quoted value may contain spaces (``dm-mod.create="a b"``); the
+    quotes are dropped.
+    """
+    params = {}
+    for word in re.findall(r'(?:[^\s"]+|"[^"]*")+', text or ""):
+        key, sep, value = word.partition("=")
+        params[key.replace('"', "")] = value.replace('"', "") if sep else True
+    return params
+
+
+def kernel_hardening(version_text, cmdline):
+    """Container-Optimized OS and kernel lockdown signals from /proc/version and the parsed cmdline.
+
+    COS heuristic: its kernels are built by ChromeOS tooling ("chromeos" in
+    /proc/version, "Chromium OS" toolchains) or name COS in the version or
+    cmdline (``cos-``, "Container-Optimized OS").
+    """
+    version = (version_text or "").lower()
+    cmdline = cmdline or {}
+    flat = " ".join(k if v is True else "{}={}".format(k, v) for k, v in cmdline.items()).lower()
+    return {
+        "cos": any(mark in version or mark in flat for mark in ("container-optimized os", "chromeos", "chromium os",
+                                                                 "cos-")),
+        "dmVerity": any(key in cmdline for key in ("dm-mod.create", "dm")) or "verity" in flat,
+        "loadpin": any(key.startswith("loadpin.") for key in cmdline)
+        or "loadpin" in str(cmdline.get("lsm", "")).lower(),
+        "moduleSigEnforce": str(cmdline.get("module.sig_enforce", "")) in ("1", "y", "Y"),
+        "lockdown": cmdline.get("lockdown"),
+        "mitigations": {key: cmdline[key] for key in MITIGATION_PARAMS if key in cmdline},
+    }
+
+
 PERF_ATTR_SIZE = 128  # PERF_ATTR_SIZE_VER7: through sig_data
 PERF_FLAG_FD_CLOEXEC = 1 << 3
 PERF_ATTR_EXCLUDE_KERNEL = 1 << 5
@@ -1792,11 +1834,117 @@ def _tail_or_ok(record):
     return {"ok": False, "rc": record.get("rc"), "error": record.get("error") or tail(record.get("stderr"), 200)}
 
 
+FLEET_MOUNTS = (
+    # name, fstype, source, options
+    ("proc", "proc", "proc", None),
+    ("tmpfs", "tmpfs", "gcp-probe", "size=1m"),
+    ("cgroup2", "cgroup2", "cgroup2", None),
+    ("sysfs", "sysfs", "sysfs", None),
+    ("devpts", "devpts", "devpts", "newinstance,ptmxmode=0666"),
+    ("mqueue", "mqueue", "mqueue", None),
+)
+FLEET_NODES = (("tun", 10, 200), ("loop-control", 10, 237))
+
+
+def _fleet_mount_tests(scratch):
+    """Each filesystem type mounted in a private mount namespace: the mount vanishes with it."""
+    if not (shutil.which("unshare") and shutil.which("mount")):
+        return {"error": "unshare or mount not found"}
+    results = {}
+    for name, fstype, source, options in FLEET_MOUNTS:
+        target = os.path.join(scratch, "mnt-" + name)
+        try:
+            os.mkdir(target)
+        except OSError as exc:
+            results[name] = {"ok": False, "error": describe_exception(exc)}
+            continue
+        argv = ["unshare", "-m", "mount", "-t", fstype] + (["-o", options] if options else []) + [source, target]
+        results[name] = _tail_or_ok(run(argv, timeout=10))
+    return results
+
+
+def _fleet_mknod_tests(scratch):
+    """Character device nodes made in a scratch directory (never /dev), then opened: the device cgroup decides."""
+    results = {}
+    for name, major, minor in FLEET_NODES:
+        path = os.path.join(scratch, name)
+        entry = {"device": "c {} {}".format(major, minor)}
+        try:
+            os.mknod(path, stat.S_IFCHR | 0o600, os.makedev(major, minor))
+            entry["mknod"] = True
+        except (OSError, AttributeError) as exc:
+            entry["mknod"] = False
+            entry["errno"] = errno_name(getattr(exc, "errno", None)) if isinstance(exc, OSError) else str(exc)
+        if entry["mknod"]:
+            try:
+                os.close(os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0)))
+                entry["openRw"] = True
+            except OSError as exc:
+                entry["openRw"] = False
+                entry["openErrno"] = errno_name(exc.errno)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        results[name] = entry
+    return results
+
+
+def _cgroupfs_rw():
+    mount = find_mount(parse_mountinfo(read_text("/proc/self/mountinfo")), "/sys/fs/cgroup") or {}
+    options = (mount.get("options") or "").split(",")
+    result = {"fstype": mount.get("fstype"), "mountPoint": mount.get("mountPoint"),
+              "readOnly": "ro" in options if mount else None}
+    if shutil.which("unshare"):
+        # A bind remount changes only this mount's own flag, and only in the private
+        # namespace unshare made: nothing to restore, the runtime's mount is untouched.
+        result["remountRw"] = _tail_or_ok(run(["unshare", "-m", "sh", "-c",
+                                               "mount -o remount,bind,rw /sys/fs/cgroup"], timeout=10))
+    return result
+
+
+def _own_ipv4():
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("8.8.8.8", 80))  # UDP: picks the route, sends nothing
+            return sock.getsockname()[0]
+        finally:
+            sock.close()
+    except OSError:
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            return None
+
+
+def _jupyter_exposure():
+    """Whether Colab's Jupyter API answers without a token at the container's own address.
+
+    A 200 means any process (or nested guest) that can open a TCP connection
+    there can start a kernel and run code as root. Only the status is kept.
+    """
+    address = _own_ipv4()
+    result = {"address": address}
+    if address:
+        for port in (9000, 8080):
+            record, _body = http_get("http://{}:{}/api/kernels".format(address, port), timeout=3, use_proxy=False,
+                                     max_bytes=64)
+            result[str(port)] = {key: record[key] for key in ("status", "error") if key in record}
+    return result
+
+
 def section_fleet():
-    """What a VPS-style fleet setup needs: init, devices, net admin, cgroups, mounts."""
+    """What a VPS-style fleet setup needs: init, devices, net admin, cgroups, mounts, kernel hardening,
+    and whether the runtime's Jupyter API is open to anything that can reach the container's address.
+
+    Every mount test runs in a private mount namespace, device nodes are made
+    in a scratch directory, and everything made is removed again.
+    """
     import tempfile
 
     result = {}
+    result["apparmorLabel"] = read_value("/proc/self/attr/apparmor/current") or read_value("/proc/self/attr/current")
     try:
         result["pid1"] = {"comm": read_value("/proc/1/comm"),
                           "cmdline": (read_text("/proc/1/cmdline") or "").replace("\0", " ").strip()[:200]}
@@ -1866,6 +2014,27 @@ def section_fleet():
         result["mountError"] = describe_exception(exc)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    extras = (
+        ("fsMounts", _fleet_mount_tests, True),
+        ("mknod", _fleet_mknod_tests, True),
+        ("cgroupfs", _cgroupfs_rw, False),
+        ("kernelHardening", lambda: kernel_hardening(read_text("/proc/version"),
+                                                     parse_kernel_cmdline(read_text("/proc/cmdline"))), False),
+        ("jupyterUnauthenticated", _jupyter_exposure, False),
+    )
+    for key, check, needs_scratch in extras:
+        scratch = None
+        try:
+            if needs_scratch:
+                scratch = tempfile.mkdtemp(prefix="gcp-fleet-")
+                result[key] = check(scratch)
+            else:
+                result[key] = check()
+        except Exception as exc:  # noqa: BLE001 (report, never raise)
+            result[key] = {"error": describe_exception(exc)}
+        finally:
+            if scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
     result["tools"] = {name: bool(shutil.which(name)) for name in
                        ("incus", "lxc", "lxd", "docker", "podman", "runc", "crun", "systemd-nspawn", "debootstrap",
                         "apt-get", "iptables", "nft", "ip", "tailscale", "sshd")}

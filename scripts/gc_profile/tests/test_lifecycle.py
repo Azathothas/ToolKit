@@ -5,6 +5,7 @@ Each test names the audit finding it pins down (A1 = round 1, finding 1).
 
 import io
 import json
+import os
 import signal
 from argparse import Namespace
 from datetime import timedelta
@@ -339,6 +340,7 @@ def test_a_failed_unassign_of_a_verifiably_gone_runtime_is_done(colab, run_cli):
     created("m-s-1")
     code, _, _, data = run_cli("down", "dev", json_out=True)
     assert code == 0 and data["runtimes"][0]["warning"]["reason"] == "network"
+    assert data["runtimes"][0]["alreadyGone"] is False  # the failed call may have released it: not known
     assert "dev" not in runtimes._local_sessions(profile()) and events("runtime.gone")
 
 
@@ -550,6 +552,7 @@ def test_keepalive_stops_when_the_runtime_is_gone(colab, monkeypatch):
     session("dev", "m-s-1")
     state, calls = supervise(monkeypatch)
     assert state["stopReason"] == "runtime_gone" and calls == [] and events("runtime.gone")
+    assert "dev" not in runtimes._local_sessions(profile())  # F1: it owns the end, so it prunes too
 
 
 def test_keepalive_gives_up_after_repeated_failures(colab, monkeypatch):
@@ -572,6 +575,7 @@ def test_keepalive_counts_a_busy_kernel_as_alive(colab, monkeypatch):
 
     state, _ = supervise(monkeypatch, mode="exec", max_hours=1, executes=busy)
     assert state["failures"] == 0 and state["stopReason"] == "max_hours"
+    assert kernel.last_activity(profile(), "m-s-1") is not None  # F5: a running cell is kernel activity
 
 
 def test_keepalive_stop_file_ends_it(colab, monkeypatch):
@@ -1688,3 +1692,167 @@ def test_kernel_activity_moves_the_expected_reclaim_time(colab, run_cli, monkeyp
     assert row["lastKernelActivityAt"] == kernel.last_activity(profile(), "m-s-1")
     assert parse_at(row["expectedReclaimAt"]) - parse_at(row["lastKernelActivityAt"]) == runtimes.IDLE_RECLAIM
     assert kernel.last_activity(profile(), "../x") is None  # never a path outside the profile
+
+
+# ---- round 6 ---------------------------------------------------------------------------------------------
+
+def test_down_of_a_runtime_colab_reclaimed_unnoticed_is_already_gone(colab, run_cli, monkeypatch):  # F1, G7, G9
+    session("dev", "m-s-1")  # still a local session: nothing pruned it, Colab no longer lists it
+    created("m-s-1", name="dev")
+    kernel.note_activity(profile(), "m-s-1")
+    colab["alpha"].proxy = False
+    monkeypatch.setattr(colab["alpha"], "unassign", lambda endpoint, runtime_id=None: None)  # the route's 404
+    code, _, _, data = run_cli("down", "dev", json_out=True)
+    row = data["runtimes"][0]
+    assert code == 0 and (row["released"], row["verifiedGone"], row["alreadyGone"]) == (False, True, True)
+    assert "dev" not in runtimes._local_sessions(profile())
+    assert kernel.last_activity(profile(), "m-s-1") is None  # G7: its activity file went with it
+
+
+def test_down_after_the_keepalive_saw_it_go_is_already_gone(colab, run_cli, monkeypatch, capsys):  # F1
+    colab["alpha"] = FakeApi(proxy=False)
+    session("dev", "m-s-1")
+    created("m-s-1", name="dev")
+    supervise(monkeypatch)
+    capsys.readouterr()  # the supervisor's log lines
+    code, _, _, data = run_cli("down", "dev", json_out=True)
+    assert code == 0 and data["runtimes"][0]["alreadyGone"] is True and colab["alpha"].unassigned == []
+
+
+def test_ps_leaves_a_vanished_runtime_to_its_live_owner(colab, run_cli):  # G5
+    colab["alpha"].proxy = False  # both runtimes are verifiably gone
+    session("dev", "m-s-1")
+    created("m-s-1", name="dev")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "running", "pid": os.getpid()}))
+    ledger.record("measure.start", profile="alpha", run="R1", key="R1", kind="lifetime")
+    session("life1", "m-s-2")
+    created("m-s-2", name="life1", run="R1", purpose="lifetime")  # recorded by this (live) process
+    created("m-s-3", name="life2", run="R1", purpose="lifetime")  # its session already gone
+    code, _, err, _ = run_cli("ps", json_out=True)
+    assert code == 0 and set(runtimes._local_sessions(profile())) == {"dev", "life1"}
+    assert not events("runtime.gone") and not events("keepalive.stop")
+    assert "its keep-alive" in err and "lifetime run R1" in err
+    ledger.record("measure.finish", profile="alpha", run="R1", key="R1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "stopped"}))
+    run_cli("ps", json_out=True)  # the owners are done: ps settles what is left
+    assert runtimes._local_sessions(profile()) == {}
+    assert {e["endpoint"] for e in events("runtime.gone")} == {"m-s-1", "m-s-2", "m-s-3"}
+
+
+def test_ps_no_prune_changes_nothing(colab, run_cli):  # G5
+    colab["alpha"].proxy = False
+    session("dev", "m-s-1")
+    created("m-s-1", name="dev")
+    created("m-s-orphan")
+    ledger.record("runtime.assigning", profile="alpha", name="w", nbh="N1", shape="standard", backend="tunnel",
+                  at=ago(60), pid=2 ** 30)
+    colab["alpha"].landed["N1"] = listing("m-s-landed").response()
+    before = ledger.entries()
+    code, _, _, data = run_cli("ps", "--no-prune", json_out=True)
+    assert code == 0 and ledger.entries() == before and "dev" in runtimes._local_sessions(profile())
+    assert [p["nbh"] for p in data["pendingAssigns"]] == ["N1"]
+    code, _, _, data = run_cli("ps", "--no-prune", "--repair", json_out=True)
+    assert code == 2 and data["error"]["reason"] == "usage"
+
+
+def test_a_ping_only_keepalive_is_flagged_wherever_it_shows(colab, run_cli, monkeypatch):  # F2
+    colab["alpha"].live = [listing("m-s-1")]
+    session("dev", "m-s-1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps(
+        {"state": "running", "pid": os.getpid(), "mode": "ping", "intervalMinutes": 20}))
+    code, _, err, data = run_cli("keepalive", "start", "dev", json_out=True)  # asks for exec, gets what runs
+    assert code == 0 and data["changed"] is False and data["mode"] == "ping"
+    assert "already has a keep-alive (ping, every 20 min)" in err and "only pings" in err
+    _, _, _, data = run_cli("ps", json_out=True)
+    assert data["runtimes"][0]["keepaliveIneffective"] is True
+    _, _, _, data = run_cli("doctor", "--offline", json_out=True)
+    assert any(c["check"] == "keepalive alpha/dev" and "ping mode" in c["detail"] for c in data["checks"])
+    keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "dead", "mode": "ping"}))
+    monkeypatch.setattr(keepalive, "start", lambda p, name, **k: {"name": name, "state": "running", **k})
+    code, _, err, _ = run_cli("keepalive", "resume", json_out=True)
+    assert code == 0 and "'dev': its keep-alive only pings" in err
+
+
+def test_keepalive_intervals_stay_well_below_the_idle_reclaim(colab, run_cli, monkeypatch):  # F3
+    assert keepalive.MAX_INTERVAL <= runtimes.IDLE_RECLAIM.total_seconds() / 60 * 2 / 3
+    code, _, _, data = run_cli("up", "w1", "--keepalive", "200", json_out=True)
+    assert code == 2 and data["error"]["reason"] == "usage" and not colab["alpha"].assigned
+    with pytest.raises(GcError) as caught:
+        keepalive.start(profile(), "dev", interval_minutes=150, mode="exec", max_hours=1)
+    assert caught.value.reason == "bad_keepalive"
+    session("dev", "m-s-1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps(
+        {"state": "dead", "intervalMinutes": 200, "mode": "exec", "maxHours": 5}))
+    started = []
+    monkeypatch.setattr(keepalive, "start", lambda p, name, **k: started.append(k) or {"name": name})
+    run_cli("keepalive", "resume", json_out=True)  # an old, too long interval is capped, not refused
+    assert started[0]["interval_minutes"] == keepalive.MAX_INTERVAL
+
+
+def test_up_times_the_reclaim_after_its_own_kernel_work(colab, run_cli, monkeypatch):  # F5
+    def exec_capture(profile_, name, code, timeout=600, **kwargs):
+        kernel.note_activity(profile_, runtimes._local_sessions(profile_)[name].endpoint)
+        return kernel.ExecResult(0, "host 2\n")
+
+    monkeypatch.setattr(runtimes, "_exec_capture", exec_capture)
+    code, _, _, data = run_cli("up", "w1", "--wait", json_out=True)
+    assert code == 0 and data["lastKernelActivityAt"] == kernel.last_activity(profile(), data["endpoint"])
+
+
+def test_a_long_cell_keeps_noting_activity_while_it_runs(two_profiles, monkeypatch):  # F5
+    import time
+
+    monkeypatch.setattr(kernel, "ACTIVITY_BEAT", 0.01)
+    seen = []
+
+    def long_cell(runtime, code, hook):
+        if code == "x":
+            path = kernel._activity_path(profile(), "m-s-1")
+            path.unlink()  # as if the start of the cell were long ago
+            time.sleep(0.3)
+            seen.append(path.exists())
+        return []
+
+    fake_kernel(monkeypatch, long_cell)
+    kernel.execute(profile(), "dev", "x")
+    assert seen == [True]
+
+
+def test_tailscale_runs_its_proxy_only_when_asked(colab, run_cli, monkeypatch):  # G3, G8
+    from gcprofile import tailscale
+
+    assert "localhost:1055" not in tailscale.guest_up_code("/k", "h", True)
+    with_proxy = tailscale.guest_up_code("/k", "h", True, 1080)
+    assert "'--socks5-server=localhost:1080'" in with_proxy and "localhost:1055" not in with_proxy
+    compile(with_proxy, "guest", "exec")
+    install = tailscale.guest_install_code(tailscale.pin())
+    compile(install, "guest", "exec")
+    assert "{'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}" in install
+
+    # proxy_port() reads the running daemon's command line: older versions always ran the proxy.
+    cmdlines = {"7": b"/opt/gc_profile/tailscale/tailscaled\0--socket\0s\0--socks5-server=localhost:1055\0",
+                "9": b"/usr/bin/python3\0"}
+
+    def fake_open(path, mode="r"):
+        pid = path.split("/")[2]
+        if pid not in cmdlines:
+            raise OSError(path)
+        return io.BytesIO(cmdlines[pid])
+
+    def proxy_port():
+        scope = {"os": SimpleNamespace(listdir=lambda _: ["self", "9", "7", "12"]), "open": fake_open}
+        exec(tailscale.GUEST_PROXY_PORT, scope)
+        return scope["proxy_port"]()
+
+    assert proxy_port() == 1055
+    cmdlines["7"] = b"/opt/gc_profile/tailscale/tailscaled\0--socket\0s\0--state=mem:\0"
+    assert proxy_port() is None
+
+    session("dev", "m-s-1")
+    for argv in (("tailscale", "status", "dev", "--proxy"), ("tailscale", "up", "dev", "--proxy", "0")):
+        code, _, _, data = run_cli(*argv, json_out=True)
+        assert code == 2 and data["error"]["reason"] == "usage"
+    monkeypatch.setattr(runtimes, "_exec_capture", lambda *a, **k: kernel.ExecResult(
+        0, 'GCP_RESULT {"ok": true, "backend": "Running", "proxy": 1055}\n'))
+    code, _, _, data = run_cli("tailscale", "status", "dev", json_out=True)  # joined by an older version
+    assert code == 0 and data["proxy"] == 1055

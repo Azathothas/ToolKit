@@ -26,13 +26,14 @@ from pathlib import Path, PurePosixPath
 from .config import NAME_RE, Config, Profile, config_path, profile_home, sessions_path
 from .errors import GcError, UsageError
 from .fsutil import no_window
-from .kernel import last_activity
+from .kernel import forget_activity, last_activity
+from .keepalive import MAX_INTERVAL
 from .output import Output, kv, rows_error, table
 
 SHAPE_ALIASES = {"standard": "standard", "std": "standard", "highmem": "highmem", "high-mem": "highmem",
                  "hm": "highmem", "high-ram": "highmem"}
 UPSTREAM_SHAPE = {"standard": "STANDARD", "highmem": "HIGH_RAM"}
-KEEPALIVE_MINUTES = (1.0, 240.0)
+KEEPALIVE_MINUTES = (1.0, MAX_INTERVAL)
 UPLOAD_CHUNK = 8 << 20
 # Observed on Colab Pro: the 4th concurrent CPU runtime is refused with 412.
 RUNTIME_CAP = 3
@@ -64,8 +65,8 @@ def add_commands(add) -> None:
                                    "shape is refused")
     p.add_argument("--high-mem", action="store_true", help="same as --shape highmem")
     p.add_argument("--keepalive", type=float, nargs="?", const=20.0, metavar="MIN",
-                   help="start a keep-alive supervisor (default every 20 min, exec mode): Colab reclaims a "
-                        "runtime whose kernel ran nothing for about 3 h")
+                   help=f"start a keep-alive supervisor (default every 20 min, at most {MAX_INTERVAL:g}; exec mode): "
+                        "Colab reclaims a runtime whose kernel ran nothing for about 3 h")
     p.add_argument("--max-hours", type=float, default=24.0,
                    help="with --keepalive: stop the supervisor after this long (default 24, max 168); not a "
                         "promise that the runtime lives that long (see README: Runtimes)")
@@ -93,6 +94,9 @@ def add_commands(add) -> None:
     p.add_argument("--all", action="store_true", help="every signed-in profile")
     p.add_argument("--repair", action="store_true",
                    help="re-create lost local sessions for live runtimes the ledger knows by name")
+    p.add_argument("--no-prune", action="store_true",
+                   help="read-only: change nothing (no pruning of vanished runtimes, no ledger writes, no settling "
+                        "of assigns of unknown outcome)")
 
     p = add("down", "release a runtime (unassign) and stop its keep-alive", ("stop",))
     p.add_argument("target", nargs="?", help="session name or endpoint (default: the only one)")
@@ -149,7 +153,8 @@ def add_commands(add) -> None:
                    help="resume restarts supervisors that died (reboot, crash) or gave up after repeated "
                         "failures, for runtimes still up")
     p.add_argument("target", nargs="?")
-    p.add_argument("--interval", type=float, default=20.0, help="minutes between cycles (default 20)")
+    p.add_argument("--interval", type=float, default=20.0,
+                   help=f"minutes between cycles (default 20, at most {MAX_INTERVAL:g})")
     p.add_argument("--mode", choices=("ping", "exec", "both"), default="exec",
                    help="exec (default): a no-op kernel execution; ping: the keep-alive route (tunnel backend "
                         "only; measured: it alone does not keep a runtime from being reclaimed); both")
@@ -196,6 +201,42 @@ def _local_sessions(profile: Profile) -> dict:
 def _liveness(state) -> dict:
     """What confirm_gone needs from a local session (its proxy is the second signal)."""
     return {"endpoint": state.endpoint, "url": state.url, "token": state.token, "expires": state.token_expires_at}
+
+
+def forget_gone(profile: Profile, name: str | None, endpoint: str, *, note: str) -> None:
+    """A runtime two signals agree is gone: drop its local session (if NAME is still that runtime) and
+    activity file, and record runtime.gone."""
+    from . import ledger
+
+    store = _store(profile)
+    session = store.get(name) if name else None
+    if session is not None and session.endpoint == endpoint:
+        store.remove(name)
+    forget_activity(profile, endpoint)
+    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, note=note)
+
+
+def _owner(profile: Profile, name: str | None, endpoint: str, records: list[dict]) -> str | None:
+    """The live process that watches this runtime and records its end itself, if any.
+
+    A running keep-alive supervisor, or the measurement (run, lifetime) on this
+    host that assigned it and has not finished. `ps` leaves such a runtime to
+    its owner: pruning it there would pull the session from under a running
+    experiment or supervisor.
+    """
+    from . import keepalive, ledger
+
+    if name:
+        supervisor = keepalive.status(profile, name)
+        if supervisor.get("state") == "running":
+            return f"its keep-alive (pid {supervisor.get('pid')})"
+    created = _created(endpoint, records)
+    run = created.get("run")
+    if (run and created.get("host") == socket.gethostname()
+            and keepalive.process_started(created.get("pid")) is not None
+            and any(i.get("event") == "measure.start" and i.get("run") == run for i in ledger.open_items(records))):
+        return f"{created.get('purpose') or 'measure'} run {run} (pid {created.get('pid')})"
+    return None
 
 
 def _pick(profile: Profile, target: str | None, *, assignments=None):
@@ -282,6 +323,13 @@ def _left(reclaim_at: str | None) -> str | None:
         return None
     seconds = int((at - datetime.now(timezone.utc)).total_seconds())
     return f"~{seconds // 3600}h{seconds % 3600 // 60:02d}m" if seconds > 0 else "due"
+
+
+def _ping_only(profile_name: str, name: str) -> str:
+    """The warning for a keep-alive that only pings (keepalive.ping_only)."""
+    return (f"'{name}': its keep-alive only pings, which does not keep Colab from reclaiming it (about 3 h without "
+            f"kernel activity); restart it in exec mode: gc_profile -p {profile_name} keepalive stop {name}, then "
+            f"gc_profile -p {profile_name} keepalive start {name}")
 
 
 def _labels(words: list[str] | None) -> dict | None:
@@ -543,7 +591,8 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
 
     created = _created(endpoint)
     origin = _origin(created)
-    result = {"name": name, "endpoint": endpoint, "released": False, "verifiedGone": None, "error": None}
+    result = {"name": name, "endpoint": endpoint, "released": False, "verifiedGone": None, "error": None,
+              "alreadyGone": False}
     if origin and origin != api.backend:
         result["error"] = {"reason": "backend_mismatch",
                            "message": f"{endpoint} was created through the {origin} backend; this call uses "
@@ -567,6 +616,8 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
     if gone is True and (released or tracked):
         ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
                       endpoint=endpoint, key=endpoint, verifiedGone=True, run=run)
+    if gone is True:
+        forget_activity(profile, endpoint)
     if gone is True and error is not None:
         # The unassign call failed, yet the runtime is verifiably gone: done, with a warning.
         result["warning"] = error
@@ -576,7 +627,10 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
                  "message": f"{endpoint}: the release could not be confirmed (still listed, or the signals disagree); "
                             "it stays open in the ledger.",
                  "hint": f"Check with gc_profile -p {profile.name} ps, then retry gc_profile -p {profile.name} down {endpoint}."}
-    result.update(released=bool(released), verifiedGone=gone, error=error)
+    # The unassign route answered 404 and two signals agree it is gone: Colab reclaimed it (or it was
+    # released elsewhere) before this call. A failed call is not that: it may have released it.
+    result.update(released=bool(released), verifiedGone=gone, error=error,
+                  alreadyGone=released is None and result.get("warning") is None and gone is True)
     return result
 
 
@@ -665,6 +719,9 @@ def cmd_up(args, out: Output):
         error, error_code = failure.as_dict(), failure.exit_code
         error["details"] = {**error.get("details", {}), "profile": data["profile"], "name": name,
                             "endpoint": data.get("endpoint"), "assigned": True}
+    if data.get("endpoint"):
+        # Timing as of now: --wait and --cpu ran on the kernel since it was first computed.
+        data.update(_timing(data.get("createdAt"), last_activity(profile_used, data["endpoint"])))
 
     def human(d):
         rows = [("profile", d["profile"]), ("name", name), ("endpoint", d.get("endpoint")), ("shape", d.get("shape")),
@@ -740,9 +797,7 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                                   f"'{name}' ({existing.endpoint}) is missing from Colab's listing and nothing "
                                   "can confirm it is gone (its proxy cannot be asked, the meter is unavailable).",
                                   hint="Refusing to assign a duplicate; retry in a minute, or down it first.")
-                _store(profile).remove(name)
-                ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=existing.endpoint,
-                              key=existing.endpoint, note="confirmed gone at up")
+                forget_gone(profile, name, existing.endpoint, note="confirmed gone at up")
                 continue
         details = {"profile": profile.name, "name": name, "endpoint": live.endpoint, "shape": live.shape}
         if shape and live.shape != shape:
@@ -1064,23 +1119,32 @@ def _safe_meter(api) -> dict | None:
         return None
 
 
-def _ps_rows(profile: Profile, out: Output, *, repair: bool = False) -> list[dict]:
+def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool = True) -> list[dict]:
+    """The profile's listed runtimes. Unless `prune` is off, also settle what is known to be over:
+    assign intents (reconcile_intents) and runtimes two signals agree are gone, except those a live
+    owner (a keep-alive, a measurement) watches and records itself."""
     from . import keepalive, ledger
 
     with _api(profile) as api:
-        reconcile_intents(api, profile, out)
+        if prune:
+            reconcile_intents(api, profile, out)
         live = api.assignments()
         sessions = _local_sessions(profile)
+        records = ledger.entries()
         for name, state in sessions.items():
             if any(item.matches(state.endpoint, state.url) for item in live):
+                continue
+            owner = _owner(profile, name, state.endpoint, records)
+            if not prune or owner:
+                out.info(f"'{name}' ({state.endpoint}) is missing from Colab's listing; left "
+                         + (f"to {owner}, which records its end." if owner else "as is (--no-prune)."))
                 continue
             # Missing from the listing: prune only when a second signal agrees.
             gone = api.confirm_gone(**_liveness(state))
             if gone:
-                _store(profile).remove(name)
                 keepalive.stop(profile, name, reason="runtime gone")
-                ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=state.endpoint,
-                              key=state.endpoint, note="confirmed gone at ps (reclaimed or released elsewhere)")
+                forget_gone(profile, name, state.endpoint,
+                            note="confirmed gone at ps (reclaimed or released elsewhere)")
                 out.warn(f"'{name}' ({state.endpoint}) is gone from the server; pruned it locally.")
             elif gone is None:
                 out.warn(f"'{name}' ({state.endpoint}) is missing from Colab's listing and the meter is unavailable "
@@ -1091,8 +1155,9 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False) -> list[dic
         live_endpoints = {a.endpoint for a in live}
         open_runtimes = {i.get("endpoint"): i for i in ledger.open_items()
                          if i.get("event") == "runtime.create" and i.get("profile") == profile.name}
-        orphans = [e for e in open_runtimes if e and e not in live_endpoints
-                   and e not in {s.endpoint for s in sessions.values()}]
+        orphans = [e for e in open_runtimes if prune and e and e not in live_endpoints
+                   and e not in {s.endpoint for s in sessions.values()}
+                   and not _owner(profile, open_runtimes[e].get("name"), e, records)]
         if orphans:
             meter = _safe_meter(api)
             count = None if meter is None else meter.get("assignmentsCount") or 0
@@ -1100,9 +1165,8 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False) -> list[dic
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed and the meter is unavailable; kept open.")
             elif isinstance(count, int) and count <= len(live):
                 for endpoint in orphans:
-                    ledger.record("runtime.gone", profile=profile.name, name=open_runtimes[endpoint].get("name"),
-                                  endpoint=endpoint, key=endpoint,
-                                  note="not listed and the meter agrees (reclaimed or released elsewhere)")
+                    forget_gone(profile, open_runtimes[endpoint].get("name"), endpoint,
+                                note="not listed and the meter agrees (reclaimed or released elsewhere)")
             else:
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed but the meter disagrees; kept open.")
         records = ledger.entries()
@@ -1126,27 +1190,32 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False) -> list[dic
                      "age": _age(created.get("at")), "managed": bool(created), "labels": created.get("labels"),
                      "keepalive": ka, "keepaliveDead": (ka or {}).get("state") == "dead",
                      # stopped by itself (repeated failures) while the runtime is still listed
-                     "keepaliveStopped": gave_up, "keepaliveStopReason": ka["stopReason"] if gave_up else None})
+                     "keepaliveStopped": gave_up, "keepaliveStopReason": ka["stopReason"] if gave_up else None,
+                     # running, but pinging only: that does not keep Colab from reclaiming it
+                     "keepaliveIneffective": keepalive.ping_only(ka)})
     return rows
 
 
 def cmd_ps(args, out: Output):
     from .cli import print_skipped, signed_in_profiles, unchecked_problems
 
+    if args.repair and args.no_prune:
+        raise UsageError("--repair writes local sessions; --no-prune changes nothing. Give one.")
+    prune = not args.no_prune
     config = Config.load()
     rows, problems, skipped, pending = [], [], [], []
     if args.all:
         targets, skipped = signed_in_profiles(config)
         for profile in targets:
             try:
-                rows.extend(_ps_rows(profile, out, repair=args.repair))
+                rows.extend(_ps_rows(profile, out, repair=args.repair, prune=prune))
                 pending += _pending_assigns(profile.name)
             except GcError as error:
                 problems.append({"profile": profile.name, "error": error.as_dict()})
     else:
         # One profile: its failure is the answer (never "ok, no runtimes").
         targets = [config.resolve(getattr(args, "profile", None))]
-        rows = _ps_rows(targets[0], out, repair=args.repair)
+        rows = _ps_rows(targets[0], out, repair=args.repair, prune=prune)
         pending = _pending_assigns(targets[0].name)
     # A skipped profile the ledger says holds runtimes: they may bill unseen.
     unchecked = unchecked_problems(skipped)
@@ -1171,6 +1240,9 @@ def cmd_ps(args, out: Output):
                                               "still up")):
             for name in dict.fromkeys(r["profile"] for r in d["runtimes"] if r[key]):
                 print(f"{name}: {why}: gc_profile -p {name} keepalive resume", file=sys.stderr)
+        for r in d["runtimes"]:
+            if r["keepaliveIneffective"]:
+                print(f"{r['profile']}: {_ping_only(r['profile'], r['name'])}", file=sys.stderr)
 
     out.result({"runtimes": rows, "pendingAssigns": pending, "problems": problems, "partial": bool(problems),
                 "skippedProfiles": skipped}, human,
@@ -1307,7 +1379,7 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
         else:
             gone = None if args.target in sessions else _already_gone(profile, args.target, records, live)
             if gone is not None:
-                # Reclaimed and pruned (ps, keep-alive) or released before: nothing to do, and that is success.
+                # Reclaimed and pruned (ps, keep-alive, exec) or released before: nothing to do, and that is success.
                 out.info(f"{args.target} is already gone ({gone['event']} at {gone.get('at')}).")
                 result = {"profile": profile.name, "name": gone.get("name"), "endpoint": gone.get("endpoint"),
                           "released": False, "verifiedGone": True, "error": None, "alreadyGone": True}
@@ -1329,7 +1401,7 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
                                      state=sessions.get(name) if name else None)
             if name and result["error"] is None:
                 _store(profile).remove(name)
-            results.append({"profile": profile.name, **result, "alreadyGone": False})
+            results.append({"profile": profile.name, **result})
         meter = _safe_meter(api) or {}
     return results, skipped, meter
 
@@ -1784,13 +1856,16 @@ def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str,
     state = _local_sessions(profile).get(name)
     reclaim = (_timing(_created(state.endpoint).get("at"), last_activity(profile, state.endpoint))["expectedReclaimAt"]
                if state else None)
-    out.info(f"Keep-alive for '{name}': {status['state']} (pid {status.get('pid')}, every {interval:g} min, {mode}). "
-             f"It does not survive a reboot, logoff or sleep; gc_profile -p {profile.name} keepalive resume "
-             "restarts it.")
-    if mode == "ping":
-        out.warn(f"ping alone does not keep '{name}' from being reclaimed (measured): Colab reclaims a runtime whose "
-                 "kernel ran nothing for about 3 h" + (f", here around {reclaim}" if reclaim else "")
-                 + ". Use --mode exec (the default) or both.")
+    # What runs, which for a supervisor that was already running is not necessarily what was asked for.
+    actual, every = status.get("mode") or mode, float(status.get("intervalMinutes") or interval)
+    out.info(f"Keep-alive for '{name}': {status['state']} (pid {status.get('pid')}, every {every:g} min, {actual}"
+             f"{'' if status.get('changed') else ', already running'}). It does not survive a reboot, logoff or "
+             f"sleep; gc_profile -p {profile.name} keepalive resume restarts it.")
+    if not status.get("changed") and (actual, every) != (mode, interval):
+        out.warn(f"'{name}' already has a keep-alive ({actual}, every {every:g} min), left as it is; to change it: "
+                 f"gc_profile -p {profile.name} keepalive stop {name}, then start it again.")
+    if keepalive.ping_only(status):
+        out.warn(_ping_only(profile.name, name) + (f" (here around {reclaim})" if reclaim else "") + ".")
     return {**status, "expectedReclaimAt": reclaim}
 
 
@@ -1803,6 +1878,9 @@ def cmd_keepalive(args, out: Output):
                              max_hours=args.max_hours)
     if args.action == "resume":
         resumed = keepalive.resume(profile, out=out)
+        for status in resumed:
+            if keepalive.ping_only(status):
+                out.warn(_ping_only(profile.name, status["name"]) + ".")
         out.result({"profile": profile.name, "resumed": resumed},
                    lambda d: print("\n".join(f"resumed {r['name']} (pid {r.get('pid')})" for r in d["resumed"])
                                    or "Nothing to resume."))

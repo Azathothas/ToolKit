@@ -38,6 +38,23 @@ SOCKET = "/var/run/tailscale/tailscaled.sock"
 LEGACY_SOCKET = "/run/gc_tailscaled.sock"
 
 
+# `tailscale up --proxy` without a port; versions before the option always ran the proxy here.
+PROXY_PORT = 1055
+# Guest code defining proxy_port(): the running tailscaled's SOCKS5 port, or None (no daemon, no proxy).
+GUEST_PROXY_PORT = f"""
+def proxy_port():
+    for pid in os.listdir('/proc'):
+        try:
+            argv = open('/proc/' + pid + '/cmdline', 'rb').read().split(b'\\0') if pid.isdigit() else []
+        except OSError:
+            continue
+        if argv and argv[0] == {BASE + '/tailscaled'!r}.encode():
+            ports = [a.rsplit(b':', 1)[1] for a in argv if a.startswith(b'--socks5-server=')]
+            return int(ports[0]) if ports and ports[0].isdigit() else None
+    return None
+"""
+
+
 def guest_socket(default: str = SOCKET, legacy: str = LEGACY_SOCKET) -> str:
     """Guest code setting `sock`: the daemon's socket, a legacy one if only that runs (an earlier join)."""
     return (f"sock = {default!r} if os.path.exists({default!r}) or not os.path.exists({legacy!r}) "
@@ -53,6 +70,10 @@ def add_commands(add) -> None:
     p.add_argument("--tag", action="append", default=[], help="ACL tag for a minted key, e.g. tag:colab")
     p.add_argument("--hostname", help="tailnet hostname (default gc-PROFILE-NAME)")
     p.add_argument("--no-ssh", action="store_true", help="do not enable Tailscale SSH")
+    p.add_argument("--proxy", type=int, nargs="?", const=PROXY_PORT, metavar="PORT",
+                   help=f"also run tailscaled's SOCKS5 and HTTP proxy on localhost:PORT (default {PROXY_PORT}); off "
+                        "by default: any process on the runtime, and a nested guest that reaches its loopback, "
+                        "could use the tailnet as this node through it")
 
 
 def _read_key(path: str | None, env: str, prefix: str) -> str | None:
@@ -144,37 +165,45 @@ else:
         else:
             path = os.path.join(base, 'ts.tgz')
             open(path, 'wb').write(data)
+            # The 'data' filter (3.12+, and security releases before) refuses links and special
+            # files; 3.14 defaults to it. Asking for it also silences 3.13's DeprecationWarning.
+            safe = {{'filter': 'data'}} if hasattr(tarfile, 'data_filter') else {{}}
             with tarfile.open(path) as tar:
                 for member in tar.getmembers():
                     if member.name.endswith(('/tailscale', '/tailscaled')):
                         member.name = os.path.basename(member.name)
-                        tar.extract(member, base)
+                        tar.extract(member, base, **safe)
             os.unlink(path)
             open(marker, 'w').write(release['version'])
             result(ok=True, installed='now', version=release['version'], arch=arch, source='host' if local else 'guest')
 """
 
 
-def guest_up_code(staged_key: str, hostname: str, ssh: bool) -> str:
+def guest_up_code(staged_key: str, hostname: str, ssh: bool, proxy: int | None = None) -> str:
     """Kernel code that starts tailscaled (userspace) and joins with the staged key file.
 
     The daemon listens on tailscale(1)'s default socket, the binary is linked
     into /usr/local/bin (unless something is there already) and the legacy
     socket path links to the default one: a plain `tailscale ...` on the
-    runtime works, and so does a script written for the old path.
+    runtime works, and so does a script written for the old path. Its SOCKS5
+    and HTTP proxy run only with `proxy` (a port on localhost). A daemon that
+    already runs is kept as it is; the result reports its actual proxy port.
     """
     flags = ["--hostname", hostname, "--accept-dns=false", "--accept-routes=false", "--timeout=120s"]
     if ssh:
         flags.append("--ssh")
+    daemon = ["--tun=userspace-networking", "--state=mem:"]
+    if proxy:
+        daemon += [f"--socks5-server=localhost:{proxy}", f"--outbound-http-proxy-listen=localhost:{proxy}"]
     return f"""
 import json, os, subprocess, time
 base = {BASE!r}
 binary = os.path.join(base, 'tailscale')
 {guest_socket()}
+{GUEST_PROXY_PORT}
 if not os.path.exists(sock):
     os.makedirs(os.path.dirname(sock), exist_ok=True)
-    subprocess.Popen(['setsid', os.path.join(base, 'tailscaled'), '--tun=userspace-networking', '--state=mem:',
-                      '--socket', sock, '--socks5-server=localhost:1055', '--outbound-http-proxy-listen=localhost:1055'],
+    subprocess.Popen(['setsid', os.path.join(base, 'tailscaled'), '--socket', sock] + {daemon!r},
                      stdout=open('/var/log/gc_tailscaled.log', 'ab'), stderr=subprocess.STDOUT, start_new_session=True)
     for _ in range(50):
         if os.path.exists(sock):
@@ -206,7 +235,7 @@ s = subprocess.run([binary, '--socket', sock, 'status', '--json'], capture_outpu
 info = json.loads(s.stdout) if s.returncode == 0 else {{}}
 me = info.get('Self') or {{}}
 print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'),
-                                   'hostname': me.get('HostName'), 'socket': sock}}))
+                                   'hostname': me.get('HostName'), 'socket': sock, 'proxy': proxy_port()}}))
 raise SystemExit(r.returncode)
 """
 
@@ -248,11 +277,13 @@ print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'stderr': r.stderr[-
 GUEST_STATUS = f"""
 import json, os, subprocess
 {guest_socket()}
+{GUEST_PROXY_PORT}
 r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'status', '--json'], capture_output=True, text=True)
 info = json.loads(r.stdout) if r.returncode == 0 else {{}}
 me = info.get('Self') or {{}}
 print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'backend': info.get('BackendState'),
-                                  'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'), 'socket': sock}}))
+                                  'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'), 'socket': sock,
+                                  'proxy': proxy_port()}}))
 """
 
 
@@ -313,6 +344,8 @@ def cmd_tailscale(args, out: Output):
     name, _state, endpoint = _named(profile, args.target)
     hostname = args.hostname or (joined_hostname(endpoint) if args.action != "up" else None) \
         or re.sub(r"[^a-z0-9-]", "-", f"gc-{profile.name}-{name}".lower())[:63]
+    if args.proxy is not None and (args.action != "up" or not 0 < args.proxy < 65536):
+        raise UsageError("--proxy goes with tailscale up, and takes a port 1-65535.")
     if args.action == "up":
         api_key = _read_key(args.api_key_file, "TS_API_KEY_FILE", "tskey-api-")
         if api_key:
@@ -356,8 +389,8 @@ def cmd_tailscale(args, out: Output):
         finally:
             del key
         try:
-            result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh), 600,
-                                   history=False)
+            result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh, args.proxy),
+                                   600, history=False)
         finally:
             # The guest deletes the key as soon as it reads it; if the exec never
             # got that far, the key must not stay on the runtime's disk.
@@ -365,6 +398,11 @@ def cmd_tailscale(args, out: Output):
                 client._request("DELETE", staged)
         data = parse_result(result.stdout or "") or {"ok": False}
         data["version"] = installed.get("version")
+        if data.get("ok") and data.get("proxy") != args.proxy:
+            # tailscaled was already running (an earlier join): it keeps the proxy it was started with.
+            out.warn(f"tailscaled on '{name}' was already running "
+                     + (f"with its proxy on localhost:{data['proxy']}" if data.get("proxy") else "without a proxy")
+                     + f"; to change that: gc_profile -p {profile.name} tailscale down {name}, then up again.")
         if data.get("ok"):
             ledger.record("tailscale.join", profile=profile.name, name=name, endpoint=endpoint,
                           key=f"ts/{endpoint}", hostname=hostname, ips=data.get("ips"), keySource=source,

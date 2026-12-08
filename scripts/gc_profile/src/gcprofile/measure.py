@@ -468,6 +468,7 @@ def cmd_summarize(args, out: Output):
 def cmd_lifetime(args, out: Output):
     from . import keepalive, ledger
     from .colab import api_for
+    from .kernel import forget_activity
     from .runtimes import (_check_interval, _exec_capture, _local_sessions, _store, _write_session, assign_tracked,
                            release_tracked)
 
@@ -550,6 +551,7 @@ def cmd_lifetime(args, out: Output):
             else:
                 ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint,
                               run=run_id, note=f"reclaimed after {gone_at} min")
+                forget_activity(profile, endpoint)
         release_error = (manifest.get("released") or {}).get("error")
         if release_error is None:
             _store(profile).remove(name)  # a runtime that may still bill keeps its name, for `down`

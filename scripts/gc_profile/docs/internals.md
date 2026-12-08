@@ -159,7 +159,7 @@ by design:
 | changes the listing's shape, or answers 2xx with a page | raises `schema_changed` / `unexpected_reply`; nothing is pruned |
 | answers an empty listing the meter contradicts (or cannot confirm, on the tunnel) | `listing_unverified`; `down --all` releases nothing and fails instead of "nothing to release" |
 | drops a runtime from the listing that still answers | keeps it (`listing_inconsistent`; `meter_unavailable` when no second signal exists), never assigns a duplicate |
-| answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree |
+| answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call) |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
 | throttles an account (503 HTML, or 429, on POST assign) | `throttled` + per-account cooldown file (30 min, doubling to 60); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the 3-runtime cap; `up --profiles` fails over |
 | kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate; while nothing has landed and the intent is younger than 15 minutes (45 while Colab cannot be asked about it), `up NAME` refuses (`assign_in_doubt`), `ps` lists it as `pendingAssigns` and `down --all` fails (not over one whose process still runs, `inProgress`, nor one without the sweep's `--label`s) |
@@ -227,8 +227,13 @@ lines stay valid. `ledger --open` pairs openers (`runtime.assigning`,
 `runtime.create`, `keepalive.start`, `tailscale.join`, `measure.start`) with
 closers (`runtime.create`/`runtime.create_failed` for an assign, keyed by its
 nbh; `runtime.release`/`runtime.gone`, `keepalive.stop`, `tailscale.leave`,
-`measure.finish`, keyed by endpoint or run ID). `ps` and the keep-alive
-supervisor write `runtime.gone` when Colab reclaims a runtime on its own.
+`measure.finish`, keyed by endpoint or run ID). `ps`, `up`, `exec`/`sh`
+and the keep-alive supervisor write `runtime.gone` (and drop the local
+session and `<profile>/activity/<endpoint>`) when two signals agree Colab
+reclaimed a runtime on its own. `ps` leaves a runtime whose owner is alive
+to that owner: a running keep-alive supervisor, or the unfinished
+measurement on this host whose pid recorded the runtime's `runtime.create`
+(`run`, `lifetime`); `ps --no-prune` writes nothing at all.
 
 - `runtime.assigning` is written before every assign request, so a process
   killed between the POST and its `runtime.create` still leaves the nbh.
@@ -265,6 +270,38 @@ supervisor write `runtime.gone` when Colab reclaims a runtime on its own.
   (the budget window) stay. `usage.jsonl` rolls over to
   `usage-<stamp>.jsonl` at the same size. The live ledger is parsed once per
   change of the file, not on every lookup.
+
+## Security inside a runtime
+
+**Observed** from inside a runtime (and from a QEMU guest on it):
+
+- Colab's Jupyter server answers **without a token** at the container's own
+  address: `GET http://172.28.0.12:9000/api/kernels` (and `:8080`) is 200.
+  Any process that can open a TCP connection there can start a kernel and
+  run code as root. The runtime proxy token only guards the way in from
+  outside.
+- A nested guest on QEMU user networking (slirp) reaches that address, and
+  the runtime's loopback through `10.0.2.2`: Colab's own services (2222,
+  8022, 3453) and anything listening on `localhost`, such as tailscaled's
+  proxy when `tailscale up --proxy` runs it (it is off by default for this
+  reason: it would hand the guest the tailnet as this node).
+- Colab's SSH bridge rewrites `/root/.ssh/authorized_keys` when a session
+  connects; keys other tools put there are lost (README: Runtimes).
+
+So treat a runtime as one trust domain. To run untrusted code or guests on
+it, isolate their network: e.g. slirp4netns with `--disable-host-loopback`
+in a network namespace of their own, plus nftables rules there that drop
+traffic to the container's address and to private ranges (this is what the
+vps-setup consumer does). `probe.py`'s fleet section records whether the
+Jupyter API answers unauthenticated (`jupyterUnauthenticated`).
+
+**cgroups:** processes started through the kernel (`exec`, `sh`, and
+everything they or tailscaled spawn, Tailscale SSH sessions included) sit
+in cgroup `/../../jupyter-children`, outside the container's cgroup
+namespace, and cannot be moved into it (`nsdelegate`); processes of Colab's
+own sshd (`gc_profile ssh`) sit at `/colab.scope` inside it. Anything that
+manages cgroups (Incus, LXC, systemd) should be started from an `ssh`
+session.
 
 ## Why Python and not PowerShell
 

@@ -42,6 +42,9 @@ from .errors import GcError
 from .fsutil import iso, read_json, write_json
 
 MAX_FAILURES = 4
+# Minutes between cycles at most. Colab reclaims a runtime about 180 min after its kernel last ran
+# something: an interval must stay well below that, so one failed cycle can still be made up.
+MAX_INTERVAL = 120.0
 STOP_POLL = 2.0
 STOP_WAIT = 15.0
 # Stop reasons that leave a runtime that is still up without the keep-alive it was given.
@@ -180,14 +183,21 @@ def gave_up(current: dict | None) -> bool:
     return bool(current) and current.get("state") == "stopped" and current.get("stopReason") in FAILED_STOPS
 
 
+def ping_only(current: dict | None) -> bool:
+    """A running supervisor that only pings: measured not to keep Colab from reclaiming the runtime."""
+    running = bool(current) and current.get("state") == "running"
+    return running and (current.get("effectiveMode") or current.get("mode")) == "ping"
+
+
 def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float) -> dict:
     from . import ledger
 
     current = status(profile, name)
     if current.get("state") == "running":
         return {**current, "changed": False}
-    if not 1 <= interval_minutes <= 240 or not 0 < max_hours <= 168:
-        raise GcError("bad_keepalive", "Keep-alive needs 1-240 minute intervals and at most 168 hours.", exit_code=2)
+    if not 1 <= interval_minutes <= MAX_INTERVAL or not 0 < max_hours <= 168:
+        raise GcError("bad_keepalive", f"Keep-alive needs 1-{MAX_INTERVAL:g} minute intervals and at most 168 hours.",
+                      exit_code=2)
     from .colab import configured_backend
 
     if mode == "ping" and configured_backend(profile) == "public":
@@ -264,7 +274,8 @@ def resume(profile: Profile, *, out=None) -> list[dict]:
         name = current.get("name")
         if not (current.get("state") == "dead" or gave_up(current)) or name not in sessions:
             continue
-        status_ = start(profile, name, interval_minutes=float(current.get("intervalMinutes") or 20),
+        # An interval from before MAX_INTERVAL existed would be refused: it never kept the runtime anyway.
+        status_ = start(profile, name, interval_minutes=min(float(current.get("intervalMinutes") or 20), MAX_INTERVAL),
                         mode=current.get("mode") or "both", max_hours=float(current.get("maxHours") or 24))
         resumed.append(status_)
     return resumed
@@ -276,7 +287,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     """The supervisor loop (runs detached; output goes to the .log file)."""
     from . import kernel, ledger
     from .colab import api_for
-    from .runtimes import _local_sessions
+    from .runtimes import _local_sessions, forget_gone
 
     path = _state_path(profile, name)
     deadline = time.monotonic() + max_hours * 3600
@@ -326,9 +337,10 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
                     gone = api.confirm_gone(endpoint=session.endpoint, url=session.url, token=session.token,
                                             expires=session.token_expires_at)
                     if gone:
+                        # This supervisor owns the runtime's end (ps leaves it alone): record it and drop the
+                        # session, so `down NAME` reports it as already gone.
                         reason = "runtime_gone"
-                        ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=session.endpoint,
-                                      key=session.endpoint, note="seen by keep-alive")
+                        forget_gone(profile, name, session.endpoint, note="seen by keep-alive")
                         break
                     notes.append("listing lacks the runtime but it still answers" if gone is False
                                  else "listing lacks the runtime and the meter is unavailable")
@@ -368,6 +380,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
                     if error.reason in ("kernel_busy", "exec_idle_timeout"):
                         notes.append("exec queued behind a running cell (kernel busy: alive)")
                         fields["lastExecOkAt"] = iso()
+                        kernel.note_activity(profile, session.endpoint)  # a running cell is kernel activity
                         ok = True
                     else:
                         raise
