@@ -193,7 +193,7 @@ def test_a_supervisor_outlives_the_job_of_its_launcher(tmp_path, breakaway_ok, m
 
 @pytest.mark.parametrize("damage", ["", "  \n", '{"dev": {"name": "dev", "tok', "{}"],
                          ids=["empty", "blank", "truncated", "emptied-object"])
-def test_a_damaged_sessions_file_reads_as_its_backup_and_the_next_write_keeps_everything(colab, damage):  # K1
+def test_a_damaged_sessions_file_reads_as_gc_profiles_copy_and_the_next_write_keeps_everything(colab, damage):  # K1
     session("dev", "m-s-1")
     session("w2", "m-s-2")
     sessions_path("alpha").write_text(damage, encoding="utf-8")  # a forced kill mid-write (truncate, then write)
@@ -211,7 +211,7 @@ def test_removing_the_last_session_stays_removed(colab):  # K1: {} on both sides
     assert runtimes._local_sessions(profile()) == {} and compat.read_sessions(runtimes._store(profile())) == {}
 
 
-def test_a_new_store_with_no_file_or_backup_reads_as_empty(colab):  # K1: the first write still works
+def test_a_new_store_with_a_blank_file_reads_as_empty(colab):  # K1: the first write still works
     path = sessions_path("alpha")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("", encoding="utf-8")  # upstream opens it a+ before the first write
@@ -229,9 +229,9 @@ def test_a_supervisor_does_not_stop_over_an_emptied_sessions_file(colab, monkeyp
     assert state["stopReason"] == "max_hours" and calls and all("direct" not in c for c in calls)
 
 
-# ---- K13: `colab -- ...` heals the file before the official CLI and merges its changes after --------------
+# ---- K13: `colab -- ...` heals the file before the official CLI and takes its additions after ---------------
 
-def test_the_colab_passthrough_restores_a_damaged_file_and_refreshes_the_backup(colab, monkeypatch, capsys):  # K13
+def test_the_colab_passthrough_restores_a_damaged_file_and_takes_its_addition(colab, monkeypatch):  # K13
     from gcprofile import upstream
 
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
@@ -239,7 +239,7 @@ def test_the_colab_passthrough_restores_a_damaged_file_and_refreshes_the_backup(
     sessions_path("alpha").write_text("", encoding="utf-8")
     seen = []
 
-    def official_cli(p, argv, on_start=None):
+    def official_cli(p, argv):
         # The official CLI's plain store: what it reads is what it writes back, plus its own change.
         text = sessions_path("alpha").read_text(encoding="utf-8")
         seen.append(text)
@@ -251,17 +251,16 @@ def test_the_colab_passthrough_restores_a_damaged_file_and_refreshes_the_backup(
     monkeypatch.setattr(upstream, "_call", official_cli)
     assert cli.main(["colab", "--", "exec", "-s", "gpu", "print(1)"]) == 0
     assert "dev" in json.loads(seen[0])  # healed before it ran
-    assert set(_gc_sessions()) == {"dev", "gpu"}  # its addition merged after
-    assert "wrote gc_profile's copy" in capsys.readouterr().err
+    assert set(_gc_sessions()) == {"dev", "gpu"}  # its addition taken after
 
 
-def test_the_colab_passthrough_never_copies_a_damaged_file_to_the_backup(colab, monkeypatch):  # K13
+def test_the_colab_passthrough_never_takes_a_damaged_file(colab, monkeypatch):  # K13
     from gcprofile import upstream
 
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
     session("dev", "m-s-1")
     good = _gc_sessions()
-    monkeypatch.setattr(upstream, "_call", lambda p, argv, on_start=None:
+    monkeypatch.setattr(upstream, "_call", lambda p, argv:
                         sessions_path("alpha").write_text('{"dev": {"na', encoding="utf-8") or 1)
     cli.main(["colab", "--", "sessions"])
     assert _gc_sessions() == good  # a torn file is no change from the official CLI

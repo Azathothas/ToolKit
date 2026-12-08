@@ -905,14 +905,15 @@ def cmd_ledger(args, out: Output):
 def cmd_colab(args, out: Output):
     """The official CLI, with what it creates put in the ledger.
 
-    Every run goes through upstream.SessionsGuard: the sessions are reconciled and written for the
-    official CLI before it runs, and what it changed is merged back onto gc_profile's copy afterwards
-    (gcprofile/sessionstore.py). `colab new`, `colab run`, and `colab ssh` (which creates a session it does
-    not find) assign outside gc_profile's own path: any session that appears afterwards is recorded as
-    created, so ps, down --all and ledger --open see it. `new` also goes through the assign safety net, as
-    far as it can without knowing the official CLI's nbh: see _colab_new. Those, and `exec`, are refused
-    while the profile's sessions cannot be read: the official CLI would read them as none and write a new
-    session over the file.
+    The words are read with the official CLI's own parser (upstream.command_word): an option that would
+    point it at another sessions file, OAuth client or backend is refused. Every run goes through
+    upstream.SessionsGuard: the sessions are written for the official CLI before it runs, and what it
+    added is taken back afterwards (gcprofile/sessionstore.py). `colab new` (`start`), `colab run`, and
+    `colab ssh` (which creates a session it does not find) assign outside gc_profile's own path: any session
+    that appears afterwards is recorded as created, so ps, down --all and ledger --open see it. `new` also
+    goes through the assign safety net, as far as it can without knowing the official CLI's nbh: see
+    _colab_new. Those, and `exec`, are refused while the profile's sessions cannot be read: the official CLI
+    would read them as none and create a runtime for a session it does not find.
     """
     from . import oauth, upstream
     from .runtimes import require_sessions
@@ -923,10 +924,10 @@ def cmd_colab(args, out: Output):
         raise UsageError("Give the official CLI's arguments after 'colab', e.g. gc_profile colab -- sessions")
     if any(word in ("-h", "--help", "version", "readme", "skill") for word in tail[:2]):
         return upstream.exec_passthrough(profile, tail, guarded=False)
+    command = upstream.command_word(tail)  # a usage error first, for an option the profile decides
     # Fail fast here: the official CLI would otherwise run its own sign-in,
     # which checks no email and could bind the profile to another account.
     oauth.load_credentials(profile)
-    command = upstream.command_word(tail)
     if command in upstream.MAY_ASSIGN:
         require_sessions(profile)  # early, before the throttle and the cap; the guard checks again under its lock
     if command == "new":
@@ -968,7 +969,8 @@ def _colab_new(profile, tail: list[str]) -> int:
             throttled = re.search(_THROTTLED_RE, stderr) is not None
             if throttled:
                 throttle.note_throttled(profile)
-            ledger.record("runtime.create_failed", profile=profile.name, purpose="colab", backend="tunnel",
+            ledger.record("runtime.create_failed", profile=profile.name, purpose="colab",
+                          backend=upstream.PASSTHROUGH_BACKEND,
                           reason="throttled" if throttled else "colab_new_failed", exitCode=code)
     return code
 

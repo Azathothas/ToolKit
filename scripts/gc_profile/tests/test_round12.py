@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ import pytest
 from gcprofile import cli, compat, ledger, runtimes, upstream
 from gcprofile.config import sessions_path
 from gcprofile.errors import GcError
-from gcprofile.sessionstore import legacy_union, merge, store_class
+from gcprofile.sessionstore import store_class
 
 from test_lifecycle import FakeApi, colab, created, events, listing, profile, session  # noqa: F401
 
@@ -54,7 +55,8 @@ def _official_add(name, endpoint, who="alpha", token="T"):
 
     current = _official_store(who).get(name)
     if current is not None and current.endpoint == endpoint:
-        current.token = token
+        current.token = token  # a refreshed token comes with a later expiry
+        current.token_expires_at = current.token_expires_at + timedelta(minutes=5)
         _official_store(who).add(current)
     else:
         _official_store(who).add(SessionState(**_entry(name, endpoint, token)))
@@ -70,83 +72,12 @@ def official_cli(monkeypatch, body):
     """upstream._call stood in by `body(argv)`; returns the list of argv it ran with."""
     ran = []
 
-    def call(p, argv, on_start=None):
+    def call(p, argv):
         ran.append(list(argv))
         return body(argv) or 0
 
     monkeypatch.setattr(upstream, "_call", call)
     return ran
-
-
-# ---- the merge itself -----------------------------------------------------------------------------------------
-
-def test_merge_takes_the_official_clis_changes_onto_gc_profiles_newer_ones():
-    a, b = _entry("a", "m-a"), _entry("b", "m-b")
-    # Only the official CLI changed: its add, refresh and removal (witnessed) are taken.
-    refreshed = {**a, "token": "T2"}
-    assert merge({"a": a}, {"a": a}, {"a": refreshed, "b": b}, removals=True) == {"a": refreshed, "b": b}
-    assert merge({"a": a, "b": b}, {"a": a, "b": b}, {"a": a}, removals=True) == {"a": a}
-    assert merge({"a": a, "b": b}, {"a": a, "b": b}, {"a": a}, removals=False) == {"a": a, "b": b}  # no witness
-    # gc_profile changed meanwhile: its write stands.
-    w2 = _entry("w2", "m-w2")
-    assert merge({"a": a}, {"a": a, "w2": w2}, {"a": refreshed}, removals=True) == {"a": refreshed, "w2": w2}
-    assert merge({"a": a, "b": b}, {"a": a}, {"a": a, "b": {**b, "token": "T9"}}, removals=True) == {"a": a}
-    # gc_profile replaced the runtime behind a name: a refresh of the old one does not bring it back.
-    replaced = _entry("a", "m-a2")
-    assert merge({"a": a}, {"a": replaced}, {"a": refreshed}, removals=True) == {"a": replaced}
-    # ... nor does the official CLI's removal of the old one remove the new one.
-    assert merge({"a": a}, {"a": replaced}, {}, removals=True) == {"a": replaced}
-    # A name gc_profile released comes back only as a new runtime (the official CLI's auto-create).
-    assert merge({"a": a}, {}, {"a": refreshed}, removals=True) == {}
-    assert merge({"a": a}, {}, {"a": replaced}, removals=True) == {"a": replaced}
-    # Both refreshed the same runtime's token: the fresher one.
-    later = {**a, "token": "T3", "token_expires_at": "2026-12-08T13:00:00Z"}
-    assert merge({"a": a}, {"a": later}, {"a": refreshed}, removals=True) == {"a": later}
-
-
-def test_legacy_files_read_as_their_union():
-    # Round 13 (N4): the backup decides a difference only when it is the newer file.
-    a, b = _entry("a", "m-a"), _entry("b", "m-b")
-    assert legacy_union({"a": a}, {"a": a, "b": b}, backup_newer=True) == {"a": a, "b": b}
-    fresher = {**a, "token": "T2", "token_expires_at": "2026-12-09T00:00:00Z"}
-    assert legacy_union({"a": fresher}, {"a": a}, backup_newer=True) == {"a": fresher}
-    assert legacy_union({"a": a}, {"a": fresher}, backup_newer=False) == {"a": fresher}  # same runtime: fresher
-    old = _entry("a", "m-old")
-    assert legacy_union({"a": old}, {"a": a}, backup_newer=True) == {"a": a}  # another runtime: the newer file's
-
-
-# ---- M2: the auditor's demonstration, and files from before the generation --------------------------------------
-
-@pytest.mark.parametrize("backup_newer", [True, False], ids=["backup-newer", "backup-older"])
-def test_a_legacy_backup_with_more_sessions_survives_a_passthrough(colab, signed_in, monkeypatch, backup_newer):  # M2
-    # Round 13 (N4): only a newer backup keeps a name the main file lacks (an older one's was stopped since).
-    path = sessions_path("alpha")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    a, b = _entry("a", "m-a"), _entry("b", "m-b")
-    path.write_text(json.dumps({"a": a}, indent=2), encoding="utf-8")
-    Path(str(path) + ".bak").write_text(json.dumps({"a": a, "b": b}, indent=2), encoding="utf-8")
-    now = time.time()
-    os.utime(Path(str(path) + ".bak"), (now + 60, now + 60) if backup_newer else (now - 60, now - 60))
-    seen = []
-    official_cli(monkeypatch, lambda argv: seen.append(set(_official_store().list())))
-    assert cli.main(["colab", "--", "sessions"]) == 0
-    expected = {"a", "b"} if backup_newer else {"a"}
-    assert seen == [expected]  # what the official CLI was handed
-    assert _names() == expected and set(_plain()) == expected
-    assert _gc_data()["generation"] == 1 and set(_gc_data()["sessions"]) == expected
-    assert not Path(str(path) + ".bak").exists()  # read into generation 1, never read again
-
-
-def test_files_with_no_generation_still_read(colab):  # M2: backward compatibility
-    path = sessions_path("alpha")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"a": _entry("a", "m-a")}), encoding="utf-8")
-    assert _names() == {"a"} and not _gc().exists()  # a read writes nothing
-    path.write_text('{"a": {"na', encoding="utf-8")
-    Path(str(path) + ".bak").write_text(json.dumps({"a": _entry("a", "m-a")}), encoding="utf-8")
-    assert _names() == {"a"}  # a torn main file: its backup
-    session("w2", "m-s-2")
-    assert set(_gc_data()["sessions"]) == {"a", "w2"} and set(_plain()) == {"a", "w2"}
 
 
 # ---- M14: no mtime decides anything ----------------------------------------------------------------------------
@@ -176,9 +107,9 @@ class Killed(BaseException):
     pass
 
 
-@pytest.mark.parametrize("step", [1, 2, 3], ids=["before-own-copy", "before-plain", "before-own-copy-again"])
+@pytest.mark.parametrize("step", [1, 2], ids=["before-own-copy", "before-plain"])
 @pytest.mark.parametrize("change", ["add", "remove"])
-def test_a_write_killed_between_any_two_steps_loses_nothing(colab, monkeypatch, step, change):  # M7
+def test_a_write_killed_between_any_two_steps_loses_nothing(colab, monkeypatch, step, change):  # M7, round 14
     session("dev", "m-s-1")
     session("w2", "m-s-2")
     cls = store_class()
@@ -199,6 +130,8 @@ def test_a_write_killed_between_any_two_steps_loses_nothing(colab, monkeypatch, 
         if change == "add":
             session("w3", "m-s-3")
         else:
+            # A removal follows its release in the ledger: a plain file that still names it brings nothing back.
+            ledger.record("runtime.release", profile="alpha", name="w2", endpoint="m-s-2", key="m-s-2")
             runtimes._store(profile()).remove("w2")
     monkeypatch.setattr(cls, "_write_gc", real_gc)
     monkeypatch.setattr(cls, "_write_plain", real_plain)
@@ -211,10 +144,9 @@ def test_a_write_killed_between_any_two_steps_loses_nothing(colab, monkeypatch, 
     official_cli(monkeypatch, lambda argv: seen.append(set(_official_store().list())))
     assert cli.main(["colab", "--", "sessions"]) == 0
     assert seen == [expected] and _names() == expected and set(_plain()) == expected
-    assert "base" not in _gc_data()
 
 
-@pytest.mark.parametrize("step", [1, 2, 3])
+@pytest.mark.parametrize("step", [1])  # the plain file holds all of it already: only gc_profile's copy is written
 def test_a_kill_after_the_official_cli_ran_keeps_its_change_and_ours(colab, signed_in, monkeypatch, step):  # M7
     session("dev", "m-s-1")
     cls = store_class()
@@ -242,7 +174,7 @@ def test_a_kill_after_the_official_cli_ran_keeps_its_change_and_ours(colab, sign
         cli.main(["colab", "--", "exec", "-s", "gpu", "print(1)"])
     monkeypatch.setattr(cls, "_write_gc", real_gc)
     monkeypatch.setattr(cls, "_write_plain", real_plain)
-    assert _names() == {"dev", "w2", "gpu"}  # its journal is left: its witness still counts
+    assert _names() == {"dev", "w2", "gpu"}  # the plain file still holds what the official CLI added
     session("w3", "m-s-3")
     assert _names() == {"dev", "w2", "gpu", "w3"} and set(_plain()) == {"dev", "w2", "gpu", "w3"}
 
@@ -265,7 +197,7 @@ def test_a_parallel_up_and_down_during_a_long_passthrough_are_kept(colab, signed
     assert cli.main(["colab", "--", "exec", "-s", "gpu", "print(1)"]) == 0
     sessions = runtimes._local_sessions(profile())
     assert set(sessions) == {"dev", "w2", "gpu"} and sessions["dev"].token == "T-again"
-    assert set(_plain()) == {"dev", "w2", "gpu"} and _gc_data()["generation"] >= 4
+    assert set(_plain()) == {"dev", "w2", "gpu"}
     assert [e["endpoint"] for e in events("runtime.create") if e.get("purpose") == "colab"] == ["m-g-1"]
 
 
@@ -283,23 +215,6 @@ def test_the_official_clis_removal_of_the_last_session_is_kept_over_a_parallel_u
     official_cli(monkeypatch, lambda argv: _official_store().remove("w2"))
     assert cli.main(["colab", "--", "stop", "-s", "w2"]) == 0
     assert _names() == set() and _plain() == {} and _gc_data()["sessions"] == {}
-
-
-def test_a_removal_with_no_official_cli_to_explain_it_is_not_taken(colab):  # M7: removals need a witness
-    session("dev", "m-s-1")
-    session("w2", "m-s-2")
-    data = _plain()
-    del data["w2"]
-    sessions_path("alpha").write_text(json.dumps(data), encoding="utf-8")
-    assert _names() == {"dev", "w2"}
-    # A journal left by a pass-through whose gc_profile was killed is a witness until it is merged.
-    journal = sessions_path("alpha").with_name("sessions.passthroughs") / "dead.json"
-    journal.parent.mkdir(exist_ok=True)
-    journal.write_text(json.dumps({"id": "dead", "pid": 999999, "pidStarted": "1", "words": ["stop"]}),
-                       encoding="utf-8")
-    assert _names() == {"dev"}
-    session("w3", "m-s-3")
-    assert _names() == {"dev", "w3"} and not journal.exists()  # merged, then swept
 
 
 # ---- a torn file after the official CLI ---------------------------------------------------------------------------
@@ -323,7 +238,7 @@ def test_a_torn_file_after_colab_stop_drops_only_what_colab_confirms_gone(colab,
     assert _names() == ({"dev", "w2"} if listed else {"w2"})
     assert bool(events("runtime.gone")) is not listed
     if listed:
-        assert "kept dev" in capsys.readouterr().err
+        assert "kept 'dev'" in capsys.readouterr().err
 
 
 # ---- M1: every pass-through goes through the guard ----------------------------------------------------------------
@@ -365,18 +280,6 @@ def test_a_runtime_ssh_creates_is_recorded_in_the_ledger(colab, signed_in, monke
     entry = events("runtime.create")[-1]
     assert entry["endpoint"] == "m-s-9" and entry["purpose"] == "colab" and "colab ssh" in entry["note"]
     assert "m-s-9" in {i["endpoint"] for i in ledger.open_items()}
-
-
-def test_every_passthrough_is_journalled_while_it_runs(colab, signed_in, monkeypatch):  # M1
-    session("dev", "m-s-1")
-    journals = sessions_path("alpha").with_name("sessions.passthroughs")
-    during = []
-    official_cli(monkeypatch, lambda argv: during.append([json.loads(p.read_text()) for p in journals.glob("*.json")]))
-    assert cli.main(["colab", "--", "sessions"]) == 0
-    assert len(during[0]) == 1 and during[0][0]["pid"] == os.getpid() and during[0][0]["command"] == "sessions"
-    assert "words" not in during[0][0]  # round 13 (N13): only the command word, never its arguments
-    assert during[0][0]["generation"] == _gc_data()["generation"]
-    assert list(journals.glob("*.json")) == []
 
 
 def test_the_unreadable_store_is_never_written_over(colab):

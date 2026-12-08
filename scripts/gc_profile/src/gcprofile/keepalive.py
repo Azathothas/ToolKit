@@ -83,6 +83,7 @@ UNKNOWN = "unknown"                    # the record does not parse
 LIVE = ("running", STARTING)           # states a supervisor may be (or be about to be) running in
 WHILE_STARTING = "while_starting"      # stop() came while its start was still spawning it
 RECORD_UNREADABLE = "record_unreadable"  # stop() found a record that does not parse (set aside)
+START_FAILED = "start_failed"          # the supervisor never said it started (POSIX: exited, or silent)
 # Stop reasons that leave a runtime that is still up without the keep-alive it was given.
 FAILED_STOPS = (TOO_MANY_FAILURES,)
 
@@ -387,6 +388,7 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
              "startingPidStarted": process_started(os.getpid())}
     state = {k: v for k, v in state.items() if v is not None}
     sweep_handoffs(_spawn_dir(profile), _dir(profile))  # handoffs whose bootstrap never ran (and older plaintext ones)
+    sweep_damaged(_dir(profile))  # records set aside long ago (start and resume, not only stop)
     with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
         current = status(profile, name)
         if current.get("state") in LIVE and current.get("endpoint") in (None, endpoint):
@@ -406,7 +408,8 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         # Detached and windowless, outside this process's job object (a closed terminal or an agent's
         # sandbox must not take the supervisor with it): see spawn.py for how, and `spawn` for which way.
         spawned = spawn_detached(argv, log_path=_log_path(profile, name), cwd=str(profile_dir(profile.name)),
-                                 handoff_dir=_spawn_dir(profile), ready=lambda: _recorded_itself(profile, name, token))
+                                 handoff_dir=_spawn_dir(profile), unit=f"gc-ka-{profile.name}-{name}-{token[:8]}",
+                                 ready=lambda: _recorded_itself(profile, name, token))
     except BaseException:
         # Nothing started: the record goes back to what it was, if it is still this start's.
         with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
@@ -423,6 +426,15 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
     with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
         current = read_json(_state_path(profile, name), default={}) or {}
         ours = current.get("spawnToken") == token
+        if spawned.get("failed") and ours:
+            # It never said it started (POSIX): the record says stopped, so a supervisor that still comes up
+            # finds it not its own and exits before its first cycle.
+            current.update(state="stopped", stoppedAt=iso(), stopReason=START_FAILED, stopMethod=START_FAILED,
+                           spawn=spawned["path"])
+            write_json(_state_path(profile, name), current)
+            raise GcError("keepalive_start_failed", f"The keep-alive supervisor for '{name}' did not start: "
+                          f"{spawned['failed']}.", hint=f"Its log says why: {_log_path(profile, name)}",
+                          details={"name": name, "spawn": spawned["path"]})
         fields: dict = {"spawn": spawned["path"], **({"spawnWarning": spawned["warning"]}
                                                        if spawned.get("warning") else {})}
         if ours and current.get("pidFrom") != "supervisor":
@@ -430,7 +442,7 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
             fields.update(pid=pid, pidStarted=process_started(pid))
             if current.get("state") == STARTING:
                 fields["state"] = "running"
-        if ours and (pid != current.get("pid") or current.get("pidFrom") != "supervisor"):
+        if ours and pid is not None and (pid != current.get("pid") or current.get("pidFrom") != "supervisor"):
             fields.update(launcherPid=pid, launcherStarted=fields.get("pidStarted") or process_started(pid))
         if ours:
             current.update(fields)

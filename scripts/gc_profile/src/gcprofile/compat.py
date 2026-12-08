@@ -127,15 +127,46 @@ def status_code(error: Exception) -> int | None:
         return getattr(response, "status_code", None) or getattr(error, "status_code", None)
 
 
+# ---- the official CLI's command line ----------------------------------------------------------------
+
+def _command_group():
+    """The official CLI's click group (typer builds it from colab_cli.cli.app)."""
+    import typer
+    from colab_cli.cli import app
+
+    return typer.main.get_command(app)
+
+
+def parse_command_line(words: list[str]) -> tuple[str | None, set[str]]:
+    """WORDS as the official CLI's own parser reads them: (its command, by the first name its function is
+    registered under, so an alias such as `start` reads as `new`; None when there is none or it is unknown,
+    {the global options given on the command line, by parameter name}). Nothing runs: no callback, no help."""
+    import inspect
+
+    group = _command_group()
+    ctx = group.make_context("colab", list(words), resilient_parsing=True)
+    # By name: typer carries a click of its own, whose ParameterSource is another enum than click's.
+    given = {param.name for param in group.params
+             if getattr(ctx.get_parameter_source(param.name), "name", None) == "COMMANDLINE"}
+    rest = [*getattr(ctx, "_protected_args", ()), *ctx.args]
+    if not rest:
+        return None, given
+    _name, command, _args = group.resolve_command(ctx, rest)
+    if command is None:
+        return None, given
+    target = inspect.unwrap(command.callback)
+    return next(name for name, other in group.commands.items() if inspect.unwrap(other.callback) is target), given
+
+
 # ---- state / contents --------------------------------------------------------------------------
 
 def _safe_store_class():
-    """colab_cli's StateStore on gc_profile's own versioned copy of the sessions (gcprofile/sessionstore.py).
+    """colab_cli's StateStore on gc_profile's own copy of the sessions (gcprofile/sessionstore.py).
 
     Upstream rewrites sessions.json in place (truncate, then write) and reads any damage as "no sessions".
-    gc_profile keeps its own copy beside it (sessions.gc.json: atomic, with a generation counter), mirrors
-    it into sessions.json for the official CLI, and merges the official CLI's changes back (three-way,
-    never by mtime); see that module's docstring for the rules.
+    gc_profile keeps its own copy beside it (sessions.gc.json, written atomically), mirrors it into
+    sessions.json for the official CLI, and takes only additions and fresher tokens back from it; see that
+    module's docstring for the rules.
     """
     from .sessionstore import store_class
 
@@ -202,6 +233,18 @@ def contract_problems() -> list[str]:
         save = inspect.getsource(StateStore._save_raw)
         if "json.dumps(" not in save or "indent=2" not in save:
             problems.append("StateStore no longer writes sessions.json as json.dumps(indent=2)")
+        # Pass-throughs are read with the official CLI's own parser (upstream.command_word): the options it
+        # refuses and the commands that may assign must still be there.
+        group = _command_group()
+        options = {param.name: [*param.opts, *param.secondary_opts] for param in group.params}
+        for name, flags in (("config", ["--config"]), ("client_oauth_config", ["-c", "--client-oauth-config"]),
+                            ("public_api", ["--public-api", "--no-public-api"]), ("auth", ["--auth"])):
+            if options.get(name) != flags:
+                problems.append(f"the official CLI's global option {name} is now {options.get(name)}")
+        if not {"new", "start", "run", "ssh", "exec", "stop", "update"} <= set(group.commands):
+            problems.append(f"the official CLI's commands changed: {sorted(group.commands)}")
+        if parse_command_line(["--auth", "adc", "start", "-s", "x"]) != ("new", {"auth"}):
+            problems.append("the official CLI's command line no longer parses as gc_profile reads it")
     except Exception as error:  # noqa: BLE001 (report, never crash)
         problems.append(f"{type(error).__name__}: {error}")
     return problems

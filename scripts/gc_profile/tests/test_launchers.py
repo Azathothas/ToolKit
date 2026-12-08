@@ -542,3 +542,33 @@ def test_the_sh_launcher_finds_uv_off_path(sandbox, launcher, where):  # M5
     result = sandbox.launch([*launcher, "version", "--json"], **env)
     assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True, result.stderr.decode(errors="replace")
     assert sandbox.calls() == ["sync", "check", "run"]  # the stand-in, found off PATH, did all three
+
+
+# ---- O9 (round 14): the Windows launchers look where the sh launcher does ----------------------------------------
+
+@pytest.mark.parametrize("where", ["xdg", "local", "cargo", "nowhere"])
+@pytest.mark.parametrize("launcher", [argv for argv in launchers() if not argv[-1].endswith("gc_profile")], ids=ids)
+def test_the_windows_launchers_find_uv_off_path(exe_uv, launcher, where):  # O9
+    home = Path(exe_uv.env["USERPROFILE"])
+    found_in = {"xdg": exe_uv.root / "xdg-bin", "local": home / ".local" / "bin", "cargo": home / ".cargo" / "bin",
+                "nowhere": None}[where]
+    exe_uv.env.pop("XDG_BIN_HOME", None)
+    off = {exe_uv.root / "bin", exe_uv.root / "exe"}
+    env = {"PATH": os.pathsep.join(p for p in exe_uv.env["PATH"].split(os.pathsep) if Path(p) not in off)}
+    if found_in is not None:
+        found_in.mkdir(parents=True)
+        shutil.copy2(exe_uv.root / "exe" / "uv.exe", found_in / "uv.exe")  # only uv.exe counts there
+    if where == "xdg":
+        env["XDG_BIN_HOME"] = str(found_in)
+    if where == "nowhere":
+        result = bounded([*launcher, "version"], exe_uv.root, capture_output=True, env={**exe_uv.env, **env},
+                         cwd=exe_uv.root)
+        assert result.returncode == 2 and b"uv is required" in result.stderr and exe_uv.calls() == []
+        return
+    recorded = exe_uv.root / "argv.json"
+    result = exe_uv.launch([*launcher, "version"], FAKE_UV_ARGV=str(recorded), **env)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert exe_uv.calls() == ["sync", "check", "run"]  # the stand-in, found off PATH, did all three
+    assert (exe_uv.root / "exe-calls.txt").read_text().split() == ["exe", "exe", "exe"]
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 1:] == ["gcprofile", "version"]

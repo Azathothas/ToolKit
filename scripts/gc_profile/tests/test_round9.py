@@ -101,7 +101,7 @@ def test_a_torn_sessions_file_does_not_stop_the_supervisor(colab, monkeypatch):
     assert calls and all(c.get("direct") == "https://m-s-1.colab.dev" for c in calls)
 
 
-def test_sessions_survive_a_torn_write_through_their_backup(colab):
+def test_sessions_survive_a_torn_plain_file(colab):
     session("dev", "m-s-1")
     session("w2", "m-s-2")
     sessions_path("alpha").write_text('{"dev": {"na', encoding="utf-8")  # a write cut short

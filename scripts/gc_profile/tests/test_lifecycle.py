@@ -836,11 +836,11 @@ def test_colab_passthrough_ledgers_what_it_creates(colab, monkeypatch):
     from gcprofile import upstream
 
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
-    monkeypatch.setattr(upstream, "_tee", lambda p, argv, env, on_start: (session("gpu1", "m-g-1"), (0, ""))[1])
+    monkeypatch.setattr(upstream, "_tee", lambda p, argv, env: (session("gpu1", "m-g-1"), (0, ""))[1])
     assert cli.main(["colab", "--", "new", "-s", "gpu1"]) == 0
     entry = events("runtime.create")[-1]
     assert entry["endpoint"] == "m-g-1" and entry["purpose"] == "colab"
-    monkeypatch.setattr(upstream, "_call", lambda p, argv, on_start=None: session("dev2", "m-s-2") or 0)
+    monkeypatch.setattr(upstream, "_call", lambda p, argv: session("dev2", "m-s-2") or 0)
     assert cli.main(["colab", "--", "exec", "-s", "dev2", "print(1)"]) == 0  # auto-created: ledgered too
     assert events("runtime.create")[-1]["endpoint"] == "m-s-2"
 

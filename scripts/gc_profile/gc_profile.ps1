@@ -17,6 +17,18 @@ $windows = $env:OS -eq 'Windows_NT'
 $uv = $found | Where-Object { if ($windows) { $_.Extension -eq '.exe' } else { $_.Extension -notin '.cmd', '.bat' } } |
     Select-Object -First 1
 $shims = @($found | Where-Object { $_.Extension -in '.cmd', '.bat' })
+# Not on PATH (a logon task's or a service's minimal PATH): where uv's installer puts it, as the sh launcher
+# looks: $XDG_BIN_HOME, then ~/.local/bin and ~/.cargo/bin (~ is %USERPROFILE% on Windows).
+if (-not $uv) {
+    $home_ = if ($windows -and $env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+    $name = if ($windows) { 'uv.exe' } else { 'uv' }
+    foreach ($folder in @($env:XDG_BIN_HOME, (Join-Path $home_ '.local/bin'), (Join-Path $home_ '.cargo/bin'))) {
+        if (-not $folder) { continue }
+        $uv = Get-Command (Join-Path $folder $name) -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($uv) { break }
+    }
+}
 if (-not $uv -and $shims) {
     $uv = $shims[0]
     if (@($passed | Where-Object { "$_" -match '["%&|<>^!\r\n]' }).Count) {

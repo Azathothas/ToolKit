@@ -230,19 +230,17 @@ def require_sessions(profile: Profile) -> None:
 
 def ledger_new_sessions(profile: Profile, before: set, command: str) -> list[str]:
     """Record the sessions the official CLI created (endpoints not in `before`, nor open in the ledger: a
-    parallel `up` records its own; nor one gc_profile released or replaced: never new); returns their
-    endpoints."""
+    parallel `up` records its own; nor one gc_profile released: never new); returns their endpoints."""
     from . import ledger
+    from .upstream import PASSTHROUGH_BACKEND
 
-    known = {i.get("endpoint") for i in ledger.open_items()}
-    store = _store(profile)
-    released = store.tombstones()
+    known = {i.get("endpoint") for i in ledger.open_items()} | ledger.released_endpoints()
     created = []
-    for name, state in store.list().items():
-        if state.endpoint in before or state.endpoint in known or state.endpoint in released:
+    for name, state in _local_sessions(profile).items():
+        if state.endpoint in before or state.endpoint in known:
             continue
         ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
-                      endpoint=state.endpoint, key=state.endpoint, backend="tunnel", purpose="colab",
+                      endpoint=state.endpoint, key=state.endpoint, backend=PASSTHROUGH_BACKEND, purpose="colab",
                       shape="highmem" if state.machine_shape == "HIGH_RAM" else "standard",
                       accelerator=state.accelerator, note=f"created by the official CLI (colab {command})")
         created.append(state.endpoint)
@@ -273,14 +271,14 @@ def _liveness(state) -> dict:
 
 
 def forget_gone(profile: Profile, name: str | None, endpoint: str, *, note: str) -> None:
-    """A runtime two signals agree is gone: drop its local session (if NAME is still that runtime) and
-    activity file, and record runtime.gone."""
+    """A runtime two signals agree is gone: record runtime.gone (first: a sessions file that still names it
+    never brings it back), then drop its local session (if NAME is still that runtime) and activity file."""
     from . import ledger
 
+    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, note=note)
     if name:
         _store(profile).remove_if(name, endpoint)
     forget_activity(profile, endpoint)
-    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, note=note)
 
 
 def stop_bound_supervisor(profile: Profile, name: str | None, endpoint: str, *, reason: str) -> dict | None:
@@ -773,7 +771,7 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
     gone = verify_gone(api, endpoint=endpoint, released=released, url=url, token=token, runtime_id=runtime_id,
                        expires=expires, wait=30 if error is None else 5)
     tracked = any(i.get("endpoint") == endpoint for i in ledger.open_items())
-    if gone is True and (released or tracked):
+    if gone is True and (released or tracked or name):
         ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
                       endpoint=endpoint, key=endpoint, verifiedGone=True, run=run)
     if gone is True:
@@ -1238,15 +1236,6 @@ def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Ou
                   details={"attempts": attempts, "budgetLimited": False})
 
 
-def _adopt_name(endpoint: str, taken) -> str:
-    base = "a-" + re.sub(r"[^a-z0-9]", "", endpoint.lower())[-6:]
-    name, suffix = base, 2
-    folded = {t.casefold() for t in taken}
-    while name.casefold() in folded:
-        name, suffix = f"{base}-{suffix}", suffix + 1
-    return name
-
-
 def cmd_adopt(args, out: Output):
     from . import ledger
 
@@ -1275,19 +1264,25 @@ def cmd_adopt(args, out: Output):
         if not picks:
             raise GcError("runtime_not_found", f"{args.endpoint} is not among '{profile.name}''s runtimes.",
                           hint="See: gc_profile ps")
+    from .sessionstore import free_name
+
     taken = set(sessions)
     adopted, skipped = [], []
-    open_endpoints = {i.get("endpoint") for i in ledger.open_items()}
+    # An open record that names the runtime and is not `unconfirmed` stays; any other (none, or one recorded
+    # unnamed after a cut-short official CLI) gets a named runtime.create, so ps --repair, missing_sessions
+    # and down --all treat the runtime as gc_profile's.
+    confirmed = {i.get("endpoint") for i in ledger.open_items()
+                 if i.get("event") == "runtime.create" and i.get("name") and not i.get("unconfirmed")}
     for item in picks:
         if item.shape not in UPSTREAM_SHAPE or not item.url or not item.token:
             if not args.all_unnamed:
                 raise GcError("not_adoptable", f"{item.endpoint} ({item.variant}/{item.shape}) cannot be adopted.")
             skipped.append({"endpoint": item.endpoint, "variant": item.variant, "shape": item.shape})
             continue
-        name = args.name or _adopt_name(item.endpoint, taken)
+        name = args.name or free_name(item.endpoint, taken)
         taken.add(name)
         _write_session(profile, name, item.response(), item.shape)
-        if item.endpoint not in open_endpoints:
+        if item.endpoint not in confirmed:
             ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
                           endpoint=item.endpoint, key=item.endpoint, shape=item.shape, backend=backend,
                           runtimeId=item.runtime_id, purpose="adopt")
@@ -1318,6 +1313,10 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         if prune:
             reconcile_intents(api, profile, out)
         live = api.assignments()
+        if repair:
+            done = _store(profile).repair()
+            if done:
+                out.info(f"{profile.name}: {done}")
         sessions = _local_sessions(profile)
         readable = sessions_readable(profile)
         if not readable:
@@ -1837,7 +1836,7 @@ def cmd_ssh(args, out: Output):
         argv.append("--force")
     if command:
         argv += ["--", *command]
-    return upstream.exec_passthrough(profile, argv)
+    return upstream.exec_passthrough(profile, argv, command="ssh")
 
 
 def cmd_proxy(args, out: Output):
@@ -1860,7 +1859,8 @@ def cmd_proxy(args, out: Output):
         raise GcError("session_replaced", f"'{args.target}' is now {state.endpoint}, not {args.endpoint}.",
                       hint=f"Rerun: gc_profile -p {profile.name} ssh-config {args.target} --write")
     _ready_for_upstream(profile)
-    return upstream.exec_passthrough(profile, ["ssh", "--proxy-mode", "-s", args.target, "-i", str(ssh_key(profile))])
+    return upstream.exec_passthrough(profile, ["ssh", "--proxy-mode", "-s", args.target, "-i", str(ssh_key(profile))],
+                                     command="ssh")
 
 
 def _launcher_argv() -> list[str]:

@@ -83,9 +83,16 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
         if error.reason == "runtime_gone" or not still_valid:
             raise
         return store, state  # the refresh failed, the token it would replace still works for a while
-    state = _update(store, name, endpoint=state.endpoint, token=live.token or state.token,
-                    url=live.url or state.url, token_expires_at=_new_expiry(state, live)) or state
-    return store, state
+    updated = _update(store, name, endpoint=state.endpoint, token=live.token or state.token,
+                      url=live.url or state.url, token_expires_at=_new_expiry(state, live))
+    if updated is None:
+        # A `down` or a later `up` came between the read and this write: never go on with what is no longer
+        # NAME's session.
+        now_state = store.get(name)
+        if now_state is None:
+            raise GcError("session_not_found", f"No runtime named '{name}' in profile '{profile.name}' any more.")
+        raise GcError("session_replaced", f"'{name}' is now {now_state.endpoint}, not {state.endpoint}.")
+    return store, updated
 
 
 def _new_expiry(state, live):
@@ -169,7 +176,12 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     store, state = _fresh_state(profile, name, endpoint)
 
     def on_kernel(kernel_id):
-        _update(store, name, endpoint=state.endpoint, kernel_id=kernel_id)
+        # Best effort: the next exec finds the kernel again (or starts one); never this exec's result.
+        try:
+            _update(store, name, endpoint=state.endpoint, kernel_id=kernel_id)
+        except Exception as error:  # noqa: BLE001
+            print(f"warn: could not record the kernel id of '{name}': {getattr(error, 'message', error)}",
+                  file=sys.stderr)
 
     # Same kernel, but a websocket session id of our own: Jupyter closes an
     # older connection that reuses a session id, so a shared one would let a
@@ -180,7 +192,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     result = ExecResult(exit_code=0)
     out_parts: list[str] = []
     err_parts: list[str] = []
-    ran = marked = False
+    ran = False
 
     def hook(output: dict) -> None:
         kind = output.get("output_type")
@@ -243,8 +255,6 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         ran = True  # the kernel ran our first cell: that is activity, and so is everything until we leave
         note_activity(profile, state.endpoint)
         threading.Thread(target=beat, daemon=True).start()
-        _update(store, name, endpoint=state.endpoint, running="gc_profile exec")
-        marked = True  # only this exec's own marker is cleared below: a busy kernel's belongs to another
         try:
             outputs = runtime.execute_code(code, output_hook=hook, timeout=timeout or None)
         except TimeoutError as error:
@@ -268,8 +278,6 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         try:
             if ran:
                 note_activity(profile, state.endpoint, refresh=True)
-            if marked:
-                _update(store, name, endpoint=state.endpoint, running=None)
         finally:
             runtime.stop()
     result.stdout = "".join(out_parts)

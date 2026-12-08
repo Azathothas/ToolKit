@@ -104,7 +104,7 @@ def test_the_wmi_bootstrap_and_the_official_cli_run_with_safe_path(colab, monkey
 
 
 # ---- L2, L9: the official CLI's removal of the last session stays; a write cut short is finished -------------
-# (Round 12 replaced the backup and its mtimes with gc_profile's versioned copy: test_round12.py has the rest.)
+# (Round 12 replaced the backup with gc_profile's own copy; round 14 takes no removal from sessions.json.)
 
 def test_a_passthrough_stop_of_the_last_session_stays_stopped(colab, monkeypatch):  # L2
     from colab_cli.state import StateStore
@@ -112,7 +112,7 @@ def test_a_passthrough_stop_of_the_last_session_stays_stopped(colab, monkeypatch
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
     session("dev", "m-s-1")
 
-    def official_cli(p, argv, on_start=None):  # `colab stop dev`: upstream's own plain store removes the last one
+    def official_cli(p, argv):  # `colab stop dev`: upstream's own plain store removes the last one
         StateStore(str(sessions_path("alpha"))).remove("dev")
         return 0
 
@@ -121,19 +121,19 @@ def test_a_passthrough_stop_of_the_last_session_stays_stopped(colab, monkeypatch
     assert json.loads(sessions_path("alpha").read_text(encoding="utf-8")) == {}
     assert _gc_sessions() == {}  # gc_profile's copy takes the official CLI's removal
     assert runtimes._local_sessions(profile()) == {}
-    monkeypatch.setattr(upstream, "_call", lambda p, argv, on_start=None: 0)
+    monkeypatch.setattr(upstream, "_call", lambda p, argv: 0)
     assert cli.main(["colab", "--", "sessions"]) == 0  # the next pass-through has nothing to undo
     assert json.loads(sessions_path("alpha").read_text(encoding="utf-8")) == {}
     assert runtimes._local_sessions(profile()) == {}
 
 
-def test_an_emptied_file_nobody_watched_still_reads_as_its_backup(colab):  # L2: a removal needs a witness
+def test_an_emptied_plain_file_removes_nothing(colab):  # L2, round 14: no removal is taken from it
     session("dev", "m-s-1")
     sessions_path("alpha").write_text("{}", encoding="utf-8")
     assert set(runtimes._local_sessions(profile())) == {"dev"}
 
 
-def test_a_write_cut_short_between_the_backup_and_the_main_file_is_finished(colab, monkeypatch):  # L9
+def test_a_write_cut_short_between_our_copy_and_the_plain_file_is_finished(colab, monkeypatch):  # L9
     from gcprofile.sessionstore import store_class
 
     session("dev", "m-s-1")
@@ -154,7 +154,7 @@ def test_a_write_cut_short_between_the_backup_and_the_main_file_is_finished(cola
     assert set(_gc_sessions()) == {"dev", "w2", "w3"}
 
 
-def test_a_newer_main_file_wins_over_an_older_differing_backup(colab):  # L9: the official CLI's own add
+def test_the_official_clis_own_add_is_taken(colab):  # L9
     session("dev", "m-s-1")
     data = json.loads(sessions_path("alpha").read_text(encoding="utf-8"))
     data["gpu"] = {**data["dev"], "name": "gpu", "endpoint": "m-g-1"}

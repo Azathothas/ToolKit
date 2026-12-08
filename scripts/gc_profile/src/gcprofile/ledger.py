@@ -53,7 +53,9 @@ CLOSERS = {"runtime.create": ("assign",), "runtime.create_failed": ("assign",),
            "runtime.release": ("runtime",), "runtime.gone": ("runtime",), "keepalive.stop": ("keepalive",),
            "tailscale.leave": ("tailscale",), "measure.finish": ("measure",)}
 COMPACT_BYTES = 4 << 20
-KEEP_RECENT = timedelta(days=2)  # longer than any budget window (throttle.py)
+# Closed items stay in the live file at least this long: longer than any budget window (throttle.py), and
+# how long released_endpoints() remembers a runtime gc_profile let go.
+KEEP_RECENT = timedelta(days=7)
 
 _cache: dict = {}
 
@@ -117,6 +119,14 @@ def open_items(records: list[dict] | None = None) -> list[dict]:
             kind = OPENERS[event]
             live[(kind, _key(kind, item))] = item
     return list(live.values())
+
+
+def released_endpoints(records: list[dict] | None = None) -> set:
+    """Endpoints gc_profile released or saw gone (runtime.release, runtime.gone) within KEEP_RECENT at least:
+    the official CLI's sessions file never brings one of them back (sessionstore.absorb)."""
+    records = entries() if records is None else records
+    return {item.get("endpoint") for item in records
+            if item.get("event") in ("runtime.release", "runtime.gone") and item.get("endpoint")}
 
 
 def parse_at(value) -> datetime | None:

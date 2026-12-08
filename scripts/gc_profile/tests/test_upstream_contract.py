@@ -111,3 +111,20 @@ def test_compat_contract_holds():
 
     assert contract_problems() == []
     assert callable(kernel_client_class().interrupt)
+
+
+def test_the_command_line_parses_as_gc_profile_reads_it():
+    """upstream.command_word reads pass-throughs with the official CLI's own parser (compat.parse_command_line):
+    a pin bump that renames a global option, an alias or a command gc_profile holds to its rules fails here."""
+    from gcprofile.compat import parse_command_line
+
+    assert parse_command_line(["--auth", "adc", "--logtostderr", "start", "-s", "x"]) == ("new", {"auth", "logtostderr"})
+    assert parse_command_line(["-c", "x.json", "run", "job.py"]) == ("run", {"client_oauth_config"})
+    assert parse_command_line(["--client-oauth-config=x.json", "ssh", "dev"]) == ("ssh", {"client_oauth_config"})
+    assert parse_command_line(["--config", "s.json", "exec"]) == ("exec", {"config"})
+    assert parse_command_line(["--public-api", "new"]) == ("new", {"public_api"})
+    assert parse_command_line(["--no-public-api", "stop", "--all"]) == ("stop", {"public_api"})
+    assert parse_command_line(["ssh", "dev", "--", "ls", "-c", "x"]) == ("ssh", set())
+    assert parse_command_line(["--logtostderr", "update"]) == ("update", {"logtostderr"})
+    assert parse_command_line(["README"]) == ("readme", set())
+    assert parse_command_line([]) == (None, set()) and parse_command_line(["nonesuch"]) == (None, set())

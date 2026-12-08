@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 from .config import Profile, ensure_profile_layout, profile_dir, profile_home
-from .errors import GcError, redact
+from .errors import GcError, UsageError, redact
 from .keyring_backend import PROFILE_DIR_ENV
 from .sessionstore import REMOVERS
 
@@ -24,6 +24,11 @@ from .sessionstore import REMOVERS
 # (COLAB_CLI_REQUEST_TIMEOUT, _ASSIGN_RETRIES, _RETRY_BACKOFF) pass through.
 SCRUB = ("GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG", "PYTHON_KEYRING_BACKEND", "KEYRING_PROPERTY_",
          "COLAB_CLI_PUBLIC_API", "GC_PROFILE_DIR")
+# The backend the official CLI allocates through inside a profile: 0.8.x through the tunnel API, until the pin
+# moves to 1.0 (public API + quota project, google-colab-cli#289). profile_env sets it, the ledger records it,
+# and a pass-through may not change it (REFUSED).
+PUBLIC_API = False
+PASSTHROUGH_BACKEND = "public" if PUBLIC_API else "tunnel"
 
 
 def scrubbed(key: str) -> bool:
@@ -51,9 +56,7 @@ def profile_env(profile: Profile, base: dict | None = None) -> dict[str, str]:
     # `--auth=adc` inside a profile must read that profile's gcloud config,
     # never the real user's (APPDATA on Windows is otherwise shared).
     env["CLOUDSDK_CONFIG"] = str(profile_home(profile.name) / ".gcloud")
-    # 0.8.x allocates through the tunnel API; keep every profile on it until
-    # the pin moves to 1.0 (public API + quota project, google-colab-cli#289).
-    env["COLAB_CLI_PUBLIC_API"] = "0"
+    env["COLAB_CLI_PUBLIC_API"] = "1" if PUBLIC_API else "0"
     # Never import from the current directory: the official CLI's ssh re-runs `python -m colab_cli.cli` as
     # its ProxyCommand, from wherever ssh was started, and -m puts that directory first on sys.path.
     env["PYTHONSAFEPATH"] = "1"
@@ -108,28 +111,34 @@ def child_io() -> dict:
 
 
 BLOCKED = {"update": "uv.lock pins the official CLI; upgrade gc_profile instead (git pull; uv sync --frozen)."}
+# The official CLI's global options a pass-through may not give (by their parameter names in its command
+# line): each points it at another sessions file, OAuth client or backend than the profile's.
+REFUSED = {"config": "--config", "client_oauth_config": "-c/--client-oauth-config",
+           "public_api": "--public-api/--no-public-api"}
 
-# The official CLI's commands that may assign a runtime (and so write a session): `new`, `run`, and `ssh`, which
-# creates the session it does not find (`ssh --proxy-mode` too). `exec` refuses without a session in 0.8.1; it is
-# held to the same rule. They are not run while the profile's sessions cannot be read: the official CLI would
-# read them as none and create a runtime (and a session written over the file) for one it does not find.
+# The official CLI's commands that may assign a runtime (and so write a session): `new` (and its alias
+# `start`), `run`, and `ssh`, which creates the session it does not find (`ssh --proxy-mode` too). `exec`
+# refuses without a session in 0.8.1; it is held to the same rule. They are not run while the profile's
+# sessions cannot be read: the official CLI would read them as none and create a runtime for one it does
+# not find.
 MAY_ASSIGN = frozenset({"new", "run", "ssh", "exec"})
-# The official CLI's global options that take a value (before the command word).
-VALUE_OPTIONS = frozenset({"--auth", "--config"})
 
 
 def command_word(words: list[str]) -> str | None:
-    """The official CLI's command in a pass-through's words: the first that is no global option or its value."""
-    it = iter(words)
-    for word in it:
-        if word == "--":
-            return None
-        if word.startswith("-"):
-            if word in VALUE_OPTIONS:
-                next(it, None)
-            continue
-        return word
-    return None
+    """The official CLI's command in a pass-through's words, as its own parser reads them (an alias by its
+    command's first name: `start` is `new`); None when there is none. A REFUSED option is a usage error."""
+    from .compat import parse_command_line
+
+    try:
+        command, given = parse_command_line(words)
+    except Exception as error:  # noqa: BLE001 (what the official CLI itself would refuse)
+        raise UsageError(f"The official CLI's arguments do not parse: {_said(error)}") from None
+    refused = sorted(REFUSED[name] for name in given if name in REFUSED)
+    if refused:
+        raise UsageError(f"{', '.join(refused)} cannot be given to the official CLI inside gc_profile: the profile "
+                         "decides its sessions file, OAuth client and backend.",
+                         hint="Leave the option out (GC_PROFILE_OAUTH_CLIENT names an OAuth client of your own).")
+    return command
 
 
 def _stop_targets(words: list[str], sessions: dict) -> dict:
@@ -143,7 +152,7 @@ def _stop_targets(words: list[str], sessions: dict) -> dict:
             named = word.split("=", 1)[1]
     if named is None:
         return dict(sessions)
-    return {name: state for name, state in sessions.items() if named in (name, state.endpoint)}
+    return {name: entry for name, entry in sessions.items() if named in (name, entry.get("endpoint"))}
 
 
 def _suppressed():
@@ -178,121 +187,118 @@ def _listing_within(profile: Profile, seconds: float):
 class SessionsGuard:
     """gc_profile's sessions around one run of the official CLI (see gcprofile/sessionstore.py).
 
-    Before, under the store's lock: reconcile, refuse unreadable sessions when `require`, write the plain file
-    the official CLI reads, journal the run. After, under the lock: merge what it changed onto gc_profile's
-    current copy (a parallel up or down may have written meanwhile), mirror, drop the journal; then record the
-    sessions it created in the ledger and, when its last write was cut short, say so (after `colab stop`, a
-    session it named is dropped once Colab confirms the runtime gone).
+    Before, under the store's lock: refuse unreadable sessions when `require`, write the plain file the
+    official CLI reads, and keep what it was handed (in this process only). After, under the lock: absorb
+    what it added, and mirror. Then: a session it was handed and dropped from its file is checked with
+    Colab, and dropped only once two signals agree its runtime is gone; when its last write was cut short,
+    after a command that may assign, a listed runtime nothing accounts for is recorded unnamed; and the
+    sessions it created are recorded in the ledger.
     """
 
-    def __init__(self, profile: Profile, words: list[str], *, require: bool | None = None):
+    def __init__(self, profile: Profile, words: list[str], *, require: bool | None = None,
+                 command: str | None = None):
         from .runtimes import _store
 
         self.profile = profile
         self.words = list(words)
-        self.command = command_word(self.words)
+        self.command = command or command_word(self.words)
         self.require = self.command in MAY_ASSIGN if require is None else require
         self.store = _store(profile)
-        self.journal = None
+        self.handed: dict | None = None  # the sessions written for the official CLI (None: none could be read)
         self.answer: dict | None = None
         self.created: list[str] = []  # endpoints of the sessions the official CLI created (recorded in the ledger)
 
     def __enter__(self):
-        self.journal = self.store.begin_passthrough(self.words, require=self.require)
-        if self.journal and self.journal.get("plainWas") == "damaged":
-            print(f"warn: {self.store.path} was damaged; wrote gc_profile's copy (generation "
-                  f"{self.journal['generation']}) back before running the official CLI", file=sys.stderr)
+        self.handed = self.store.begin_passthrough(require=self.require)
         return self
-
-    def child(self, pid: int) -> None:
-        self.store.note_child(self.journal, pid)
 
     def __exit__(self, *exc):
         from .runtimes import ledger_new_sessions
 
         # Nothing here may stand in for the official CLI's own exit code (or its exception): each failure is
-        # a warning, and the next gc_profile write reconciles again.
+        # a warning, and the next gc_profile read absorbs again.
         try:
-            self.answer = answer = self.store.end_passthrough(self.journal)
+            self.answer = answer = self.store.end_passthrough(self.handed)
         except Exception as error:  # noqa: BLE001
-            print(f"warn: could not reconcile {self.store.path} after the official CLI: {_said(error)}",
-                  file=sys.stderr)
+            print(f"warn: could not read {self.store.path} after the official CLI: {_said(error)}", file=sys.stderr)
             return False
-        try:
-            if answer["plain"] != "ok" and answer.get("sessions") is not None:
-                self._cut_short(answer)
-        except Exception as error:  # noqa: BLE001
-            print(f"warn: could not settle the official CLI's cut-short write: {_said(error)}", file=sys.stderr)
-        if self.journal is not None:
+        if self.handed is None or answer["sessions"] is None:
+            return False
+        for step in (self._cut_short, self._dropped):
             try:
-                self.created += ledger_new_sessions(self.profile, set(self.journal.get("endpoints") or []),
-                                                    self.command or (self.words[0] if self.words else "?"))
+                step(answer)
             except Exception as error:  # noqa: BLE001
-                print(f"warn: could not record the sessions the official CLI created: {_said(error)}",
-                      file=sys.stderr)
+                print(f"warn: could not settle what the official CLI changed: {_said(error)}", file=sys.stderr)
+        try:
+            self.created += ledger_new_sessions(self.profile, {e.get("endpoint") for e in self.handed.values()},
+                                                self.command or "?")
+        except Exception as error:  # noqa: BLE001
+            print(f"warn: could not record the sessions the official CLI created: {_said(error)}", file=sys.stderr)
         return False
 
-    def _cut_short(self, answer: dict) -> None:
-        """The official CLI's last write to sessions.json was cut short (killed between its truncate and its
-        write): what it wrote is unknown, so gc_profile's copy stands (and was written back). Except after
-        `colab stop`, which writes only once Colab released the runtime: a session it named is dropped when
-        Colab confirms the runtime gone (two signals), and kept otherwise."""
-        print(f"warn: the official CLI's last write to {self.store.path} was cut short; kept gc_profile's copy "
-              f"(generation {answer['generation']}) and wrote it back. `gc_profile ps` shows a runtime it may have "
-              "started without a name.", file=sys.stderr)
-        if self.command in MAY_ASSIGN and self.journal is not None:
-            self._record_unnamed()
-        if self.command not in REMOVERS:
+    def _dropped(self, answer: dict) -> None:
+        """Sessions the official CLI was handed and dropped (`colab stop`, or its prune of what one listing
+        missed); after a `stop` whose write was cut short, the ones it named. Each is dropped only once Colab
+        confirms its runtime gone (two signals), and kept otherwise."""
+        dropped = answer["vanished"]
+        if answer["plain"] != "ok" and self.command in REMOVERS:
+            handed = {e.get("endpoint") for e in self.handed.values()}
+            dropped = _stop_targets(self.words, {n: e for n, e in answer["sessions"].items()
+                                                 if e.get("endpoint") in handed})
+        if not dropped:
             return
         from .colab import api_for
         from .runtimes import forget_gone
 
-        targets = _stop_targets(self.words, self.store.list())
         gone = []
         with _suppressed():
             with api_for(self.profile) as api:
-                for name, state in targets.items():
-                    if api.confirm_gone(endpoint=state.endpoint, url=state.url, token=state.token,
-                                        expires=state.token_expires_at):
+                for name, entry in dropped.items():
+                    if api.confirm_gone(endpoint=entry["endpoint"], url=entry.get("url"), token=entry.get("token"),
+                                        expires=entry.get("token_expires_at")):
                         gone.append(name)
         for name in gone:
             with _suppressed():
-                forget_gone(self.profile, name, targets[name].endpoint,
-                            note="stopped by the official CLI (colab stop), whose write was cut short")
-        kept = sorted(set(targets) - set(gone))
-        if kept:
-            print(f"warn: kept {', '.join(kept)}: Colab does not confirm its runtime gone (check: gc_profile -p "
-                  f"{self.profile.name} ps).", file=sys.stderr)
+                forget_gone(self.profile, name, dropped[name]["endpoint"],
+                            note=f"dropped by the official CLI (colab {self.command}), confirmed gone")
+        for name in sorted(set(dropped) - set(gone)):
+            print(f"info: kept '{name}' ({dropped[name]['endpoint']}): the official CLI dropped its session, but "
+                  f"Colab does not confirm its runtime gone (check: gc_profile -p {self.profile.name} ps).",
+                  file=sys.stderr)
 
-
-    def _record_unnamed(self) -> None:
-        """After a command that may assign, whose write was cut short (killed between its truncate and its
-        write): the runtime it got, if any, has no session. Each listed runtime that no session names, that
-        was not handed to the official CLI, that gc_profile did not release and that the ledger has no open
-        record of is recorded as created (`purpose: passthrough`, unnamed, `unconfirmed`: a runtime started
-        elsewhere meanwhile, a browser's, looks the same, so `down --all` leaves it to `adopt`)."""
+    def _cut_short(self, answer: dict) -> None:
+        """The official CLI's last write to sessions.json was cut short (killed between its truncate and its
+        write): what it wrote is unknown, so gc_profile's copy stands (and was written back). After a command
+        that may assign, the runtime it got, if any, has no session: each listed runtime that no session
+        names, that was not handed to the official CLI, that gc_profile did not release and that the ledger
+        has no open record of is recorded as created (`purpose: passthrough`, unnamed, `unconfirmed`: a
+        runtime started elsewhere meanwhile, a browser's, looks the same, so `down --all` leaves it to
+        `adopt`)."""
+        if answer["plain"] == "ok":
+            return
         from . import ledger
 
+        print(f"warn: the official CLI's last write to {self.store.path} was cut short; kept gc_profile's copy "
+              "and wrote it back.", file=sys.stderr)
+        if self.command not in MAY_ASSIGN:
+            return
         live = _listing_within(self.profile, RECOVER_SECONDS)
         if live is None:
             print(f"warn: could not list '{self.profile.name}''s runtimes to find one the official CLI (colab "
                   f"{self.command}) may have started; check: gc_profile -p {self.profile.name} ps", file=sys.stderr)
             return
-        handed = set(self.journal.get("endpoints") or [])
-        named = {state.endpoint for state in self.store.list().values()}
-        released = self.store.tombstones()
-        known = {item.get("endpoint") for item in ledger.open_items()}
+        accounted = ({e.get("endpoint") for e in (*self.handed.values(), *answer["sessions"].values())}
+                     | ledger.released_endpoints() | {item.get("endpoint") for item in ledger.open_items()})
         found = []
         for item in live:
-            endpoint = item.endpoint
-            if not endpoint or endpoint in handed or endpoint in named or endpoint in released or endpoint in known:
+            if not item.endpoint or item.endpoint in accounted:
                 continue
-            ledger.record("runtime.create", profile=self.profile.name, email=self.profile.email, endpoint=endpoint,
-                          key=endpoint, backend="tunnel", purpose="passthrough", shape=item.shape,
-                          accelerator=item.accelerator, unconfirmed=True,
+            ledger.record("runtime.create", profile=self.profile.name, email=self.profile.email,
+                          endpoint=item.endpoint, key=item.endpoint, backend=PASSTHROUGH_BACKEND,
+                          purpose="passthrough", shape=item.shape, accelerator=item.accelerator, unconfirmed=True,
                           note=f"listed after the official CLI (colab {self.command}) was cut short mid-write; "
                                "no session names it")
-            found.append(endpoint)
+            found.append(item.endpoint)
         if found:
             self.created += found
             print(f"warn: {', '.join(found)} has no session (the official CLI's write was cut short) and is "
@@ -305,30 +311,28 @@ def _said(error: BaseException) -> str:
     return error.message if isinstance(error, GcError) else f"{type(error).__name__}: {redact(str(error))}"
 
 
-def exec_passthrough(profile: Profile, args: list[str], *, require: bool | None = None,
-                     guarded: bool = True) -> int:
+def exec_passthrough(profile: Profile, args: list[str], *, require: bool | None = None, guarded: bool = True,
+                     command: str | None = None) -> int:
     """Hand the terminal to the official CLI and return its exit code.
 
     Every run goes through SessionsGuard (`guarded=False` only for help and version words, which touch no
     session). `require`: refuse while the sessions cannot be read (default: when the command may assign).
+    `command`: the command of words gc_profile built itself (ssh, proxy), which then need no parsing.
     """
-    for word in args[:1]:
-        if word in BLOCKED:
-            raise GcError("blocked_command", f"`colab {word}` is disabled inside gc_profile.", hint=BLOCKED[word],
-                          exit_code=2)
     if not guarded:
         return _call(profile, args)
-    with SessionsGuard(profile, args, require=require) as guard:
-        return _call(profile, args, on_start=guard.child)
+    command = command or command_word(args)
+    if command in BLOCKED:
+        raise GcError("blocked_command", f"`colab {command}` is disabled inside gc_profile.", hint=BLOCKED[command],
+                      exit_code=2)
+    with SessionsGuard(profile, args, require=require, command=command):
+        return _call(profile, args)
 
 
-def _call(profile: Profile, args: list[str], on_start=None) -> int:
-    """The official CLI with this terminal (as subprocess.call), its pid handed to `on_start`."""
+def _call(profile: Profile, args: list[str]) -> int:
+    """The official CLI with this terminal (as subprocess.call)."""
     process = subprocess.Popen(colab_command(*args), env=profile_env(profile), **child_io())
     try:
-        if on_start is not None:
-            with _suppressed():
-                on_start(process.pid)
         return process.wait()
     except KeyboardInterrupt:
         process.kill()
@@ -349,16 +353,14 @@ def run_teeing_stderr(profile: Profile, args: list[str], env: dict[str, str] | N
     to read what it created), else a SessionsGuard of its own.
     """
     if guard is not None:
-        return _tee(profile, args, env, guard.child)
-    with SessionsGuard(profile, args) as own:
-        return _tee(profile, args, env, own.child)
+        return _tee(profile, args, env)
+    with SessionsGuard(profile, args):
+        return _tee(profile, args, env)
 
 
-def _tee(profile: Profile, args: list[str], env: dict[str, str] | None, on_start) -> tuple[int, str]:
+def _tee(profile: Profile, args: list[str], env: dict[str, str] | None) -> tuple[int, str]:
     process = subprocess.Popen(colab_command(*args), env={**profile_env(profile), **(env or {})},
                                **{**child_io(), "stderr": subprocess.PIPE})
-    with _suppressed():
-        on_start(process.pid)
     kept = []
     try:
         for raw in iter(process.stderr.readline, b""):
