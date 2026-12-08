@@ -12,6 +12,7 @@ and forgotten.
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import re
 import shlex
@@ -447,6 +448,17 @@ def _name_clash(profile: Profile, name: str, sessions: dict | None = None) -> No
             raise GcError("session_exists", f"'{existing}' already names a runtime in '{profile.name}'; '{name}' "
                           "differs only in case.",
                           hint=f"Use '{existing}' or another name: their files would clash on Windows and macOS.")
+
+
+def refuse_taken_name(profile: Profile, name: str) -> None:
+    """Refuse a NAME the profile has (in any case) for a new runtime the official CLI creates (`colab new -s
+    NAME`, `colab run -s NAME`): it would be taken back under another name, a second runtime billing."""
+    taken = next((other for other in _local_sessions(profile) if other.casefold() == name.casefold()), None)
+    if taken is not None:
+        raise GcError("session_exists", f"'{taken}' already names a runtime in '{profile.name}'"
+                      + ("." if taken == name else f"; '{name}' differs only in case."),
+                      hint=f"Use it (gc_profile -p {profile.name} colab -- exec -s {taken} ...), give another name, "
+                           f"or release it first: gc_profile -p {profile.name} down {taken}")
 
 
 def _labels(words: list[str] | None) -> dict | None:
@@ -1253,9 +1265,16 @@ def cmd_adopt(args, out: Output):
         raise GcError("session_exists", f"'{args.name}' already names a runtime in '{profile.name}'.")
     if args.name:
         _name_clash(profile, args.name, sessions)
+        held = next((name for name, state in sessions.items() if state.endpoint == args.endpoint), None)
+        if held is not None:
+            raise GcError("session_exists", f"{args.endpoint} already has a session in '{profile.name}': '{held}'.",
+                          hint=f"Use '{held}', or release it first: gc_profile -p {profile.name} down {held}")
     with _api(profile) as api:
         live = api.assignments()
         backend = api.backend
+    # The backend an earlier record says the runtime was created on (a pass-through's), else the profile's.
+    backends = {i.get("endpoint"): i["backend"] for i in ledger.entries()
+                if i.get("event") == "runtime.create" and i.get("backend")}
     if args.all_unnamed:
         named = {state.endpoint for state in sessions.values()}
         picks = [item for item in live if item.endpoint not in named]
@@ -1284,8 +1303,8 @@ def cmd_adopt(args, out: Output):
         _write_session(profile, name, item.response(), item.shape)
         if item.endpoint not in confirmed:
             ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
-                          endpoint=item.endpoint, key=item.endpoint, shape=item.shape, backend=backend,
-                          runtimeId=item.runtime_id, purpose="adopt")
+                          endpoint=item.endpoint, key=item.endpoint, shape=item.shape,
+                          backend=backends.get(item.endpoint, backend), runtimeId=item.runtime_id, purpose="adopt")
         adopted.append({"name": name, **item.public()})
     if not args.all_unnamed:
         out.result({"profile": profile.name, **adopted[0]},
@@ -1309,14 +1328,23 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
     owner (a keep-alive, a measurement) watches and records itself."""
     from . import keepalive, ledger
 
-    with _api(profile) as api:
-        if prune:
-            reconcile_intents(api, profile, out)
-        live = api.assignments()
-        if repair:
-            done = _store(profile).repair()
-            if done:
-                out.info(f"{profile.name}: {done}")
+    if repair:  # local: before Colab is asked anything, so a listing that fails leaves it done
+        done = _store(profile).repair()
+        if done:
+            out.info(f"{profile.name}: {done}")
+    with contextlib.ExitStack() as stack:
+        try:
+            api = stack.enter_context(_api(profile))
+            if prune:
+                reconcile_intents(api, profile, out)
+            live = api.assignments()
+        except GcError as error:
+            if not repair:
+                raise
+            out.warn(f"{profile.name}: could not list its runtimes ({error.message}); the local sessions are "
+                     "repaired, but restoring lost ones from the ledger needs the listing and was skipped: retry "
+                     "ps --repair.")
+            return []
         sessions = _local_sessions(profile)
         readable = sessions_readable(profile)
         if not readable:
@@ -1365,12 +1393,17 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed but the meter disagrees; kept open.")
         records = ledger.entries()
         if repair:
+            # Only a runtime with no session, never one released, by this profile's latest record naming it.
+            named = {state.endpoint for state in sessions.values()} | ledger.released_endpoints(records)
+            taken = {name.casefold() for name in sessions}
             for item in live:
-                known = next((i for i in reversed(records) if i.get("event") == "runtime.create"
-                              and i.get("endpoint") == item.endpoint and i.get("name")), None)
-                if known and known["name"] not in sessions and item.url and item.token:
+                known = None if item.endpoint in named else next(
+                    (i for i in reversed(records) if i.get("event") == "runtime.create" and i.get("name")
+                     and i.get("profile") == profile.name and i.get("endpoint") == item.endpoint), None)
+                if known and known["name"].casefold() not in taken and item.url and item.token:
                     _write_session(profile, known["name"], item.response(), item.shape if item.shape in UPSTREAM_SHAPE
                                    else "standard")
+                    taken.add(known["name"].casefold())
                     out.info(f"repaired local session '{known['name']}' -> {item.endpoint}")
             sessions = _local_sessions(profile)
     by_endpoint = {s.endpoint: name for name, s in sessions.items()}

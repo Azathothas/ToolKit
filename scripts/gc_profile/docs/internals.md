@@ -85,9 +85,15 @@ rule (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   `runtime.gone` (`ledger.released_endpoints()`); a name gc_profile already
   uses (in any case) for another runtime is never replaced: the entry comes
   under a name of its own (`a-` and the endpoint's last six letters or
-  digits, as `adopt --all-unnamed` names). For an endpoint both have (matched
+  digits, as `adopt --all-unnamed` names; a pass-through reports it as
+  `renamed`, with an `info:` line). While the ledger cannot be read (a
+  sharing violation), nothing new is taken on that read, with one warning
+  per process: the safe direction (a write meanwhile mirrors without it;
+  `ps` then lists that runtime unnamed, and `adopt` names it). For an
+  endpoint both have (matched
   by endpoint, never by name): the token, URL and expiry when the official
-  CLI's expiry is later, a kernel id gc_profile's copy lacks (both writers
+  CLI's expiry is later and still ahead (on a tie, or with neither known,
+  gc_profile's own stays), a kernel id gc_profile's copy lacks (both writers
   only ever set it once), and the official CLI's own display fields
   (`last_execution`, `running`). Nothing is ever removed because
   `sessions.json` lacks it, and nothing is decided by an mtime.
@@ -100,8 +106,8 @@ rule (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   `runtime.gone` record), so it never comes back. The ledger is append-only
   and no older writer drops it; compaction keeps every closed line for
   `KEEP_RECENT` (7 days) in the live file, which `released_endpoints()`
-  reads. gc_profile's own writes are not filtered: `adopt` and `ps
-  --repair` may write an endpoint the ledger once called gone. Its own
+  reads. `adopt`, gc_profile's own write, is not filtered: it may write an
+  endpoint the ledger once called gone (`ps --repair` restores none). Its own
   read-modify-writes are one step under the lock and keyed by endpoint
   (`remove_if(name, endpoint)` for every release or gone runtime,
   `update_if` for the kernel's token refresh): a release never removes, and
@@ -124,15 +130,23 @@ rule (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   and temporary files of atomic writes (`.sessions*.tmp`, with tokens)
   older than five minutes.
 - Without `sessions.gc.json` (a profile no round-14 gc_profile wrote yet),
-  `sessions.json` is read as it is, and the first write makes it
-  gc_profile's copy (a one-time import); a `sessions.json.bak` is never
-  read, and that write removes it. A `sessions.gc.json` that does not parse
-  is `sessions_unreadable` (as is a `sessions.json` that does not parse
-  before the import), and nothing is written over it: `compat.read_sessions()`
-  returns None (unknown, not "no sessions"), and `ps --repair` (`repair()`)
-  sets it aside as `sessions.gc.json.damaged`, starts again from
-  `sessions.json` (released endpoints left out) or from none, and then
-  restores every listed runtime the ledger knows by name.
+  `sessions.json` is read by the same rule, absorbed into no sessions (as
+  `repair()` does: released endpoints left out, a name that differs only in
+  case from one already taken gets one of its own), and the first write
+  makes that gc_profile's copy (a one-time import); a `sessions.json.bak` is
+  never read, and that write removes it. A `sessions.gc.json` that does not
+  parse is `sessions_unreadable` (as is a `sessions.json` that does not
+  parse before the import; the message says which), and nothing is written
+  over it: `compat.read_sessions()` returns None (unknown, not "no
+  sessions"). `ps --repair` runs `repair()` first, before Colab is asked
+  anything: it sets the copy aside as `sessions.gc.json.damaged-STAMP-ID`
+  (unique, so an earlier one is never overwritten; any write removes one
+  older than 30 days) and starts again from `sessions.json` or from none.
+  Then, with the listing, it restores a listed runtime that has no session
+  and is not in `released_endpoints()`, under the name this profile's
+  latest `runtime.create` gives it, unless that name (in any case) is
+  taken. When the listing fails, the local repair stands: the answer is
+  ok, with a warning that the restore was skipped.
 
 The official CLI runs only inside gc_profile's pass-throughs (`colab --`,
 `ssh`, `proxy`, `colab new` through `run_teeing_stderr`): every
@@ -142,7 +156,14 @@ typer's click group, so the command is found past global options and an
 alias is its command, `start` being `new`); `--config`,
 `-c`/`--client-oauth-config` and `--public-api`/`--no-public-api` are a
 usage error (they would point it at another sessions file, OAuth client or
-backend), and `update` stays blocked behind any option. The contract test
+backend), and `update` stays blocked behind any option. The same parse
+gives the command's own options: help (`-h`/`--help` where the parser reads
+it as help, not inside `ssh`'s command or after `--`), the `help`,
+`version`, `readme` and `skill` commands, and no command at all run
+without the guard (they touch no session), after the refused options are
+checked; `new` and `run` with a `-s NAME` the profile already has (in any
+case) are `session_exists` before anything runs (the official CLI would
+create a second runtime, which absorb would name `a-...`). The contract test
 fails if those options or commands change. No lock is held across the run
 (an interactive ssh or proxy can last hours), and nothing is left on disk
 for it: before it, under the lock, refuse unreadable sessions where the
@@ -369,7 +390,13 @@ it is not is a warning printed, even with `-q` (as
 `{"event": "env_sync_failed", ...}` with `--json` / `GC_PROFILE_JSON=1`,
 which every launcher looks for among gc_profile's own words, before `--`):
 after a pull that adds a dependency, new source on old packages fails at
-import, and this line is the only clue.
+import, and this line is the only clue. uv itself never comes from the
+current directory: cmd.exe (and `where`) look there before PATH, so
+`gc_profile.cmd` sets `NoDefaultCurrentDirectoryInExePath=1`, resolves
+`uv.exe` (else a `uv.cmd`/`uv.bat` shim) with `%~$PATH:I`, which searches
+PATH alone, and runs it by its full path; PowerShell's `Get-Command` and a
+POSIX `command -v` never search it (tested with a planted `uv.exe`,
+`uv.cmd` and `uv` in the working directory).
 `gc_profile.ps1` runs its native commands with `$ErrorActionPreference =
 'Continue'`: Windows PowerShell 5.1 turns a native command's redirected
 stderr into an error record, which `'Stop'` would throw before the fallback
@@ -546,6 +573,10 @@ keep-alive would keep it billing until the experiment's deadline.
   still in the live file is from a compaction whose replace failed: the next
   one merges it and moves those lines once; one whose lines are gone from it
   only lacked the append, which comes first.
+- Lines are written ASCII-only (`\uXXXX` escapes; every `.jsonl` gc_profile
+  appends to) and read from bytes, line by line, each decoded on its own: a
+  torn line, even one an older version wrote and a crash cut inside a
+  multi-byte character, is skipped, never the history around it.
 - The ledger is per host. Past 4 MiB, closed items older than two days move
   to `ledger.archive.jsonl` (append-only too); open items and recent lines
   (the budget window) stay. `usage.jsonl` rolls over to
@@ -654,7 +685,10 @@ gone. After the spawn `start` merges the spawned pid in as `launcherPid`
 (and as `pid`, state `running`, until the supervisor has recorded itself),
 only while the record still carries its token. The supervisor gets the token
 (`--spawn-token`) and records itself (`record_self`, `pidFrom: supervisor`,
-state `running`) under the same lock only when the record is `starting` or
+state `running`; `start` waits for that within 30 s on every path: for a
+detached, breakaway or in-job child its exit is seen through its handle,
+for WMI through its bootstrap, which waits for the supervisor; one that
+ends first, or stays silent, is `keepalive_start_failed`) under the same lock only when the record is `starting` or
 `running`, carries its token, has no stop file waiting, and names no other
 live supervisor; otherwise it exits before its first cycle without writing
 anything. It checks that again before every cycle (a record stopped, or

@@ -137,25 +137,34 @@ def _command_group():
     return typer.main.get_command(app)
 
 
-def parse_command_line(words: list[str]) -> tuple[str | None, set[str]]:
+def parse_command_line(words: list[str]) -> tuple[str | None, set[str], dict]:
     """WORDS as the official CLI's own parser reads them: (its command, by the first name its function is
     registered under, so an alias such as `start` reads as `new`; None when there is none or it is unknown,
-    {the global options given on the command line, by parameter name}). Nothing runs: no callback, no help."""
+    {the global options given on the command line, by parameter name}, {the command's own options given on
+    the command line: their values}); `help` is among either for a -h/--help there. Nothing runs: no
+    callback, no help."""
     import inspect
 
     group = _command_group()
     ctx = group.make_context("colab", list(words), resilient_parsing=True)
-    # By name: typer carries a click of its own, whose ParameterSource is another enum than click's.
-    given = {param.name for param in group.params
-             if getattr(ctx.get_parameter_source(param.name), "name", None) == "COMMANDLINE"}
+    given = set(_given(ctx, group))
     rest = [*getattr(ctx, "_protected_args", ()), *ctx.args]
     if not rest:
-        return None, given
-    _name, command, _args = group.resolve_command(ctx, rest)
+        return None, given, {}
+    name, command, args = group.resolve_command(ctx, rest)
     if command is None:
-        return None, given
+        return None, given, {}
+    options = _given(command.make_context(name, args, parent=ctx, resilient_parsing=True), command)
     target = inspect.unwrap(command.callback)
-    return next(name for name, other in group.commands.items() if inspect.unwrap(other.callback) is target), given
+    return (next(name for name, other in group.commands.items() if inspect.unwrap(other.callback) is target),
+            given, options)
+
+
+def _given(ctx, command) -> dict:
+    """The options of `command` given on the command line `ctx` parsed: their values (help: True)."""
+    # By name: typer carries a click of its own, whose ParameterSource is another enum than click's.
+    return {param.name: ctx.params.get(param.name, True) for param in command.get_params(ctx)
+            if getattr(ctx.get_parameter_source(param.name), "name", None) == "COMMANDLINE"}
 
 
 # ---- state / contents --------------------------------------------------------------------------
@@ -243,7 +252,7 @@ def contract_problems() -> list[str]:
                 problems.append(f"the official CLI's global option {name} is now {options.get(name)}")
         if not {"new", "start", "run", "ssh", "exec", "stop", "update"} <= set(group.commands):
             problems.append(f"the official CLI's commands changed: {sorted(group.commands)}")
-        if parse_command_line(["--auth", "adc", "start", "-s", "x"]) != ("new", {"auth"}):
+        if parse_command_line(["--auth", "adc", "start", "-s", "x"]) != ("new", {"auth"}, {"session": "x"}):
             problems.append("the official CLI's command line no longer parses as gc_profile reads it")
     except Exception as error:  # noqa: BLE001 (report, never crash)
         problems.append(f"{type(error).__name__}: {error}")

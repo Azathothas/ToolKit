@@ -913,23 +913,28 @@ def cmd_colab(args, out: Output):
     that appears afterwards is recorded as created, so ps, down --all and ledger --open see it. `new` also
     goes through the assign safety net, as far as it can without knowing the official CLI's nbh: see
     _colab_new. Those, and `exec`, are refused while the profile's sessions cannot be read: the official CLI
-    would read them as none and create a runtime for a session it does not find.
+    would read them as none and create a runtime for a session it does not find. `new` and `run` with a
+    -s NAME the profile already has (in any case) are refused: the official CLI would create a second runtime,
+    which gc_profile would take back under a name of its own. Help (-h, `help`) and version words run with
+    no guard: they touch no session.
     """
     from . import oauth, upstream
-    from .runtimes import require_sessions
+    from .runtimes import refuse_taken_name, require_sessions
 
     profile = profile_from(args)
     tail = getattr(args, "tail", None) or []
     if not tail:
         raise UsageError("Give the official CLI's arguments after 'colab', e.g. gc_profile colab -- sessions")
-    if any(word in ("-h", "--help", "version", "readme", "skill") for word in tail[:2]):
-        return upstream.exec_passthrough(profile, tail, guarded=False)
-    command = upstream.command_word(tail)  # a usage error first, for an option the profile decides
+    command, options = upstream.read_words(tail)  # a usage error first, for an option the profile decides
+    if options.get("help") or command in (None, "help", "version", "readme", "skill"):
+        return upstream.exec_passthrough(profile, tail, guarded=False)  # touches no session
     # Fail fast here: the official CLI would otherwise run its own sign-in,
     # which checks no email and could bind the profile to another account.
     oauth.load_credentials(profile)
     if command in upstream.MAY_ASSIGN:
         require_sessions(profile)  # early, before the throttle and the cap; the guard checks again under its lock
+    if command in ("new", "run") and options.get("session"):
+        refuse_taken_name(profile, options["session"])  # it would get a runtime under another name
     if command == "new":
         return _colab_new(profile, tail)
     return upstream.exec_passthrough(profile, tail)

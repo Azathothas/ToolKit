@@ -115,10 +115,11 @@ def read_json(path: Path, default: Any = None) -> Any:
 
 
 def append_jsonl(path: Path, record: dict) -> None:
-    """Append one JSON object per line under an exclusive lock."""
+    """Append one JSON object per line under an exclusive lock. ASCII only (\\u escapes): a line cut short by
+    a crash never ends inside a multi-byte character."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), sort_keys=False) + "\n"
+    line = json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=False) + "\n"
     with locked(path.with_name(path.name + ".lock")):
         with open(path, "a", encoding="utf-8", newline="\n") as stream:
             stream.write(line)
@@ -127,22 +128,20 @@ def append_jsonl(path: Path, record: dict) -> None:
 
 
 def read_jsonl(path: Path) -> list[dict]:
-    records: list[dict] = []
+    """Every JSON object line of `path`, each read on its own: a torn line (a crash mid-append, even inside a
+    multi-byte character an older version wrote) is skipped, never the history around it."""
     try:
-        with open(path, encoding="utf-8") as stream:
-            for number, line in enumerate(stream, 1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    value = json.loads(line)
-                except json.JSONDecodeError:
-                    # A torn last line from a crash must not hide the history.
-                    continue
-                if isinstance(value, dict):
-                    records.append(value)
+        data = Path(path).read_bytes()
     except FileNotFoundError:
-        pass
+        return []
+    records: list[dict] = []
+    for raw in data.split(b"\n"):  # LF only: a JSON string may hold U+2028 and the like unescaped
+        try:
+            value = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            records.append(value)
     return records
 
 

@@ -427,8 +427,8 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         current = read_json(_state_path(profile, name), default={}) or {}
         ours = current.get("spawnToken") == token
         if spawned.get("failed") and ours:
-            # It never said it started (POSIX): the record says stopped, so a supervisor that still comes up
-            # finds it not its own and exits before its first cycle.
+            # It never said it started (it exited first, or stayed silent): the record says stopped, so a
+            # supervisor that still comes up finds it not its own and exits before its first cycle.
             current.update(state="stopped", stoppedAt=iso(), stopReason=START_FAILED, stopMethod=START_FAILED,
                            spawn=spawned["path"])
             write_json(_state_path(profile, name), current)

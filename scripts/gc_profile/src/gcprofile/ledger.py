@@ -252,7 +252,7 @@ def _last_line(stream, size: int) -> bytes:
 def _jsonl(items: list[dict]) -> str:
     import json
 
-    return "".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n" for item in items)
+    return "".join(json.dumps(item, ensure_ascii=True, separators=(",", ":")) + "\n" for item in items)
 
 
 def usage_sample(profile: str, info: dict, *, source: str) -> dict:

@@ -572,3 +572,31 @@ def test_the_windows_launchers_find_uv_off_path(exe_uv, launcher, where):  # O9
     assert (exe_uv.root / "exe-calls.txt").read_text().split() == ["exe", "exe", "exe"]
     args = json.loads(recorded.read_text(encoding="utf-8"))
     assert args[args.index("-m") + 1:] == ["gcprofile", "version"]
+
+
+# ---- Q9 (round 15): never a uv planted in the working directory -------------------------------------------------
+
+@pytest.mark.parametrize("launcher", launchers(), ids=ids)
+def test_a_uv_planted_in_the_working_directory_never_runs(exe_uv, launcher):  # Q9
+    """cmd.exe looks in the current directory before PATH (`where` too): a uv.exe or uv.cmd planted where
+    gc_profile is run would run in place of the real one. Every launcher takes uv from PATH alone."""
+    import io
+    import zipfile
+
+    # As a user's shell has it: cmd.exe searches the current directory unless this is set (an agent's may be).
+    exe_uv.env = {k: v for k, v in exe_uv.env.items() if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    work = exe_uv.root / "work"
+    work.mkdir()
+    planted = exe_uv.root / "planted-uv-ran"
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("__main__.py", f"open({str(planted)!r}, 'a').write('exe\n')\nraise SystemExit(3)\n")
+    python = getattr(sys, "_base_executable", sys.executable)
+    (work / "uv.exe").write_bytes(_distlib_launcher().read_bytes() + f'#!"{python}"\r\n'.encode() + payload.getvalue())
+    (work / "uv.cmd").write_bytes(f'@echo cmd>>"{planted}"\r\n@exit /b 3\r\n'.encode())
+    (work / "uv").write_bytes(f'#!/bin/sh\necho sh >> "{planted.as_posix()}"\nexit 3\n'.encode())
+    recorded = exe_uv.root / "argv.json"
+    result = exe_uv.launch([*launcher, "version"], cwd=work, FAKE_UV_ARGV=str(recorded))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert not planted.exists(), planted.read_text()
+    assert exe_uv.calls() == ["sync", "check", "run"]  # the stand-in on PATH did all three

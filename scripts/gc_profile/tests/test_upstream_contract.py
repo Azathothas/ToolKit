@@ -118,13 +118,20 @@ def test_the_command_line_parses_as_gc_profile_reads_it():
     a pin bump that renames a global option, an alias or a command gc_profile holds to its rules fails here."""
     from gcprofile.compat import parse_command_line
 
-    assert parse_command_line(["--auth", "adc", "--logtostderr", "start", "-s", "x"]) == ("new", {"auth", "logtostderr"})
-    assert parse_command_line(["-c", "x.json", "run", "job.py"]) == ("run", {"client_oauth_config"})
-    assert parse_command_line(["--client-oauth-config=x.json", "ssh", "dev"]) == ("ssh", {"client_oauth_config"})
-    assert parse_command_line(["--config", "s.json", "exec"]) == ("exec", {"config"})
-    assert parse_command_line(["--public-api", "new"]) == ("new", {"public_api"})
-    assert parse_command_line(["--no-public-api", "stop", "--all"]) == ("stop", {"public_api"})
-    assert parse_command_line(["ssh", "dev", "--", "ls", "-c", "x"]) == ("ssh", set())
-    assert parse_command_line(["--logtostderr", "update"]) == ("update", {"logtostderr"})
-    assert parse_command_line(["README"]) == ("readme", set())
-    assert parse_command_line([]) == (None, set()) and parse_command_line(["nonesuch"]) == (None, set())
+    assert parse_command_line(["--auth", "adc", "--logtostderr", "start", "-s", "x"]) == (
+        "new", {"auth", "logtostderr"}, {"session": "x"})
+    assert parse_command_line(["-c", "x.json", "run", "job.py"])[:2] == ("run", {"client_oauth_config"})
+    assert parse_command_line(["--client-oauth-config=x.json", "ssh", "dev"])[:2] == ("ssh", {"client_oauth_config"})
+    assert parse_command_line(["--config", "s.json", "exec"])[:2] == ("exec", {"config"})
+    assert parse_command_line(["--public-api", "new"]) == ("new", {"public_api"}, {})
+    assert parse_command_line(["--no-public-api", "stop", "--all"]) == ("stop", {"public_api"}, {"allSessions": True})
+    assert parse_command_line(["ssh", "dev", "--", "ls", "-c", "x"])[:2] == ("ssh", set())
+    assert parse_command_line(["--logtostderr", "update"]) == ("update", {"logtostderr"}, {})
+    assert parse_command_line(["README"]) == ("readme", set(), {})
+    assert parse_command_line([]) == (None, set(), {}) and parse_command_line(["nonesuch"]) == (None, set(), {})
+    # Round 15: the command's own options (the session a new runtime is named, a help word) by its parser.
+    assert parse_command_line(["run", "job.py", "-s", "w", "--", "-h"])[2] == {"script": "job.py", "session": "w",
+                                                                               "script_args": ["-h"]}
+    assert parse_command_line(["new", "--session=w", "-h"])[2] == {"session": "w", "help": True}
+    assert parse_command_line(["-h", "new"])[1] == {"help"}
+    assert parse_command_line(["ssh", "dev", "-h"])[2] == {"cmd": ["dev", "-h"]}  # ssh's command, not help

@@ -62,7 +62,8 @@ def test_absorb_takes_additions_and_fresher_tokens_never_removals_or_replacement
     taken = absorb({"a": a}, {"A": _full("A", "m-new1")}, none)
     assert taken["a"] == a and taken["a-mnew1"]["endpoint"] == "m-new1" and taken["a-mnew1"]["name"] == "a-mnew1"
     # Matched by endpoint, never by name: a fresher token lands on gc_profile's name for that runtime.
-    fresher = _full("other", "m-a", token="T2", token_expires_at="2026-12-08T13:00:00Z")
+    ahead = fsutil.iso(datetime.now(timezone.utc) + timedelta(hours=1))  # round 15: and still ahead
+    fresher = _full("other", "m-a", token="T2", token_expires_at=ahead)
     assert absorb({"a": a}, {"other": fresher}, none)["a"]["token"] == "T2"
     older = _full("a", "m-a", token="T0", token_expires_at="2026-12-08T11:00:00Z")
     assert absorb({"a": a}, {"a": older}, none) == {"a": a}
@@ -145,7 +146,8 @@ def test_the_official_clis_own_replacement_comes_under_a_name_of_its_own_and_is_
     session("b", "m-b")
     official_cli(monkeypatch, lambda argv: (_official_store().add(_state("b", "m-b2")),
                                             _official_store().add(_state("c", "m-c")))[1])
-    assert cli.main(["colab", "--", "run", "-s", "b", "x.py"]) == 0
+    # Round 15: `run -s b` is refused up front; a name taken meanwhile (a parallel up) still comes this way.
+    assert cli.main(["colab", "--", "run", "x.py"]) == 0
     assert _endpoints() == {"b": "m-b", "a-mb2": "m-b2", "c": "m-c"}  # nothing it created goes unnamed
     recorded = {e["endpoint"]: e for e in events("runtime.create") if e.get("purpose") == "colab"}
     assert set(recorded) == {"m-b2", "m-c"} and recorded["m-b2"]["name"] == "a-mb2"
@@ -251,7 +253,7 @@ def test_a_damaged_copy_is_unreadable_and_ps_repair_rebuilds_it(colab, run_cli):
     assert code == 0 and "aside" in err
     assert _endpoints() == {"dev": "m-s-1", "w2": "m-s-2"}  # the plain file's, and the ledger's by name
     assert {r["endpoint"]: r["name"] for r in data["runtimes"]} == {"m-s-1": "dev", "m-s-2": "w2", "m-x": None}
-    aside = _gc().with_name("sessions.gc.json.damaged")
+    [aside] = _gc().parent.glob("sessions.gc.json.damaged-*")  # round 15: a unique name
     assert aside.read_text(encoding="utf-8") == "{"
     _, _, _, doctor = run_cli("doctor", "--offline", json_out=True)
     check = next(c for c in doctor["checks"] if c["check"] == "session store alpha")

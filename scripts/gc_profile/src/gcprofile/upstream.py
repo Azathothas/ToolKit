@@ -125,12 +125,18 @@ MAY_ASSIGN = frozenset({"new", "run", "ssh", "exec"})
 
 
 def command_word(words: list[str]) -> str | None:
-    """The official CLI's command in a pass-through's words, as its own parser reads them (an alias by its
-    command's first name: `start` is `new`); None when there is none. A REFUSED option is a usage error."""
+    """The official CLI's command in a pass-through's words (see read_words)."""
+    return read_words(words)[0]
+
+
+def read_words(words: list[str]) -> tuple[str | None, dict]:
+    """A pass-through's words as the official CLI's own parser reads them: (its command, by its command's
+    first name, so `start` is `new`; None when there is none; {its options given: their values}, with
+    `help` for a -h/--help, global or the command's). A REFUSED option is a usage error, help or not."""
     from .compat import parse_command_line
 
     try:
-        command, given = parse_command_line(words)
+        command, given, options = parse_command_line(words)
     except Exception as error:  # noqa: BLE001 (what the official CLI itself would refuse)
         raise UsageError(f"The official CLI's arguments do not parse: {_said(error)}") from None
     refused = sorted(REFUSED[name] for name in given if name in REFUSED)
@@ -138,7 +144,7 @@ def command_word(words: list[str]) -> str | None:
         raise UsageError(f"{', '.join(refused)} cannot be given to the official CLI inside gc_profile: the profile "
                          "decides its sessions file, OAuth client and backend.",
                          hint="Leave the option out (GC_PROFILE_OAUTH_CLIENT names an OAuth client of your own).")
-    return command
+    return command, {**options, **({"help": True} if "help" in given else {})}
 
 
 def _stop_targets(words: list[str], sessions: dict) -> dict:
@@ -224,6 +230,10 @@ class SessionsGuard:
             return False
         if self.handed is None or answer["sessions"] is None:
             return False
+        for theirs, ours in answer["renamed"].items():
+            print(f"info: the official CLI named a new runtime '{theirs}', which already names another runtime in "
+                  f"'{self.profile.name}'; its session is '{ours}' ({answer['sessions'][ours].get('endpoint')}).",
+                  file=sys.stderr)
         for step in (self._cut_short, self._dropped):
             try:
                 step(answer)

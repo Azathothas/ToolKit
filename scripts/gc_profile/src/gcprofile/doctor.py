@@ -136,8 +136,8 @@ def _store_check(profile) -> dict | None:
     if found["plain"] == "damaged":
         problems.append("sessions.json is torn (the next session write mirrors it again)")
     for leftover in found["leftovers"]:
-        problems.append(f"{leftover} (holds tokens): delete it once ps shows what you expect"
-                        if leftover.endswith(".damaged") else
+        problems.append(f"{leftover} (holds tokens): delete it once ps shows what you expect (a session write "
+                        "removes it after 30 days)" if ".damaged" in leftover else
                         f"{leftover} (an older gc_profile's): the next session write removes it")
     if not problems:
         return _check(name, True, detail)

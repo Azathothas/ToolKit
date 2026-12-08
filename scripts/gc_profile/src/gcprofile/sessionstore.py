@@ -14,8 +14,10 @@ gc_profile's copy is what a profile's sessions are. The plain file can only add 
   * an entry whose endpoint gc_profile's copy lacks is taken (the official CLI created it: `new`, `run`,
     the session `ssh` creates), unless the ledger has that endpoint released or gone
     (ledger.released_endpoints): a stale write-back of a runtime gc_profile let go never comes back. A
-    name the copy already uses for another runtime is never replaced: the entry gets a name of its own.
-  * for an endpoint both have (matched by endpoint, never by name): the fresher token, url and expiry, a
+    name the copy already uses for another runtime (in any case) is never replaced: the entry gets a name
+    of its own (a pass-through says so). While the ledger cannot be read, no such entry is taken.
+  * for an endpoint both have (matched by endpoint, never by name): the token, url and expiry when the
+    plain file's expiry is later and still ahead (on a tie, or with neither known, gc_profile's stay), a
     kernel id the copy lacks, and the official CLI's display fields (last_execution, running).
   * nothing is removed because the plain file lacks it. A runtime the official CLI dropped during a
     pass-through (`colab stop`, or its prune of what one listing missed) is checked with Colab afterwards
@@ -27,12 +29,15 @@ sessions, replaces sessions.gc.json, then mirrors the plain file (a rename too; 
 in-place write; if that fails too, a warning: the next write mirrors again). A kill between the two leaves
 a plain file that lags, which adds nothing: what it holds that the copy dropped was released first, and is
 in the ledger. Each write also removes what older versions and killed writers left: sessions.json.bak,
-the sessions.passthroughs/ journals, and temporary files older than TEMP_MAX_AGE (they hold tokens).
+the sessions.passthroughs/ journals, temporary files older than TEMP_MAX_AGE (they hold tokens), and
+copies ps --repair set aside more than DAMAGED_MAX_AGE ago.
 
-Without sessions.gc.json (a profile no current gc_profile wrote yet), the plain file is read as it is, and
-the first write makes it gc_profile's copy (a one-time import; a sessions.json.bak is never read). A
-sessions.gc.json that does not parse is `sessions_unreadable`, and nothing is written over it until
-`gc_profile ps --repair` sets it aside and rebuilds the sessions (repair(), then the listing and the ledger).
+Without sessions.gc.json (a profile no current gc_profile wrote yet), the plain file is read by the same
+rule, absorbed into no sessions, and the first write makes that gc_profile's copy (a one-time import; a
+sessions.json.bak is never read). A sessions.gc.json that does not parse (or, before the import, a
+sessions.json that does not) is `sessions_unreadable`, and nothing is written over it until `gc_profile ps
+--repair` sets it aside (as sessions.gc.json.damaged-STAMP-ID) and rebuilds the sessions (repair(), then
+the listing and the ledger).
 """
 
 from __future__ import annotations
@@ -50,7 +55,9 @@ from .errors import GcError
 
 FORMAT = 1
 GC_NAME = "sessions.gc.json"
-DAMAGED_NAME = "sessions.gc.json.damaged"  # where ps --repair sets a copy that does not parse aside
+# Where ps --repair sets a copy that does not parse aside: DAMAGED_NAME-STAMP-ID, kept DAMAGED_MAX_AGE.
+DAMAGED_NAME = "sessions.gc.json.damaged"
+DAMAGED_MAX_AGE = 30 * 86400.0  # seconds, as keep-alive records set aside
 # What older versions left beside the sessions: removed by every write.
 LEFTOVERS = ("sessions.json.bak", "sessions.passthroughs")
 LOCK_TIMEOUT = 60.0
@@ -61,7 +68,7 @@ REMOVERS = frozenset({"stop"})
 WRITE_RETRY_SECONDS = 10.0
 # A temporary file of an atomic write (it holds tokens) older than this is a leftover: swept.
 TEMP_MAX_AGE = 300.0
-TOKEN_FIELDS = ("token", "url", "token_expires_at")  # taken from the plain file when its expiry is later
+TOKEN_FIELDS = ("token", "url", "token_expires_at")  # taken from the plain file when its expiry is later, and ahead
 KERNEL_FIELDS = ("kernel_id", "session_id")          # taken when gc_profile's copy has none
 DISPLAY_FIELDS = ("last_execution", "running")       # only the official CLI writes (and shows) them
 
@@ -92,30 +99,50 @@ def free_name(endpoint: str, taken, name: str | None = None) -> str:
 
 def absorb(ours: dict, theirs: dict | None, released) -> dict:
     """`ours` (gc_profile's sessions) with what `theirs` (the plain file's) adds, by the module docstring's
-    rule. `released()`: the endpoints never taken back (asked only when theirs has an endpoint ours lacks)."""
+    rule. `released()`: the endpoints never taken back (asked only when theirs has an endpoint ours lacks);
+    when it cannot be read (the ledger), nothing new is taken on this read, with a warning."""
     if not theirs:
         return ours
     result = dict(ours)
     names = {entry.get("endpoint"): name for name, entry in ours.items()}
     refused = None
+    now = datetime.now(timezone.utc)
     for name, entry in theirs.items():
         endpoint = entry.get("endpoint")
         mine = names.get(endpoint)
         if mine is None:
-            refused = released() if refused is None else refused
-            if endpoint and endpoint not in refused:
+            if refused is None:
+                refused = _released_or_none(released)
+            if endpoint and refused is not False and endpoint not in refused:
                 mine = names[endpoint] = free_name(endpoint, result, name)
                 result[mine] = {**entry, "name": mine}
             continue
         current = result[mine]
         updated = {**current, **{key: entry.get(key) for key in DISPLAY_FIELDS}}
-        if _expiry(entry) > _expiry(current):
+        # Only a later expiry that is still ahead: on a tie, or with neither known, gc_profile's own stays.
+        if _expiry(entry) > max(_expiry(current), now):
             updated.update({key: entry.get(key) for key in TOKEN_FIELDS})
         for key in KERNEL_FIELDS:
             if current.get(key) is None:
                 updated[key] = entry.get(key)
         result[mine] = updated
     return result
+
+
+def _released_or_none(released):
+    """released(), or False when the ledger cannot be read (said once per process)."""
+    try:
+        return released()
+    except (OSError, ValueError, GcError) as error:
+        if not _WARNED:
+            _WARNED.append(error)
+            print(f"warn: could not read the ledger ({type(error).__name__}); a session the official CLI added "
+                  "is not taken while it cannot be (gc_profile -p PROFILE ps shows such a runtime unnamed; adopt "
+                  "names it)", file=sys.stderr)
+        return False
+
+
+_WARNED: list = []
 
 
 def _released() -> set:
@@ -190,7 +217,8 @@ def store_class():
             if view.gc is not None:
                 view.sessions, view.source = absorb(view.gc, view.plain, _released), "gc"
             elif view.gc_state == "missing" and view.plain is not None:
-                view.sessions, view.source = view.plain, "plain"  # the one-time import, as it is
+                # The one-time import, by repair's rule: no released runtime, no name used twice.
+                view.sessions, view.source = absorb({}, view.plain, _released), "plain"
             elif view.gc_state == "missing" and (text is None or not text.strip()):
                 view.sessions, view.source = {}, "empty"  # nothing yet (the official CLI opens a new file a+)
             return view
@@ -269,16 +297,23 @@ def store_class():
                     else:
                         path.unlink(missing_ok=True)
             with contextlib.suppress(OSError):
-                for path in folder.glob(".sessions*.tmp"):
+                for path in [*folder.glob(".sessions*.tmp"), *folder.glob(f"{DAMAGED_NAME}*")]:
                     with contextlib.suppress(OSError):
-                        if now - path.stat().st_mtime > TEMP_MAX_AGE:
+                        age = DAMAGED_MAX_AGE if path.name.startswith(DAMAGED_NAME) else TEMP_MAX_AGE
+                        if now - path.stat().st_mtime > age:
                             path.unlink()
 
-        def _refuse(self) -> None:
-            raise GcError("sessions_unreadable", f"gc_profile's copy of the sessions ({self.gc_path}) does not "
-                          "parse; refusing to write over the sessions it may still hold.",
-                          hint="gc_profile ps --repair sets it aside and rebuilds the sessions from sessions.json, "
-                               "Colab's listing and the ledger; then retry.")
+        def _unreadable(self, view: View) -> str:
+            """Why the sessions cannot be read, as `view` found the files."""
+            if view.gc_state == "damaged":
+                return f"gc_profile's copy of the sessions ({self.gc_path}) does not parse"
+            return f"{self.path} does not parse, and gc_profile has not imported it into a copy of its own yet"
+
+        def _refuse(self, view: View) -> None:
+            raise GcError("sessions_unreadable", f"{self._unreadable(view)}; refusing to write over the sessions "
+                          "it may still hold.",
+                          hint="gc_profile ps --repair sets a damaged copy aside and rebuilds the sessions from "
+                               "sessions.json, Colab's listing and the ledger; then retry.")
 
         @contextlib.contextmanager
         def _writing(self):
@@ -289,7 +324,7 @@ def store_class():
             """Apply `change` (sessions -> sessions; None: just absorb and mirror) under the lock."""
             with self._writing() as view:
                 if view.sessions is None:
-                    self._refuse()
+                    self._refuse(view)
                 sessions = change(dict(view.sessions)) if change else dict(view.sessions)
                 self._commit(view, sessions)
                 return sessions
@@ -332,7 +367,7 @@ def store_class():
             names). Returns the updated session, or None (no such session, or another runtime now)."""
             with self._writing() as view:
                 if view.sessions is None:
-                    self._refuse()
+                    self._refuse(view)
                 entry = view.sessions.get(name)
                 if entry is None or (endpoint is not None and entry.get("endpoint") != endpoint):
                     return None
@@ -351,8 +386,14 @@ def store_class():
                     return None
                 said = []
                 if view.gc_state == "damaged":
-                    os.replace(self.gc_path, self.gc_path.with_name(DAMAGED_NAME))
-                    said.append(f"set {GC_NAME}, which does not parse, aside as {DAMAGED_NAME}")
+                    # Unique, so an earlier one is never overwritten; its DAMAGED_MAX_AGE starts now (a rename
+                    # keeps the file's own time).
+                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                    aside = self.gc_path.with_name(f"{DAMAGED_NAME}-{stamp}-{os.urandom(4).hex()}")
+                    os.replace(self.gc_path, aside)
+                    with contextlib.suppress(OSError):
+                        os.utime(aside)
+                    said.append(f"set {GC_NAME}, which does not parse, aside as {aside.name}")
                 sessions = absorb({}, view.plain, _released)
                 said.append(f"started again from {Path(self.path).name} ({len(sessions)} session(s))"
                             if view.plain is not None else "started again from no sessions")
@@ -365,7 +406,8 @@ def store_class():
             view = self.view()
             folder = Path(self.path).parent
             return {"source": view.source, "readable": view.sessions is not None, "plain": view.plain_state,
-                    "leftovers": [name for name in (*LEFTOVERS, DAMAGED_NAME) if (folder / name).exists()]}
+                    "leftovers": [*(name for name in LEFTOVERS if (folder / name).exists()),
+                                  *sorted(path.name for path in folder.glob(f"{DAMAGED_NAME}*"))]}
 
         # ---- around the official CLI ----------------------------------------------------------------
 
@@ -375,11 +417,11 @@ def store_class():
             with self._writing() as view:
                 if view.sessions is None:
                     if require:
-                        raise GcError("sessions_unreadable", f"gc_profile's copy of the sessions ({self.gc_path}) "
-                                      "does not parse; the official CLI would read no sessions (and create a "
-                                      "runtime for one it does not find), so it was not run.",
-                                      hint="gc_profile ps --repair sets it aside and rebuilds the sessions from "
-                                           "sessions.json, Colab's listing and the ledger; then retry.")
+                        raise GcError("sessions_unreadable", f"{self._unreadable(view)}; the official CLI would "
+                                      "read no sessions (and create a runtime for one it does not find), so it "
+                                      "was not run.",
+                                      hint="gc_profile ps --repair sets a damaged copy aside and rebuilds the "
+                                           "sessions from sessions.json, Colab's listing and the ledger; then retry.")
                     return None
                 self._commit(view, view.sessions)
                 return dict(view.sessions)
@@ -387,12 +429,17 @@ def store_class():
         def end_passthrough(self, handed: dict | None) -> dict:
             """After the official CLI ran: absorb what it added, mirror. Returns {"plain": ok|missing|damaged,
             "sessions": now (None: unreadable), "vanished": {name: entry}: sessions it was handed that are
-            still gc_profile's but gone from its file}."""
+            still gc_profile's but gone from its file, "renamed": {its name: gc_profile's}: what it added
+            under a name gc_profile's copy uses for another runtime}."""
             with self._writing() as view:
-                answer = {"plain": view.plain_state, "sessions": view.sessions, "vanished": {}}
+                answer = {"plain": view.plain_state, "sessions": view.sessions, "vanished": {}, "renamed": {}}
                 if view.sessions is None:
                     return answer
                 self._commit(view, view.sessions)
+                old = {e.get("endpoint") for e in (handed or {}).values()}
+                names = {e.get("endpoint"): n for n, e in view.sessions.items()}
+                answer["renamed"] = {n: names[e.get("endpoint")] for n, e in (view.plain or {}).items()
+                                     if e.get("endpoint") not in old and names.get(e.get("endpoint"), n) != n}
                 if handed and view.plain is not None:
                     dropped = ({e.get("endpoint") for e in handed.values()}
                                - {e.get("endpoint") for e in view.plain.values()})

@@ -1895,13 +1895,20 @@ def test_tailscale_runs_its_proxy_only_when_asked(colab, run_cli, monkeypatch): 
 # ---- H: round 7 -------------------------------------------------------------------------------------------
 
 class FakePopen:
-    """What keepalive.start spawns, recorded instead of run (its pid is this live process)."""
+    """What keepalive.start spawns, recorded instead of run (its pid is this live process). It records itself
+    at once, as a supervisor does at its start (record_self): start waits for that on every path."""
 
     spawned: list = []
 
     def __init__(self, argv, **kwargs):
         FakePopen.spawned.append(argv)
         self.pid = os.getpid()
+        if "--spawn-token" in argv:
+            keepalive.record_self(profile(argv[argv.index("-p") + 1]), argv[argv.index("run") + 1], self.pid,
+                                  keepalive.process_started(self.pid), argv[argv.index("--spawn-token") + 1])
+
+    def poll(self):
+        return None
 
 
 def test_a_supervisor_keeps_only_the_runtime_it_was_started_for(colab, monkeypatch):  # H1

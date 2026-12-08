@@ -46,10 +46,12 @@ allowlist below) is passed by name, never on a command line. Without
 lingering the user manager stops at the last logout, a service with it, so
 a new session is used (and with KillUserProcesses=yes nothing outlives a
 logout: doctor says so). A systemd-run that fails started nothing: a new
-session then. On both paths, with `ready` (keepalive: the supervisor
+session then.
+
+On every path, Windows and POSIX, with `ready` (keepalive: the supervisor
 recorded itself), success is that, within READY_SECONDS; a process that
-exits first, or stays silent that long, is a failure (`failed`), never
-started a second time.
+exits first (for WMI: its bootstrap, which waits for it), or stays silent
+that long, is a failure (`failed`), never started a second time.
 """
 
 from __future__ import annotations
@@ -70,7 +72,7 @@ BREAKAWAY = "breakaway"    # left the caller's job (it allows breakaway)
 WMI = "wmi"                # created by WMI, outside every job of the caller
 IN_JOB = "in_job"          # neither worked: it ends when the caller's job does
 SYSTEMD_SERVICE = "systemd_service"  # POSIX: a transient service of the user's systemd manager (lingering)
-# How long a POSIX start waits for `ready` (the supervisor recorded itself), and for systemd-run, in seconds.
+# How long a start waits for `ready` (the supervisor recorded itself), and for systemd-run, in seconds.
 READY_SECONDS = 30.0
 # How long the `loginctl` question may take (seconds).
 LOGINCTL_TIMEOUT = 5.0
@@ -176,14 +178,14 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
     """Start `argv` with stdin closed and stdout/stderr appended to `log_path`, detached from this process.
 
     Returns {"pid": ..., "path": DETACHED | BREAKAWAY | WMI | IN_JOB | SYSTEMD_SERVICE}; for IN_JOB a
-    `warning`, and on POSIX `failed` when `ready` did not come (see the module docstring). The pid of a WMI
+    `warning`, and `failed` when `ready` did not come (see the module docstring). The pid of a WMI
     start is the bootstrap's (it waits for the command), and a systemd service's is None: a supervisor
     records its own pid itself. DETACHED: this process is in no job; BREAKAWAY: it is, and the child left
     every one of them. `env` (default: this process's) is reduced to allowed_env() on every path. `cwd`
     (default: the log's directory) is where the process runs. `handoff_dir` (default: `spawn` beside the
     log) holds the WMI path's handoff file. `unit` (POSIX): the systemd unit name, used when lingering is
-    on. `ready` (POSIX): a callable that says the process has started (keepalive: the supervisor recorded
-    itself), waited for within READY_SECONDS.
+    on. `ready`: a callable that says the process has started (keepalive: the supervisor recorded
+    itself), waited for within READY_SECONDS on every path.
     """
     env = allowed_env(env)
     cwd = cwd or str(Path(log_path).parent)
@@ -197,7 +199,7 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
     if in_job() is False:
         with open(log_path, "a", encoding="utf-8") as log:
             process = subprocess.Popen(argv, creationflags=flags, stdout=log, stderr=log, **kwargs)
-        return {"pid": process.pid, "path": DETACHED}
+        return _started({"pid": process.pid, "path": DETACHED}, ready, lambda: process.poll())
     with open(log_path, "a", encoding="utf-8") as log:
         try:
             process = subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB | _SUSPENDED,
@@ -207,19 +209,25 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
     if process is not None:
         if _in_any_job(process) is False:
             _resume(process)
-            return {"pid": process.pid, "path": BREAKAWAY}
+            return _started({"pid": process.pid, "path": BREAKAWAY}, ready, lambda: process.poll())
         process.kill()  # still in one of this process's jobs (a silent, partial breakaway): it never ran
         process.wait()
     try:
-        return {"pid": _wmi_spawn(argv, log_path=log_path, env=env, cwd=cwd,
-                                  handoff_dir=handoff_dir or Path(log_path).parent / "spawn"), "path": WMI}
+        pid = _wmi_spawn(argv, log_path=log_path, env=env, cwd=cwd,
+                         handoff_dir=handoff_dir or Path(log_path).parent / "spawn")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         why = f"{type(error).__name__}: {error}"
+    else:
+        from .keepalive import process_started
+
+        # The bootstrap waits for the command: it ending first is the command's end (its code is not ours).
+        return _started({"pid": pid, "path": WMI}, ready, lambda: None if process_started(pid) else "unknown")
     with open(log_path, "a", encoding="utf-8") as log:
         process = subprocess.Popen(argv, creationflags=flags, stdout=log, stderr=log, **kwargs)
-    return {"pid": process.pid, "path": IN_JOB,
-            "warning": f"could not leave this process's job (no breakaway, WMI failed: {why}); the process "
-                       "ends when that job does (a closed terminal, an agent's sandbox)"}
+    return _started({"pid": process.pid, "path": IN_JOB,
+                     "warning": f"could not leave this process's job (no breakaway, WMI failed: {why}); the "
+                                "process ends when that job does (a closed terminal, an agent's sandbox)"},
+                    ready, lambda: process.poll())
 
 
 def lingering(env: dict | None = None) -> bool | None:
@@ -266,7 +274,7 @@ def _spawn_posix(argv: list[str], log_path: Path, kwargs: dict, *, unit: str | N
             log.write(f"systemd-run --user failed (exit {code}); starting in a new session instead\n")
             log.flush()
         process = subprocess.Popen(argv, start_new_session=True, stdout=log, stderr=log, **kwargs)
-    return _started({"pid": process.pid, "path": DETACHED}, ready, process.poll)
+    return _started({"pid": process.pid, "path": DETACHED}, ready, lambda: process.poll())
 
 
 def _started(answer: dict, ready, exited) -> dict:
