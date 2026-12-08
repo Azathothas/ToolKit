@@ -168,6 +168,7 @@ def add_commands(add) -> None:
                    help="stop the supervisor after this long (default 24, max 168); not a promise that the "
                         "runtime lives that long")
     p.add_argument("--endpoint", help=argparse_hidden())  # run: the runtime the supervisor keeps
+    p.add_argument("--spawn-token", help=argparse_hidden())  # run: the start that spawned it (keepalive.record_self)
     p.add_argument("--all-profiles", action="store_true",
                    help="with resume: every signed-in profile (for a boot or logon task)")
 
@@ -208,7 +209,7 @@ def _local_sessions(profile: Profile) -> dict:
 
 
 def sessions_readable(profile: Profile) -> bool:
-    """False when the profile's sessions.json (and its backup) does not parse: its names are unknown, not gone."""
+    """False when the profile's sessions.json (and gc_profile's copy of it) does not parse: its names are unknown, not gone."""
     from .compat import read_sessions
 
     try:
@@ -221,10 +222,28 @@ def require_sessions(profile: Profile) -> None:
     """Refuse before anything is assigned (or adopted) while the profile's sessions cannot be read: the
     runtime's session could not be written afterwards, and it would bill without a name."""
     if not sessions_readable(profile):
-        raise GcError("sessions_unreadable", f"{sessions_path(profile.name)} (and its backup) does not parse; a new "
+        raise GcError("sessions_unreadable", f"{sessions_path(profile.name)} (and gc_profile's copy of it) does not parse; a new "
                       "runtime's session could not be saved, so nothing was assigned.",
                       hint=f"Fix or remove the file (gc_profile -p {profile.name} ps --repair rebuilds sessions from "
                            "the listing and the ledger), then retry.")
+
+
+def ledger_new_sessions(profile: Profile, before: set, command: str) -> list[str]:
+    """Record the sessions the official CLI created (endpoints not in `before`, nor open in the ledger: a
+    parallel `up` records its own); returns their endpoints."""
+    from . import ledger
+
+    known = {i.get("endpoint") for i in ledger.open_items()}
+    created = []
+    for name, state in _local_sessions(profile).items():
+        if state.endpoint in before or state.endpoint in known:
+            continue
+        ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
+                      endpoint=state.endpoint, key=state.endpoint, backend="tunnel", purpose="colab",
+                      shape="highmem" if state.machine_shape == "HIGH_RAM" else "standard",
+                      accelerator=state.accelerator, note=f"created by the official CLI (colab {command})")
+        created.append(state.endpoint)
+    return created
 
 
 def missing_sessions(profile: Profile, live, sessions: dict, records: list[dict] | None = None) -> list[dict]:
@@ -278,7 +297,7 @@ def _owner(profile: Profile, name: str | None, endpoint: str, records: list[dict
     if name:
         supervisor = keepalive.status(profile, name)
         watched = supervisor.get("endpoint") or getattr(_local_sessions(profile).get(name), "endpoint", None)
-        if supervisor.get("state") == "running" and watched == endpoint:
+        if supervisor.get("state") in keepalive.LIVE and watched == endpoint:
             return f"its keep-alive (pid {supervisor.get('pid')})"
     created = _created(endpoint, records)
     run = created.get("run")
@@ -1274,7 +1293,7 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         sessions = _local_sessions(profile)
         readable = sessions_readable(profile)
         if not readable:
-            out.warn(f"{profile.name}: sessions.json (and its backup) does not parse: its local names are unknown "
+            out.warn(f"{profile.name}: sessions.json (and gc_profile's copy of it) does not parse: its local names are unknown "
                      f"(not removed), and no session is written until it is fixed: {sessions_path(profile.name)}")
         records = ledger.entries()
         for name, state in sessions.items():
@@ -1778,6 +1797,7 @@ def cmd_ssh(args, out: Output):
     from . import upstream
 
     profile = _resolve_profile(args)
+    require_sessions(profile)  # unreadable: the official CLI would create a runtime for the session it lacks
     name, _state, _endpoint = _named(profile, args.target)
     _ready_for_upstream(profile)
     command = _words(args, "cmd")
@@ -1798,6 +1818,7 @@ def cmd_proxy(args, out: Output):
     from . import upstream
 
     profile = _resolve_profile(args)
+    require_sessions(profile)  # unreadable: the official CLI would create a runtime for the session it lacks
     sessions = _local_sessions(profile)
     state = sessions.get(args.target)
     if state is None:
@@ -2093,7 +2114,9 @@ def _keepalive_resume(profile: Profile | None, out: Output) -> None:
     failed = [r for r in rows if r.get("error")]
     for r in rows:
         who = f"{r['profile']}/{r['name']}" if r.get("name") else r["profile"]
-        _resume_log(f"{who}: " + ("resumed, pid " + str(r.get("pid")) if r.get("resumed") else
+        _resume_log(f"{who}: " + ("resumed, pid " + str(r.get("pid")) + ", spawn " + str(r.get("spawn"))
+                                  + (", warning: " + r["spawnWarning"] if r.get("spawnWarning") else "")
+                                  if r.get("resumed") else
                                   "FAILED: " + r["error"]["message"] if r.get("error") else
                                   "not resumed: " + str(r.get("skipped"))))
     _resume_log(f"done: {sum(1 for r in rows if r.get('resumed'))} resumed, {len(failed)} failed, "
@@ -2132,14 +2155,15 @@ def cmd_keepalive(args, out: Output):
     profile = _resolve_profile(args)
     if args.action == "run":  # the detached supervisor itself
         return keepalive.run(profile, args.target, interval_minutes=args.interval, mode=args.mode,
-                             max_hours=args.max_hours, endpoint=args.endpoint)
+                             max_hours=args.max_hours, endpoint=args.endpoint, spawn_token=args.spawn_token)
     if args.action == "resume":
         return _keepalive_resume(profile, out)
     if args.action == "status" and args.target is None:
         rows = keepalive.all_status(profile)
         out.result({"profile": profile.name, "keepalives": rows},
-                   lambda d: print(table([[r["name"], r["state"], r.get("pid"), r.get("lastOkAt"), r.get("pings")]
-                                          for r in d["keepalives"]], ["NAME", "STATE", "PID", "LAST OK", "PINGS"])
+                   lambda d: print(table([[r["name"], r["state"], r.get("pid"), r.get("spawn") or "-",
+                                           r.get("lastOkAt"), r.get("pings")] for r in d["keepalives"]],
+                                         ["NAME", "STATE", "PID", "SPAWN", "LAST OK", "PINGS"])
                                    if d["keepalives"] else "No keep-alives."))
         return
     if args.action == "start":

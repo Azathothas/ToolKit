@@ -28,13 +28,27 @@ older than HANDOFF_MAX_AGE (its bootstrap never ran) is swept away. The
 bootstrap writes its own failure to the log.
 
 Every path keeps the process windowless: pythonw.exe, CREATE_NO_WINDOW, and
-a hidden start-up window for WMI. On POSIX a new session is enough.
+a hidden start-up window for WMI. The bootstrap logs whether it is in a job
+and that job's limits. Where PowerShell runs in Constrained Language Mode, or
+Defender's ASR rule "Block process creations originating from PSExec and WMI
+commands" is on, the WMI path fails: the answer is then IN_JOB, with why.
+
+On POSIX a new session (start_new_session) leaves the caller's process group
+and terminal. Under systemd-logind with KillUserProcesses=yes that is not
+enough: logout kills everything in the session's scope. So when
+`systemd-run` is on PATH the process is started in a transient scope of the
+user's own manager (`systemd-run --user --scope`, path SYSTEMD_SCOPE), which
+a logout leaves alone while the user manager runs (`loginctl enable-linger`
+keeps it running with no session at all). A systemd-run that fails (no user
+bus, no user manager) is told within POSIX_PROBE seconds; the process is then
+started in a new session as before.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -46,6 +60,9 @@ DETACHED = "detached"      # the caller is in no job (Windows), or a new session
 BREAKAWAY = "breakaway"    # left the caller's job (it allows breakaway)
 WMI = "wmi"                # created by WMI, outside every job of the caller
 IN_JOB = "in_job"          # neither worked: it ends when the caller's job does
+SYSTEMD_SCOPE = "systemd_scope"  # POSIX: a transient scope of the user's systemd manager (survives a logout)
+# How long a `systemd-run --user --scope` start is watched for an early failure (then a plain new session).
+POSIX_PROBE = 0.5
 
 _WMI_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
@@ -69,9 +86,9 @@ ENV_NAMES = frozenset({
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
     # the network: proxies and certificate stores
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR",
-    "CURL_CA_BUNDLE",
-    # Python, gc_profile and the official CLI
-    "PYTHONPATH", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONSAFEPATH", "PYTHON_KEYRING_BACKEND", "CLOUDSDK_CONFIG",
+    "CURL_CA_BUNDLE", "WEBSOCKET_CLIENT_CA_BUNDLE", "NIX_SSL_CERT_FILE",
+    # Python, gc_profile and the official CLI (never what upstream.profile_env scrubs: see allowed_env)
+    "PYTHONPATH", "PYTHONHOME", "PYTHONNOUSERSITE", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONSAFEPATH",
     "GOOGLE_CLOUD_QUOTA_PROJECT", "NO_COLOR",
 })
 ENV_PREFIXES = ("GC_PROFILE", "COLAB_CLI_")
@@ -81,10 +98,13 @@ HANDOFF_SUFFIX = ".handoff"
 
 
 def allowed_env(env: dict | None = None) -> dict[str, str]:
-    """`env` (default: this process's) reduced to ENV_NAMES and ENV_PREFIXES."""
+    """`env` (default: this process's) reduced to ENV_NAMES and ENV_PREFIXES, less what upstream.profile_env
+    scrubs (another tool's credentials or keyring, a profile directory): one policy for both."""
+    from .upstream import scrubbed
+
     source = os.environ if env is None else env
     return {key: value for key, value in source.items()
-            if key.upper() in ENV_NAMES or key.upper().startswith(ENV_PREFIXES)}
+            if (key.upper() in ENV_NAMES or key.upper().startswith(ENV_PREFIXES)) and not scrubbed(key)}
 
 
 def background_python() -> str:
@@ -153,9 +173,7 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
     cwd = cwd or str(Path(log_path).parent)
     kwargs: dict = {"stdin": subprocess.DEVNULL, "close_fds": True, "env": env, "cwd": cwd}
     if os.name != "nt":
-        with open(log_path, "a", encoding="utf-8") as log:
-            process = subprocess.Popen(argv, start_new_session=True, stdout=log, stderr=log, **kwargs)
-        return {"pid": process.pid, "path": DETACHED}
+        return _spawn_posix(argv, log_path, kwargs)
     # No window, ever: pythonw.exe has no console, and CREATE_NO_WINDOW covers a console interpreter too -
     # including the one a venv's launcher (uv's python.exe trampoline) starts as its child, which under
     # DETACHED_PROCESS would get a brand-new visible console.
@@ -186,6 +204,26 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
     return {"pid": process.pid, "path": IN_JOB,
             "warning": f"could not leave this process's job (no breakaway, WMI failed: {why}); the process "
                        "ends when that job does (a closed terminal, an agent's sandbox)"}
+
+
+def _spawn_posix(argv: list[str], log_path: Path, kwargs: dict, systemd_run: str | None = None) -> dict:
+    """POSIX: in a transient scope of the user's systemd manager when `systemd-run` is on PATH (and works),
+    else in a new session. Both leave the caller's process group and terminal."""
+    systemd_run = systemd_run or shutil.which("systemd-run", path=(kwargs.get("env") or {}).get("PATH"))
+    with open(log_path, "a", encoding="utf-8") as log:
+        if systemd_run:
+            process = subprocess.Popen([systemd_run, "--user", "--scope", "--quiet", "--", *argv],
+                                       start_new_session=True, stdout=log, stderr=log, **kwargs)
+            try:
+                code = process.wait(timeout=POSIX_PROBE)
+            except subprocess.TimeoutExpired:
+                return {"pid": process.pid, "path": SYSTEMD_SCOPE}
+            if code == 0:
+                return {"pid": process.pid, "path": SYSTEMD_SCOPE}  # it ran, and is already done
+            log.write(f"systemd-run --user --scope failed (exit {code}); starting in a new session instead\n")
+            log.flush()
+        process = subprocess.Popen(argv, start_new_session=True, stdout=log, stderr=log, **kwargs)
+    return {"pid": process.pid, "path": DETACHED}
 
 
 def write_handoff(directory: Path, payload: dict) -> Path:
@@ -252,6 +290,40 @@ def _wmi_spawn(argv: list[str], *, log_path: Path, env: dict, cwd: str, handoff_
         raise
 
 
+_LIMIT_FLAGS = {0x2000: "KILL_ON_JOB_CLOSE", 0x800: "BREAKAWAY_OK", 0x1000: "SILENT_BREAKAWAY_OK",
+                0x400: "DIE_ON_UNHANDLED_EXCEPTION", 0x8: "ACTIVE_PROCESS", 0x100: "PROCESS_MEMORY",
+                0x200: "JOB_MEMORY", 0x2: "JOB_TIME", 0x1: "WORKINGSET", 0x4: "PROCESS_TIME"}
+
+
+def job_report() -> str:
+    """This process's job membership and its job's limit flags, for the log (Windows; elsewhere "n/a")."""
+    if os.name != "nt":
+        return "job: n/a"
+    import ctypes
+    from ctypes import wintypes
+
+    inside = in_job()
+    if not inside:
+        return f"in a job: {inside}"
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                 ctypes.POINTER(wintypes.DWORD))
+    info = Basic()
+    # No handle: the job this process is in (the innermost one, when nested). 2: JobObjectBasicLimitInformation.
+    if not kernel.QueryInformationJobObject(None, 2, ctypes.byref(info), ctypes.sizeof(info), None):
+        return f"in a job: True (limits unreadable: error {ctypes.get_last_error()})"
+    names = [name for bit, name in _LIMIT_FLAGS.items() if info.LimitFlags & bit] or ["none"]
+    return f"in a job: True, limits {info.LimitFlags:#x} ({', '.join(names)})"
+
+
 def _bootstrap(path: str, log: str | None = None) -> int:
     """`python -P -m gcprofile.spawn FILE LOG`: start the handed-off command (outside the caller's job, as
     this process is) with the caller's (allowlisted) environment and log, then wait for it. Its own failure
@@ -264,7 +336,15 @@ def _bootstrap(path: str, log: str | None = None) -> int:
             handoff.unlink(missing_ok=True)
         log = data.get("log") or log
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        from .fsutil import iso
+
         with open(log, "a", encoding="utf-8") as stream:
+            try:
+                report = job_report()
+            except Exception as error:  # noqa: BLE001 (a report, never a reason not to start)
+                report = f"job: unknown ({type(error).__name__})"
+            stream.write(f"{iso()} spawn bootstrap: pid {os.getpid()}, {report}\n")
+            stream.flush()
             process = subprocess.Popen(data["argv"], env=data["env"], cwd=data.get("cwd"), stdin=subprocess.DEVNULL,
                                        stdout=stream, stderr=stream, close_fds=True, creationflags=flags)
         return process.wait()

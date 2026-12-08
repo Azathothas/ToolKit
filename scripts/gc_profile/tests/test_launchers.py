@@ -517,3 +517,28 @@ def test_powershell_refuses_a_shim_for_a_checkout_path_cmd_would_split(sandbox, 
     assert result.returncode == 2, result.stderr.decode(errors="replace")
     assert b"batch shim" in result.stderr and b"checkout's path" in result.stderr
     assert sandbox.calls() == []
+
+
+# ---- M5 (round 12): uv where its installer puts it, for a systemd unit or a cron job's minimal PATH ------------
+
+@pytest.mark.parametrize("where", ["xdg", "local", "cargo", "nowhere"])
+@pytest.mark.parametrize("launcher", [argv for argv in launchers() if argv[-1].endswith("gc_profile")], ids=ids)
+def test_the_sh_launcher_finds_uv_off_path(sandbox, launcher, where):  # M5
+    home = Path(sandbox.env["HOME"])
+    found_in = {"xdg": sandbox.root / "xdg-bin", "local": home / ".local" / "bin", "cargo": home / ".cargo" / "bin",
+                "nowhere": None}[where]
+    env = {"PATH": os.pathsep.join(p for p in sandbox.env["PATH"].split(os.pathsep) if Path(p) != sandbox.root / "bin")}
+    if found_in is not None:
+        found_in.mkdir(parents=True)
+        shutil.copy2(sandbox.root / "bin" / "uv", found_in / "uv")
+        (found_in / "uv").chmod(0o755)
+    if where == "xdg":
+        env["XDG_BIN_HOME"] = found_in.as_posix()
+    if where == "nowhere":
+        result = bounded([*launcher, "version"], sandbox.root, capture_output=True, env={**sandbox.env, **env},
+                         cwd=sandbox.root)
+        assert result.returncode == 2 and b"uv is required" in result.stderr and sandbox.calls() == []
+        return
+    result = sandbox.launch([*launcher, "version", "--json"], **env)
+    assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True, result.stderr.decode(errors="replace")
+    assert sandbox.calls() == ["sync", "check", "run"]  # the stand-in, found off PATH, did all three

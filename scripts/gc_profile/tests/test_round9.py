@@ -94,7 +94,7 @@ def test_a_torn_sessions_file_does_not_stop_the_supervisor(colab, monkeypatch):
     session("dev", "m-s-1")
     path = sessions_path("alpha")
     path.write_text('{"dev": {"name": "dev", "tok', encoding="utf-8")
-    Path(str(path) + ".bak").unlink()
+    path.with_name("sessions.gc.json").unlink()  # round 12: gc_profile's own copy is gone too
     state, calls = supervise(monkeypatch, mode="exec", max_hours=1, endpoint="m-s-1")
     assert state["stopReason"] == "max_hours" and "sessionsUnreadableAt" in state
     # K9 (round 10): the no-op still runs, through the listing's proxy URL and token for the bound endpoint.
@@ -112,7 +112,7 @@ def test_sessions_survive_a_torn_write_through_their_backup(colab):
 def test_an_unreadable_sessions_file_is_never_written_over(colab):
     session("dev", "m-s-1")
     path = sessions_path("alpha")
-    for torn in (path, Path(str(path) + ".bak")):
+    for torn in (path, path.with_name("sessions.gc.json")):  # round 12: gc_profile's copy, not a .bak
         torn.write_text("{", encoding="utf-8")
     assert compat.read_sessions(runtimes._store(profile())) is None
     with pytest.raises(GcError) as caught:
@@ -127,7 +127,7 @@ def test_ps_and_doctor_flag_a_lost_or_unreadable_session(colab, run_cli):
     assert code == 0 and data["runtimes"][0]["sessionMissing"] is True and "ps --repair restores it" in err
     session("dev", "m-s-9")
     path = sessions_path("alpha")
-    for torn in (path, Path(str(path) + ".bak")):
+    for torn in (path, path.with_name("sessions.gc.json")):
         torn.write_text("{", encoding="utf-8")
     _, _, err, _ = run_cli("ps", json_out=True)
     assert "does not parse" in err

@@ -135,19 +135,30 @@ finds none). `fleet.overlayMount`, an overlay whose upper and work dirs sit on
 the runtime's root filesystem, fails: the root is itself an overlay, which
 overlayfs refuses as an upper dir. Probes from this version on also record
 `fleet.overlayMountTmpfs`, the same mount with upper and work on a fresh
-tmpfs, the variant Apptainer's `--writable-tmpfs` and nested guests use (the
-vps-setup session observed it working; the recorded run predates the probe).
+tmpfs, the variant Apptainer's `--writable-tmpfs` and nested guests use.
+Measured on 2026-12-08 (the vps-setup session's `measure run --only probe` on
+the acct1-pro account; its results are noted in
+`fleet/20261208-acct1-pro-probe-and-tun.md`): `fleet.overlayMount`
+`{ok: false, rc: 32}`, `fleet.overlayMountTmpfs` `{ok: true}`.
 Both run in a private mount namespace, so nothing stays mounted. Probes from
 round 10 on record `unshare -m`'s own result apart (`fleet.overlayUnshare`,
 and `unshare` in `fleet.fsMounts`): when it is refused, the overlay mounts are
 made without it and unmounted again (`fleet.overlayPrivateNamespace: false`),
 so a refused unshare no longer reads as an overlay failure. The same run
-records `capNetAdmin: false` (with `CAP_SYS_ADMIN` and `CAP_MKNOD`): a TUN
-device made with `mknod` cannot be set up without `CAP_NET_ADMIN`, so
-`tailscale up --tun` is expected to fall back to userspace there (not
-measured yet). It reports `tun` only once the `tailscale0` interface exists
-and the daemon's backend is past `NoState`, so a daemon that is still up a
-moment after failing to set up the device is not taken for a working one.
+records `capNetAdmin: false` (with `CAP_SYS_ADMIN` and `CAP_MKNOD`). **Measured
+on 2026-12-08** (same note file): `tailscale up --tun` on a runtime fails with
+`CreateTUN("tailscale0"): operation not permitted` and falls back cleanly
+(`networking: "userspace"`, `tunFallback` holding that error, and the warning
+line). `mknod c 10 200` works and the device opens, but `TUNSETIFF` needs
+`NET_ADMIN`, and `ip link add` in the runtime's namespace gives `EPERM`. A TUN
+does work inside a user and network namespace the caller creates
+(`unshare --map-auto --map-root-user -n`, then `ip tuntap add` as that
+namespace's root, with `slirp4netns` or `pasta` for egress) and inside a guest
+kernel (UML, podvm): that is how vps-setup's temporary machines run tailscaled
+with a real TUN (see [docs/internals.md](../docs/internals.md#tailscale-on-a-runtime-fleet-workers)).
+`up --tun` reports `tun` only once the `tailscale0` interface exists and the
+daemon's backend is past `NoState`, so a daemon that is still up a moment
+after failing to set up the device is not taken for a working one.
 
 ## Reproduce
 

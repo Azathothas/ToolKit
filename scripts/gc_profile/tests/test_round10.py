@@ -31,8 +31,13 @@ from test_lifecycle import (FakeApi, FakePopen, colab, created, events, listing,
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _bak(who="alpha") -> Path:
-    return Path(str(sessions_path(who)) + ".bak")
+def _gc(who="alpha") -> Path:
+    """gc_profile's own copy of the sessions (round 12; it replaced sessions.json.bak)."""
+    return sessions_path(who).with_name("sessions.gc.json")
+
+
+def _gc_sessions(who="alpha") -> dict:
+    return json.loads(_gc(who).read_text(encoding="utf-8"))["sessions"]
 
 
 # ---- K6: a supervisor outlives the job object of whatever started it ------------------------------------------
@@ -184,7 +189,7 @@ def test_a_supervisor_outlives_the_job_of_its_launcher(tmp_path, breakaway_ok, m
             keepalive._terminate(standin[0])
 
 
-# ---- K1: an empty or truncated sessions.json reads as its backup ---------------------------------------------
+# ---- K1: an empty or truncated sessions.json reads as gc_profile's copy ---------------------------------------------
 
 @pytest.mark.parametrize("damage", ["", "  \n", '{"dev": {"name": "dev", "tok', "{}"],
                          ids=["empty", "blank", "truncated", "emptied-object"])
@@ -194,15 +199,15 @@ def test_a_damaged_sessions_file_reads_as_its_backup_and_the_next_write_keeps_ev
     sessions_path("alpha").write_text(damage, encoding="utf-8")  # a forced kill mid-write (truncate, then write)
     assert set(runtimes._local_sessions(profile())) == {"dev", "w2"}
     assert set(compat.read_sessions(runtimes._store(profile()))) == {"dev", "w2"}
-    session("w3", "m-s-3")  # the next write starts from the backup, so it loses nothing
-    for path in (sessions_path("alpha"), _bak()):
-        assert set(json.loads(path.read_text(encoding="utf-8"))) == {"dev", "w2", "w3"}, path
+    session("w3", "m-s-3")  # the next write starts from gc_profile's copy, so it loses nothing
+    assert set(json.loads(sessions_path("alpha").read_text(encoding="utf-8"))) == {"dev", "w2", "w3"}
+    assert set(_gc_sessions()) == {"dev", "w2", "w3"}
 
 
 def test_removing_the_last_session_stays_removed(colab):  # K1: {} on both sides is really none
     session("dev", "m-s-1")
     runtimes._store(profile()).remove("dev")
-    assert json.loads(_bak().read_text(encoding="utf-8")) == {}
+    assert _gc_sessions() == {}
     assert runtimes._local_sessions(profile()) == {} and compat.read_sessions(runtimes._store(profile())) == {}
 
 
@@ -224,7 +229,7 @@ def test_a_supervisor_does_not_stop_over_an_emptied_sessions_file(colab, monkeyp
     assert state["stopReason"] == "max_hours" and calls and all("direct" not in c for c in calls)
 
 
-# ---- K13: `colab -- ...` heals the file before the official CLI and refreshes the backup after ------------
+# ---- K13: `colab -- ...` heals the file before the official CLI and merges its changes after --------------
 
 def test_the_colab_passthrough_restores_a_damaged_file_and_refreshes_the_backup(colab, monkeypatch, capsys):  # K13
     from gcprofile import upstream
@@ -234,7 +239,7 @@ def test_the_colab_passthrough_restores_a_damaged_file_and_refreshes_the_backup(
     sessions_path("alpha").write_text("", encoding="utf-8")
     seen = []
 
-    def official_cli(p, argv):
+    def official_cli(p, argv, on_start=None):
         # The official CLI's plain store: what it reads is what it writes back, plus its own change.
         text = sessions_path("alpha").read_text(encoding="utf-8")
         seen.append(text)
@@ -243,11 +248,11 @@ def test_the_colab_passthrough_restores_a_damaged_file_and_refreshes_the_backup(
         sessions_path("alpha").write_text(json.dumps(data), encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(upstream, "exec_passthrough", official_cli)
+    monkeypatch.setattr(upstream, "_call", official_cli)
     assert cli.main(["colab", "--", "exec", "-s", "gpu", "print(1)"]) == 0
     assert "dev" in json.loads(seen[0])  # healed before it ran
-    assert set(json.loads(_bak().read_text(encoding="utf-8"))) == {"dev", "gpu"}  # refreshed after
-    assert "restored it from its backup" in capsys.readouterr().err
+    assert set(_gc_sessions()) == {"dev", "gpu"}  # its addition merged after
+    assert "wrote gc_profile's copy" in capsys.readouterr().err
 
 
 def test_the_colab_passthrough_never_copies_a_damaged_file_to_the_backup(colab, monkeypatch):  # K13
@@ -255,11 +260,12 @@ def test_the_colab_passthrough_never_copies_a_damaged_file_to_the_backup(colab, 
 
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
     session("dev", "m-s-1")
-    good = _bak().read_text(encoding="utf-8")
-    monkeypatch.setattr(upstream, "exec_passthrough",
-                        lambda p, argv: sessions_path("alpha").write_text('{"dev": {"na', encoding="utf-8") or 1)
+    good = _gc_sessions()
+    monkeypatch.setattr(upstream, "_call", lambda p, argv, on_start=None:
+                        sessions_path("alpha").write_text('{"dev": {"na', encoding="utf-8") or 1)
     cli.main(["colab", "--", "sessions"])
-    assert _bak().read_text(encoding="utf-8") == good
+    assert _gc_sessions() == good  # a torn file is no change from the official CLI
+    assert json.loads(sessions_path("alpha").read_text(encoding="utf-8")) == good  # and is written back
 
 
 # ---- K17: `colab new` checks the runtime cap as `up` does --------------------------------------------------------
@@ -278,7 +284,7 @@ def test_colab_new_is_refused_at_the_runtime_cap(colab, monkeypatch, capsys):  #
 
 def _unreadable(who="alpha"):
     session("old", "m-s-0", who=who)
-    for path in (sessions_path(who), _bak(who)):
+    for path in (sessions_path(who), _gc(who)):
         path.write_text("{", encoding="utf-8")
 
 
@@ -430,12 +436,12 @@ def test_down_all_leaves_a_later_runtimes_supervisor_alone(colab, run_cli, monke
     assert stopped == [] and colab["alpha"].unassigned == ["m-s-old"]
 
 
-# ---- K9: the no-op still runs while both session files are unreadable ----------------------------------------
+# ---- K9: the no-op still runs while both session copies are unreadable ----------------------------------------
 
 def test_the_supervisor_keeps_the_runtime_alive_while_sessions_are_unreadable(colab, monkeypatch):  # K9
     colab["alpha"] = FakeApi("m-s-1")
     session("dev", "m-s-1")
-    for path in (sessions_path("alpha"), _bak()):
+    for path in (sessions_path("alpha"), _gc()):
         path.write_text("{", encoding="utf-8")
     state, calls = supervise(monkeypatch, mode="exec", max_hours=2, interval=20, endpoint="m-s-1")
     assert state["stopReason"] == "max_hours" and len(calls) == 6  # every 20 min, as with a session
@@ -447,7 +453,7 @@ def test_the_supervisor_keeps_the_runtime_alive_while_sessions_are_unreadable(co
 def test_without_a_listing_the_unreadable_cycle_is_unknown_not_failed(colab, monkeypatch):  # K9
     colab["alpha"] = FakeApi()  # the listing does not have it (or cannot be read): nothing to send through
     session("dev", "m-s-1")
-    for path in (sessions_path("alpha"), _bak()):
+    for path in (sessions_path("alpha"), _gc()):
         path.write_text("{", encoding="utf-8")
     state, calls = supervise(monkeypatch, mode="exec", max_hours=1, endpoint="m-s-1")
     assert state["stopReason"] == "max_hours" and calls == [] and state["failures"] == 0

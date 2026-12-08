@@ -18,8 +18,20 @@ while [ -L "$self" ]; do
 done
 here=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P)
 
-if ! command -v uv >/dev/null 2>&1; then
-    echo "gc_profile: uv is required (https://docs.astral.sh/uv/getting-started/installation/)." >&2
+# uv on PATH, else where its installer puts it: a systemd unit or an @reboot cron
+# job runs with a minimal PATH that has neither ~/.local/bin nor ~/.cargo/bin.
+uv=$(command -v uv 2>/dev/null || true)
+if [ -z "$uv" ]; then
+    for candidate in ${XDG_BIN_HOME:+"$XDG_BIN_HOME/uv"} "${HOME:-}/.local/bin/uv" "${HOME:-}/.cargo/bin/uv"; do
+        if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+            uv=$candidate
+            break
+        fi
+    done
+fi
+if [ -z "$uv" ]; then
+    echo "gc_profile: uv is required (https://docs.astral.sh/uv/getting-started/installation/);" \
+        "not on PATH, \$XDG_BIN_HOME, ~/.local/bin or ~/.cargo/bin." >&2
     exit 2
 fi
 
@@ -52,8 +64,8 @@ esac
 # fails at import with nothing else saying why); a sync that failed over the
 # project's own editable reinstall alone changes nothing that runs. With --json
 # (or GC_PROFILE_JSON=1) the notice is a JSON line.
-if ! uv sync --frozen --quiet --project "$here" 2>/dev/null &&
-    ! uv sync --frozen --check --no-install-project --inexact --quiet --project "$here" >/dev/null 2>&1; then
+if ! "$uv" sync --frozen --quiet --project "$here" 2>/dev/null &&
+    ! "$uv" sync --frozen --check --no-install-project --inexact --quiet --project "$here" >/dev/null 2>&1; then
     json=${GC_PROFILE_JSON:-}
     for arg in "$@"; do
         case $arg in --json) json=1 ;; --) break ;; esac
@@ -66,4 +78,4 @@ if ! uv sync --frozen --quiet --project "$here" 2>/dev/null &&
 fi
 # -P (safe_path): `python -m` would put the current directory first on sys.path, so a
 # filelock.py (or any module name) planted where gc_profile is run would be imported.
-exec uv run --frozen --no-sync --quiet --project "$here" python -P -m gcprofile "$@"
+exec "$uv" run --frozen --no-sync --quiet --project "$here" python -P -m gcprofile "$@"

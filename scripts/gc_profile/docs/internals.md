@@ -18,15 +18,18 @@ gc_profile (src/gcprofile)
  ├─ throttle.py    per-account assign budget, cooldown and assign lock
  ├─ ledger.py      ledger.jsonl / usage.jsonl: append, pair openers with closers, compact
  ├─ output.py      one JSON object per command; `ok` and the exit code from one place
- ├─ compat.py      every upstream (colab_cli, jupyter_kernel_client) symbol, the contract check, a torn-write-safe
- │                 sessions store, and a kernel client that is safe to garbage-collect half-built
+ ├─ compat.py      every upstream (colab_cli, jupyter_kernel_client) symbol, the contract check, the sessions
+ │                 store (from sessionstore.py), and a kernel client that is safe to garbage-collect half-built
+ ├─ sessionstore.py gc_profile's versioned copy of the sessions (sessions.gc.json) and the three-way merge with
+ │                 the official CLI's sessions.json
  ├─ kernel.py      code on the kernel via colab_cli.runtime.ColabRuntime (no history log)
  ├─ runtimes.py    up/ps/down/adopt/exec/sh/ssh/ssh-config/put/get/keepalive commands
  ├─ keepalive.py   detached supervisor per runtime
- ├─ spawn.py       windowless background processes that leave the caller's job object (breakaway, else WMI)
+ ├─ spawn.py       windowless background processes that leave the caller's job object (breakaway, else WMI;
+ │                 a systemd user scope on Linux)
  ├─ measure.py     measurement runs, lifetime and concurrency experiments
  ├─ tailscale.py   tailscaled on a runtime, userspace (or TUN, falling back) (fallback transport)
- ├─ upstream.py    runs `python -m colab_cli.cli` with the profile's environment
+ ├─ upstream.py    runs `python -m colab_cli.cli` with the profile's environment, inside SessionsGuard
  └─ guest/         stdlib-only scripts uploaded into runtimes
 official colab CLI 0.8.1 (same venv): sessions.json format, kernel client, SSH bridge
 ```
@@ -59,46 +62,80 @@ they create appear in the official CLI's `sessions.json`.
 
 Upstream rewrites `sessions.json` in place (truncate, then write) and reads a
 file that does not parse as "no sessions": one write cut short would make
-every session look removed, and the next write would make that so.
-`compat.state_store()` therefore returns a subclass whose every write first
-leaves a complete copy of what it is about to write in `sessions.json.bak`
-(atomically; a rename onto the locked, open `sessions.json` itself is refused
-on Windows), then writes the main file, so a complete main file is never
-older than the backup written with it. Reads take the backup instead when
-the main file is torn or invalid, when it is empty or blank (a forced kill
-between upstream's truncate and its write leaves exactly that), when the
-backup parses, differs from the main file and is newer than it (a kill
-between this store's two writes: the main file is complete but older, and a
-write built on it would drop what the backup has; the next write, or
-`heal`, finishes it), and when it is `{}` while the backup still holds
-sessions (an emptied file nothing explains; a deliberate removal of the last
-session through this store writes `{}` to both copies, so it stays removed).
-It refuses to write over a file of which neither copy parses
-(`sessions_unreadable`). The backup rule: the backup is replaced only by
-content about to be written on purpose (a write through this store, built
-from what the read above returned) or by a main file that parses after the
-official CLI ran; a torn, empty or blank file never reaches it.
-`gc_profile colab -- ...` runs the official CLI, whose plain store knows no
-backup: before it runs, a main file that is torn, blank, older than a
-differing backup, or `{}` while the backup has sessions gets the backup's
-content back (`heal`), and afterwards the backup is refreshed from what it
-left (`refresh_backup`). When the sessions were readable before it ran, that
-is copied whenever it parses, `{}` included: upstream's `stop` of the last
-session writes `{}` to the main file only, which the `{}` rule above would
-otherwise undo at the next read (and the next `heal` would write the session
-back). `new`, `run`, `ssh` (which creates a session it does not find) and
-`exec` are refused with `sessions_unreadable` while neither copy parses: the
-official CLI would read none, assign, and write the new session over the
-file.
+every session look removed, and the next write would make that so. Rounds
+9-11 answered with a `sessions.json.bak` and heuristics (newer backup wins,
+by mtime); each opened a new hole. Since round 12 gc_profile keeps its own
+copy (`gcprofile/sessionstore.py`, through `compat.state_store()`):
+
+- `sessions.gc.json`, beside `sessions.json`, is authoritative:
+  `{"format": 1, "generation": N, "sessions": {...}, "base": ...}`. Only
+  gc_profile writes it, always by atomic replace (a temporary file, then a
+  rename, retried while Windows refuses one), and every change increments
+  its generation. `sessions.json` is a mirror of it, for the official CLI.
+- What the sessions are is decided by content and generation, never by an
+  mtime (identical mtimes and a clock stepped back change nothing): the
+  authoritative copy, plus the official CLI's changes to `sessions.json`,
+  found by a three-way merge against `base` (what `sessions.json` held when
+  gc_profile last wrote it: the authoritative sessions once that mirror
+  write completed). Its additions, refreshed tokens and removals (the last
+  session's included) are taken on top of whatever gc_profile wrote
+  meanwhile: a refresh of a runtime gc_profile has since replaced does not
+  bring the old one back, a name gc_profile released comes back only as a
+  new runtime (the official CLI's auto-create), and the same runtime on both
+  sides keeps the fresher token.
+- A torn, blank, invalid or missing `sessions.json` is "no change from the
+  official CLI": gc_profile's copy stands, and the next write mirrors it back.
+- A removal is taken only with a witness: a pass-through journal (below) of
+  an official CLI that runs, or ran and was never reconciled. A session that
+  vanished with nothing to explain it (an old gc_profile version writing
+  concurrently, a hand edit) stays; additions and refreshes are taken anyway.
+- Every gc_profile write, under the official CLI's own lock
+  (`sessions.json.lock`, a reader/writer lock), is three atomic steps: the
+  authoritative copy with the new sessions, the next generation and `base`;
+  `sessions.json` mirrored from it (a rename too: under that lock no reader
+  holds the file; if Windows still refuses the rename, an in-place write,
+  which the authoritative copy covers); the authoritative copy again without
+  `base`. A kill between any two reads as the write finished (after the
+  first) or not begun.
+- It refuses to write while no copy parses (`sessions_unreadable`), and
+  `compat.read_sessions()` returns None then: unknown, not "no sessions".
+
+The official CLI runs only inside gc_profile's pass-throughs (`colab --`,
+`ssh`, `proxy`, `colab new` through `run_teeing_stderr`): every
+`upstream.exec_passthrough` goes through `upstream.SessionsGuard`. No lock
+is held across the run (an interactive ssh or proxy can last hours).
+Before it, under the lock: reconcile, refuse unreadable sessions where the
+command may assign (`new`, `run`, `ssh`, `ssh --proxy-mode`, `exec`: the
+official CLI would read none and create a runtime for the session it does
+not find), write the `sessions.json` it will read (a damaged one is
+written back from gc_profile's copy, with a warning), and leave a journal in
+`sessions.passthroughs/` (this process, the official CLI's pid once it
+runs, the generation it was handed). After it, under the lock: merge its
+changes onto the current authoritative copy (a parallel `up` or `down`
+may have written a newer generation meanwhile; the journal witnesses its
+removals), mirror, drop the journal, and record the sessions it created in
+the ledger (`runtime.create`, `purpose: colab`: `colab ssh` and `proxy`'s
+auto-created runtimes too). A journal whose gc_profile and official CLI
+both died is a witness until the next write merges it, then swept. A torn
+`sessions.json` afterwards (the official CLI killed mid-write) is no
+change, with a warning, except after `colab stop`, whose write comes only
+after Colab released the runtime: a session it named is dropped once Colab
+confirms the runtime gone (two signals, `runtime.gone`), kept otherwise.
+Files from before the generation (`sessions.json` and `sessions.json.bak`)
+are read once as their union (a name in both: the fresher token of one
+runtime, else the backup's), written as generation 1, and the backup is
+removed.
+
 `compat.read_sessions()` tells "no sessions" from "unreadable": the
 keep-alive supervisor stops with `session_removed` only when NAME is missing
-from what that read returns (so never over an empty file whose backup has
-it), and `ps` and `doctor` warn about an unreadable file and about a listed
+from what that read returns (so never over a damaged or emptied file), and
+`ps` and `doctor` warn about unreadable sessions and about a listed
 runtime the ledger knows by a name that has no session (`sessionMissing`;
 `ps --repair`). `up` (and `--profiles`, for every candidate), `measure run`,
-`measure lifetime` and `adopt` refuse with `sessions_unreadable` before
-taking a lock or sending anything while the sessions cannot be read: a
-runtime whose session could not be saved would bill without a name.
+`measure lifetime`, `adopt`, `ssh` and `proxy` refuse with
+`sessions_unreadable` before taking a lock or sending anything while the
+sessions cannot be read: a runtime whose session could not be saved would
+bill without a name.
 
 Names: a profile or session name that differs from another only in case, or
 is a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`,
@@ -250,6 +287,17 @@ measurement manifest, result file and row (meter, polls, steps, guest logs).
 3. diff upstream `runtime.py`, `state.py`, `contents.py`, `client.py`, `auth.py`, `commands/ssh.py`
 4. live smoke: `up`, `sh`, `put`/`get`, `ssh`, `keepalive` for one interval, `down`; `ledger --open` empty
 5. update this file
+
+### The official CLI's ProxyCommand
+
+The official CLI's own `colab ssh` writes an ssh `ProxyCommand` of `python -m
+colab_cli.cli ssh --proxy-mode ...`: a bare `-m`, without `-P`, run by ssh from
+whatever directory ssh was started in, where `-m` alone would import a module
+planted there first. gc_profile does not change upstream's command line; it is
+covered because ssh inherits the official CLI's environment, in which
+`upstream.profile_env` sets `PYTHONSAFEPATH=1` (the same as `-P`;
+`tests/test_round11.py`, L1). gc_profile's own `ssh-config` ProxyCommand runs
+`python -P -m gcprofile`.
 
 ### Windows launcher note
 
@@ -454,7 +502,15 @@ keep-alive would keep it billing until the experiment's deadline.
 
 A supervisor is a detached, windowless process (`spawn.spawn_detached`):
 pythonw.exe with `CREATE_NO_WINDOW` and a new process group on Windows, a new
-session elsewhere. On Windows it must also leave the job object of whatever
+session elsewhere. On POSIX, under systemd-logind with
+`KillUserProcesses=yes`, a new session is not enough (logout kills the
+session's whole scope): when `systemd-run` is on PATH the supervisor starts
+in a transient scope of the user's own manager (`systemd-run --user --scope`,
+`spawn: systemd_scope`), which a logout leaves alone while the user manager
+runs (`loginctl enable-linger` keeps it running without any session). A
+`systemd-run` that fails (no user bus or manager) is noticed within half a
+second, logged, and the supervisor starts in a plain new session
+(`detached`). On Windows it must also leave the job object of whatever
 started it: terminals, agents' sandboxes, CI runners and Task Scheduler run
 their processes in jobs, often with kill-on-close. `CREATE_BREAKAWAY_FROM_JOB`
 alone is not enough: a job without `JOB_OBJECT_LIMIT_BREAKAWAY_OK` refuses it,
@@ -479,23 +535,65 @@ DPAPI-sealed on Windows (bound to its file name; 0600 elsewhere), and holds
 only an allowlisted environment, which every spawn path passes: `GC_PROFILE*`,
 `COLAB_CLI_*`, `PATH`, the Windows system and profile variables (`SYSTEMROOT`,
 `WINDIR`, `TEMP`/`TMP`, `USERPROFILE`/`HOME`, `APPDATA`/`LOCALAPPDATA`, ...),
-proxy and certificate variables, `PYTHONPATH`/`PYTHONUTF8`/`PYTHONIOENCODING`/
-`PYTHONSAFEPATH`, `PYTHON_KEYRING_BACKEND`, `CLOUDSDK_CONFIG` and
+proxy and certificate variables (`REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`/`_DIR`,
+`CURL_CA_BUNDLE`, `WEBSOCKET_CLIENT_CA_BUNDLE` for the kernel's websocket,
+`NIX_SSL_CERT_FILE`), `PYTHONPATH`/`PYTHONHOME`/`PYTHONNOUSERSITE`/
+`PYTHONUTF8`/`PYTHONIOENCODING`/`PYTHONSAFEPATH` and
 `GOOGLE_CLOUD_QUOTA_PROJECT` (`spawn.ENV_NAMES`): never another tool's token
-or key. `keepalive.start` sweeps handoffs older than five minutes (and the
+or key. It is the same policy as `upstream.profile_env`'s: whatever that
+scrubs (`GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_CONFIG`,
+`PYTHON_KEYRING_BACKEND`, `KEYRING_PROPERTY_*`, `COLAB_CLI_PUBLIC_API`,
+`GC_PROFILE_DIR`) is never passed on either (`upstream.scrubbed`); the
+official CLI gets its profile's own values from `profile_env`. `keepalive.start` sweeps handoffs older than five minutes (and the
 plaintext `.spawn-*.json` earlier versions left beside the log), and the
-bootstrap writes its own failure to the log. `keepalive status` reads only
-`NAME.json` records with a `state`. Only when WMI fails too does it stay in
-the caller's job (`in_job`, with a warning on stderr). The state file and
-`keepalive.start` record which (`spawn`).
+bootstrap writes its own failure to the log, and before starting the
+supervisor a line with its pid, whether it is in a job (`IsProcessInJob`)
+and that job's limit flags (`QueryInformationJobObject`: `KILL_ON_JOB_CLOSE`,
+`BREAKAWAY_OK`, ...). `keepalive status` reads only `NAME.json` records with
+a `state` (one that does not parse is listed as `unknown`, with its error).
+Only when WMI fails too does it stay in the caller's job (`in_job`, with a
+warning on stderr and in the answer's `spawnWarning`). The state file and
+`keepalive.start` record which (`spawn`); `keepalive status` shows it
+(`SPAWN`), `resume.log` logs it with any warning per supervisor, and
+`doctor` warns about a live supervisor left `in_job`. Two Windows policies
+make the WMI path fail, and so leave a supervisor `in_job` when its starter
+runs in a job without breakaway: PowerShell in Constrained Language Mode
+(WDAC/AppLocker; `New-CimInstance -ClientOnly` and `Invoke-CimMethod` are
+refused), and Defender's attack surface reduction rule "Block process
+creations originating from PSExec and WMI commands"
+(d1e49aac-8f56-4280-b9ba-993a6d77406c) in block mode, which refuses
+`Win32_Process.Create`. Either way the warning names the error. Start the
+supervisor from a process in no job (a plain terminal, a logon task with
+"Run only when user is logged on"), or have the policy's owner exempt it.
 
-`start` writes the state record under the record's lock and holds it across
-the spawn, merging the spawned pid in as `launcherPid` (and as `pid` until
-the supervisor has recorded itself); the supervisor merges its own pid
-(`pidFrom: supervisor`) under the same lock, waiting for `start` to finish,
-so neither write is lost. `stop` re-reads the record while it waits and
-ends the supervisor's own pid (with its launcher only while the supervisor
-has not recorded itself), and says `exited` only once that process is gone.
+`start` checks and claims the record in one step under its lock: a record
+that is `starting` or `running` (and alive) is left as it is, so a parallel
+`start` or `resume` gets it back unchanged (`changed: false`); otherwise it
+writes a `starting` record with a fresh spawn token and its own pid, and
+lets the lock go for the spawn itself (up to a minute through WMI), so
+`status` and `stop` are never held up by it. `status` reads `starting` as
+live while that `start` (or what it spawned) runs, and as `dead` once it is
+gone. After the spawn `start` merges the spawned pid in as `launcherPid`
+(and as `pid`, state `running`, until the supervisor has recorded itself),
+only while the record still carries its token. The supervisor gets the token
+(`--spawn-token`) and records itself (`record_self`, `pidFrom: supervisor`,
+state `running`) under the same lock only when the record is `starting` or
+`running`, carries its token, has no stop file waiting, and names no other
+live supervisor; otherwise it exits before its first cycle without writing
+anything. It checks that again before every cycle (a record stopped, or
+taken by a later start or supervisor, ends it silently). `stop` decides
+under the lock too: a `starting` or `running` record always gets its stop
+file, so a supervisor still being spawned finds it (or the `stopped` record
+`stop` then writes, `stopMethod: while_starting`) and never runs; `start`
+then closes its own `keepalive.start` in the ledger with that stop. `stop`
+re-reads the record while it waits and ends the supervisor's own pid (with
+its launcher only while the supervisor has not recorded itself), and says
+`exited` only once that process is gone. A record that does not parse is
+`unknown`: `stop` leaves a stop file for any supervisor that may still run
+(`exited: null`), sets the record aside (`NAME.json.damaged-STAMP`) for a
+`stopped` one and records the stop, so `down` still releases the runtime;
+`start` refuses (`keepalive_record_unreadable`) until it is stopped; `ps`/`doctor` and
+profile `remove`/`rename` count it as possibly live.
 
 `tests/test_round10.py` checks the job-object paths hermetically: a launcher
 in a fresh kill-on-close job starts a stand-in (a sleeping pythonw, not a
@@ -507,8 +605,8 @@ with `GC_PROFILE_TEST_WMI=1`: a process WMI creates is outside every job of
 the tests. Without it that case is skipped, and so is the `BREAKAWAY_OK`
 case when an outer job of the machine refuses breakaway.
 
-A cycle while `sessions.json` and its backup are both unreadable still
-sends the no-op: through the listing's proxy URL and token for the endpoint
+A cycle while no copy of the sessions parses (neither `sessions.json` nor
+`sessions.gc.json`) still sends the no-op: through the listing's proxy URL and token for the endpoint
 the supervisor is bound to (`kernel.execute_direct`, on the kernel the
 runtime already runs, kept out of its history). It is a good cycle when that
 runs; when the listing cannot give a URL and token, or the no-op fails, the
@@ -565,10 +663,22 @@ in-memory state. `tailscale up --tun` tries a TUN device first: it makes
 starts tailscaled with `--tun=tailscale0`, and when the daemon exits or
 never opens its socket, starts it with userspace networking instead and
 records why (`tunFallback`, with the daemon's last log line; `networking`
-says which mode runs, in the answer and in `tailscale.join`). **Unverified
-on Colab; falls back to userspace**: the probe measured `CAP_SYS_ADMIN` but
-not `CAP_NET_ADMIN` (`fleet.capNetAdmin: false`, no `/dev/net/tun`), and a
-TUN interface needs `CAP_NET_ADMIN` to be created and configured. Tailnet peers reach the runtime: Tailscale SSH, and any port
+says which mode runs, in the answer and in `tailscale.join`). **Measured on
+Colab (2026-12-08): TUN fails, and it falls back cleanly.** `tailscale up
+--tun` on a runtime ends in `CreateTUN("tailscale0"): operation not
+permitted`: the runtime has no `CAP_NET_ADMIN` over its network namespace.
+`mknod c 10 200` works and the device opens, but `TUNSETIFF` needs
+`NET_ADMIN`, and `ip link add` in that namespace is `EPERM`. The fallback
+ran as designed: `networking: "userspace"`, `tunFallback` holding that
+error, and the warning line. A TUN does work one level down, where the
+caller owns the namespace or the kernel: in a user and network namespace it
+creates (`unshare --map-auto --map-root-user -n`, then `ip tuntap add` as
+that namespace's root, with `slirp4netns` or `pasta` for its egress), or in
+a guest kernel (UML, or a podvm). vps-setup's temporary machines run
+tailscaled with a real TUN that way. gc_profile has no command for it: run
+tailscaled inside such a namespace or guest yourself (with its own
+`--socket` and `--statedir`), and leave `up --tun` to the runtime's
+userspace fallback. Tailnet peers reach the runtime: Tailscale SSH, and any port
 something on the runtime listens on. The runtime's own outbound connections
 to tailnet addresses, though, do not go through the kernel's network stack,
 so they need `tailscale up --proxy` (SOCKS5 and HTTP on `localhost:PORT`,
@@ -586,6 +696,20 @@ tags, so `--tag` is required for minting; `up` also advertises them
 (`--advertise-tags`). Neither the secret, the access token nor the key is
 logged, recorded or printed, and the key reaches the runtime only as a staged
 file that the guest deletes right after `tailscale up`.
+
+A leave (`tailscale down NAME`, or `down` before it releases a joined
+runtime) writes one `tailscale.leave` record, the same for both
+(`tailscale.settle_leave`): `hostname`, `ok`, `note` (`left (tailscale
+down)`, `left (before release)`, or why it did not log out), `attempts`
+(each attempt's cause: an error, or the guest's result), `socket` and
+`daemons` (from the last attempt's guest result, also on success; the
+join's socket when there is none), `reason` (only when it did not log out:
+`tailscaled_gone`, `socket_missing`, `logout_failed`, `logout_timeout`,
+`no_result`, or an error's reason) and `via: "listing"` (through the
+listing's proxy, no local session). It is written when the node left, or
+when its key was a minted ephemeral one (the leave stops tailscaled either
+way, and the tailnet drops such a node once it is offline); a node with an
+`--authkey-file` key that did not log out stays open in `ledger --open`.
 
 ### Tailnet policy for fleet workers
 

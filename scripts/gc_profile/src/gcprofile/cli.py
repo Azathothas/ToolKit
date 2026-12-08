@@ -17,7 +17,6 @@ Exit codes: 0 done, 1 refused or failed, 2 could not run (usage/host).
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
 import shutil
 import sys
@@ -667,7 +666,9 @@ def _refuse_if_busy(profile, action: str) -> None:
     from . import keepalive
     from .runtimes import _local_sessions
 
-    running = [s["name"] for s in keepalive.all_status(profile) if s.get("state") == "running"]
+    # Starting or running, or a record that does not parse (a supervisor may still run for it).
+    running = [s["name"] for s in keepalive.all_status(profile) if s.get("state") in (*keepalive.LIVE,
+                                                                                        keepalive.UNKNOWN)]
     sessions = list(_local_sessions(profile))
     if running or sessions:
         raise GcError("profile_busy",
@@ -904,92 +905,37 @@ def cmd_ledger(args, out: Output):
 def cmd_colab(args, out: Output):
     """The official CLI, with what it creates put in the ledger.
 
-    `colab new`, `colab run`, and `colab ssh` (which creates a session it
-    does not find) assign outside gc_profile's own path: any session that
-    appears afterwards is recorded as created, so ps, down --all and ledger
-    --open see it. `new` also goes through the assign safety net, as far as it
-    can without knowing the official CLI's nbh: see _colab_new. Those, and
-    `exec`, are refused while the profile's sessions (and their backup) cannot
-    be read: the official CLI would read them as none and write a new session
-    over the file.
+    Every run goes through upstream.SessionsGuard: the sessions are reconciled and written for the
+    official CLI before it runs, and what it changed is merged back onto gc_profile's copy afterwards
+    (gcprofile/sessionstore.py). `colab new`, `colab run`, and `colab ssh` (which creates a session it does
+    not find) assign outside gc_profile's own path: any session that appears afterwards is recorded as
+    created, so ps, down --all and ledger --open see it. `new` also goes through the assign safety net, as
+    far as it can without knowing the official CLI's nbh: see _colab_new. Those, and `exec`, are refused
+    while the profile's sessions cannot be read: the official CLI would read them as none and write a new
+    session over the file.
     """
     from . import oauth, upstream
-    from .runtimes import _local_sessions, require_sessions
+    from .runtimes import require_sessions
 
     profile = profile_from(args)
     tail = getattr(args, "tail", None) or []
     if not tail:
         raise UsageError("Give the official CLI's arguments after 'colab', e.g. gc_profile colab -- sessions")
     if any(word in ("-h", "--help", "version", "readme", "skill") for word in tail[:2]):
-        return upstream.exec_passthrough(profile, tail)
+        return upstream.exec_passthrough(profile, tail, guarded=False)
     # Fail fast here: the official CLI would otherwise run its own sign-in,
     # which checks no email and could bind the profile to another account.
     oauth.load_credentials(profile)
-    command = _colab_command_word(tail)
-    if command in _MAY_ASSIGN:
-        require_sessions(profile)
-    with _sessions_guarded(profile):
-        if command == "new":
-            return _colab_new(profile, tail)
-        before = {state.endpoint for state in _local_sessions(profile).values()}
-        try:
-            return upstream.exec_passthrough(profile, tail)
-        finally:
-            _ledger_new_sessions(profile, before, command or tail[0])
-
-
-# The official CLI's commands that may assign a runtime (and so write a session): `new`, `run`, and `ssh`, which
-# creates the session it does not find. `exec` refuses without a session in 0.8.1; it is held to the same check.
-_MAY_ASSIGN = frozenset({"new", "run", "ssh", "exec"})
-# The official CLI's global options that take a value (before the command word).
-_COLAB_VALUE_OPTIONS = frozenset({"--auth", "--config"})
-
-
-def _colab_command_word(tail: list[str]) -> str | None:
-    """The official CLI's command in a pass-through's words: the first that is no global option or its value."""
-    words = iter(tail)
-    for word in words:
-        if word == "--":
-            return None
-        if word.startswith("-"):
-            if word in _COLAB_VALUE_OPTIONS:
-                next(words, None)
-            continue
-        return word
-    return None
-
-
-@contextlib.contextmanager
-def _sessions_guarded(profile):
-    """The official CLI's plain store around a pass-through: it reads a damaged sessions.json as {} and writes
-    that back, and it never refreshes sessions.json.bak.
-
-    Before: a main file that is torn, blank, `{}` while the backup has sessions, or older than a differing
-    backup gets the backup's sessions back. After: the backup is refreshed from a main file that parses
-    (compat's backup rule: a torn or blank one never reaches it). When the sessions were readable before the
-    run, what the official CLI left is its own write and is copied as it is, `{}` included: its `stop` of
-    the last session must not be undone by the backup at the next read.
-    """
-    from .runtimes import _store
-
-    store = _store(profile)
-    readable = False
-    try:
-        if store.heal():
-            print(f"warn: {store.path} was damaged; restored it from its backup before running colab",
-                  file=sys.stderr)
-        readable = store.readable()
-    except (OSError, GcError):
-        pass  # best effort: the official CLI runs either way
-    try:
-        yield
-    finally:
-        with contextlib.suppress(OSError, GcError):
-            store.refresh_backup(after_writer=readable)
+    command = upstream.command_word(tail)
+    if command in upstream.MAY_ASSIGN:
+        require_sessions(profile)  # early, before the throttle and the cap; the guard checks again under its lock
+    if command == "new":
+        return _colab_new(profile, tail)
+    return upstream.exec_passthrough(profile, tail)
 
 
 # What the official CLI prints when Colab throttles an allocation (503; a 429 surfaces as "Too Many Requests").
-_THROTTLED_RE = r"Backend returned HTTP 503|Too Many Requests|\b429\b"
+_THROTTLED_RE = r"Backend returned HTTP 503|Too Many Requests|429"
 
 
 def _colab_new(profile, tail: list[str]) -> int:
@@ -998,7 +944,7 @@ def _colab_new(profile, tail: list[str]) -> int:
     Under the profile's assign lock (so it cannot burst with a parallel up):
     budget, cooldown and the runtime cap first; the official CLI's own POST retries are
     turned off (a throttled POST is never repeated); afterwards a new session
-    is recorded as created, and a failure as `runtime.create_failed` - which
+    is recorded as created (by the pass-through's guard), and a failure as `runtime.create_failed` - which
     counts against the budget and, when the CLI reports a throttle, starts
     the cooldown. A `new` killed mid-assign is found only through the session
     the official CLI writes, if it gets that far: it uses its own nbh.
@@ -1007,19 +953,16 @@ def _colab_new(profile, tail: list[str]) -> int:
 
     from . import ledger, throttle, upstream
     from .colab import api_for
-    from .runtimes import _check_cap, _local_sessions
+    from .runtimes import _check_cap
 
     with throttle.assign_lock(profile):
         throttle.check(profile)
         with api_for(profile) as api:
             _check_cap(api, profile)  # as `up` does: a POST refused at the cap still feeds the throttle
-        before = {state.endpoint for state in _local_sessions(profile).values()}
-        code = 1
-        try:
-            code, stderr = upstream.run_teeing_stderr(profile, tail, env={"COLAB_CLI_ASSIGN_RETRIES": "0"})
-        finally:
-            created = _ledger_new_sessions(profile, before, "new")
-        if created:
+        with upstream.SessionsGuard(profile, tail) as guard:
+            code, stderr = upstream.run_teeing_stderr(profile, tail, env={"COLAB_CLI_ASSIGN_RETRIES": "0"},
+                                                      guard=guard)
+        if guard.created:
             throttle.note_success(profile)
         elif code != 0:
             throttled = re.search(_THROTTLED_RE, stderr) is not None
@@ -1028,24 +971,6 @@ def _colab_new(profile, tail: list[str]) -> int:
             ledger.record("runtime.create_failed", profile=profile.name, purpose="colab", backend="tunnel",
                           reason="throttled" if throttled else "colab_new_failed", exitCode=code)
     return code
-
-
-def _ledger_new_sessions(profile, before: set, command: str) -> list[str]:
-    """Record the sessions the official CLI created; returns their endpoints."""
-    from . import ledger
-    from .runtimes import _local_sessions
-
-    known = {i.get("endpoint") for i in ledger.open_items()}
-    created = []
-    for name, state in _local_sessions(profile).items():
-        if state.endpoint in before or state.endpoint in known:
-            continue
-        ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
-                      endpoint=state.endpoint, key=state.endpoint, backend="tunnel", purpose="colab",
-                      shape="highmem" if state.machine_shape == "HIGH_RAM" else "standard",
-                      accelerator=state.accelerator, note=f"created by the official CLI (colab {command})")
-        created.append(state.endpoint)
-    return created
 
 
 @command("version")

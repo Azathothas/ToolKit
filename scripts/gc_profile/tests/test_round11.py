@@ -35,8 +35,13 @@ OFFLINE = Path(__file__).resolve().parent / "offline"
 WINDOWS = sys.platform == "win32"
 
 
-def _bak(who="alpha") -> Path:
-    return Path(str(sessions_path(who)) + ".bak")
+def _gc(who="alpha") -> Path:
+    """gc_profile's own copy of the sessions (round 12; it replaced sessions.json.bak)."""
+    return sessions_path(who).with_name("sessions.gc.json")
+
+
+def _gc_sessions(who="alpha") -> dict:
+    return json.loads(_gc(who).read_text(encoding="utf-8"))["sessions"]
 
 
 def _plant(directory: Path, module: str) -> Path:
@@ -99,6 +104,7 @@ def test_the_wmi_bootstrap_and_the_official_cli_run_with_safe_path(colab, monkey
 
 
 # ---- L2, L9: the official CLI's removal of the last session stays; a write cut short is finished -------------
+# (Round 12 replaced the backup and its mtimes with gc_profile's versioned copy: test_round12.py has the rest.)
 
 def test_a_passthrough_stop_of_the_last_session_stays_stopped(colab, monkeypatch):  # L2
     from colab_cli.state import StateStore
@@ -106,48 +112,52 @@ def test_a_passthrough_stop_of_the_last_session_stays_stopped(colab, monkeypatch
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
     session("dev", "m-s-1")
 
-    def official_cli(p, argv):  # `colab stop dev`: upstream's own plain store removes the last session
+    def official_cli(p, argv, on_start=None):  # `colab stop dev`: upstream's own plain store removes the last one
         StateStore(str(sessions_path("alpha"))).remove("dev")
         return 0
 
-    monkeypatch.setattr(upstream, "exec_passthrough", official_cli)
+    monkeypatch.setattr(upstream, "_call", official_cli)
     assert cli.main(["colab", "--", "stop", "dev"]) == 0
     assert json.loads(sessions_path("alpha").read_text(encoding="utf-8")) == {}
-    assert json.loads(_bak().read_text(encoding="utf-8")) == {}  # the backup follows the official CLI's write
+    assert _gc_sessions() == {}  # gc_profile's copy takes the official CLI's removal
     assert runtimes._local_sessions(profile()) == {}
-    monkeypatch.setattr(upstream, "exec_passthrough", lambda p, argv: 0)
-    assert cli.main(["colab", "--", "sessions"]) == 0  # the next pass-through's heal has nothing to undo
+    monkeypatch.setattr(upstream, "_call", lambda p, argv, on_start=None: 0)
+    assert cli.main(["colab", "--", "sessions"]) == 0  # the next pass-through has nothing to undo
     assert json.loads(sessions_path("alpha").read_text(encoding="utf-8")) == {}
     assert runtimes._local_sessions(profile()) == {}
 
 
-def test_an_emptied_file_nobody_watched_still_reads_as_its_backup(colab):  # L2: the K1 rule stays otherwise
+def test_an_emptied_file_nobody_watched_still_reads_as_its_backup(colab):  # L2: a removal needs a witness
     session("dev", "m-s-1")
     sessions_path("alpha").write_text("{}", encoding="utf-8")
     assert set(runtimes._local_sessions(profile())) == {"dev"}
 
 
-def test_a_write_cut_short_between_the_backup_and_the_main_file_is_finished(colab):  # L9
+def test_a_write_cut_short_between_the_backup_and_the_main_file_is_finished(colab, monkeypatch):  # L9
+    from gcprofile.sessionstore import store_class
+
     session("dev", "m-s-1")
-    main_text = sessions_path("alpha").read_text(encoding="utf-8")
-    session("w2", "m-s-2")
-    # As if the kill came after the backup (dev, w2) and before the main file: that still says dev alone.
-    sessions_path("alpha").write_text(main_text, encoding="utf-8")
-    past = time.time() - 60
-    os.utime(sessions_path("alpha"), (past, past))
+    real = store_class()._write_plain
+
+    def killed(self, sessions):
+        raise KeyboardInterrupt  # as if killed after gc_profile's copy (dev, w2), before the plain file
+
+    monkeypatch.setattr(store_class(), "_write_plain", killed)
+    with pytest.raises(KeyboardInterrupt):
+        session("w2", "m-s-2")
+    monkeypatch.setattr(store_class(), "_write_plain", real)
+    assert set(json.loads(sessions_path("alpha").read_text(encoding="utf-8"))) == {"dev"}
     assert set(runtimes._local_sessions(profile())) == {"dev", "w2"}
     assert set(compat.read_sessions(runtimes._store(profile()))) == {"dev", "w2"}
-    session("w3", "m-s-3")  # the next write starts from the backup: w2 is not lost
-    for path in (sessions_path("alpha"), _bak()):
-        assert set(json.loads(path.read_text(encoding="utf-8"))) == {"dev", "w2", "w3"}, path
+    session("w3", "m-s-3")  # the next write starts from gc_profile's copy: w2 is not lost
+    assert set(json.loads(sessions_path("alpha").read_text(encoding="utf-8"))) == {"dev", "w2", "w3"}
+    assert set(_gc_sessions()) == {"dev", "w2", "w3"}
 
 
 def test_a_newer_main_file_wins_over_an_older_differing_backup(colab):  # L9: the official CLI's own add
     session("dev", "m-s-1")
     data = json.loads(sessions_path("alpha").read_text(encoding="utf-8"))
     data["gpu"] = {**data["dev"], "name": "gpu", "endpoint": "m-g-1"}
-    past = time.time() - 60
-    os.utime(_bak(), (past, past))
     sessions_path("alpha").write_text(json.dumps(data), encoding="utf-8")
     assert set(runtimes._local_sessions(profile())) == {"dev", "gpu"}
 
@@ -159,7 +169,7 @@ def test_a_newer_main_file_wins_over_an_older_differing_backup(colab):  # L9: th
 def test_passthroughs_that_may_assign_wait_for_readable_sessions(colab, monkeypatch, capsys, words):  # L8
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
     session("dev", "m-s-1")
-    for path in (sessions_path("alpha"), _bak()):
+    for path in (sessions_path("alpha"), _gc()):
         path.write_text('{"dev": {"na', encoding="utf-8")
     called = []
     monkeypatch.setattr(upstream, "exec_passthrough", lambda p, argv: called.append(argv) or 0)
@@ -381,9 +391,14 @@ def test_stop_ends_the_supervisor_itself_not_only_its_launcher(colab, monkeypatc
 
     def sleep(seconds):
         clock["now"] += seconds
-        if not clock["recorded"]:  # it starts only now, behind its launcher, and records itself
+        if not clock["recorded"]:
+            # Round 12: one that starts only now, after the stop file, finds it and never runs a cycle.
             clock["recorded"] = True
-            keepalive.record_self(p, "dev", SUPERVISOR_PID, "tS")
+            assert keepalive.record_self(p, "dev", 4000003, "tX") is None
+
+    # It started behind its launcher and recorded itself; the launcher (a WMI bootstrap) waits for it.
+    monkeypatch.setattr(keepalive, "same_process", lambda pid, started: pid in running)
+    assert keepalive.record_self(p, "dev", SUPERVISOR_PID, "tS")["pid"] == SUPERVISOR_PID
 
     def terminate(pid):
         terminated.append(pid)
@@ -590,8 +605,9 @@ STANDIN = ("import subprocess, sys; print('official-cli', flush=True); "
            "subprocess.call([sys.executable, '-c', 'print(\"ssh-output\", flush=True)'])")
 upstream.colab_command = lambda *args: [sys.executable, "-c", STANDIN]
 upstream.profile_env = lambda profile, base=None: dict(os.environ)
-first = upstream.exec_passthrough(SimpleNamespace(name="p"), ["ssh"])
-second, _ = upstream.run_teeing_stderr(SimpleNamespace(name="p"), ["new"])
+profile = SimpleNamespace(name="p", email="p@example.com")
+first = upstream.exec_passthrough(profile, ["ssh"])
+second, _ = upstream.run_teeing_stderr(profile, ["new"])
 print("driver", first, second, flush=True)
 '''
 
@@ -603,7 +619,8 @@ def test_passthrough_output_reaches_the_callers_handles_without_a_console(tmp_pa
     out, err = tmp_path / "out.txt", tmp_path / "err.txt"
     with open(out, "wb") as stdout, open(err, "wb") as stderr:
         driver = subprocess.Popen([base, "-c", DRIVER, str(tmp_path)], stdin=subprocess.DEVNULL, stdout=stdout,
-                                  stderr=stderr, env=_child_env(PYTHONPATH=os.pathsep.join(paths)),
+                                  stderr=stderr, env=_child_env(PYTHONPATH=os.pathsep.join(paths),
+                                                                GC_PROFILES_CONFIG=str(tmp_path / "gc_profiles.json")),
                                   creationflags=subprocess.DETACHED_PROCESS)  # no console at all
         assert driver.wait(timeout=120) == 0, err.read_text(errors="replace")
     text = out.read_text(errors="replace")

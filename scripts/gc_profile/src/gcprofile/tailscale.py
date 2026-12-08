@@ -590,6 +590,48 @@ def leave(profile, name: str | None, endpoint: str, *, retry: bool = True,
     return {"left": False, "attempts": attempts}
 
 
+def settle_leave(profile, name: str | None, endpoint: str, joined: dict, left: dict, *, when: str,
+                 via: str | None = None) -> dict:
+    """What a leave (`left`, from leave()) means for the join, and its one ledger record.
+
+    Returns {"reason", "message", "note"} (reason and message None when it left). The ledger closes the join
+    only when the node really left, or when its key was a minted ephemeral one (the tailnet drops such a node
+    some time after it goes offline, and the leave stops tailscaled either way). `tailscale down` and `down`
+    write the same record (`when` says which: "tailscale down" or "before release"):
+
+      hostname, ok, note, attempts (each attempt's cause: error or guest result), socket and daemons (from the
+      last attempt's guest result, the join's socket when there is none), reason (only when it did not log out:
+      tailscaled_gone, socket_missing, logout_failed, logout_timeout, no_result, or an error's reason), via
+      ("listing": through the listing's proxy, no local session).
+    """
+    from . import ledger
+
+    ok = left["left"]
+    last = left["attempts"][-1] if left["attempts"] else {}
+    guest = last.get("guest") or {}
+    reason = message = None
+    if not ok:
+        reason = last.get("reason")
+        message = _leave_message(reason)
+        if last.get("error"):
+            message += f": {last['error']['message']}"
+    minted = joined.get("keySource") == "minted"
+    if ok:
+        note = f"left ({when})"
+    elif minted:
+        note = (f"not logged out ({reason}); its key was a minted ephemeral one, so the tailnet removes the node "
+                "some time after it goes offline (remove it in the admin console to drop it now)")
+    else:
+        note = (f"not logged out ({reason}); if its key was not ephemeral, remove the node in the Tailscale admin "
+                "console (it stays open in gc_profile ledger --open)")
+    if ok or minted:
+        ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
+                      hostname=joined.get("hostname"), ok=ok, note=note, reason=reason,
+                      socket=guest.get("socket") or joined.get("socket"), daemons=guest.get("daemons"),
+                      attempts=left["attempts"], via=via)
+    return {"reason": reason, "message": message, "note": note}
+
+
 def leave_before_release(profile, name: str | None, endpoint: str, out: Output, *, supervisor: dict | None = None,
                          direct: tuple[str, str] | None = None) -> dict | None:
     """Log a runtime out of the tailnet before it is released, so its node goes
@@ -608,8 +650,6 @@ def leave_before_release(profile, name: str | None, endpoint: str, out: Output, 
 
     `direct`: the listing's (url, token) for a runtime without a local session (see leave()).
     """
-    from . import ledger
-
     joined = _join_record(endpoint)
     if joined is None:
         return None
@@ -621,28 +661,11 @@ def leave_before_release(profile, name: str | None, endpoint: str, out: Output, 
     if direct is not None:
         answer["via"] = "listing"  # no local session: through the listing's proxy URL and token
     answer.update(leave(profile, name, endpoint, direct=direct))
-    ok = answer["left"]
-    last = answer["attempts"][-1] if answer["attempts"] else {}
-    if not ok:
-        answer["reason"] = last.get("reason")
-        answer["message"] = _leave_message(last.get("reason"))
-        if last.get("error"):
-            answer["message"] += f": {last['error']['message']}"
-    minted = joined.get("keySource") == "minted"
-    if ok:
-        answer["note"] = "left before release"
-    elif minted:
-        answer["note"] = (f"not logged out ({answer['reason']}); its key was a minted ephemeral one, so the tailnet "
-                          "removes the node some time after it goes offline (remove it in the admin console to "
-                          "drop it now)")
-    else:
-        answer["note"] = (f"not logged out ({answer['reason']}); if its key was not ephemeral, remove the node in the "
-                          "Tailscale admin console (it stays open in gc_profile ledger --open)")
-    if ok or minted:
-        ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
-                      hostname=hostname, ok=ok, note=answer["note"], reason=answer.get("reason"),
-                      attempts=answer["attempts"])
-    if not ok:
+    settled = settle_leave(profile, name, endpoint, joined, answer, when="before release",
+                           via="listing" if direct is not None else None)
+    answer["note"] = settled["note"]
+    if not answer["left"]:
+        answer.update(reason=settled["reason"], message=settled["message"])
         out.warn(f"{hostname}: {answer['message']}; {answer['note']}.")
     return answer
 
@@ -750,10 +773,12 @@ def cmd_tailscale(args, out: Output):
         if "error" in last:
             raise GcError(last["error"]["reason"], last["error"]["message"])
         data = {"ok": left["left"], **(last.get("guest") or {}), **({"tail": last["tail"]} if "tail" in last else {})}
-        if data.get("ok"):
-            ledger.record("tailscale.leave", profile=profile.name, name=name, endpoint=endpoint, key=f"ts/{endpoint}",
-                          hostname=hostname, ok=True)
-        elif data.get("reason") in ("tailscaled_gone", "socket_missing", "logout_failed", "logout_timeout"):
+        joined = _join_record(endpoint)
+        if joined is not None:  # the same record (and rule) as `down`'s leave before release
+            settled = settle_leave(profile, name, endpoint, joined, left, when="tailscale down")
+            data["note"] = settled["note"]
+        if not data.get("ok") and data.get("reason") in ("tailscaled_gone", "socket_missing", "logout_failed",
+                                                          "logout_timeout"):
             data["message"] = _leave_message(data["reason"])
         failure = "tailscale_leave_failed"
     else:

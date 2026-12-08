@@ -535,6 +535,10 @@ def supervise(monkeypatch, *, mode="both", max_hours=2.0, executes=None, interva
 
     monkeypatch.setattr(kernel, "execute", execute)
     monkeypatch.setattr(kernel, "execute_direct", execute_direct)
+    # The record keepalive.start leaves for the supervisor it spawns (round 12: it runs only for one of its own).
+    if (keepalive.read_json(keepalive._state_path(profile(), "dev"), default=None) or {}).get("state")             not in keepalive.LIVE:
+        keepalive._merge(profile(), "dev", state="starting", startingPid=os.getpid(),
+                         startingPidStarted=keepalive.process_started(os.getpid()))
     keepalive.run(profile(), "dev", interval_minutes=interval, mode=mode, max_hours=max_hours, endpoint=endpoint)
     return keepalive.status(profile(), "dev"), calls
 
@@ -831,11 +835,11 @@ def test_colab_passthrough_ledgers_what_it_creates(colab, monkeypatch):
     from gcprofile import upstream
 
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
-    monkeypatch.setattr(upstream, "run_teeing_stderr", lambda p, argv, env=None: (session("gpu1", "m-g-1"), (0, ""))[1])
+    monkeypatch.setattr(upstream, "_tee", lambda p, argv, env, on_start: (session("gpu1", "m-g-1"), (0, ""))[1])
     assert cli.main(["colab", "--", "new", "-s", "gpu1"]) == 0
     entry = events("runtime.create")[-1]
     assert entry["endpoint"] == "m-g-1" and entry["purpose"] == "colab"
-    monkeypatch.setattr(upstream, "exec_passthrough", lambda p, argv: session("dev2", "m-s-2") or 0)
+    monkeypatch.setattr(upstream, "_call", lambda p, argv, on_start=None: session("dev2", "m-s-2") or 0)
     assert cli.main(["colab", "--", "exec", "-s", "dev2", "print(1)"]) == 0  # auto-created: ledgered too
     assert events("runtime.create")[-1]["endpoint"] == "m-s-2"
 
@@ -1378,7 +1382,7 @@ def test_colab_new_holds_the_lock_and_honours_a_throttle(colab, monkeypatch):
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
     seen = {}
 
-    def run(p, argv, env=None):
+    def run(p, argv, env=None, guard=None):
         try:
             filelock.FileLock(str(profile_dir("alpha") / "locks" / "assign.lock"), timeout=0).acquire()
             seen["locked"] = False

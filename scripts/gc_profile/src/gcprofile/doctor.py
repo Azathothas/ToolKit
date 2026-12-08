@@ -141,7 +141,7 @@ def _profile_checks(profile, *, online: bool, probe_keepalive: bool = False) -> 
     sessions = []
     if not sessions_readable(profile):
         sessions.append(_check(f"sessions {profile.name}", False,
-                               f"{sessions_path(profile.name)} (and its backup) does not parse: local names are "
+                               f"{sessions_path(profile.name)} (and gc_profile's copy of it) does not parse: local names are "
                                "unknown and no session can be written", level="warn",
                                fix=f"fix or remove the file, then gc_profile -p {profile.name} ps --repair"))
     if not _signed_in(profile.name):
@@ -265,6 +265,22 @@ def run(args, out: Output):
             statuses = keepalive.all_status(profile)
             sessions = _local_sessions(profile) if statuses else {}
             for status in statuses:
+                if status.get("state") == keepalive.UNKNOWN:
+                    checks.append(_check(f"keepalive {profile.name}/{status['name']}", False,
+                                         f"its record does not parse ({status['error']['message']}); a supervisor "
+                                         "may still run for it", level="warn",
+                                         fix=f"gc_profile -p {profile.name} keepalive stop {status['name']} (a stop "
+                                             "file any supervisor obeys), then start it again"))
+                    continue
+                if status.get("state") in keepalive.LIVE and status.get("spawn") == "in_job":
+                    checks.append(_check(f"keepalive {profile.name}/{status['name']}", False,
+                                         "supervisor runs inside the job object of whatever started it (spawn "
+                                         "in_job: no breakaway, WMI failed); it ends when that job does (a closed "
+                                         "terminal, an agent's sandbox)", level="warn",
+                                         fix=f"from a plain terminal: gc_profile -p {profile.name} keepalive stop "
+                                             f"{status['name']}, then keepalive start {status['name']} (see "
+                                             "docs/internals.md, the spawn path)"))
+                    continue
                 if not keepalive.watches(status, sessions):
                     continue  # its runtime has no session any more (or NAME names a later one): nothing to keep
                 fix = f"gc_profile -p {profile.name} keepalive resume"
