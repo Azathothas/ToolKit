@@ -18,7 +18,10 @@ Nothing restarts a supervisor that dies with its machine session: a reboot,
 a logoff (Windows), sleep or hibernation, `wsl --shutdown` or WSL's idle
 shutdown, a closed SSH login without lingering (Linux). `ps` marks such a
 runtime `keepaliveDead`, `doctor` warns, and `keepalive resume` restarts
-every dead supervisor whose runtime still has a local session.
+every dead supervisor whose runtime still has a local session. A supervisor
+that gave up after MAX_FAILURES bad cycles (an outage, an expired grant) is
+treated the same way: `ps` marks it `keepaliveStopped`, `doctor` warns, and
+`resume` restarts it.
 """
 
 from __future__ import annotations
@@ -38,6 +41,8 @@ from .fsutil import iso, read_json, write_json
 MAX_FAILURES = 4
 STOP_POLL = 2.0
 STOP_WAIT = 15.0
+# Stop reasons that leave a runtime that is still up without the keep-alive it was given.
+FAILED_STOPS = ("too_many_failures",)
 
 
 def _dir(profile: Profile) -> Path:
@@ -167,6 +172,11 @@ def all_status(profile: Profile) -> list[dict]:
     return [status(profile, p.stem) for p in sorted(_dir(profile).glob("*.json"))]
 
 
+def gave_up(current: dict | None) -> bool:
+    """The supervisor stopped by itself after repeated failures (not asked to, not at --max-hours)."""
+    return bool(current) and current.get("state") == "stopped" and current.get("stopReason") in FAILED_STOPS
+
+
 def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float) -> dict:
     from . import ledger
 
@@ -210,8 +220,12 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
     return {"name": name, **state, "changed": True}
 
 
-def stop(profile: Profile, name: str, *, quiet: bool = False) -> dict:
-    """Ask the supervisor to exit; terminate it only if it is provably ours and stuck."""
+def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
+    """Ask the supervisor to exit; terminate it only if it is provably ours and stuck.
+
+    `reason` is what the ledger records when the stop is recorded here (the
+    supervisor was dead or had to be terminated), e.g. "runtime released".
+    """
     from . import ledger
 
     current = status(profile, name)
@@ -231,21 +245,21 @@ def stop(profile: Profile, name: str, *, quiet: bool = False) -> dict:
         final.update(state="stopped", stoppedAt=iso(), stopReason="terminated" if terminated else "dead")
         write_json(_state_path(profile, name), final)
         ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}",
-                      reason="runtime released" if quiet else final["stopReason"])
+                      reason=reason or final["stopReason"])
     with contextlib.suppress(FileNotFoundError):
         _stop_path(profile, name).unlink()
     return {"name": name, "state": "stopped", "terminated": terminated, "changed": True}
 
 
 def resume(profile: Profile, *, out=None) -> list[dict]:
-    """Restart supervisors that died while their runtime still has a local session."""
+    """Restart supervisors that died, or gave up after failures, while their runtime still has a local session."""
     from .runtimes import _local_sessions
 
     sessions = _local_sessions(profile)
     resumed = []
     for current in all_status(profile):
         name = current.get("name")
-        if current.get("state") != "dead" or name not in sessions:
+        if not (current.get("state") == "dead" or gave_up(current)) or name not in sessions:
             continue
         status_ = start(profile, name, interval_minutes=float(current.get("intervalMinutes") or 20),
                         mode=current.get("mode") or "both", max_hours=float(current.get("maxHours") or 24))

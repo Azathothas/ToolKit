@@ -71,3 +71,24 @@ def exec_passthrough(profile: Profile, args: list[str]) -> int:
         return subprocess.call(colab_command(*args), env=profile_env(profile))
     except KeyboardInterrupt:
         return 130
+
+
+def run_teeing_stderr(profile: Profile, args: list[str], env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Run the official CLI non-interactively: stdout passes through, stderr is shown and kept.
+
+    For `colab new`, whose stderr says why an allocation failed (e.g.
+    "Backend returned HTTP 503"): gc_profile reads it to honour the throttle.
+    """
+    process = subprocess.Popen(colab_command(*args), env={**profile_env(profile), **(env or {})},
+                               stderr=subprocess.PIPE)
+    kept = []
+    try:
+        for raw in iter(process.stderr.readline, b""):
+            line = raw.decode("utf-8", "replace")
+            kept.append(line)
+            sys.stderr.write(line)
+            sys.stderr.flush()
+        return process.wait(), "".join(kept)
+    except KeyboardInterrupt:
+        process.wait()
+        return 130, "".join(kept)

@@ -13,6 +13,10 @@ if (-not $uv) {
 # hold files uv wants to replace. Then run what is installed. A failed sync is
 # always reported, -q or not (new source on old packages fails at import with
 # nothing else saying why); with --json or GC_PROFILE_JSON=1 as a JSON line.
+# From here on native commands decide by exit code: Windows PowerShell 5.1
+# turns a native command's redirected stderr into an error record, which
+# 'Stop' would throw (NativeCommandError) before the fallback below runs.
+$ErrorActionPreference = 'Continue'
 & $uv.Source sync --frozen --quiet --project $PSScriptRoot 2>$null
 if ($LASTEXITCODE -ne 0) {
     $notice = 'could not update the environment (files in use?); running the installed version'

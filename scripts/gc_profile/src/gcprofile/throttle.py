@@ -4,8 +4,9 @@ Observed live: after a burst of 6-10 assigns in about 20 minutes, Colab
 answers POST assign with 503 for 9-27 minutes, per account. Every further
 attempt during that window may extend it. So:
 
-* budget   - assigns (made or failed) per profile in a rolling window are
-             counted from the ledger, once per `nbh`; at the limit,
+* budget   - assigns (made, failed, or of unknown outcome) per profile in a
+             rolling window are counted from the ledger, once per `nbh`;
+             one that failed before its POST went out is not; at the limit,
              gc_profile refuses locally with `assign_budget_exhausted` and
              `retryAfterSeconds`. The default (5) stays under the observed
              onset (6).
@@ -65,12 +66,18 @@ def state(profile: Profile, *, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     limit, window = budget()
     since = now - window
-    # One attempt per nbh: a runtime that landed during a failed assign writes
-    # both create and create_failed. Adoptions assign nothing.
+    # One attempt per nbh, from its intent on: an assign whose outcome is not
+    # known yet (its intent is still open) may well have reached Colab. Not
+    # counted: one that failed before its POST (posted: false) and adoptions,
+    # which assign nothing.
+    events = ("runtime.assigning", "runtime.create", "runtime.create_failed")
+    rows = [item for item in ledger.entries()
+            if item.get("profile") == profile.name and item.get("event") in events and item.get("purpose") != "adopt"]
+    unposted = {item.get("nbh") for item in rows
+                if item.get("event") == "runtime.create_failed" and item.get("posted") is False and item.get("nbh")}
     attempts: dict = {}
-    for index, item in enumerate(ledger.entries()):
-        if (item.get("profile") != profile.name or item.get("purpose") == "adopt"
-                or item.get("event") not in ("runtime.create", "runtime.create_failed")):
+    for index, item in enumerate(rows):
+        if item.get("nbh") in unposted:
             continue
         at = _parse(item.get("at"))
         if at and at >= since:

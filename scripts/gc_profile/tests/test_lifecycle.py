@@ -226,13 +226,16 @@ def test_down_all_releases_a_reconciled_runtime(colab, run_cli):
 
 
 def test_abandoned_intent_is_closed_and_a_live_one_left_alone(colab):
-    ledger.record("runtime.assigning", profile="alpha", nbh="DEAD", backend="tunnel", pid=2 ** 30)
+    old = "2020-01-01T00:00:00Z"
+    ledger.record("runtime.assigning", profile="alpha", nbh="DEAD", backend="tunnel", pid=2 ** 30, at=old)
+    ledger.record("runtime.assigning", profile="alpha", nbh="YOUNG", backend="tunnel", pid=2 ** 30)  # B1
     ledger.record("runtime.assigning", profile="alpha", nbh="BUSY", backend="tunnel")  # this process, just now
     asked = []
     colab["alpha"].find = lambda nbh, shape="standard": asked.append(nbh)
     runtimes.reconcile_intents(colab["alpha"], profile(), Output(quiet=True))
-    assert asked == ["DEAD"] and events("runtime.create_failed")[-1]["reason"] == "abandoned"
-    assert [i["nbh"] for i in ledger.open_items()] == ["BUSY"]
+    assert asked == ["DEAD", "YOUNG"] and [e["nbh"] for e in events("runtime.create_failed")] == ["DEAD"]
+    # Its process is gone, but Colab may still complete it: open until ASSIGN_GRACE has passed.
+    assert [i["nbh"] for i in ledger.open_items()] == ["YOUNG", "BUSY"]
 
 
 def test_sigterm_unwinds_like_ctrl_c():
@@ -490,9 +493,10 @@ def test_exec_without_code_never_waits_on_stdin(two_profiles, run_cli, monkeypat
     assert code == 2 and "-f -" in data["error"]["message"]
 
 
-def test_exec_reads_stdin_with_f_dash(monkeypatch):
-    monkeypatch.setattr("sys.stdin", io.StringIO("print(1)\n"))
-    assert runtimes._code_from(Namespace(file="-", code=[])) == "print(1)\n"
+def test_exec_reads_stdin_with_f_dash_as_utf8(monkeypatch):  # B4: not the console code page
+    code = "print('é')\n"
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(code.encode("utf-8")), encoding="cp1252"))
+    assert runtimes._code_from(Namespace(file="-", code=[])) == code
 
 
 # ---- A11, A17, A16: the keep-alive supervisor -------------------------------------------------------
@@ -814,17 +818,20 @@ def test_colab_passthrough_ledgers_what_it_creates(colab, monkeypatch):
     from gcprofile import upstream
 
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
-    monkeypatch.setattr(upstream, "exec_passthrough", lambda p, argv: session("gpu1", "m-g-1") or 0)
+    monkeypatch.setattr(upstream, "run_teeing_stderr", lambda p, argv, env=None: (session("gpu1", "m-g-1"), (0, ""))[1])
     assert cli.main(["colab", "--", "new", "-s", "gpu1"]) == 0
     entry = events("runtime.create")[-1]
     assert entry["endpoint"] == "m-g-1" and entry["purpose"] == "colab"
+    monkeypatch.setattr(upstream, "exec_passthrough", lambda p, argv: session("dev2", "m-s-2") or 0)
+    assert cli.main(["colab", "--", "exec", "-s", "dev2", "print(1)"]) == 0  # auto-created: ledgered too
+    assert events("runtime.create")[-1]["endpoint"] == "m-s-2"
 
 
 def test_colab_new_honours_the_cooldown(colab, monkeypatch, capsys):
     from gcprofile import upstream
 
     monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
-    monkeypatch.setattr(upstream, "exec_passthrough", lambda p, argv: pytest.fail("must not assign"))
+    monkeypatch.setattr(upstream, "run_teeing_stderr", lambda *a, **k: pytest.fail("must not assign"))
     throttle.note_throttled(profile())
     assert cli.main(["--json", "colab", "--", "new"]) == 1
     assert json.loads(capsys.readouterr().out)["error"]["reason"] == "throttled"
@@ -853,8 +860,8 @@ def test_usage_history_rolls_over(isolated, monkeypatch):
     ledger.usage_sample("p", {"currentBalance": 1}, source="t")
     monkeypatch.setattr(ledger, "COMPACT_BYTES", 1)
     ledger.usage_sample("p", {"currentBalance": 2}, source="t")
-    assert [r["balance"] for r in ledger.usage_history()] == [2]
     assert len(list(usage_path().parent.glob("usage-*.jsonl"))) == 1
+    assert [r["balance"] for r in ledger.usage_history()] == [1, 2]  # B19: rolled-over samples still count
 
 
 
@@ -897,3 +904,328 @@ def test_concurrency_holds_until_refused_then_releases_all(colab, run_cli, tmp_p
     monkeypatch.setattr(runtimes, "verify_gone", lambda *a, **k: None)  # the signals disagree
     code, _, _, data = run_cli("measure", "concurrency", "--max", "1", "--out", str(tmp_path / "runs2"), json_out=True)
     assert code == 1 and data["error"]["reason"] == "release_unverified" and data["releaseFailures"] == 1
+
+
+# ==== audit round 2 (B1 = round 2, finding 1) ===========================================================
+
+def failing_assign(api, error, *, posted=True):
+    def assign(**kwargs):
+        api.assign_posted = posted
+        raise error
+    api.assign = assign
+
+
+# ---- B1, B14, B15: an assign's intent closes only when its outcome is known ----------------------------
+
+@pytest.mark.parametrize("error", [GcError("network", "connection reset"), KeyboardInterrupt(),
+                                   ColabApiError("POST", "https://x/tun/m/assign", 502, "", context="assign")])
+def test_unknown_outcome_assign_keeps_its_intent_open(colab, error):
+    api = colab["alpha"]
+    failing_assign(api, error)
+    with pytest.raises(type(error)) as caught:
+        runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up")
+    assert not events("runtime.create_failed")
+    assert [i["event"] for i in ledger.open_items()] == ["runtime.assigning"]
+    if isinstance(error, GcError):
+        assert caught.value.details["assignOutcome"] == "unknown"
+    assert throttle.state(profile())["recentAssigns"] == 1  # it may have reached Colab: it counts
+
+
+def test_unknown_outcome_assign_is_recorded_when_it_lands_later(colab, run_cli):
+    api = colab["alpha"]
+    failing_assign(api, GcError("network", "reset"))
+    with pytest.raises(GcError):
+        runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up")
+    nbh = ledger.open_items()[0]["nbh"]
+    api.live, api.landed[nbh] = [listing("m-s-late")], {"endpoint": "m-s-late"}  # Colab finished it after all
+    intent = {k: v for k, v in ledger.open_items()[0].items() if k not in ("event", "at")}
+    ledger.record("runtime.assigning", **{**intent, "pid": 2 ** 30})  # as if that process had died
+    code, _, _, data = run_cli("down", "--all", json_out=True)
+    assert code == 0 and api.unassigned == ["m-s-late"]
+
+
+def test_refused_assign_closes_its_intent_with_the_cooldown(colab):  # B15
+    api = colab["alpha"]
+    failing_assign(api, ColabApiError("POST", "https://x/tun/m/assign", 503, "", context="assign"))
+    with pytest.raises(GcError) as caught:
+        runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up")
+    assert caught.value.reason == "throttled" and caught.value.details["retryAfterSeconds"] == 30 * 60
+    assert events("runtime.create_failed")[-1]["reason"] == "throttled" and not ledger.open_items()
+
+
+def test_assign_failing_before_its_post_is_closed_and_not_counted(colab):  # B14
+    api = colab["alpha"]
+    failing_assign(api, GcError("network", "preflight GET failed"), posted=False)
+    api.find = lambda *a, **k: pytest.fail("nothing can have landed")
+    with pytest.raises(GcError):
+        runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up")
+    assert events("runtime.create_failed")[-1]["posted"] is False and not ledger.open_items()
+    assert throttle.state(profile())["recentAssigns"] == 0
+
+
+def test_tunnel_assign_says_whether_it_posted():
+    from test_colab import FakeResponse, api_with
+
+    api = api_with([FakeResponse(401, {})])
+    with pytest.raises(GcError):
+        api.assign()
+    assert api.assign_posted is False
+    api = api_with([FakeResponse(200, {"token": "x"}), FakeResponse(200, {"endpoint": "m-s-9"})])
+    api.assign()
+    assert api.assign_posted is True
+
+
+# ---- B2: retrying `up NAME` after a killed up never makes a duplicate -----------------------------------
+
+def test_retried_up_takes_over_the_runtime_a_killed_up_got(colab, run_cli):
+    ledger.record("runtime.assigning", profile="alpha", name="w1", nbh="N1", shape="standard", backend="tunnel",
+                  purpose="up", pid=2 ** 30)
+    colab["alpha"].live = [listing("m-s-landed")]
+    colab["alpha"].landed["N1"] = {"endpoint": "m-s-landed"}
+    code, _, _, data = run_cli("up", "w1", json_out=True)
+    assert code == 0 and data["changed"] is False and data["recovered"] is True
+    assert data["endpoint"] == "m-s-landed" and colab["alpha"].assigned == []
+    assert runtimes._local_sessions(profile())["w1"].endpoint == "m-s-landed"
+
+
+def test_retried_up_takes_over_a_recorded_runtime_without_a_session(colab, run_cli):
+    colab["alpha"].live = [listing("m-s-1")]
+    created("m-s-1", name="w1", nbh="N1")  # killed between the ledger and the session file
+    code, _, _, data = run_cli("up", "w1", json_out=True)
+    assert code == 0 and data["recovered"] is True and colab["alpha"].assigned == []
+
+
+def test_retried_up_assigns_when_the_killed_one_got_nothing(colab, run_cli):
+    ledger.record("runtime.assigning", profile="alpha", name="w1", nbh="N1", backend="tunnel", pid=2 ** 30)
+    code, _, _, data = run_cli("up", "w1", json_out=True)
+    assert code == 0 and data["changed"] is True and colab["alpha"].assigned == ["m-s-new0"]
+
+
+# ---- B3: sweeps name the profiles they skip, and fail when they reach none --------------------------------
+
+@pytest.mark.parametrize("argv", [["ps", "--all"], ["down", "--all-profiles"], ["usage", "--all"],
+                                  ["whoami", "--all"]])
+def test_sweeps_fail_when_no_profile_is_signed_in(two_profiles, run_cli, argv):
+    code, _, _, data = run_cli(*argv, json_out=True)
+    assert code == 1 and data["error"]["reason"] == "no_signed_in_profiles"
+    assert {s["profile"] for s in data["error"]["details"]["skippedProfiles"]} == {"alpha", "beta"}
+
+
+def test_sweeps_name_the_profiles_they_skip(colab, run_cli):
+    SecretStore(profile_dir("beta")).delete("token")
+    for argv in (["ps", "--all"], ["down", "--all-profiles"]):
+        code, _, _, data = run_cli(*argv, json_out=True)
+        assert code == 0 and data["skippedProfiles"] == [{"profile": "beta", "reason": "not_signed_in"}]
+
+
+# ---- B5: a keep-alive that gave up is visible and resumable ------------------------------------------------
+
+def test_a_keepalive_that_gave_up_is_flagged_and_resumed(colab, run_cli, monkeypatch):
+    colab["alpha"].live = [listing("m-s-1")]
+    session("dev", "m-s-1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps(
+        {"state": "stopped", "stopReason": "too_many_failures", "intervalMinutes": 15, "mode": "exec", "maxHours": 5}))
+    _, _, _, data = run_cli("ps", json_out=True)
+    row = data["runtimes"][0]
+    assert row["keepaliveStopped"] is True and row["keepaliveStopReason"] == "too_many_failures"
+    _, _, _, data = run_cli("doctor", "--offline", json_out=True)
+    assert any(c["check"] == "keepalive alpha/dev" and c["state"] == "warn" for c in data["checks"])
+    started = []
+    monkeypatch.setattr(keepalive, "start", lambda p, name, **k: started.append((name, k)) or {"name": name})
+    run_cli("keepalive", "resume", json_out=True)
+    assert started == [("dev", {"interval_minutes": 15.0, "mode": "exec", "max_hours": 5.0})]
+
+
+def test_a_keepalive_stopped_on_purpose_is_not_flagged(colab, run_cli, monkeypatch):
+    colab["alpha"].live = [listing("m-s-1")]
+    session("dev", "m-s-1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "stopped", "stopReason": "max_hours"}))
+    _, _, _, data = run_cli("ps", json_out=True)
+    assert data["runtimes"][0]["keepaliveStopped"] is False
+    monkeypatch.setattr(keepalive, "start", lambda *a, **k: pytest.fail("nothing to resume"))
+    run_cli("keepalive", "resume", json_out=True)
+
+
+def test_ps_prune_records_why_the_keepalive_stopped(colab, run_cli):  # B19
+    session("dev", "m-s-1")
+    colab["alpha"].proxy = False  # the runtime's own proxy says it is gone
+    keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "running", "pid": 2 ** 30}))
+    run_cli("ps", json_out=True)
+    assert events("keepalive.stop")[-1]["reason"] == "runtime gone"
+
+
+# ---- B6: a release is verified through a briefly unverifiable listing ---------------------------------------
+
+def test_verify_gone_retries_an_unverified_listing(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    api = FakeApi()
+    answers = [GcError("listing_unverified", "the meter lags"), None]
+
+    def assignments():
+        answer = answers.pop(0)
+        if answer is not None:
+            raise answer
+        return []
+
+    api.assignments = assignments
+    assert runtimes.verify_gone(api, endpoint="m-s-1", released=True) is True
+
+
+# ---- B8: --cpu re-rolls stay inside the assign budget and never fail over -----------------------------------
+
+def test_cpu_reroll_stops_at_the_assign_budget(colab, monkeypatch):
+    monkeypatch.setenv("GC_PROFILE_ASSIGN_BUDGET", "3")
+    created("m-s-old", nbh="OLD")  # one assign already made in the window
+    monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: "Intel")
+    with pytest.raises(GcError) as caught:
+        runtimes._assign_matching(colab["alpha"], profile(), "w1", "standard",
+                                  Namespace(cpu="EPYC", max_tries=5, force=False, label=[]), Output(quiet=True))
+    assert caught.value.reason == "cpu_not_matched" and caught.value.details["budgetLimited"] is True
+    assert len(colab["alpha"].assigned) == 2 and len(caught.value.details["attempts"]) == 2
+
+
+def test_cpu_reroll_refused_midway_does_not_fail_over(colab, run_cli, monkeypatch):
+    monkeypatch.setattr(runtimes, "_cpu_model", lambda p, n: "Intel")
+    api = colab["alpha"]
+    original = api.assign
+
+    def assign(**kwargs):
+        if api.assigned:
+            api.assign_posted = True
+            raise ColabApiError("POST", "https://x/tun/m/assign", 503, "", context="assign")
+        return original(**kwargs)
+
+    api.assign = assign
+    code, _, _, data = run_cli("up", "w1", "--cpu", "EPYC", "--profiles", "a-pro,b", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "cpu_not_matched"
+    assert data["error"]["details"]["cause"]["reason"] == "throttled" and colab["beta"].assigned == []
+
+
+# ---- B9: an interrupted cell kills the command it started ----------------------------------------------------
+
+class FakeChild:
+    pid = 4242
+
+    def __init__(self, argv, **kwargs):
+        assert kwargs["start_new_session"] is True
+        chunks = [b"out\n"]
+        self.stdout = SimpleNamespace(read1=lambda n: chunks.pop(0) if chunks else b"")
+        self.stderr = SimpleNamespace(read1=lambda n: b"")
+        self.returncode = 0
+
+    def wait(self):
+        return 0
+
+
+class TextChild(FakeChild):
+    def __init__(self, argv, **kwargs):
+        super().__init__(argv, **kwargs)
+        self.stdout = iter(["line\n"])
+
+
+@pytest.mark.parametrize("make_code, child", [(lambda: runtimes._shell_wrapper("sleep 100"), FakeChild),
+                                               (lambda: __import__("gcprofile.measure").measure._run_code("probe.py", []),
+                                                TextChild)])
+def test_an_interrupted_cell_kills_its_child_group(monkeypatch, make_code, child):
+    import os
+    import subprocess
+    import sys
+
+    killed = []
+    monkeypatch.setattr(subprocess, "Popen", child)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append(pid), raising=False)
+    monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
+
+    class Console:
+        def __init__(self, interrupt):
+            self.interrupt = interrupt
+
+        def write(self, text):
+            if text and self.interrupt:
+                raise KeyboardInterrupt  # what the kernel raises in the cell on an interrupt
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "stdout", Console(interrupt=False))
+    exec(compile(make_code(), "<cell>", "exec"), {})
+    assert killed == []  # a command that finishes keeps its background jobs
+    monkeypatch.setattr(sys, "stdout", Console(interrupt=True))
+    with pytest.raises(KeyboardInterrupt):
+        exec(compile(make_code(), "<cell>", "exec"), {})
+    assert killed == [4242]
+
+
+# ---- B10, B12: what reaches stdout ------------------------------------------------------------------------------
+
+def test_stdout_keeps_lf_newlines(two_profiles, monkeypatch):
+    import sys
+
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(raw, encoding="utf-8", newline=None)  # translates \n to os.linesep
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(io.BytesIO(), encoding="utf-8"))
+    assert cli.main(["version", "--json"]) == 0
+    stdout.flush()
+    assert b"\n" in raw.getvalue() and b"\r\n" not in raw.getvalue()
+
+
+def test_proxy_errors_are_text_on_stderr_even_with_json_env(colab, run_cli, monkeypatch):
+    monkeypatch.setenv("GC_PROFILE_JSON", "1")
+    code, out, err, _ = run_cli("proxy", "gone")
+    assert code == 1 and out == "" and "No runtime 'gone'" in err and not err.lstrip().startswith("{")
+
+
+# ---- B13, B17: measurement runs ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("argv", [["measure", "concurrency"], ["measure", "lifetime"]])
+def test_experiments_that_cannot_sign_in_open_nothing(colab, run_cli, tmp_path, argv):
+    colab["alpha"] = AuthRequired("alpha")
+    runs = tmp_path / "runs"
+    code, _, _, data = run_cli(*argv, "--out", str(runs), json_out=True)
+    assert code == 1 and data["error"]["reason"] == "auth_required"
+    assert not events("measure.start") and list(runs.iterdir()) == []
+
+
+def test_run_ids_are_unique_within_one_second(tmp_path, monkeypatch):
+    from gcprofile import measure
+
+    monkeypatch.setattr(measure, "stamp", lambda: "20260101T000000Z")
+    first, second = measure._new_run_dir(tmp_path, "alpha-standard-1"), measure._new_run_dir(tmp_path, "alpha-standard-1")
+    assert first[0] != second[0] and first[1].is_dir() and second[1].is_dir()
+
+
+def test_a_crashing_run_does_not_lose_the_others(colab, run_cli, monkeypatch, tmp_path):
+    from gcprofile import measure
+
+    monkeypatch.setattr(measure, "_exec", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("bug")))
+    code, _, _, data = run_cli("measure", "run", "--count", "2", "--out", str(tmp_path), json_out=True)
+    assert code == 1 and [r["error"]["reason"] for r in data["runs"]] == ["internal", "internal"]
+    assert len(colab["alpha"].unassigned) == 2 and colab["alpha"].live == []  # both released
+    assert len(events("measure.finish")) == 2
+
+
+# ---- B16: `colab new` goes through the assign safety net ---------------------------------------------------------
+
+def test_colab_new_holds_the_lock_and_honours_a_throttle(colab, monkeypatch):
+    import filelock
+
+    from gcprofile import upstream
+
+    monkeypatch.setattr("gcprofile.oauth.load_credentials", lambda p: None)
+    seen = {}
+
+    def run(p, argv, env=None):
+        try:
+            filelock.FileLock(str(profile_dir("alpha") / "locks" / "assign.lock"), timeout=0).acquire()
+            seen["locked"] = False
+        except filelock.Timeout:
+            seen["locked"] = True
+        seen["env"] = env
+        return 1, "[colab] Backend returned HTTP 503 while allocating a CPU runtime.\n"
+
+    monkeypatch.setattr(upstream, "run_teeing_stderr", run)
+    assert cli.main(["colab", "--", "new"]) == 1
+    assert seen == {"locked": True, "env": {"COLAB_CLI_ASSIGN_RETRIES": "0"}}
+    assert throttle.state(profile())["cooldownUntil"] and throttle.state(profile())["recentAssigns"] == 1
+    assert events("runtime.create_failed")[-1]["reason"] == "throttled"

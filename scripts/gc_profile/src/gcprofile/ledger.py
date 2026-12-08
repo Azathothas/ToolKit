@@ -160,5 +160,9 @@ def usage_sample(profile: str, info: dict, *, source: str) -> dict:
 
 
 def usage_history(profile: str | None = None) -> list[dict]:
-    rows = read_jsonl(usage_path())
+    """Every meter sample, oldest first: the rolled-over files (their stamps sort by time), then the live one."""
+    live = usage_path()
+    rows: list[dict] = []
+    for path in [*sorted(live.parent.glob("usage-*.jsonl")), live]:
+        rows += read_jsonl(path)
     return [r for r in rows if profile is None or r.get("profile") == profile]

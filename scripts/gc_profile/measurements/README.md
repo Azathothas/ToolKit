@@ -109,7 +109,7 @@ The runsc failure is worth reporting to PodUtils/podvm with `podutils.json`.
 | concurrent CPU runtimes per account | **3**. The 4th assign gets HTTP 412 (`too_many_assignments`) |
 | billing of concurrent runtimes | linear: 0.08, 0.16, 0.24 CU/h |
 | allocation rate limit | **per account**. After a burst of 6-10 assigns in about 20 min, POST assign returns HTTP 503 (Google's generic HTML error page) for 9 and then 27 minutes on both shapes, while the second account assigned normally at the same time. The pattern fits a slowly refilling quota. gc_profile reconciles and ledgers each failure; see `experiments/throttle-recovery-acct1.jsonl` |
-| unassign | HTTP 204; a second unassign is 404 (gc_profile treats both as released) |
+| unassign | HTTP 204; a second unassign is 404. A 404 alone proves nothing (the runtime may be gone, or the route may have moved): gc_profile closes the ledger entry only when the listing and a second signal agree it is gone |
 | keep-alive route | `GET /tun/m/<endpoint>/keep-alive/` answers 200 |
 | native SSH on Windows | works with Git's OpenSSH and Windows' OpenSSH, about 7-10 s to a shell; no Tailscale needed |
 | file transfer (contents API) | 20 MB up in 15 s, down in 7 s, checksums equal |
@@ -120,7 +120,7 @@ The runsc failure is worth reporting to PodUtils/podvm with `podutils.json`.
 
 ```bash
 gc_profile measure run --shape all --count 2 --repeats 3 --only probe,bench,podutils --out measurements/runs
-gc_profile measure run --shape all --count 8 --only probe --out measurements/lottery
+gc_profile -p ACCOUNT measure run --shape standard --count 5 --only probe --out measurements/lottery  # one account's whole assign budget (5 per 20 min): repeat per account or later
 gc_profile measure concurrency --max 8 --out measurements/experiments
 gc_profile measure lifetime --keepalive none --warmup --max-hours 6 --out measurements/experiments
 gc_profile measure summarize measurements/runs --markdown measurements/summary.md

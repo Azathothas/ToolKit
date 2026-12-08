@@ -59,7 +59,14 @@ they create appear in the official CLI's `sessions.json`.
 (`new`, or `ssh`/`exec` without an existing session, which auto-create one)
 bypasses gc_profile's assign path, so the passthrough compares the profile's
 sessions before and after and records any new runtime as `runtime.create`
-(`purpose: colab`); `new` is held to the assign budget and cooldown first.
+(`purpose: colab`). `new` goes through as much of the assign path as it can
+without knowing the official CLI's nbh: it runs under the profile's assign
+lock after the budget and cooldown check, with `COLAB_CLI_ASSIGN_RETRIES=0`
+(the official CLI otherwise repeats a 503'd POST three times); its stderr is
+shown and read, so a failure is recorded as `runtime.create_failed` (counted
+by the budget) and a reported HTTP 503/429 starts the cooldown. A `new`
+killed mid-assign leaves no intent: only the session file the official CLI
+writes, if it gets that far, can reveal it.
 
 ## Sign-in
 
@@ -155,7 +162,7 @@ by design:
 | answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
 | throttles an account (503 HTML, or 429, on POST assign) | `throttled` + per-account cooldown file (30 min, doubling to 60); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the 3-runtime cap; `up --profiles` fails over |
-| kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess) | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; a hard kill leaves `runtime.assigning`, which `ps` / `down --all` reconcile by nbh |
+| kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate |
 | leaves a kernel busy (an exec that timed out, Ctrl-C) | the cell is interrupted (`POST /api/kernels/<id>/interrupt`) if it was ours and had started; a command that finds the kernel busy fails `kernel_busy` |
 | redirects an API call (to sign-in or elsewhere) | `auth_redirect` / `redirected`, never parsed as data |
 | returns a google.rpc ErrorInfo | its own slug: `public_api_disabled`, `quota_project_denied`, `scope_insufficient` |
@@ -184,8 +191,13 @@ The launchers run `uv sync` as its own step and then `uv run --no-sync python
 files uv would replace; the sync then fails with a warning and the installed
 version runs, instead of every call failing until those processes exit. The
 warning is printed even with `-q` (as `{"event": "env_sync_failed", ...}`
-with `--json` / `GC_PROFILE_JSON=1`): after a pull that adds a dependency,
+with `--json` / `GC_PROFILE_JSON=1`, which every launcher looks for among
+gc_profile's own words, before `--`): after a pull that adds a dependency,
 new source on old packages fails at import, and this line is the only clue.
+`gc_profile.ps1` runs its native commands with `$ErrorActionPreference =
+'Continue'`: Windows PowerShell 5.1 turns a native command's redirected
+stderr into an error record, which `'Stop'` would throw before the fallback
+runs.
 
 ## Ledger
 
@@ -200,15 +212,23 @@ nbh; `runtime.release`/`runtime.gone`, `keepalive.stop`, `tailscale.leave`,
 supervisor write `runtime.gone` when Colab reclaims a runtime on its own.
 
 - `runtime.assigning` is written before every assign request, so a process
-  killed between the POST and its `runtime.create` still leaves the nbh;
-  `ps` and `down --all` ask Colab for it (`GET assign?nbh=`) once the
-  process is gone (or 30 minutes passed): a runtime that landed is recorded
-  as created (managed, released by `down --all`), an empty one is closed as
-  `create_failed` / `abandoned`.
+  killed between the POST and its `runtime.create` still leaves the nbh.
+  The assigning process closes it with `create_failed` only when nothing can
+  land: the request never reached the POST (`posted: false`), or Colab
+  refused it (a 4xx, a throttle, a finished public-API operation's error)
+  and `GET assign?nbh=` confirms nothing is there. A network error, a 5xx or
+  an interruption leaves it open (`error.details.assignOutcome: "unknown"`).
+  `ps`, `down --all` and `up NAME` (for that name) ask Colab for an open
+  intent once its process is gone (or 30 minutes passed): a runtime that
+  landed is recorded as created (managed, released by `down --all`, taken
+  over by a retried `up NAME`); an empty one is closed as `create_failed` /
+  `abandoned` only once the intent is 15 minutes old (`ASSIGN_GRACE`), since
+  Colab may still complete it.
 - `runtime.create` records the `backend` (tunnel when absent: older lines),
   optional `labels` (`up --label`), and `purpose` (`up`, `measure`, `adopt`,
-  `colab`, ...). The assign budget counts creates and failures once per nbh
-  and ignores adoptions.
+  `colab`, ...). The assign budget counts each nbh once from its intent on
+  (so an assign of unknown outcome counts), and ignores adoptions and
+  failures that never reached the POST.
 - `tailscale.leave` is written only when the node logged out, or its key was
   a minted ephemeral one; a node joined with an `--authkey-file` key that
   could not log out stays open.

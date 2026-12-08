@@ -256,6 +256,11 @@ class ColabApi:
     # An empty listing is believed only if the meter agrees; on the tunnel the
     # meter is the same service, so "meter unreachable" also refuses.
     meter_required = True
+    # Whether the last assign() reached its allocating request: an assign that
+    # failed before it cannot have created anything (and did not feed the
+    # throttle). True until an assign says otherwise, so callers that never
+    # assigned through this object assume the worst.
+    assign_posted = True
 
     def __init__(self, credentials, *, quota_project: str | None = None, retries: int = 3):
         from google.auth.transport.requests import AuthorizedSession
@@ -367,6 +372,7 @@ class ColabApi:
         a throttled POST is not repeated (every attempt extends the window);
         it only re-reads the same nbh once, in case it landed anyway.
         """
+        self.assign_posted = False
         if shape not in SHAPES:
             raise GcError("bad_shape", f"Unknown shape '{shape}'. Use: {', '.join(SHAPES)}.")
         nbh = nbh or notebook_hash()
@@ -390,6 +396,7 @@ class ColabApi:
                 raise GcError("assign_unexpected", "Colab's assign preflight returned no token.",
                               details={"keys": sorted(probe)})
             try:
+                self.assign_posted = True
                 result = self._request("POST", url, params=params, headers={"X-Goog-Colab-Token": xsrf},
                                        retry=False, context="assign") or {}
                 if not result.get("endpoint"):
@@ -576,11 +583,13 @@ class PublicApi(ColabApi):
 
     def assign(self, *, shape: str = "standard", nbh: str | None = None, variant: str | None = None,
                accelerator: str | None = None) -> tuple[dict, str]:
+        self.assign_posted = False
         if shape not in PUBLIC_SHAPES:
             raise GcError("bad_shape", f"Unknown shape '{shape}'. Use: {', '.join(PUBLIC_SHAPES)}.")
         nbh = nbh or notebook_hash()
         runtime_id = runtime_id_for(nbh)
         body = {"runtimeSpec": {"variant": "VARIANT_CPU", "accelerator": "NONE", "shape": PUBLIC_SHAPES[shape]}}
+        self.assign_posted = True
         try:
             operation = self._request("POST", f"{PUBLIC_API}/runtimes",
                                       params={"runtimeId": runtime_id, "requestId": str(uuid.uuid4())},

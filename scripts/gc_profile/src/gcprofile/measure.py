@@ -14,13 +14,11 @@ Experiments that observe Colab itself:
 
 from __future__ import annotations
 
-import argparse
 import base64
 import json
 import os
 import time
 import uuid
-from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 
@@ -82,6 +80,18 @@ def _out_root(value: str | None) -> Path:
     return root
 
 
+def _new_run_dir(root: Path, label: str) -> tuple[str, Path]:
+    """A fresh run directory and its ID: unique even for runs started in the same second."""
+    for _ in range(8):
+        run_id = f"{stamp()}-{label}-{uuid.uuid4().hex[:4]}"
+        try:
+            (root / run_id).mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return run_id, root / run_id
+    raise GcError("run_dir_exists", f"Could not create a new run directory under {root}.")
+
+
 def _shapes(value: str) -> list[str]:
     from .runtimes import SHAPE_ALIASES
 
@@ -114,14 +124,24 @@ def _upload_code(files: dict[str, bytes]) -> str:
 
 
 def _run_code(script: str, args: list[str]) -> str:
-    """Kernel code that runs a guest script as a child process and streams its output."""
+    """Kernel code that runs a guest script as a child process and streams its output.
+
+    As with `sh`, an interrupted cell (the idle timeout, Ctrl-C) kills the
+    script's whole process group rather than leave it running on the kernel.
+    """
+    from .runtimes import _KILL_GROUP
+
     argv = ["python3", f"{GUEST_DIR}/{script}", *args]
-    return ("import subprocess, sys\n"
+    return ("import os as _os, signal as _sg, subprocess, sys\n"
             f"_p = subprocess.Popen({argv!r}, cwd='/content', stdout=subprocess.PIPE, "
-            "stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1)\n"
-            "for _line in _p.stdout:\n"
-            "    print(_line, end='', flush=True)\n"
-            "_p.wait()\n"
+            "stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1, start_new_session=True)\n"
+            "try:\n"
+            "    for _line in _p.stdout:\n"
+            "        print(_line, end='', flush=True)\n"
+            "    _p.wait()\n"
+            "except BaseException:\n"
+            + _KILL_GROUP +
+            "    raise\n"
             "print(f'GCP_EXIT {_p.returncode}', flush=True)\n")
 
 
@@ -199,9 +219,11 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
 
     # Sign in first: a run that cannot start leaves no directory and no open ledger item.
     api = api_for(profile)
-    run_id = f"{stamp()}-{profile.name}-{shape}-{index}"
-    run_dir = root / run_id
-    run_dir.mkdir(parents=True)
+    try:
+        run_id, run_dir = _new_run_dir(root, f"{profile.name}-{shape}-{index}")
+    except BaseException:
+        api.close()
+        raise
     manifest: dict = {"schema": 1, "kind": "measure", "run": run_id, "profile": profile.name, "email": profile.email,
                       "shape": shape, "steps": steps, "repeats": args.repeats, "quick": args.quick,
                       "startedAt": iso(), "timings": {}, "results": {}}
@@ -317,6 +339,9 @@ def cmd_run(args, out: Output):
                 runs.append(_measure_one(profile, shape, steps, args, out, root, index))
             except GcError as error:  # e.g. sign-in: keep the runs already done in the answer
                 runs.append({"run": None, "shape": shape, "ok": False, "error": error.as_dict()})
+            except Exception as error:  # a bug in one run: still report the others (and release: see finally)
+                runs.append({"run": None, "shape": shape, "ok": False,
+                             "error": {"reason": "internal", "message": f"{type(error).__name__}: {error}"}})
     out.result({"profile": profile.name, "runs": runs},
                lambda d: print(table([[r["run"], "ok" if r["ok"] else "FAILED", r.get("endpoint"), r.get("ratePerHour"),
                                        (r.get("error") or {}).get("message", "")]
@@ -462,9 +487,13 @@ def cmd_lifetime(args, out: Output):
     profile = Config.load().resolve(getattr(args, "profile", None))
     shape = _shapes(args.shape)[0]
     root = _out_root(args.out)
-    run_id = f"{stamp()}-{profile.name}-lifetime-{shape}-{args.keepalive}"
-    run_dir = root / run_id
-    run_dir.mkdir(parents=True)
+    # Sign in first: an experiment that cannot start leaves no directory and no open ledger item.
+    assign_api = api_for(profile)
+    try:
+        run_id, run_dir = _new_run_dir(root, f"{profile.name}-lifetime-{shape}-{args.keepalive}")
+    except BaseException:
+        assign_api.close()
+        raise
     name = f"life{uuid.uuid4().hex[:4]}"
     manifest = {"schema": 1, "kind": "lifetime", "run": run_id, "profile": profile.name, "shape": shape,
                 "keepalive": args.keepalive, "intervalMinutes": args.interval, "pollMinutes": args.poll,
@@ -474,7 +503,7 @@ def cmd_lifetime(args, out: Output):
     gone_at = None
     start = time.monotonic()
     try:
-        with api_for(profile) as api:
+        with assign_api as api:
             response, _nbh, _seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="lifetime",
                                                       run=run_id)
         endpoint = response["endpoint"]
@@ -517,7 +546,7 @@ def cmd_lifetime(args, out: Output):
         manifest["finishedAt"] = iso()
         manifest["survivedMinutes"] = gone_at if gone_at is not None else round((time.monotonic() - start) / 60, 1)
         manifest["reclaimed"] = gone_at is not None
-        keepalive.stop(profile, name, quiet=True)
+        keepalive.stop(profile, name, reason="measurement finished")
         if endpoint is not None:
             if gone_at is None:
                 try:
@@ -551,14 +580,15 @@ def cmd_concurrency(args, out: Output):
 
     profile = Config.load().resolve(getattr(args, "profile", None))
     shape = _shapes(args.shape)[0]
-    run_id = f"{stamp()}-{profile.name}-concurrency-{shape}"
-    run_dir = _out_root(args.out) / run_id
-    run_dir.mkdir(parents=True)
-    ledger.record("measure.start", profile=profile.name, run=run_id, key=run_id, kind="concurrency")
+    root = _out_root(args.out)
     held: list[str] = []
     refusal = None
     releases: list[dict] = []
+    completed = False
+    # Sign in first: an experiment that cannot start leaves no directory and no open ledger item.
     with api_for(profile, retries=1) as api:
+        run_id, run_dir = _new_run_dir(root, f"{profile.name}-concurrency-{shape}")
+        ledger.record("measure.start", profile=profile.name, run=run_id, key=run_id, kind="concurrency")
         try:
             for index in range(args.max):
                 try:
@@ -576,15 +606,18 @@ def cmd_concurrency(args, out: Output):
                                                        "rate": meter.get("consumptionRateHourly"),
                                                        "assignments": meter.get("assignmentsCount")})
                 out.info(f"[{run_id}] holding {len(held)} (account rate {meter.get('consumptionRateHourly')} CU/h)")
+            completed = True
         finally:
+            # Even when interrupted: release what is held, then close the run in the ledger.
             for endpoint in held:
                 releases.append(release_tracked(api, profile, endpoint, name=None, run=run_id))
-    failed = [r for r in releases if r["error"] is not None or r["verifiedGone"] is False]
-    result = {"kind": "concurrency", "run": run_id, "shape": shape, "maxHeld": len(held), "refusal": refusal,
-              "limitReached": bool(refusal and refusal.get("reason") == "too_many_assignments"),
-              "releases": releases, "releaseFailures": len(failed)}
-    write_json(run_dir / "manifest.json", result)
-    ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id, ok=not failed, dir=str(run_dir))
+            failed = [r for r in releases if r["error"] is not None or r["verifiedGone"] is False]
+            result = {"kind": "concurrency", "run": run_id, "shape": shape, "maxHeld": len(held), "refusal": refusal,
+                      "limitReached": bool(refusal and refusal.get("reason") == "too_many_assignments"),
+                      "releases": releases, "releaseFailures": len(failed)}
+            write_json(run_dir / "manifest.json", result)
+            ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id,
+                          ok=completed and not failed, dir=str(run_dir))
 
     def human(d):
         print(f"held {d['maxHeld']} {shape} runtime(s) at once; "

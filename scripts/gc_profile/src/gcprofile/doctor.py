@@ -230,11 +230,20 @@ def run(args, out: Output):
                          else f"nothing left open ({data_dir() / 'ledger.jsonl'})",
                          level="warn", fix="gc_profile ps --all  (closes what is confirmed gone), then gc_profile down ENDPOINT"))
     if config is not None:
+        from .runtimes import _local_sessions
+
         for profile in config.all_profiles():
-            for status in keepalive.all_status(profile):
+            statuses = keepalive.all_status(profile)
+            sessions = _local_sessions(profile) if any(keepalive.gave_up(s) for s in statuses) else {}
+            for status in statuses:
                 if status.get("state") == "dead":
-                    checks.append(_check(f"keepalive {profile.name}/{status['name']}", False, "supervisor died",
-                                         level="warn", fix=f"gc_profile -p {profile.name} keepalive resume"))
+                    problem = "supervisor died"
+                elif keepalive.gave_up(status) and status["name"] in sessions:
+                    problem = f"supervisor gave up ({status['stopReason']}) while the runtime still has a session"
+                else:
+                    continue
+                checks.append(_check(f"keepalive {profile.name}/{status['name']}", False, problem,
+                                     level="warn", fix=f"gc_profile -p {profile.name} keepalive resume"))
     failed = [c for c in checks if c["state"] == "error"]
 
     def human(d):

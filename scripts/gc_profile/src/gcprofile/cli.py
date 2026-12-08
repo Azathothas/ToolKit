@@ -174,7 +174,9 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            # newline="\n": no \n -> \r\n on Windows, so remote output streamed by
+            # exec/sh (`sh dev -- cat x.sh > x.sh`) keeps its bytes, as with ssh.
+            stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
         except (AttributeError, ValueError):
             pass
     head, tail = split_argv(argv)
@@ -187,7 +189,9 @@ def main(argv: list[str] | None = None) -> int:
             args.tail = tail
         if getattr(args, "config", None):
             os.environ["GC_PROFILES_CONFIG"] = os.path.abspath(os.path.expanduser(args.config))
-        out = Output(json_mode=args.json or env_json, quiet=args.quiet)
+        # A ProxyCommand's stdout is the SSH byte stream: its errors are always text on
+        # stderr, where ssh shows them, even with GC_PROFILE_JSON=1 exported.
+        out = Output(json_mode=(args.json or env_json) and args.command != "proxy", quiet=args.quiet)
         if not getattr(args, "command", None):
             args.command = "list"
         _interrupt_on_termination()
@@ -295,6 +299,33 @@ def _signed_in(name: str) -> bool:
     from .secrets import SecretStore
 
     return SecretStore(profile_dir(name)).exists("token")
+
+
+def signed_in_profiles(config: Config) -> tuple[list, list[dict]]:
+    """The targets of an --all / --all-profiles sweep, and the profiles it skips.
+
+    A sweep that reaches no profile fails: with the wrong GC_PROFILES_CONFIG
+    or HOME, or after the grants were removed, "ok, nothing" would hide
+    runtimes that still bill. Skipped profiles are part of the answer.
+    """
+    targets, skipped = [], []
+    for profile in config.all_profiles():
+        if _signed_in(profile.name):
+            targets.append(profile)
+        else:
+            skipped.append({"profile": profile.name, "reason": "not_signed_in"})
+    if not targets:
+        raise GcError("no_signed_in_profiles",
+                      f"No profile in {config_path()} is signed in"
+                      + (f" ({', '.join(s['profile'] for s in skipped)} are not)." if skipped else "."),
+                      hint="Sign one in (gc_profile login -p NAME), or check GC_PROFILES_CONFIG / HOME.",
+                      details={"skippedProfiles": skipped})
+    return targets, skipped
+
+
+def print_skipped(skipped: list[dict]) -> None:
+    if skipped:
+        print("skipped (not signed in): " + ", ".join(s["profile"] for s in skipped), file=sys.stderr)
 
 
 def _account(name: str) -> dict | None:
@@ -648,8 +679,8 @@ def cmd_whoami(args, out: Output):
     from . import oauth
 
     config = Config.load()
-    targets = ([p for p in config.all_profiles() if _signed_in(p.name)] if args.all
-               else [config.resolve(getattr(args, "profile", None))])
+    targets, skipped = (signed_in_profiles(config) if args.all
+                        else ([config.resolve(getattr(args, "profile", None))], []))
     rows = []
     for profile in targets:
         row = {"profile": profile.name, "expected": profile.email}
@@ -677,8 +708,9 @@ def cmd_whoami(args, out: Output):
         print(table([[r["profile"], r.get("email") or "-", "yes" if r.get("ok") else "no",
                       "" if r.get("ok") else r["error"]["reason"]] for r in d["profiles"]],
                     ["PROFILE", "ACCOUNT", "OK", "PROBLEM"]))
+        print_skipped(d["skippedProfiles"])
 
-    out.result({"profiles": rows}, human,
+    out.result({"profiles": rows, "skippedProfiles": skipped}, human,
                error=rows_error([r for r in rows if not r.get("ok")], total=len(rows), what="profiles"))
 
 
@@ -731,8 +763,8 @@ def cmd_usage(args, out: Output):
                         ["AT", "PROFILE", "BALANCE", "RATE/H", "RUNTIMES", "SOURCE"]))
         out.result({"samples": rows}, human_history)
         return
-    targets = ([p for p in config.all_profiles() if _signed_in(p.name)] if args.all
-               else [config.resolve(getattr(args, "profile", None))])
+    targets, skipped = (signed_in_profiles(config) if args.all
+                        else ([config.resolve(getattr(args, "profile", None))], []))
     if args.all and len(targets) > 1:
         from concurrent.futures import ThreadPoolExecutor
 
@@ -749,8 +781,9 @@ def cmd_usage(args, out: Output):
                       r.get("hoursLeft") if r.get("hoursLeft") is not None else "-",
                       "" if r.get("ok") else r["error"]["reason"]] for r in d["profiles"]],
                     ["PROFILE", "BALANCE (CU)", "RATE (CU/h)", "RUNTIMES", "HOURS LEFT", "PROBLEM"]))
+        print_skipped(d["skippedProfiles"])
 
-    out.result({"profiles": rows}, human,
+    out.result({"profiles": rows, "skippedProfiles": skipped}, human,
                error=rows_error([r for r in rows if not r.get("ok")], total=len(rows), what="profiles"))
 
 
@@ -781,11 +814,12 @@ def cmd_colab(args, out: Output):
     """The official CLI, with what it creates put in the ledger.
 
     `colab new` (and `colab ssh`/`exec` without a session, which create one)
-    assign outside gc_profile's own path: `new` is held to the assign budget
-    and cooldown first, and any session that appears afterwards is recorded
-    as created, so ps, down --all and ledger --open see it.
+    assign outside gc_profile's own path: any session that appears afterwards
+    is recorded as created, so ps, down --all and ledger --open see it.
+    `new` also goes through the assign safety net, as far as it can without
+    knowing the official CLI's nbh: see _colab_new.
     """
-    from . import oauth, throttle, upstream
+    from . import oauth, upstream
     from .runtimes import _local_sessions
 
     profile = profile_from(args)
@@ -798,7 +832,7 @@ def cmd_colab(args, out: Output):
     # which checks no email and could bind the profile to another account.
     oauth.load_credentials(profile)
     if tail[0] == "new":
-        throttle.check(profile)
+        return _colab_new(profile, tail)
     before = {state.endpoint for state in _local_sessions(profile).values()}
     try:
         return upstream.exec_passthrough(profile, tail)
@@ -806,11 +840,52 @@ def cmd_colab(args, out: Output):
         _ledger_new_sessions(profile, before, tail[0])
 
 
-def _ledger_new_sessions(profile, before: set, command: str) -> None:
+# What the official CLI prints when Colab throttles an allocation (503; a 429 surfaces as "Too Many Requests").
+_THROTTLED_RE = r"Backend returned HTTP 503|Too Many Requests|\b429\b"
+
+
+def _colab_new(profile, tail: list[str]) -> int:
+    """`colab new`, held to the same rules as `up`.
+
+    Under the profile's assign lock (so it cannot burst with a parallel up):
+    budget and cooldown first; the official CLI's own POST retries are
+    turned off (a throttled POST is never repeated); afterwards a new session
+    is recorded as created, and a failure as `runtime.create_failed` - which
+    counts against the budget and, when the CLI reports a throttle, starts
+    the cooldown. A `new` killed mid-assign is found only through the session
+    the official CLI writes, if it gets that far: it uses its own nbh.
+    """
+    import re
+
+    from . import ledger, throttle, upstream
+    from .runtimes import _local_sessions
+
+    with throttle.assign_lock(profile):
+        throttle.check(profile)
+        before = {state.endpoint for state in _local_sessions(profile).values()}
+        code = 1
+        try:
+            code, stderr = upstream.run_teeing_stderr(profile, tail, env={"COLAB_CLI_ASSIGN_RETRIES": "0"})
+        finally:
+            created = _ledger_new_sessions(profile, before, "new")
+        if created:
+            throttle.note_success(profile)
+        elif code != 0:
+            throttled = re.search(_THROTTLED_RE, stderr) is not None
+            if throttled:
+                throttle.note_throttled(profile)
+            ledger.record("runtime.create_failed", profile=profile.name, purpose="colab", backend="tunnel",
+                          reason="throttled" if throttled else "colab_new_failed", exitCode=code)
+    return code
+
+
+def _ledger_new_sessions(profile, before: set, command: str) -> list[str]:
+    """Record the sessions the official CLI created; returns their endpoints."""
     from . import ledger
     from .runtimes import _local_sessions
 
     known = {i.get("endpoint") for i in ledger.open_items()}
+    created = []
     for name, state in _local_sessions(profile).items():
         if state.endpoint in before or state.endpoint in known:
             continue
@@ -818,6 +893,8 @@ def _ledger_new_sessions(profile, before: set, command: str) -> None:
                       endpoint=state.endpoint, key=state.endpoint, backend="tunnel", purpose="colab",
                       shape="highmem" if state.machine_shape == "HIGH_RAM" else "standard",
                       accelerator=state.accelerator, note=f"created by the official CLI (colab {command})")
+        created.append(state.endpoint)
+    return created
 
 
 @command("version")
