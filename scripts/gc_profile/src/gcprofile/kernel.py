@@ -83,8 +83,8 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
         if error.reason == "runtime_gone" or not still_valid:
             raise
         return store, state  # the refresh failed, the token it would replace still works for a while
-    state = _update(store, name, token=live.token or state.token, url=live.url or state.url,
-                    token_expires_at=_new_expiry(state, live)) or state
+    state = _update(store, name, endpoint=state.endpoint, token=live.token or state.token,
+                    url=live.url or state.url, token_expires_at=_new_expiry(state, live)) or state
     return store, state
 
 
@@ -101,15 +101,11 @@ def _new_expiry(state, live):
     return expires if expires > datetime.now(timezone.utc) else None
 
 
-def _update(store, name: str, **fields):
-    """Read-modify-write one session, so concurrent processes don't undo each other."""
-    current = store.get(name)
-    if current is None:
-        return None
-    for key, value in fields.items():
-        setattr(current, key, value)
-    store.add(current)
-    return current
+def _update(store, name: str, endpoint: str | None = None, **fields):
+    """Update one session in one step under the store's lock, so concurrent processes don't undo each other;
+    with `endpoint`, only while NAME still names that runtime (a down, or a later up, may have come between
+    the read and this write: a stale write never brings a released runtime back nor lands on another)."""
+    return store.update_if(name, endpoint, **fields)
 
 
 def _runtime_class():
@@ -173,7 +169,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     store, state = _fresh_state(profile, name, endpoint)
 
     def on_kernel(kernel_id):
-        _update(store, name, kernel_id=kernel_id)
+        _update(store, name, endpoint=state.endpoint, kernel_id=kernel_id)
 
     # Same kernel, but a websocket session id of our own: Jupyter closes an
     # older connection that reuses a session id, so a shared one would let a
@@ -247,7 +243,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
         ran = True  # the kernel ran our first cell: that is activity, and so is everything until we leave
         note_activity(profile, state.endpoint)
         threading.Thread(target=beat, daemon=True).start()
-        _update(store, name, running="gc_profile exec")
+        _update(store, name, endpoint=state.endpoint, running="gc_profile exec")
         marked = True  # only this exec's own marker is cleared below: a busy kernel's belongs to another
         try:
             outputs = runtime.execute_code(code, output_hook=hook, timeout=timeout or None)
@@ -273,7 +269,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
             if ran:
                 note_activity(profile, state.endpoint, refresh=True)
             if marked:
-                _update(store, name, running=None)
+                _update(store, name, endpoint=state.endpoint, running=None)
         finally:
             runtime.stop()
     result.stdout = "".join(out_parts)

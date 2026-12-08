@@ -302,7 +302,7 @@ def _measure_one(profile: Profile, shape: str, steps: list[str], args, out: Outp
                                        state=_local_sessions(profile).get(name),
                                        runtime_id=manifest.get("runtimeId"))
             if released["error"] is None:
-                _store(profile).remove(name)
+                _store(profile).remove_if(name, manifest["endpoint"])
             else:
                 out.warn(f"[{run_id}] RELEASE FAILED for {manifest['endpoint']}: {released['error']['message']} "
                          f"(retry: gc_profile -p {profile.name} down {manifest['endpoint']})")
@@ -568,7 +568,9 @@ def cmd_lifetime(args, out: Output):
                 forget_activity(profile, endpoint)
         release_error = (manifest.get("released") or {}).get("error")
         if release_error is None:
-            _store(profile).remove(name)  # a runtime that may still bill keeps its name, for `down`
+            # A runtime that may still bill keeps its name, for `down`; NAME is dropped only while it names it.
+            if endpoint is not None:
+                _store(profile).remove_if(name, endpoint)
         write_json(run_dir / "manifest.json", manifest)
         ledger.record("measure.finish", profile=profile.name, run=run_id, key=run_id,
                       ok="error" not in manifest and release_error is None, dir=str(run_dir))

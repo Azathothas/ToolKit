@@ -230,13 +230,16 @@ def require_sessions(profile: Profile) -> None:
 
 def ledger_new_sessions(profile: Profile, before: set, command: str) -> list[str]:
     """Record the sessions the official CLI created (endpoints not in `before`, nor open in the ledger: a
-    parallel `up` records its own); returns their endpoints."""
+    parallel `up` records its own; nor one gc_profile released or replaced: never new); returns their
+    endpoints."""
     from . import ledger
 
     known = {i.get("endpoint") for i in ledger.open_items()}
+    store = _store(profile)
+    released = store.tombstones()
     created = []
-    for name, state in _local_sessions(profile).items():
-        if state.endpoint in before or state.endpoint in known:
+    for name, state in store.list().items():
+        if state.endpoint in before or state.endpoint in known or state.endpoint in released:
             continue
         ledger.record("runtime.create", profile=profile.name, email=profile.email, name=name,
                       endpoint=state.endpoint, key=state.endpoint, backend="tunnel", purpose="colab",
@@ -274,12 +277,27 @@ def forget_gone(profile: Profile, name: str | None, endpoint: str, *, note: str)
     activity file, and record runtime.gone."""
     from . import ledger
 
-    store = _store(profile)
-    session = store.get(name) if name else None
-    if session is not None and session.endpoint == endpoint:
-        store.remove(name)
+    if name:
+        _store(profile).remove_if(name, endpoint)
     forget_activity(profile, endpoint)
     ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, note=note)
+
+
+def stop_bound_supervisor(profile: Profile, name: str | None, endpoint: str, *, reason: str) -> dict | None:
+    """Stop NAME's keep-alive only when it is bound to ENDPOINT (or records no endpoint, and NAME's session
+    still names ENDPOINT): never a supervisor of a later runtime that took the name. Its answer, or None."""
+    from . import keepalive
+
+    if not name:
+        return None
+    bound = keepalive.status(profile, name).get("endpoint")
+    if bound is None:
+        session = _local_sessions(profile).get(name)
+        if session is None or session.endpoint != endpoint:
+            return None
+    elif bound != endpoint:
+        return None
+    return keepalive.stop(profile, name, reason=reason)
 
 
 def _owner(profile: Profile, name: str | None, endpoint: str, records: list[dict]) -> str | None:
@@ -943,7 +961,7 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                                   "can confirm it is gone (its proxy cannot be asked, the meter is unavailable).",
                                   hint="Refusing to assign a duplicate; retry in a minute, or down it first.")
                 # Its keep-alive goes with it: it would otherwise hold the runtime assigned next under NAME.
-                keepalive.stop(profile, name, reason=keepalive.RUNTIME_GONE)
+                stop_bound_supervisor(profile, name, existing.endpoint, reason=keepalive.RUNTIME_GONE)
                 forget_gone(profile, name, existing.endpoint, note="confirmed gone at up")
                 continue
         details = {"profile": profile.name, "name": name, "endpoint": live.endpoint, "shape": live.shape}
@@ -1174,7 +1192,17 @@ def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Ou
                 raise
             budget_limited, cause = True, error.as_dict()
             break
-        _write_session(profile, name, response, shape)
+        try:
+            _write_session(profile, name, response, shape)
+        except GcError as error:
+            # The runtime is assigned and bills, and its runtime.create (with NAME) is in the ledger already.
+            error.hint = (f"'{name}' ({response['endpoint']}) is assigned and recorded in the ledger, but its "
+                          f"session could not be saved: gc_profile -p {profile.name} ps --repair restores it once "
+                          f"the file can be written (or release it: gc_profile -p {profile.name} down "
+                          f"{response['endpoint']}).")
+            error.details = {**error.details, "profile": profile.name, "name": name,
+                             "endpoint": response["endpoint"], "assigned": True}
+            raise
         if pattern is None:
             return response, seconds, attempts
         try:
@@ -1195,7 +1223,7 @@ def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Ou
                           hint=f"It keeps the name '{name}': gc_profile -p {profile.name} down {name}",
                           details={"profile": profile.name, "name": name, "endpoint": response["endpoint"],
                                    "attempts": attempts})
-        _store(profile).remove(name)
+        _store(profile).remove_if(name, response["endpoint"])
     if budget_limited:
         retry = throttle.state(profile)["retryAfterSeconds"]
         raise GcError("cpu_not_matched",
@@ -1307,7 +1335,8 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
             # Missing from the listing: prune only when a second signal agrees.
             gone = api.confirm_gone(**_liveness(state))
             if gone:
-                keepalive.stop(profile, name, reason=keepalive.RUNTIME_GONE)
+                # Only a supervisor bound to this very runtime: NAME may name a later one by now.
+                stop_bound_supervisor(profile, name, state.endpoint, reason=keepalive.RUNTIME_GONE)
                 forget_gone(profile, name, state.endpoint,
                             note="confirmed gone at ps (reclaimed or released elsewhere)")
                 out.warn(f"'{name}' ({state.endpoint}) is gone from the server; pruned it locally.")
@@ -1537,8 +1566,10 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
         by_endpoint = {s.endpoint: n for n, s in sessions.items()}
         skipped: list[str] = []
         if sweep:
+            # Not one only listed after a cut-short official CLI write (`unconfirmed`): a browser's looks the same.
             created = {i.get("endpoint"): i for i in records
-                       if i.get("event") == "runtime.create" and i.get("profile") == profile.name}
+                       if i.get("event") == "runtime.create" and i.get("profile") == profile.name
+                       and not i.get("unconfirmed")}
             targets = []
             for item in live:
                 ours = item.endpoint in by_endpoint or item.endpoint in created
@@ -1588,7 +1619,7 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
             result = release_tracked(apis[origin], profile, endpoint, name=known,
                                      state=sessions.get(name) if name else None)
             if name and result["error"] is None:
-                _store(profile).remove(name)
+                _store(profile).remove_if(name, endpoint)
             results.append({"profile": profile.name, **result, **({"tailscale": left} if left is not None else {})})
         meter = _safe_meter(api) or {}
     return results, skipped, meter

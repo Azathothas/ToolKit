@@ -52,9 +52,14 @@ def _host_checks() -> list[dict]:
     checks.append(_lock_check())
     checks.append(_check("oauth client", True, "own client (GC_PROFILE_OAUTH_CLIENT)" if using_own_client()
                          else "the official CLI's bundled client"))
-    uv = shutil.which("uv")
-    checks.append(_check("uv", bool(uv), uv or "not on PATH", level="warn",
+    uv, where = find_uv()
+    checks.append(_check("uv", bool(uv), (uv + ("" if where == "PATH" else " (not on PATH; the sh launcher finds it "
+                                                "there)")) if uv else
+                         "not on PATH, $XDG_BIN_HOME, ~/.local/bin or ~/.cargo/bin", level="warn",
                          fix="Install uv (https://docs.astral.sh/uv/) to use the launchers."))
+    linger = _logout_check()
+    if linger is not None:
+        checks.append(linger)
     ssh = shutil.which("ssh")
     if ssh:
         from .fsutil import no_window
@@ -74,6 +79,70 @@ def _host_checks() -> list[dict]:
     checks.append(_check("tailscale (local)", True if tailscale else None,
                          tailscale or "not installed (only needed for the tailscale fallback)"))
     return checks
+
+
+def find_uv() -> tuple[str | None, str | None]:
+    """uv as the sh launcher finds it: on PATH, else $XDG_BIN_HOME, ~/.local/bin, ~/.cargo/bin (where its
+    installer puts it). (path, "PATH" or "fallback"), or (None, None)."""
+    found = shutil.which("uv")
+    if found:
+        return found, "PATH"
+    folders = [os.environ.get("XDG_BIN_HOME")] if os.environ.get("XDG_BIN_HOME") else []
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    folders += [os.path.join(home, ".local", "bin"), os.path.join(home, ".cargo", "bin")]
+    names = ("uv.exe", "uv") if os.name == "nt" else ("uv",)
+    for folder in folders:
+        for name in names:
+            candidate = os.path.join(folder, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate, "fallback"
+    return None, None
+
+
+def _logout_check() -> dict | None:
+    """Linux with systemd: whether keep-alive supervisors outlive a logout (spawn.py chooses their home)."""
+    if platform.system() != "Linux" or not shutil.which("systemd-run"):
+        return None
+    from .spawn import logind_state
+
+    state = logind_state()
+    if state["linger"]:
+        return _check("logout", True, "lingering is on: supervisors start in a systemd user scope and outlive "
+                      "every logout")
+    if state["killUserProcesses"]:
+        return _check("logout", False, "lingering is off and logind has KillUserProcesses=yes: supervisors end "
+                      "at your last logout (a systemd user scope lasts only while you are logged in somewhere)",
+                      level="warn", fix='loginctl enable-linger "$USER"')
+    return _check("logout", False, "lingering is " + ("off" if state["linger"] is False else "unknown")
+                  + ": supervisors survive logout via setsid unless KillUserProcesses=yes (it is no here); a "
+                  "reboot still ends them", level="warn", fix='loginctl enable-linger "$USER" (supervisors then '
+                  "start in a systemd user scope)")
+
+
+def _store_check(profile) -> dict | None:
+    """What doctor says about a profile's session files: where they come from, and what is left around them."""
+    from .runtimes import _store
+
+    try:
+        found = _store(profile).diagnose()
+    except GcError as error:
+        return _check(f"session store {profile.name}", False, error.message, level="warn", fix=error.hint)
+    journals = found["journals"]
+    detail = (f"source {found['source']}, generation {found['generation']}, {found['tombstones']} released "
+              f"endpoint(s) remembered, {journals['live']} pass-through(s) running")
+    problems = []
+    if journals["stale"]:
+        problems.append(f"{journals['stale']} journal(s) of pass-throughs whose processes are gone (they still "
+                        "witness the official CLI's removals until the next session write merges and removes them)")
+    if found["pendingBase"]:
+        problems.append("a session write stopped between its steps (base pending): the next write finishes it")
+    if found["backupBeside"]:
+        problems.append("sessions.json.bak (an older gc_profile's, with tokens) lies beside sessions.gc.json: it "
+                        "is never read, and the next session write removes it")
+    if not problems:
+        return _check(f"session store {profile.name}", True, detail)
+    return _check(f"session store {profile.name}", False, detail + "; " + "; ".join(problems), level="warn",
+                  fix=f"any session write settles it (up, down, gc_profile -p {profile.name} colab -- sessions)")
 
 
 def _lock_check() -> dict:
@@ -144,6 +213,9 @@ def _profile_checks(profile, *, online: bool, probe_keepalive: bool = False) -> 
                                f"{sessions_path(profile.name)} (and gc_profile's copy of it) does not parse: local names are "
                                "unknown and no session can be written", level="warn",
                                fix=f"fix or remove the file, then gc_profile -p {profile.name} ps --repair"))
+    store = _store_check(profile)
+    if store is not None:
+        sessions.append(store)
     if not _signed_in(profile.name):
         return sessions + [_check(label, False, "not signed in", level="warn", fix=f"gc_profile -p {profile.name} login")]
     account = _account(profile.name) or {}

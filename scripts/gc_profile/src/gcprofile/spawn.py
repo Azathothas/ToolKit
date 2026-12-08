@@ -33,19 +33,29 @@ and that job's limits. Where PowerShell runs in Constrained Language Mode, or
 Defender's ASR rule "Block process creations originating from PSExec and WMI
 commands" is on, the WMI path fails: the answer is then IN_JOB, with why.
 
-On POSIX a new session (start_new_session) leaves the caller's process group
-and terminal. Under systemd-logind with KillUserProcesses=yes that is not
-enough: logout kills everything in the session's scope. So when
-`systemd-run` is on PATH the process is started in a transient scope of the
-user's own manager (`systemd-run --user --scope`, path SYSTEMD_SCOPE), which
-a logout leaves alone while the user manager runs (`loginctl enable-linger`
-keeps it running with no session at all). A systemd-run that fails (no user
-bus, no user manager) is told within POSIX_PROBE seconds; the process is then
-started in a new session as before.
+On POSIX a new session (start_new_session, "setsid") leaves the caller's
+process group and terminal, and under systemd-logind's default
+(KillUserProcesses=no) it outlives an SSH logout. A transient scope of the
+user's own manager (`systemd-run --user --scope`, path SYSTEMD_SCOPE) lives
+inside user@UID.service instead, which logind stops about 10 s after the
+user's last session ends unless lingering is on: there it would die at a
+logout that a new session survives. So the scope is used only when it is the
+better home: lingering is on (`loginctl show-user $USER -p Linger`: yes, the
+user manager runs with no session at all), or logind kills a session's
+processes at logout anyway (KillUserProcesses=yes: from `loginctl
+show-session -p KillUserProcesses`, the manager's own property, else from
+logind.conf and its drop-ins). Otherwise, and without systemd-run, a new
+session. Before the scope is used, a probe (`systemd-run --user --scope --
+python -c ''`) must succeed within SCOPE_PROBE seconds (no user bus or
+manager fails it, late or early); then the process itself is started in a
+scope, and with `ready` (keepalive: the supervisor recorded itself) its
+success is that, within SCOPE_READY seconds: a process that exits before it
+is reported (`warning`), never started a second time.
 """
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import shutil
@@ -61,8 +71,16 @@ BREAKAWAY = "breakaway"    # left the caller's job (it allows breakaway)
 WMI = "wmi"                # created by WMI, outside every job of the caller
 IN_JOB = "in_job"          # neither worked: it ends when the caller's job does
 SYSTEMD_SCOPE = "systemd_scope"  # POSIX: a transient scope of the user's systemd manager (survives a logout)
-# How long a `systemd-run --user --scope` start is watched for an early failure (then a plain new session).
-POSIX_PROBE = 0.5
+# How long the probe `systemd-run --user --scope` may take (seconds; its own D-Bus timeout is 25 s).
+SCOPE_PROBE = 30.0
+# How long a scope start waits for `ready` (the supervisor recorded itself), in seconds.
+SCOPE_READY = 30.0
+# How long one `loginctl` question may take (seconds).
+LOGINCTL_TIMEOUT = 5.0
+# logind's configuration, in the order it reads it (a later KillUserProcesses= wins).
+LOGIND_CONF = ("/etc/systemd/logind.conf",)
+LOGIND_CONF_DIRS = ("/usr/lib/systemd/logind.conf.d", "/usr/local/lib/systemd/logind.conf.d",
+                    "/etc/systemd/logind.conf.d", "/run/systemd/logind.conf.d")
 
 _WMI_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
@@ -84,6 +102,8 @@ ENV_NAMES = frozenset({
     "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
     "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "LOGNAME", "SHELL",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+    # the user's systemd manager, for `systemd-run --user` (POSIX)
+    "DBUS_SESSION_BUS_ADDRESS",
     # the network: proxies and certificate stores
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR",
     "CURL_CA_BUNDLE", "WEBSOCKET_CLIENT_CA_BUNDLE", "NIX_SSL_CERT_FILE",
@@ -159,7 +179,7 @@ def _resume(process) -> None:
 
 
 def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, cwd: str | None = None,
-                   handoff_dir: Path | None = None) -> dict:
+                   handoff_dir: Path | None = None, ready=None) -> dict:
     """Start `argv` with stdin closed and stdout/stderr appended to `log_path`, detached from this process.
 
     Returns {"pid": ..., "path": DETACHED | BREAKAWAY | WMI | IN_JOB} and, for IN_JOB, `warning`. The pid
@@ -167,13 +187,14 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
     DETACHED: this process is in no job; BREAKAWAY: it is, and the child left every one of them.
     `env` (default: this process's) is reduced to allowed_env() on every path. `cwd` (default: the log's
     directory) is where the process runs. `handoff_dir` (default: `spawn` beside the log) holds the WMI
-    path's handoff file.
+    path's handoff file. `ready` (POSIX, a systemd scope): a callable that says the process has started
+    (keepalive: the supervisor recorded itself), waited for within SCOPE_READY.
     """
     env = allowed_env(env)
     cwd = cwd or str(Path(log_path).parent)
     kwargs: dict = {"stdin": subprocess.DEVNULL, "close_fds": True, "env": env, "cwd": cwd}
     if os.name != "nt":
-        return _spawn_posix(argv, log_path, kwargs)
+        return _spawn_posix(argv, log_path, kwargs, ready=ready)
     # No window, ever: pythonw.exe has no console, and CREATE_NO_WINDOW covers a console interpreter too -
     # including the one a venv's launcher (uv's python.exe trampoline) starts as its child, which under
     # DETACHED_PROCESS would get a brand-new visible console.
@@ -206,24 +227,143 @@ def spawn_detached(argv: list[str], *, log_path: Path, env: dict | None = None, 
                        "ends when that job does (a closed terminal, an agent's sandbox)"}
 
 
-def _spawn_posix(argv: list[str], log_path: Path, kwargs: dict, systemd_run: str | None = None) -> dict:
-    """POSIX: in a transient scope of the user's systemd manager when `systemd-run` is on PATH (and works),
-    else in a new session. Both leave the caller's process group and terminal."""
-    systemd_run = systemd_run or shutil.which("systemd-run", path=(kwargs.get("env") or {}).get("PATH"))
+def _ask(argv: list[str], env: dict) -> str | None:
+    """A short command's stdout, or None when it cannot run, fails or takes over LOGINCTL_TIMEOUT."""
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=LOGINCTL_TIMEOUT,
+                                stdin=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _property(text: str | None, name: str) -> bool | None:
+    """`NAME=yes|no` in loginctl's show-* output (also as a bare --value line), as a bool."""
+    for line in (text or "").splitlines():
+        key, sep, value = line.strip().partition("=")
+        value = value if sep else key
+        if (key == name or not sep) and value.strip() in ("yes", "no"):
+            return value.strip() == "yes"
+    return None
+
+
+def _logind_conf_kills() -> bool:
+    """KillUserProcesses= from logind.conf and its drop-ins (the last one read wins); logind's default: no."""
+    files = [Path(path) for path in LOGIND_CONF]
+    for directory in LOGIND_CONF_DIRS:
+        try:
+            files += sorted(Path(directory).glob("*.conf"))
+        except OSError:
+            continue
+    kills = False
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            key, sep, value = line.strip().partition("=")
+            if sep and key.strip() == "KillUserProcesses":
+                kills = value.strip().lower() in ("yes", "true", "on", "1")
+    return kills
+
+
+def logind_state(env: dict | None = None) -> dict:
+    """{"loginctl": path or None, "linger": bool or None (unknown), "killUserProcesses": bool}: what decides
+    whether a process outlives the user's logout (see the module docstring)."""
+    env = dict(os.environ if env is None else env)
+    loginctl = shutil.which("loginctl", path=env.get("PATH"))
+    linger = kills = None
+    if loginctl:
+        user = env.get("USER") or env.get("LOGNAME")
+        if not user:
+            try:
+                user = getpass.getuser()
+            except Exception:  # noqa: BLE001 (no name: linger unknown)
+                user = None
+        if user:
+            linger = _property(_ask([loginctl, "show-user", user, "-p", "Linger"], env), "Linger")
+        # No session named: the properties of logind itself.
+        kills = _property(_ask([loginctl, "show-session", "-p", "KillUserProcesses"], env), "KillUserProcesses")
+    if kills is None:
+        kills = _logind_conf_kills()
+    return {"loginctl": loginctl, "linger": linger, "killUserProcesses": kills}
+
+
+def _scope_wanted(env: dict) -> tuple[bool, str]:
+    """Whether a systemd scope is a better home than a new session here, and why."""
+    state = logind_state(env)
+    if state["linger"]:
+        return True, "lingering is on"
+    if state["killUserProcesses"]:
+        return True, "logind kills a session's processes at logout (KillUserProcesses=yes)"
+    return False, ("lingering is off" if state["linger"] is False else "lingering unknown") + \
+        " and KillUserProcesses=no: a new session outlives a logout, a scope would not"
+
+
+def _scope_works(systemd_run: str, kwargs: dict, log) -> bool:
+    """`systemd-run --user --scope` runs a trivial command here (a user bus and manager answer)."""
+    probe = [systemd_run, "--user", "--scope", "--quiet", "--", sys.executable, "-I", "-c", ""]
+    try:
+        code = subprocess.run(probe, stdout=log, stderr=log, timeout=SCOPE_PROBE, **kwargs).returncode
+    except subprocess.TimeoutExpired:
+        code = "timeout"
+    except OSError as error:
+        code = type(error).__name__
+    if code == 0:
+        return True
+    log.write(f"systemd-run --user --scope failed (exit {code}); starting in a new session instead\n")
+    log.flush()
+    return False
+
+
+def _spawn_posix(argv: list[str], log_path: Path, kwargs: dict, systemd_run: str | None = None,
+                 ready=None) -> dict:
+    """POSIX: in a transient scope of the user's systemd manager when that outlives a logout better than a
+    new session (lingering, or KillUserProcesses=yes) and works here, else in a new session. Both leave the
+    caller's process group and terminal."""
+    env = kwargs.get("env") or {}
+    systemd_run = systemd_run or shutil.which("systemd-run", path=env.get("PATH"))
     with open(log_path, "a", encoding="utf-8") as log:
         if systemd_run:
-            process = subprocess.Popen([systemd_run, "--user", "--scope", "--quiet", "--", *argv],
-                                       start_new_session=True, stdout=log, stderr=log, **kwargs)
-            try:
-                code = process.wait(timeout=POSIX_PROBE)
-            except subprocess.TimeoutExpired:
-                return {"pid": process.pid, "path": SYSTEMD_SCOPE}
-            if code == 0:
-                return {"pid": process.pid, "path": SYSTEMD_SCOPE}  # it ran, and is already done
-            log.write(f"systemd-run --user --scope failed (exit {code}); starting in a new session instead\n")
-            log.flush()
+            wanted, why = _scope_wanted(env)
+            if not wanted:
+                log.write(f"not in a systemd scope ({why}); starting in a new session\n")
+                log.flush()
+            elif _scope_works(systemd_run, kwargs, log):
+                process = subprocess.Popen([systemd_run, "--user", "--scope", "--quiet", "--", *argv],
+                                           start_new_session=True, stdout=log, stderr=log, **kwargs)
+                answer = {"pid": process.pid, "path": SYSTEMD_SCOPE}
+                if ready is not None:
+                    problem = _await_ready(process, ready)
+                    if problem:
+                        log.write(f"{problem}\n")
+                        log.flush()
+                        answer["warning"] = problem
+                return answer
         process = subprocess.Popen(argv, start_new_session=True, stdout=log, stderr=log, **kwargs)
     return {"pid": process.pid, "path": DETACHED}
+
+
+def _await_ready(process, ready) -> str | None:
+    """Wait until `ready()` (the process said it started), it exits, or SCOPE_READY passes; None when ready
+    (or it ran and finished cleanly), else what happened. A process that ended is never started again: the
+    scope worked (the probe said so), so its own exit is its answer."""
+    deadline = time.monotonic() + SCOPE_READY
+    while True:
+        try:
+            if ready():
+                return None
+        except Exception:  # noqa: BLE001 (a record being written: asked again)
+            pass
+        code = process.poll()
+        if code is not None:
+            if code == 0:
+                return None
+            return f"the process in the systemd scope exited (code {code}) before it said it started"
+        if time.monotonic() >= deadline:
+            return f"the process in the systemd scope did not say it started within {SCOPE_READY:g}s; it still runs"
+        time.sleep(0.1)
 
 
 def write_handoff(directory: Path, payload: dict) -> Path:

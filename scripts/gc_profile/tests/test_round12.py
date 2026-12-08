@@ -105,17 +105,21 @@ def test_merge_takes_the_official_clis_changes_onto_gc_profiles_newer_ones():
 
 
 def test_legacy_files_read_as_their_union():
+    # Round 13 (N4): the backup decides a difference only when it is the newer file.
     a, b = _entry("a", "m-a"), _entry("b", "m-b")
-    assert legacy_union({"a": a}, {"a": a, "b": b}) == {"a": a, "b": b}
+    assert legacy_union({"a": a}, {"a": a, "b": b}, backup_newer=True) == {"a": a, "b": b}
     fresher = {**a, "token": "T2", "token_expires_at": "2026-12-09T00:00:00Z"}
-    assert legacy_union({"a": fresher}, {"a": a}) == {"a": fresher}
-    assert legacy_union({"a": _entry("a", "m-old")}, {"a": a}) == {"a": a}  # another runtime: the backup's
+    assert legacy_union({"a": fresher}, {"a": a}, backup_newer=True) == {"a": fresher}
+    assert legacy_union({"a": a}, {"a": fresher}, backup_newer=False) == {"a": fresher}  # same runtime: fresher
+    old = _entry("a", "m-old")
+    assert legacy_union({"a": old}, {"a": a}, backup_newer=True) == {"a": a}  # another runtime: the newer file's
 
 
 # ---- M2: the auditor's demonstration, and files from before the generation --------------------------------------
 
 @pytest.mark.parametrize("backup_newer", [True, False], ids=["backup-newer", "backup-older"])
 def test_a_legacy_backup_with_more_sessions_survives_a_passthrough(colab, signed_in, monkeypatch, backup_newer):  # M2
+    # Round 13 (N4): only a newer backup keeps a name the main file lacks (an older one's was stopped since).
     path = sessions_path("alpha")
     path.parent.mkdir(parents=True, exist_ok=True)
     a, b = _entry("a", "m-a"), _entry("b", "m-b")
@@ -126,9 +130,10 @@ def test_a_legacy_backup_with_more_sessions_survives_a_passthrough(colab, signed
     seen = []
     official_cli(monkeypatch, lambda argv: seen.append(set(_official_store().list())))
     assert cli.main(["colab", "--", "sessions"]) == 0
-    assert seen == [{"a", "b"}]  # the official CLI was handed both
-    assert _names() == {"a", "b"} and set(_plain()) == {"a", "b"}
-    assert _gc_data()["generation"] == 1 and set(_gc_data()["sessions"]) == {"a", "b"}
+    expected = {"a", "b"} if backup_newer else {"a"}
+    assert seen == [expected]  # what the official CLI was handed
+    assert _names() == expected and set(_plain()) == expected
+    assert _gc_data()["generation"] == 1 and set(_gc_data()["sessions"]) == expected
     assert not Path(str(path) + ".bak").exists()  # read into generation 1, never read again
 
 
@@ -368,7 +373,8 @@ def test_every_passthrough_is_journalled_while_it_runs(colab, signed_in, monkeyp
     during = []
     official_cli(monkeypatch, lambda argv: during.append([json.loads(p.read_text()) for p in journals.glob("*.json")]))
     assert cli.main(["colab", "--", "sessions"]) == 0
-    assert len(during[0]) == 1 and during[0][0]["pid"] == os.getpid() and during[0][0]["words"] == ["sessions"]
+    assert len(during[0]) == 1 and during[0][0]["pid"] == os.getpid() and during[0][0]["command"] == "sessions"
+    assert "words" not in during[0][0]  # round 13 (N13): only the command word, never its arguments
     assert during[0][0]["generation"] == _gc_data()["generation"]
     assert list(journals.glob("*.json")) == []
 
@@ -556,50 +562,7 @@ def test_the_bootstrap_logs_its_job(tmp_path):  # M9
 
 # ---- M10: POSIX supervisors in a systemd user scope -------------------------------------------------------------------
 
-FAKE_SYSTEMD_RUN = r'''
-import json, os, subprocess, sys
-args = sys.argv[1:]
-with open(os.environ["FAKE_SYSTEMD_MARKER"], "a", encoding="utf-8") as f:
-    f.write(json.dumps(args) + "\n")
-if os.environ.get("FAKE_SYSTEMD_FAIL"):
-    sys.stderr.write("Failed to connect to bus: No medium found\n")
-    sys.exit(1)
-sys.exit(subprocess.call(args[args.index("--") + 1:]))
-'''
-
-
-@pytest.mark.parametrize("works", [True, False], ids=["scope", "no-user-bus"])
-def test_a_posix_spawn_goes_through_systemd_run_when_it_works(tmp_path, works):  # M10
-    import sys
-
-    from gcprofile import spawn
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "fake_systemd_run.py").write_text(FAKE_SYSTEMD_RUN, encoding="utf-8")
-    if sys.platform == "win32":
-        (bin_dir / "systemd-run.cmd").write_bytes(f'@"{sys.executable}" "%~dp0fake_systemd_run.py" %*\r\n'.encode())
-    script = bin_dir / "systemd-run"
-    script.write_bytes(f'#!/bin/sh\nexec "{sys.executable}" "{bin_dir / "fake_systemd_run.py"}" "$@"\n'.encode())
-    script.chmod(0o755)
-    marker, ran = tmp_path / "systemd-run.jsonl", tmp_path / "ran.txt"
-    job = tmp_path / "job.py"
-    job.write_text(f"open({str(ran)!r}, 'a').write('ran\\n')\n", encoding="utf-8")
-    env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "FAKE_SYSTEMD_MARKER": str(marker)}
-    if not works:
-        env["FAKE_SYSTEMD_FAIL"] = "1"
-    log = tmp_path / "dev.log"
-    result = spawn._spawn_posix([sys.executable, str(job)], log,
-                                {"stdin": subprocess.DEVNULL, "close_fds": True, "env": env, "cwd": str(tmp_path)})
-    deadline = time.monotonic() + 60
-    while not ran.exists() and time.monotonic() < deadline:
-        time.sleep(0.1)
-    time.sleep(0.5)
-    assert json.loads(marker.read_text(encoding="utf-8").splitlines()[0])[:4] == ["--user", "--scope", "--quiet", "--"]
-    assert ran.read_text() == "ran\n"  # once, either way
-    assert result["path"] == ("systemd_scope" if works else "detached")
-    if not works:
-        assert "starting in a new session instead" in log.read_text(encoding="utf-8")
+# Moved to tests/test_round13.py (N3): a scope only where it outlives a logout better than a new session.
 
 
 # ---- M12: one environment policy -------------------------------------------------------------------------------------

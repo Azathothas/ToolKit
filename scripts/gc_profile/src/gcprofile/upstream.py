@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 from .config import Profile, ensure_profile_layout, profile_dir, profile_home
-from .errors import GcError
+from .errors import GcError, redact
 from .keyring_backend import PROFILE_DIR_ENV
 from .sessionstore import REMOVERS
 
@@ -150,6 +150,31 @@ def _suppressed():
     return contextlib.suppress(Exception)
 
 
+# How long the listing after a cut-short write may take (seconds): the official CLI's exit code waits on it.
+RECOVER_SECONDS = 30.0
+
+
+def _listing_within(profile: Profile, seconds: float):
+    """Colab's listing for `profile`, or None when it cannot be had within `seconds` (best effort)."""
+    import threading
+
+    box: dict = {}
+
+    def ask():
+        try:
+            from .colab import api_for
+
+            with api_for(profile, retries=0) as api:
+                box["live"] = api.assignments()
+        except BaseException as error:  # noqa: BLE001 (best effort: said as a warning)
+            box["error"] = error
+
+    worker = threading.Thread(target=ask, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return box.get("live")
+
+
 class SessionsGuard:
     """gc_profile's sessions around one run of the official CLI (see gcprofile/sessionstore.py).
 
@@ -185,18 +210,26 @@ class SessionsGuard:
     def __exit__(self, *exc):
         from .runtimes import ledger_new_sessions
 
+        # Nothing here may stand in for the official CLI's own exit code (or its exception): each failure is
+        # a warning, and the next gc_profile write reconciles again.
         try:
             self.answer = answer = self.store.end_passthrough(self.journal)
-        except GcError as error:
-            print(f"warn: could not reconcile {self.store.path} after the official CLI: {error.message}",
+        except Exception as error:  # noqa: BLE001
+            print(f"warn: could not reconcile {self.store.path} after the official CLI: {_said(error)}",
                   file=sys.stderr)
             return False
-        if answer["plain"] == "damaged" and answer.get("sessions") is not None:
-            self._cut_short(answer)
+        try:
+            if answer["plain"] != "ok" and answer.get("sessions") is not None:
+                self._cut_short(answer)
+        except Exception as error:  # noqa: BLE001
+            print(f"warn: could not settle the official CLI's cut-short write: {_said(error)}", file=sys.stderr)
         if self.journal is not None:
-            with _suppressed():
-                self.created = ledger_new_sessions(self.profile, set(self.journal.get("endpoints") or []),
-                                                   self.command or (self.words[0] if self.words else "?"))
+            try:
+                self.created += ledger_new_sessions(self.profile, set(self.journal.get("endpoints") or []),
+                                                    self.command or (self.words[0] if self.words else "?"))
+            except Exception as error:  # noqa: BLE001
+                print(f"warn: could not record the sessions the official CLI created: {_said(error)}",
+                      file=sys.stderr)
         return False
 
     def _cut_short(self, answer: dict) -> None:
@@ -207,6 +240,8 @@ class SessionsGuard:
         print(f"warn: the official CLI's last write to {self.store.path} was cut short; kept gc_profile's copy "
               f"(generation {answer['generation']}) and wrote it back. `gc_profile ps` shows a runtime it may have "
               "started without a name.", file=sys.stderr)
+        if self.command in MAY_ASSIGN and self.journal is not None:
+            self._record_unnamed()
         if self.command not in REMOVERS:
             return
         from .colab import api_for
@@ -228,6 +263,46 @@ class SessionsGuard:
         if kept:
             print(f"warn: kept {', '.join(kept)}: Colab does not confirm its runtime gone (check: gc_profile -p "
                   f"{self.profile.name} ps).", file=sys.stderr)
+
+
+    def _record_unnamed(self) -> None:
+        """After a command that may assign, whose write was cut short (killed between its truncate and its
+        write): the runtime it got, if any, has no session. Each listed runtime that no session names, that
+        was not handed to the official CLI, that gc_profile did not release and that the ledger has no open
+        record of is recorded as created (`purpose: passthrough`, unnamed, `unconfirmed`: a runtime started
+        elsewhere meanwhile, a browser's, looks the same, so `down --all` leaves it to `adopt`)."""
+        from . import ledger
+
+        live = _listing_within(self.profile, RECOVER_SECONDS)
+        if live is None:
+            print(f"warn: could not list '{self.profile.name}''s runtimes to find one the official CLI (colab "
+                  f"{self.command}) may have started; check: gc_profile -p {self.profile.name} ps", file=sys.stderr)
+            return
+        handed = set(self.journal.get("endpoints") or [])
+        named = {state.endpoint for state in self.store.list().values()}
+        released = self.store.tombstones()
+        known = {item.get("endpoint") for item in ledger.open_items()}
+        found = []
+        for item in live:
+            endpoint = item.endpoint
+            if not endpoint or endpoint in handed or endpoint in named or endpoint in released or endpoint in known:
+                continue
+            ledger.record("runtime.create", profile=self.profile.name, email=self.profile.email, endpoint=endpoint,
+                          key=endpoint, backend="tunnel", purpose="passthrough", shape=item.shape,
+                          accelerator=item.accelerator, unconfirmed=True,
+                          note=f"listed after the official CLI (colab {self.command}) was cut short mid-write; "
+                               "no session names it")
+            found.append(endpoint)
+        if found:
+            self.created += found
+            print(f"warn: {', '.join(found)} has no session (the official CLI's write was cut short) and is "
+                  f"recorded in the ledger; if it is the one colab {self.command} started, name it: gc_profile -p "
+                  f"{self.profile.name} adopt ENDPOINT --name NAME, or release it: gc_profile -p "
+                  f"{self.profile.name} down ENDPOINT", file=sys.stderr)
+
+
+def _said(error: BaseException) -> str:
+    return error.message if isinstance(error, GcError) else f"{type(error).__name__}: {redact(str(error))}"
 
 
 def exec_passthrough(profile: Profile, args: list[str], *, require: bool | None = None,

@@ -406,7 +406,7 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         # Detached and windowless, outside this process's job object (a closed terminal or an agent's
         # sandbox must not take the supervisor with it): see spawn.py for how, and `spawn` for which way.
         spawned = spawn_detached(argv, log_path=_log_path(profile, name), cwd=str(profile_dir(profile.name)),
-                                 handoff_dir=_spawn_dir(profile))
+                                 handoff_dir=_spawn_dir(profile), ready=lambda: _recorded_itself(profile, name, token))
     except BaseException:
         # Nothing started: the record goes back to what it was, if it is still this start's.
         with locked(_lock_path(profile, name), timeout=RECORD_WAIT):
@@ -450,6 +450,18 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
     return {"name": name, **current, "changed": True}
 
 
+def _recorded_itself(profile: Profile, name: str, token: str) -> bool:
+    """The supervisor of this start (its spawn token) has recorded its own pid (record_self), or the record
+    is no longer this start's to wait for (a stop or a later start took it)."""
+    try:
+        current = read_json(_state_path(profile, name), default={}) or {}
+    except GcError:
+        return False
+    if current.get("spawnToken") != token or current.get("state") not in LIVE:
+        return True
+    return current.get("pidFrom") == "supervisor"
+
+
 def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
     """Ask the supervisor to exit; terminate it only if it is provably ours and stuck.
 
@@ -479,9 +491,11 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
             # works again; the stop file stays for any supervisor still running (it checks every few
             # seconds, and exits), until a start claims the record.
             path = _state_path(profile, name)
-            aside = path.with_name(f"{path.name}.damaged-{stamp()}")
+            # Unique: two damaged records within one second must not overwrite each other.
+            aside = path.with_name(f"{path.name}.damaged-{stamp()}-{uuid.uuid4().hex[:8]}")
             with contextlib.suppress(OSError):
                 path.replace(aside)
+            sweep_damaged(_dir(profile))
             write_json(path, {"state": "stopped", "stoppedAt": iso(), "stopReason": reason or REQUESTED,
                               "stopMethod": RECORD_UNREADABLE, "damagedRecord": aside.name})
     if current.get("state") == UNKNOWN:
@@ -526,7 +540,7 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
                         with contextlib.suppress(OSError):
                             os.kill(int(pid), signal.SIGKILL)
                 wait_for_exit()
-    exited = not alive()
+    exited: bool | None = not alive()
     method = TERMINATED if terminated else DEAD
     with locked(_lock_path(profile, name)):  # the supervisor may be writing its own stop right now
         final = read_json(_state_path(profile, name), default={}) or {}
@@ -545,8 +559,34 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
                       reason=final["stopReason"], method=method)
     with contextlib.suppress(FileNotFoundError):
         _stop_path(profile, name).unlink()
-    return {"name": name, "state": "stopped", "terminated": terminated, "exited": exited, "changed": True,
-            "stopReason": stop_reason(final.get("stopReason"))}
+    answer = {"name": name, "state": "stopped", "terminated": terminated, "exited": exited, "changed": True,
+              "stopReason": stop_reason(final.get("stopReason"))}
+    if method == WHILE_STARTING:
+        # Nothing of it ran yet to have exited: its supervisor, if it ever runs, finds the record stopped.
+        answer.update(exited=None, method=WHILE_STARTING)
+    return answer
+
+
+# Records set aside as `NAME.json.damaged-STAMP-ID` are kept this long (days), for a look at what broke them.
+DAMAGED_KEEP_DAYS = 30
+
+
+def sweep_damaged(directory: Path, *, keep_days: float = DAMAGED_KEEP_DAYS) -> int:
+    """Remove set-aside damaged records older than `keep_days`. Returns how many."""
+    removed = 0
+    cutoff = time.time() - keep_days * 86400
+    try:
+        found = list(Path(directory).glob("*.json.damaged-*"))
+    except OSError:
+        return 0
+    for path in found:
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def _alive_processes(record: dict) -> list[tuple[int, str | None]]:

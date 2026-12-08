@@ -399,7 +399,8 @@ class FakeKernelClient:
 
 def fake_kernel(monkeypatch, behaviour):
     state = SimpleNamespace(url="https://u", token="T", kernel_id=None, endpoint="m-s-1", token_expires_at=None)
-    store = SimpleNamespace(get=lambda name: state, add=lambda s: None, remove=lambda name: None)
+    store = SimpleNamespace(get=lambda name: state, add=lambda s: None, remove=lambda name: None,
+                            update_if=lambda name, endpoint=None, **fields: state)
     runtimes_made = []
 
     class Runtime:

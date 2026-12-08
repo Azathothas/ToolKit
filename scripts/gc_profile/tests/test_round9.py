@@ -404,12 +404,13 @@ def test_resume_keeps_going_past_a_failed_start_and_reports_each(colab, run_cli,
 
 def test_resume_carries_the_first_deadline_forward(colab, monkeypatch):
     session("dev", "m-s-1")
-    _dead("dev", endpoint="m-s-1", startedAt=ago(120), maxHours=5)
+    first = ago(120)  # once: two calls a second apart would differ (round 13, N10)
+    _dead("dev", endpoint="m-s-1", startedAt=first, maxHours=5)
     started = []
     monkeypatch.setattr(keepalive, "start", lambda p, name, **k: started.append(k) or {"name": name})
     keepalive.resume(profile())
     assert 2.9 < started[0]["max_hours"] < 3.01
-    assert started[0]["deadline_at"] == ledger.parse_at(ago(120)) + timedelta(hours=5)
+    assert started[0]["deadline_at"] == ledger.parse_at(first) + timedelta(hours=5)
 
 
 def test_resume_past_the_deadline_records_the_stop_instead(colab, monkeypatch):

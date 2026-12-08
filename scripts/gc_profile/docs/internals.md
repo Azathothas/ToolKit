@@ -26,7 +26,7 @@ gc_profile (src/gcprofile)
  ├─ runtimes.py    up/ps/down/adopt/exec/sh/ssh/ssh-config/put/get/keepalive commands
  ├─ keepalive.py   detached supervisor per runtime
  ├─ spawn.py       windowless background processes that leave the caller's job object (breakaway, else WMI;
- │                 a systemd user scope on Linux)
+ │                 a systemd user scope on Linux when lingering is on or logout kills sessions)
  ├─ measure.py     measurement runs, lifetime and concurrency experiments
  ├─ tailscale.py   tailscaled on a runtime, userspace (or TUN, falling back) (fallback transport)
  ├─ upstream.py    runs `python -m colab_cli.cli` with the profile's environment, inside SessionsGuard
@@ -68,12 +68,17 @@ by mtime); each opened a new hole. Since round 12 gc_profile keeps its own
 copy (`gcprofile/sessionstore.py`, through `compat.state_store()`):
 
 - `sessions.gc.json`, beside `sessions.json`, is authoritative:
-  `{"format": 1, "generation": N, "sessions": {...}, "base": ...}`. Only
-  gc_profile writes it, always by atomic replace (a temporary file, then a
-  rename, retried while Windows refuses one), and every change increments
-  its generation. `sessions.json` is a mirror of it, for the official CLI.
-- What the sessions are is decided by content and generation, never by an
-  mtime (identical mtimes and a clock stepped back change nothing): the
+  `{"format": 1, "generation": N, "sessions": {...}, "tombstones": {...},
+  "base": ...}`. Only gc_profile writes it, always by atomic replace (a
+  temporary file, then a rename, retried for up to 10 s while Windows
+  refuses one: a scanner or a sync client holding it; then
+  `sessions_write_failed`), and every change increments its generation.
+  `sessions.json` is a mirror of it, for the official CLI.
+- What the sessions are is decided by content, never by an mtime
+  (identical mtimes and a clock stepped back change nothing), and not by
+  the generation either: that only counts gc_profile's writes (each
+  journal records the one it was handed, and a damaged `sessions.gc.json`
+  is never rebuilt below it). The
   authoritative copy, plus the official CLI's changes to `sessions.json`,
   found by a three-way merge against `base` (what `sessions.json` held when
   gc_profile last wrote it: the authoritative sessions once that mirror
@@ -83,11 +88,32 @@ copy (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   bring the old one back, a name gc_profile released comes back only as a
   new runtime (the official CLI's auto-create), and the same runtime on both
   sides keeps the fresher token.
+- The official CLI changes a session by reading it, asking Colab, and
+  writing it back by name (`common.get_session`'s token refresh;
+  `sync_sessions`' prune, behind `status`, `sessions` and `stop --all`).
+  Such a write can land after gc_profile released or replaced that runtime,
+  and `base` (the last mirror) has no memory of it. So every endpoint that
+  leaves gc_profile's sessions (a `down`, a re-roll, a replacement, a
+  runtime confirmed gone, a removal it took from the official CLI) is kept
+  as a tombstone (`tombstones`: endpoint -> when; at most 1000, for 7
+  days), and an entry of the official CLI's with a tombstoned endpoint is
+  never taken. And a removal, or a new runtime under an existing name, is
+  taken only when that very name -> endpoint was handed to an official CLI
+  whose journal still exists (`handed` in the journal): a stale prune of
+  `z` after gc_profile put a new runtime under `z` removes nothing.
+  gc_profile's own write of an endpoint (`adopt`) lifts its tombstone; the
+  ledger records no tombstoned endpoint as created by the official CLI.
+  gc_profile's own read-modify-writes are one step under the lock and keyed
+  by endpoint too (`remove_if(name, endpoint)` for every release or gone
+  runtime, `update_if` for the kernel's token refresh and markers): a
+  release never removes, and a stale refresh never touches, a later
+  runtime that took the name.
 - A torn, blank, invalid or missing `sessions.json` is "no change from the
   official CLI": gc_profile's copy stands, and the next write mirrors it back.
-- A removal is taken only with a witness: a pass-through journal (below) of
-  an official CLI that runs, or ran and was never reconciled. A session that
-  vanished with nothing to explain it (an old gc_profile version writing
+- A removal (or a new runtime under a name) is taken only with a witness: a
+  pass-through journal (below) of an official CLI that runs, or ran and was
+  never reconciled, that was handed that entry. A session that vanished
+  with nothing to explain it (an old gc_profile version writing
   concurrently, a hand edit) stays; additions and refreshes are taken anyway.
 - Every gc_profile write, under the official CLI's own lock
   (`sessions.json.lock`, a reader/writer lock), is three atomic steps: the
@@ -95,8 +121,13 @@ copy (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   `sessions.json` mirrored from it (a rename too: under that lock no reader
   holds the file; if Windows still refuses the rename, an in-place write,
   which the authoritative copy covers); the authoritative copy again without
-  `base`. A kill between any two reads as the write finished (after the
-  first) or not begun.
+  `base` (left out when `sessions.json` could not be written at all: the
+  next write mirrors again). A kill between any two reads as the write
+  finished (after the first) or not begun. Every write also removes a
+  `sessions.json.bak` (an older gc_profile may recreate one after the
+  migration; it holds tokens, and it is never read while
+  `sessions.gc.json` parses) and temporary files of atomic writes
+  (`.sessions*.tmp`, with tokens) older than five minutes.
 - It refuses to write while no copy parses (`sessions_unreadable`), and
   `compat.read_sessions()` returns None then: unknown, not "no sessions".
 
@@ -110,7 +141,8 @@ official CLI would read none and create a runtime for the session it does
 not find), write the `sessions.json` it will read (a damaged one is
 written back from gc_profile's copy, with a warning), and leave a journal in
 `sessions.passthroughs/` (this process, the official CLI's pid once it
-runs, the generation it was handed). After it, under the lock: merge its
+runs, the generation and the sessions, name -> endpoint, it was handed, and
+its command word with `mayAssign`/`remover`, never its other arguments). After it, under the lock: merge its
 changes onto the current authoritative copy (a parallel `up` or `down`
 may have written a newer generation meanwhile; the journal witnesses its
 removals), mirror, drop the journal, and record the sessions it created in
@@ -121,10 +153,22 @@ both died is a witness until the next write merges it, then swept. A torn
 change, with a warning, except after `colab stop`, whose write comes only
 after Colab released the runtime: a session it named is dropped once Colab
 confirms the runtime gone (two signals, `runtime.gone`), kept otherwise.
-Files from before the generation (`sessions.json` and `sessions.json.bak`)
-are read once as their union (a name in both: the fresher token of one
-runtime, else the backup's), written as generation 1, and the backup is
-removed.
+After a command that may assign (`new`, `run`, `ssh`, `exec`), the runtime
+it got has no session then: Colab's listing is read (best effort, at most
+30 s), and each listed runtime that no session names, that was not handed
+to it, that is not tombstoned and that the ledger has no open record of
+is recorded (`runtime.create`, `purpose: passthrough`, no name,
+`unconfirmed: true`), with a warning naming `adopt` and `down`. A
+browser's runtime started meanwhile looks the same, so `down --all` does
+not count an `unconfirmed` record as gc_profile's. Nothing after the run
+replaces the official CLI's exit code: a failure to reconcile, settle or
+record is a warning. Files from before the generation (`sessions.json` and
+`sessions.json.bak`) are read once, as a migration: a name in both is the
+fresher token of one runtime, else the newer file's (by mtime: the only
+place an mtime counts, as nothing else can tell them apart), and a name
+only in the backup is kept only when the backup is newer. That is written
+as generation 1, and the backup is removed. A damaged `sessions.gc.json`
+reads the same files the same way, as a last resort.
 
 `compat.read_sessions()` tells "no sessions" from "unreadable": the
 keep-alive supervisor stops with `session_removed` only when NAME is missing
@@ -478,6 +522,11 @@ keep-alive would keep it billing until the experiment's deadline.
   (never a later runtime's that took the name), and the leave runs through
   the listing's proxy URL and token for that endpoint
   (`kernel.execute_direct`, `"via": "listing"` in the row's `tailscale`).
+  `ps` and `up` follow the same rule when they prune a runtime confirmed
+  gone: NAME's supervisor is stopped only when it is bound to that endpoint
+  (or records none while NAME still names it), so a prune of an old
+  runtime never stops the supervisor of the one `up` put under the name
+  since (`runtimes.stop_bound_supervisor`).
   `tailscale.join` also records `networking` (`tun` or `userspace`) and,
   after `up --tun`, `tunRequested` and `tunFallback` (why TUN was not used).
 - A failed compaction (Windows refusing the replace while a reader holds the
@@ -502,15 +551,35 @@ keep-alive would keep it billing until the experiment's deadline.
 
 A supervisor is a detached, windowless process (`spawn.spawn_detached`):
 pythonw.exe with `CREATE_NO_WINDOW` and a new process group on Windows, a new
-session elsewhere. On POSIX, under systemd-logind with
-`KillUserProcesses=yes`, a new session is not enough (logout kills the
-session's whole scope): when `systemd-run` is on PATH the supervisor starts
-in a transient scope of the user's own manager (`systemd-run --user --scope`,
-`spawn: systemd_scope`), which a logout leaves alone while the user manager
-runs (`loginctl enable-linger` keeps it running without any session). A
-`systemd-run` that fails (no user bus or manager) is noticed within half a
-second, logged, and the supervisor starts in a plain new session
-(`detached`). On Windows it must also leave the job object of whatever
+session elsewhere. On POSIX a new session (setsid) outlives an SSH logout
+under systemd-logind's default, `KillUserProcesses=no`. A transient scope
+of the user's own manager (`systemd-run --user --scope`, `spawn:
+systemd_scope`) lives inside `user@UID.service`, which logind stops about
+10 s after the last session ends unless lingering is on: without lingering
+a scope dies at a logout that setsid survives. So the scope is used only
+when `systemd-run` is on PATH and lingering is on (`loginctl show-user
+$USER -p Linger`), or logind kills a session's processes at logout anyway
+(`KillUserProcesses=yes`: `loginctl show-session -p KillUserProcesses`,
+the manager's own property, else `logind.conf` and its drop-ins; the last
+setting read wins). Then a probe, `systemd-run --user --scope -- python -c
+''`, must succeed within 30 s (no user bus or manager fails it, however
+late: the old half-second watch took a slow failure for success and
+started nothing), and the supervisor itself is started in a scope;
+success is the supervisor's own record (`pidFrom: supervisor`, within
+30 s), not a wall clock, and a supervisor that exits by itself before that
+is reported (`spawnWarning`), never started a second time. Otherwise the
+supervisor starts in a new session (`detached`, with why in its log).
+`DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` pass the spawn allowlist
+for `systemd-run --user`. `doctor` warns on Linux with systemd while
+lingering is off. Verified only against stand-ins (`tests/test_round13.py`:
+`systemd-run` and `loginctl` scripts on PATH, linger yes/no,
+`KillUserProcesses` yes/no or from `logind.conf`, an early and a late
+`systemd-run` failure, a supervisor that exits by itself): the commands,
+their arguments and the decisions. Not verified on a real systemd here:
+that `loginctl show-session` with no session prints the manager's
+`KillUserProcesses` on every systemd version, the 10 s stop of
+`user@UID.service`, and that a real scope's supervisor survives a logout
+with lingering. On Windows it must also leave the job object of whatever
 started it: terminals, agents' sandboxes, CI runners and Task Scheduler run
 their processes in jobs, often with kill-on-close. `CREATE_BREAKAWAY_FROM_JOB`
 alone is not enough: a job without `JOB_OBJECT_LIMIT_BREAKAWAY_OK` refuses it,
@@ -584,13 +653,16 @@ anything. It checks that again before every cycle (a record stopped, or
 taken by a later start or supervisor, ends it silently). `stop` decides
 under the lock too: a `starting` or `running` record always gets its stop
 file, so a supervisor still being spawned finds it (or the `stopped` record
-`stop` then writes, `stopMethod: while_starting`) and never runs; `start`
+`stop` then writes, `stopMethod: while_starting`; its answer says
+`exited: null`, `method: "while_starting"`) and never runs; `start`
 then closes its own `keepalive.start` in the ledger with that stop. `stop`
 re-reads the record while it waits and ends the supervisor's own pid (with
 its launcher only while the supervisor has not recorded itself), and says
 `exited` only once that process is gone. A record that does not parse is
 `unknown`: `stop` leaves a stop file for any supervisor that may still run
-(`exited: null`), sets the record aside (`NAME.json.damaged-STAMP`) for a
+(`exited: null`), sets the record aside (`NAME.json.damaged-STAMP-ID`, a
+unique name: two in one second never overwrite each other; removed after
+30 days) for a
 `stopped` one and records the stop, so `down` still releases the runtime;
 `start` refuses (`keepalive_record_unreadable`) until it is stopped; `ps`/`doctor` and
 profile `remove`/`rename` count it as possibly live.
