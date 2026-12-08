@@ -51,6 +51,9 @@ if check:  # only the dependencies, as locked: the project's own editable reinst
     sys.exit(int(os.environ.get("FAKE_UV_CHECK", "1")))
 if args[:1] == ["sync"]:
     os._exit(1)
+if os.environ.get("FAKE_UV_ENV"):  # what `uv run` hands gc_profile about the sync (GC_PROFILE_ENV_SYNC_FAILED)
+    with open(os.environ["FAKE_UV_ENV"], "w", encoding="utf-8") as f:
+        f.write(os.environ.get("GC_PROFILE_ENV_SYNC_FAILED", "<unset>"))
 if os.environ.get("FAKE_UV_ARGV"):  # record what `uv run` was given
     with open(os.environ["FAKE_UV_ARGV"], "w", encoding="utf-8") as f:
         json.dump(args, f)
@@ -204,14 +207,29 @@ def ids(argv):
 
 
 @pytest.mark.parametrize("launcher", launchers(), ids=ids)
-def test_a_failed_sync_is_reported_and_the_installed_version_runs(sandbox, launcher):  # B7, B11
-    """The sync failed and the installed packages are not what uv.lock asks for: say so, -q or not."""
-    result = sandbox.launch([*launcher, "version", "--json"])
-    assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True
-    assert json.loads(result.stderr.decode().strip().splitlines()[0])["event"] == "env_sync_failed"
+def test_a_failed_sync_is_reported_and_the_installed_version_runs(sandbox, launcher):  # B7, B11, T4
+    """The sync failed and the installed packages are not what uv.lock asks for: say so, -q or not. Every launcher
+    the same way (T4, round 18): a plain warning on stderr, and GC_PROFILE_ENV_SYNC_FAILED=1 for gc_profile, which
+    puts it in a --json answer's `warnings` (stdout stays one JSON object, stderr has no JSON line)."""
+    for env in ({}, {"GC_PROFILE_JSON": "1"}):
+        result = sandbox.launch([*launcher, "version", "--json"], **env)
+        data = json.loads(result.stdout)
+        assert result.returncode == 0 and data["ok"] is True
+        assert [w for w in data["warnings"] if w.startswith("env_sync_failed:")], data
+        assert result.stderr.decode().startswith("gc_profile: warning: could not install"), result.stderr
+        assert b"{" not in result.stderr
     result = sandbox.launch([*launcher, "-q", "version"])
     assert result.returncode == 0 and b"gc_profile: warning: could not install" in result.stderr
-    assert sandbox.calls() == ["sync", "check", "run", "sync", "check", "run"]
+    assert sandbox.calls() == ["sync", "check", "run"] * 3
+
+
+@pytest.mark.parametrize("launcher", launchers(), ids=ids)
+def test_a_stale_sync_failed_variable_is_not_passed_on(sandbox, launcher):  # T4
+    """A sync that went through clears a GC_PROFILE_ENV_SYNC_FAILED the caller's environment held."""
+    recorded = sandbox.root / "env.txt"
+    result = sandbox.launch([*launcher, "version"], FAKE_UV_CHECK="0", FAKE_UV_ENV=str(recorded),
+                            FAKE_UV_ARGV=str(sandbox.root / "argv.json"), GC_PROFILE_ENV_SYNC_FAILED="1")
+    assert result.returncode == 0 and recorded.read_text(encoding="utf-8") == "<unset>", result.stderr
 
 
 @pytest.mark.parametrize("launcher", launchers(), ids=ids)
@@ -682,10 +700,33 @@ def test_the_cmd_launcher_reports_a_failed_sync_with_an_escaped_operator(exe_uv,
     result = exe_uv.launch(["cmd.exe", "/d", "/c", str(driver)], FAKE_UV_ARGV=str(recorded))
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert exe_uv.calls() == ["sync", "check", "run"] and not ran.exists()
-    if json_flag:
-        assert json.loads(result.stderr.decode().strip().splitlines()[0])["event"] == "env_sync_failed"
-    else:
-        assert b"gc_profile: warning: could not install" in result.stderr, result.stderr
+    assert b"gc_profile: warning: could not install" in result.stderr, result.stderr
     args = json.loads(recorded.read_text(encoding="utf-8"))
     assert args[args.index("-m") + 2:] == ["exec", "dev", *(["--json"] if json_flag else []), "a|zzsplit", "--",
                                            "-c", "print(1)&zzsplit"]
+
+
+# ---- T4 (round 18): gc_profile.cmd scans no argument; a failed sync reaches gc_profile through one variable ----------
+
+@pytest.mark.parametrize("typed, expected", [
+    # A quote mid-word and an escaped & after it: the scan's `if "%~1"==""` lost its quoting and exited 255.
+    ('exec dev "a b"c^^^&x --json', ["exec", "dev", "a bc&x", "--json"]),
+    # An empty argument: the scan stopped there, and never saw the --json after it.
+    ('exec dev "" --json', ["exec", "dev", "", "--json"]),
+    ('"" --json "a b"c^^^&x -- "q"r^^^&s', ["", "--json", "a bc&x", "--", "qr&s"]),
+], ids=["mid-word-quote", "empty", "both"])
+def test_the_cmd_launcher_reports_a_failed_sync_whatever_the_arguments(exe_uv, typed, expected):  # T4
+    split_dir, ran = exe_uv.root / "split", exe_uv.root / "split-ran.txt"
+    split_dir.mkdir()
+    (split_dir / "x.cmd").write_bytes(f'@echo split>>"{ran}"\r\n'.encode())
+    (split_dir / "s.cmd").write_bytes(f'@echo split>>"{ran}"\r\n'.encode())
+    exe_uv.env["PATH"] = os.pathsep.join([exe_uv.env["PATH"], str(split_dir)])
+    driver, recorded, env_file = exe_uv.root / "drive.cmd", exe_uv.root / "argv.json", exe_uv.root / "env.txt"
+    driver.write_bytes(f'@"{ROOT / "gc_profile.cmd"}" {typed}\r\n'.encode())
+    result = exe_uv.launch(["cmd.exe", "/d", "/c", str(driver)], FAKE_UV_ARGV=str(recorded), FAKE_UV_ENV=str(env_file))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert exe_uv.calls() == ["sync", "check", "run"] and not ran.exists()
+    assert b"gc_profile: warning: could not install" in result.stderr, result.stderr
+    assert env_file.read_text(encoding="utf-8") == "1"
+    args = json.loads(recorded.read_text(encoding="utf-8"))
+    assert args[args.index("-m") + 2:] == expected

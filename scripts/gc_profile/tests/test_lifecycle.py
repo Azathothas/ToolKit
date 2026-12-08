@@ -31,6 +31,7 @@ class FakeApi:
     """Colab as gc_profile sees it: a listing, a meter, assign/unassign/find, keep-alive."""
 
     confirm_gone = ColabApi.confirm_gone
+    meter_agrees = ColabApi.meter_agrees
     refresh_proxy = ColabApi.refresh_proxy
 
     def __init__(self, *endpoints, meter=None, proxy=None, ping="ok", backend="tunnel"):

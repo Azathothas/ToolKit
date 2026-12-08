@@ -394,15 +394,12 @@ def test_ps_prunes_a_session_the_ledger_records_released_without_asking_the_prox
     assert "w" in runtimes._local_sessions(profile())
 
 
-@pytest.mark.parametrize("meter, others, gone", [
-    (0, 0, True),        # answering, but neither listed nor counted: lingering after an unassign
-    (1, 1, True),        # the meter counts only the other, listed runtime
-    (1, 0, False),       # the meter counts one the listing lacks: a listing lagging behind an assign
-    ("down", 0, False),  # no second signal against the proxy's answer
-])
-def test_an_answering_proxy_is_gone_when_neither_listing_nor_meter_has_it(meter, others, gone):  # V19
+@pytest.mark.parametrize("meter, others", [(0, 0), (1, 1), (1, 0), ("down", 0)])
+def test_an_answering_proxy_is_alive_whatever_listing_and_meter_say(meter, others):  # V19, T1 (round 18)
+    """Round 17 took an answering proxy the meter did not count as gone; round 18 reverts that (T1): the listing
+    and the meter are one service, and one glitch fools both. A release gc_profile made is the ledger's."""
     api = FakeApi(*[f"m-s-other{i}" for i in range(others)], meter=meter, proxy=True)
-    assert api.confirm_gone(endpoint="m-s-1", url="https://m-s-1.colab.dev", token="T") is gone
+    assert api.confirm_gone(endpoint="m-s-1", url="https://m-s-1.colab.dev", token="T") is False
     api.proxy = False
     assert api.confirm_gone(endpoint="m-s-1") is True  # 404/410: gone, whatever the meter says
 

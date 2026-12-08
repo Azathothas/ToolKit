@@ -25,7 +25,7 @@ from typing import Callable
 from . import CONFIG_SCHEMA, __version__
 from .config import Config, config_path, data_dir, ensure_profile_layout, profile_dir, profile_home
 from .errors import EXIT_CANNOT_RUN, EXIT_OK, GcError, UsageError
-from .output import Output, kv, rows_error, table
+from .output import ENV_SYNC_FAILED, Output, kv, rows_error, table
 
 HANDLERS: dict[str, Callable] = {}
 
@@ -186,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
     # gc_profile.ps1's command line for uv under Legacy argument passing: already used, and it may hold
     # code or paths that a child (a keep-alive supervisor, the official CLI) has no business inheriting.
     os.environ.pop("GC_PROFILE_UV_ARGS", None)
+    # A launcher's `uv sync` failed (it said so on stderr): this run's answer says so too. Not inherited by a child.
+    notices = [ENV_SYNC_FAILED] if os.environ.pop("GC_PROFILE_ENV_SYNC_FAILED", None) == "1" else []
     for stream in (sys.stdout, sys.stderr):
         try:
             # newline="\n": no \n -> \r\n on Windows, so remote output streamed by
@@ -196,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     head, tail = split_argv(argv)
     env_json = os.environ.get("GC_PROFILE_JSON") == "1"
     # Only gc_profile's own words decide the output mode, never the remote code.
-    out = Output(json_mode="--json" in head or env_json, quiet="-q" in head or "--quiet" in head)
+    out = Output(json_mode="--json" in head or env_json, quiet="-q" in head or "--quiet" in head, notices=notices)
     try:
         args = build_parser().parse_args(head)
         if tail is not None:
@@ -206,7 +208,8 @@ def main(argv: list[str] | None = None) -> int:
             os.environ["GC_PROFILES_CONFIG"] = os.path.abspath(os.path.expanduser(args.config))
         # A ProxyCommand's stdout is the SSH byte stream: its errors are always text on
         # stderr, where ssh shows them, even with GC_PROFILE_JSON=1 exported.
-        out = Output(json_mode=(args.json or env_json) and args.command != "proxy", quiet=args.quiet)
+        out = Output(json_mode=(args.json or env_json) and args.command != "proxy", quiet=args.quiet,
+                     notices=notices)
         if not getattr(args, "command", None):
             args.command = "list"
         _interrupt_on_termination()

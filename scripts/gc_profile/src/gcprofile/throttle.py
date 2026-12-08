@@ -116,6 +116,16 @@ def assign_lock(profile: Profile):
     return locked(profile_dir(profile.name) / "locks" / "assign.lock", timeout=ASSIGN_LOCK_SECONDS)
 
 
+def assign_busy(profile: Profile) -> bool:
+    """Whether another process holds the profile's assign lock right now (an `up`, or a pass-through `colab new`,
+    which records the session it creates once it ends). Not waited for: a lock that cannot be had at once."""
+    try:
+        with locked(profile_dir(profile.name) / "locks" / "assign.lock", timeout=0):
+            return False
+    except GcError:
+        return True
+
+
 def note_throttled(profile: Profile) -> dict:
     previous = read_json(_path(profile), default={}) or {}
     last = timedelta(seconds=int(previous.get("seconds", 0)))

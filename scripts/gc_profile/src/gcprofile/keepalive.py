@@ -485,16 +485,24 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
         if ours:
             current.update(fields)
             write_json(_state_path(profile, name), current)
+        superseded = not ours or current.get("state") == "stopped"
+        if ours:
+            # Under the record's lock, with the state just read: whatever stops the supervisor after this (the
+            # supervisor itself, a stop) writes the record first, under this lock, and its keepalive.stop only
+            # then, after this line.
+            ledger.record("keepalive.start", profile=profile.name, name=name, key=f"{profile.name}/{name}",
+                          keepalivePid=pid, endpoint=endpoint, intervalMinutes=interval_minutes, mode=mode,
+                          run=experiment, spawn=spawned["path"])
+        if ours and superseded:
+            # Stopped while it was being spawned, or by its own supervisor since: whoever stopped it may have
+            # closed it in the ledger before the line above. Closed again after it (a second stop line closes
+            # nothing more): a start is never left open. (A record a later start took is that start's to
+            # record: a line here would close its keepalive.start, which has the same key.)
+            ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}",
+                          reason=stop_reason(current.get("stopReason")) or REQUESTED, method=WHILE_STARTING)
     if warning:
         print(f"warn: keep-alive for '{name}': {warning}", file=sys.stderr)
-    ledger.record("keepalive.start", profile=profile.name, name=name, key=f"{profile.name}/{name}",
-                  keepalivePid=pid, endpoint=endpoint, intervalMinutes=interval_minutes, mode=mode,
-                  run=experiment, spawn=spawned["path"])
-    if not ours or current.get("state") == "stopped":
-        # Stopped (or taken over) while it was being spawned: the supervisor finds the record not its own and
-        # exits before its first cycle. Its start is closed in the ledger as well.
-        ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}",
-                      reason=stop_reason(current.get("stopReason")) or REQUESTED, method=WHILE_STARTING)
+    if superseded:
         return {"name": name, **{k: v for k, v in current.items() if k != "name"}, **fields, "changed": True,
                 "superseded": True}
     return {"name": name, **current, "changed": True}

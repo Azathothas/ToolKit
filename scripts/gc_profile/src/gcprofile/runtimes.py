@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from .config import NAME_RE, Config, Profile, config_path, device_name, profile_home, sessions_path
 from .errors import GcError, UsageError
 from .fsutil import find_tool, no_window
-from .kernel import forget_activity, last_activity, note_activity
+from .kernel import _raw_activity, activity, forget_activity, note_activity, take_back_activity
 from .keepalive import MAX_INTERVAL
 from .output import Output, kv, rows_error, table
 
@@ -234,7 +234,8 @@ def ledger_new_sessions(profile: Profile, before: set, command: str, *, listed: 
     its own; one gc_profile released or saw gone is never new); returns their endpoints. One not in `before`
     (what the official CLI was handed) is the official CLI's (`purpose: colab`); one that was is a session
     whose record was lost, e.g. a pass-through that ended while the ledger could not be read
-    (`purpose: reconciled`). `listed`: only these endpoints (ps: what Colab lists)."""
+    (`purpose: reconciled`, `assignedAt: null`: it was assigned at some unknown time before this line).
+    `listed`: only these endpoints (ps: what Colab lists)."""
     from . import ledger
     from .upstream import PASSTHROUGH_BACKEND
 
@@ -249,7 +250,7 @@ def ledger_new_sessions(profile: Profile, before: set, command: str, *, listed: 
                       endpoint=state.endpoint, key=state.endpoint, backend=backend or PASSTHROUGH_BACKEND,
                       purpose="colab" if new else "reconciled",
                       shape="highmem" if state.machine_shape == "HIGH_RAM" else "standard",
-                      accelerator=state.accelerator,
+                      accelerator=state.accelerator, **({} if new else {"assignedAt": None}),
                       note=f"created by the official CLI (colab {command})" if new else
                       f"a session the ledger had no open runtime.create for (found at {command})")
         created.append(state.endpoint)
@@ -258,18 +259,10 @@ def ledger_new_sessions(profile: Profile, before: set, command: str, *, listed: 
 
 def _ended(records: list[dict]) -> dict:
     """endpoint -> the ledger's runtime.release or runtime.gone for it, unless a later runtime.create names it
-    again: the ledger is the authority for "gc_profile released it" (Colab's proxy can answer for a minute or
-    more after an unassign)."""
-    ended: dict = {}
-    for item in records:
-        endpoint = item.get("endpoint")
-        if not endpoint:
-            continue
-        if item.get("event") in ("runtime.release", "runtime.gone"):
-            ended[endpoint] = item
-        elif item.get("event") == "runtime.create":
-            ended.pop(endpoint, None)
-    return ended
+    again (ledger.ended)."""
+    from . import ledger
+
+    return ledger.ended(records)
 
 
 def missing_sessions(profile: Profile, live, sessions: dict, records: list[dict] | None = None) -> list[dict]:
@@ -413,19 +406,35 @@ def _age(at: str | None) -> str | None:
     return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
-def _timing(at: str | None, last_activity: str | None = None) -> dict:
-    """When a runtime was assigned, how old it is, its last known kernel activity, and when Colab is
-    expected to reclaim it if nothing runs on its kernel until then."""
+def _assigned_at(created: dict) -> str | None:
+    """When a runtime was assigned, as far as the ledger knows: its runtime.create's `assignedAt` where the
+    record has one (null: unknown, as for a `reconciled` record, written whenever a lost session turned up),
+    else that record's own time."""
+    return created["assignedAt"] if "assignedAt" in created else created.get("at")
+
+
+def _timing(at: str | None, last: str | None = None, source: str | None = None) -> dict:
+    """When a runtime was assigned (`at`; None: unknown), how old it is, its last known activity and what it
+    was (kernel, ssh or proxy), and when Colab is expected to reclaim it if nothing reaches it until then:
+    IDLE_RECLAIM after the later of the two, or after the one known (null when neither is).
+    `lastKernelActivityAt` is the deprecated name of `lastActivityAt` (it covers SSH too since round 17)."""
     from . import ledger
 
-    start, active = ledger.parse_at(at), ledger.parse_at(last_activity)
-    if start is None:
-        return {"createdAt": at, "ageMinutes": None, "lastKernelActivityAt": last_activity,
-                "expectedReclaimAt": None}
-    idle_since = max(start, active) if active else start
-    return {"createdAt": at, "ageMinutes": round((datetime.now(timezone.utc) - start).total_seconds() / 60, 1),
-            "lastKernelActivityAt": last_activity if active and active >= start else None,
-            "expectedReclaimAt": (idle_since + IDLE_RECLAIM).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    start, active = ledger.parse_at(at), ledger.parse_at(last)
+    if start is not None and active is not None and active < start:
+        active = None  # from before this assignment: not this runtime's
+    known = [moment for moment in (start, active) if moment is not None]
+    seen = last if active is not None else None
+    return {"createdAt": at, "ageMinutes": None if start is None else
+            round((datetime.now(timezone.utc) - start).total_seconds() / 60, 1),
+            "lastActivityAt": seen, "lastActivitySource": source if seen else None, "lastKernelActivityAt": seen,
+            "expectedReclaimAt": (max(known) + IDLE_RECLAIM).strftime("%Y-%m-%dT%H:%M:%SZ") if known else None}
+
+
+def _runtime_timing(profile: Profile, endpoint: str, created: dict | None = None) -> dict:
+    """_timing for a runtime: its ledger record's assignment time and its activity file."""
+    created = _created(endpoint) if created is None else created
+    return _timing(_assigned_at(created), *activity(profile, endpoint))
 
 
 def _left(reclaim_at: str | None) -> str | None:
@@ -737,11 +746,15 @@ def _intent_in_progress(item: dict, age: timedelta | None) -> bool:
 def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = None,
                 token: str | None = None, runtime_id: str | None = None, expires=None,
                 wait: float = 30.0) -> bool | None:
-    """True only with two signals: a successful unassign (or the runtime's own
-    proxy answering 404/410, or the meter agreeing, even while that proxy
-    still answers 200: it does for a minute or more after an unassign) AND
-    absence from the listing. None when the signals disagree after `wait`
-    seconds."""
+    """Whether a runtime gc_profile just tried to release is gone; True only with two signals.
+
+    `released`: what its unassign answered: True (2xx: released now), else None (404, or the call failed).
+    Signal 1 is always its absence from the listing. Signal 2: the 2xx itself, or its own proxy answering
+    404/410, or the meter agreeing (on the tunnel, whose meter it is) even while that proxy still answers
+    200: it lingers after an unassign (200 for a minute or more, 404 from about 2.3 min), and `down` waits
+    30 s, not minutes. Right after gc_profile's own unassign of this very runtime, the listing and the meter
+    agreeing are enough; confirm_gone, which has no such call behind it, takes a proxy 200 as alive. None
+    when the signals disagree after `wait` seconds."""
     import time as _time
 
     deadline = _time.monotonic() + wait
@@ -759,16 +772,9 @@ def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = 
         if not present:
             if released is True:
                 return True
-            alive = api.proxy_alive(url, token, expires)
-            if alive is False:
+            if api.proxy_alive(url, token, expires) is False:
                 return True
-            from .colab import meter_count
-
-            try:
-                count = meter_count(api.ccu_info())
-            except GcError:
-                count = None
-            if count is not None and count <= len(live):
+            if api.meter_agrees(len(live)):
                 return True
         if _time.monotonic() >= deadline:
             return False if present else None
@@ -919,7 +925,7 @@ def cmd_up(args, out: Output):
                             "endpoint": data.get("endpoint"), "assigned": True}
     if data.get("endpoint"):
         # Timing as of now: --wait and --cpu ran on the kernel since it was first computed.
-        data.update(_timing(data.get("createdAt"), last_activity(profile_used, data["endpoint"])))
+        data.update(_timing(data.get("createdAt"), *activity(profile_used, data["endpoint"])))
 
     def human(d):
         rows = [("profile", d["profile"]), ("name", name), ("endpoint", d.get("endpoint")), ("shape", d.get("shape")),
@@ -1006,7 +1012,7 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                           hint=f"Use another name, or release it first: gc_profile -p {profile.name} down {name}",
                           details=details)
         data = {"profile": profile.name, "name": name, "changed": False, **live.public(),
-                **_timing(_created(live.endpoint).get("at"), last_activity(profile, live.endpoint))}
+                **_runtime_timing(profile, live.endpoint)}
         if recovered:
             data["recovered"] = True
         pattern = _cpu_pattern(args)
@@ -1161,7 +1167,7 @@ def _up_one(profile: Profile, name: str, shape: str, args, out: Output) -> dict:
         response, seconds, attempts = _assign_matching(api, profile, name, shape, args, out)
         meter = _safe_meter(api) or {}
     data = {"profile": profile.name, "name": name, "changed": True, "endpoint": response["endpoint"],
-            "shape": shape, **_timing(_created(response["endpoint"]).get("at")), "secondsToAssign": seconds,
+            "shape": shape, **_timing(_assigned_at(_created(response["endpoint"]))), "secondsToAssign": seconds,
             "backend": api.backend,
             "url": (response.get("runtimeProxyInfo") or {}).get("url"), "labels": _labels(getattr(args, "label", None)),
             "ratePerHour": meter.get("consumptionRateHourly"), "balance": meter.get("currentBalance")}
@@ -1353,7 +1359,7 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
     assign intents (reconcile_intents) and runtimes two signals agree are gone, except those a live
     owner (a keep-alive, a measurement) watches and records itself. With `repair`, a listing that fails
     leaves the local repair done: no rows, and its warning appended to `warnings`."""
-    from . import keepalive, ledger
+    from . import keepalive, ledger, throttle
 
     if repair:  # local: before Colab is asked anything, so a listing that fails leaves it done
         done = _store(profile).repair()
@@ -1424,20 +1430,21 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                    and e not in {s.endpoint for s in sessions.values()}
                    and not _owner(profile, open_runtimes[e].get("name"), e, records)]
         if orphans:
-            from .colab import meter_count
-
-            count = meter_count(_safe_meter(api))
-            if count is None:
+            # No session, so no proxy to ask: the meter is the second signal (on the tunnel, whose meter it is).
+            agrees = api.meter_agrees(len(live))
+            if agrees is None:
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed and the meter is unavailable; kept open.")
-            elif count <= len(live):
+            elif agrees:
                 for endpoint in orphans:
                     forget_gone(profile, open_runtimes[endpoint].get("name"), endpoint,
                                 note="not listed and the meter agrees (reclaimed or released elsewhere)")
             else:
                 out.warn(f"{len(orphans)} ledger runtime(s) are not listed but the meter disagrees; kept open.")
-        if prune and readable:
+        if prune and readable and not throttle.assign_busy(profile):
             # A listed session the ledger has no open runtime.create for (a pass-through's record lost while
-            # the ledger could not be read): recorded now, so it is tracked like every other.
+            # the ledger could not be read): recorded now, so it is tracked like every other. Not while the
+            # assign lock is held: a `colab new` running now records its own session (`purpose: colab`) when
+            # it ends, and an `up` its runtime.
             ledger_new_sessions(profile, {s.endpoint for s in sessions.values()}, "ps", listed=live_endpoints,
                                 backend=api.backend)
         records = ledger.entries()
@@ -1468,8 +1475,8 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         if ka and not keepalive.watches(ka, sessions):
             ka = None  # left from an earlier runtime of this name: not this one's
         gave_up = keepalive.gave_up(ka)
-        rows.append({"profile": profile.name, "name": name, **item.public(), **_timing(created.get("at"), last_activity(profile, item.endpoint)),
-                     "age": _age(created.get("at")), "managed": bool(created), "labels": created.get("labels"),
+        rows.append({"profile": profile.name, "name": name, **item.public(), **_runtime_timing(profile, item.endpoint, created),
+                     "age": _age(_assigned_at(created)), "managed": bool(created), "labels": created.get("labels"),
                      # listed, but its local name is lost (or unknown: sessions.json does not parse)
                      "sessionMissing": item.endpoint in lost or (not readable and bool(created)),
                      "keepalive": ka, "keepaliveDead": (ka or {}).get("state") == "dead",
@@ -1908,20 +1915,39 @@ def cmd_ssh(args, out: Output):
         argv.append("--force")
     if command:
         argv += ["--", *command]
-    return _ssh_session(profile, endpoint, argv)
+    return _ssh_session(profile, endpoint, argv, source="ssh")
 
 
-def _ssh_session(profile: Profile, endpoint: str, argv: list[str]) -> int:
-    """The official CLI's ssh, through Colab's proxy: measured to count as activity (a runtime that got only
-    SSH commands was never reclaimed idle), so it is noted as such when it starts and when it ends (a long
-    session counts throughout)."""
+# How the official CLI (0.8.1) says an SSH session never connected: `colab ssh` returns ssh's own exit code, 255
+# for a connection error (its ProxyCommand, the bridge, failed); `colab ssh --proxy-mode` (the bridge itself)
+# exits 1 when its WebSocket handshake fails and 2 when it has no key or session, and 0 once it bridged (either
+# side closed). A session ended by a signal (ssh ends its ProxyCommand with SIGHUP) is 130 here: it connected.
+SSH_NOT_CONNECTED = {"ssh": (255,), "proxy": (1, 2)}
+
+
+def _ssh_session(profile: Profile, endpoint: str, argv: list[str], *, source: str) -> int:
+    """The official CLI's ssh (`source` ssh) or its ProxyCommand bridge (proxy), through Colab's proxy.
+
+    Measured: a runtime that got only short SSH commands was never reclaimed idle, so a connection counts as
+    activity. Not measured: whether an open connection with nothing on it does. So the activity file is noted
+    as the session starts and as it ends, and not in between: the bridge is the official CLI's code, in a child
+    process gc_profile does not see into (and with ssh-config's ServerAliveInterval its bytes never stop, so
+    a byte count could not tell an idle session from a busy one). A session that never connected (its exit
+    code, SSH_NOT_CONNECTED, or refused before it ran) takes its start note back, and notes nothing at its
+    end."""
     from . import upstream
 
-    note_activity(profile, endpoint)
+    previous = _raw_activity(profile, endpoint)
+    noted = note_activity(profile, endpoint, source=source)
+    code = None
     try:
-        return upstream.exec_passthrough(profile, argv, command="ssh")
+        code = upstream.exec_passthrough(profile, argv, command="ssh")
+        return code
     finally:
-        note_activity(profile, endpoint, refresh=True)  # not for a runtime released meanwhile
+        if code is None or code in SSH_NOT_CONNECTED[source]:  # None: refused before the official CLI ran
+            take_back_activity(profile, endpoint, noted, previous)
+        else:
+            note_activity(profile, endpoint, refresh=True, source=source)  # not for a runtime released meanwhile
 
 
 def cmd_proxy(args, out: Output):
@@ -1943,7 +1969,7 @@ def cmd_proxy(args, out: Output):
                       hint=f"Rerun: gc_profile -p {profile.name} ssh-config {args.target} --write")
     _ready_for_upstream(profile)
     return _ssh_session(profile, state.endpoint, ["ssh", "--proxy-mode", "-s", args.target, "-i",
-                                                  str(ssh_key(profile))])
+                                                  str(ssh_key(profile))], source="proxy")
 
 
 def _launcher_argv() -> list[str]:
@@ -2159,7 +2185,7 @@ def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str,
 
     status = keepalive.start(profile, name, interval_minutes=interval, mode=mode, max_hours=max_hours)
     state = _local_sessions(profile).get(name)
-    reclaim = (_timing(_created(state.endpoint).get("at"), last_activity(profile, state.endpoint))["expectedReclaimAt"]
+    reclaim = (_runtime_timing(profile, state.endpoint)["expectedReclaimAt"]
                if state else None)
     # What runs, which for a supervisor that was already running is not necessarily what was asked for.
     actual, every = status.get("mode") or mode, float(status.get("intervalMinutes") or interval)

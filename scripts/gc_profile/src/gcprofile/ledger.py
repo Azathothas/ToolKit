@@ -57,6 +57,10 @@ COMPACT_BYTES = 4 << 20
 # how long released_endpoints() remembers a runtime gc_profile let go.
 KEEP_RECENT = timedelta(days=7)
 
+# Fields kept when null, where null says something: a runtime.create's `assignedAt: null` is "assigned at an
+# unknown time" (a `reconciled` record), not "assigned when this line was written".
+NULLABLE = ("assignedAt",)
+
 _cache: dict = {}
 
 
@@ -64,7 +68,7 @@ def record(event: str, **fields: Any) -> dict:
     if event not in EVENTS:
         raise ValueError(f"unknown ledger event {event!r}")
     # Redacted: an error or a guest's output recorded here must never carry a token or a key.
-    entry = redact({"event": event, "at": iso(), **{k: v for k, v in fields.items() if v is not None}})
+    entry = redact({"event": event, "at": iso(), **{k: v for k, v in fields.items() if v is not None or k in NULLABLE}})
     entry.setdefault("host", socket.gethostname())
     if "pid" not in entry:
         # With its start time, so a later reader can tell this process from one that reused its pid.
@@ -121,12 +125,28 @@ def open_items(records: list[dict] | None = None) -> list[dict]:
     return list(live.values())
 
 
-def released_endpoints(records: list[dict] | None = None) -> set:
-    """Endpoints gc_profile released or saw gone (runtime.release, runtime.gone) within KEEP_RECENT at least:
-    the official CLI's sessions file never brings one of them back (sessionstore.absorb)."""
+def ended(records: list[dict] | None = None) -> dict:
+    """endpoint -> the latest runtime.release or runtime.gone for it, unless a later runtime.create names it
+    again (an adopt of a runtime seen gone by mistake, or one a pass-through recorded since): the ledger is the
+    authority for "gc_profile released it" (Colab's proxy can answer for a minute or more after an unassign)."""
     records = entries() if records is None else records
-    return {item.get("endpoint") for item in records
-            if item.get("event") in ("runtime.release", "runtime.gone") and item.get("endpoint")}
+    found: dict = {}
+    for item in records:
+        endpoint = item.get("endpoint")
+        if not endpoint:
+            continue
+        if item.get("event") in ("runtime.release", "runtime.gone"):
+            found[endpoint] = item
+        elif item.get("event") == "runtime.create":
+            found.pop(endpoint, None)
+    return found
+
+
+def released_endpoints(records: list[dict] | None = None) -> set:
+    """Endpoints gc_profile released or saw gone (runtime.release, runtime.gone) with no later runtime.create
+    (ended), within KEEP_RECENT at least: the official CLI's sessions file never brings one of them back
+    (sessionstore.absorb), and ps --repair restores no session for one."""
+    return set(ended(records))
 
 
 def parse_at(value) -> datetime | None:

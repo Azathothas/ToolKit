@@ -180,7 +180,7 @@ which every launcher accepts, or use pwsh, `-Command`, or `gc_profile.cmd`.
 | `logout [--revoke]`, `whoami [--all]` | forget (and revoke) the grant; verify it online |
 | `usage [--all] [--history] [--raw]` | compute-unit balance and burn rate; each reading is appended to `usage.jsonl` |
 | `up [NAME] [--shape standard\|highmem] [--keepalive [MIN] [--max-hours H]] [--wait] [--cpu REGEX] [--profiles a,b] [--label K=V] [--force]` | assign a CPU runtime; repeating with the same name returns the live one, in whichever `--profiles` account holds it (an explicit `--shape` or `--cpu` it does not match is refused). `--cpu EPYC` re-rolls until the CPU matches, at most `--max-tries` (default 5) and never past the account's remaining assign budget; once re-rolling has begun, a budget refusal ends it (`cpu_not_matched`, `budgetLimited: true`) and any other error ends it as itself (with `details.attempts`), never failing over. Retrying `up NAME` after an `up NAME` that was killed or lost its reply takes over the runtime the first one got (`recovered: true`); while that assign's outcome is still unknown (up to 15 min; 45 while Colab cannot be asked about it) it asks Colab for a few seconds more, then refuses with `assign_in_doubt` (`retryAfterSeconds`) instead of assigning a second (`--force` assigns anyway). `--profiles` fails over to the next account when one is throttled, over budget or at its cap (never over an assign whose outcome is unknown, a 5xx or a lost reply, which may still land: that ends in `assign_in_doubt`), and leaves out one it cannot check for an earlier NAME (`skippedProfiles`, `reason: "recovery_failed"`) unless an assign of NAME there is in doubt. A token endpoint that answers 5xx or 429 (`auth_unavailable`) is transient: it fails over too, and never asks for a new sign-in. While a candidate's sessions cannot be read (gc_profile's own copy does not parse; before its one-time import, `sessions.json`), `up` refuses (`sessions_unreadable`; `ps --repair` rebuilds them) before any lock or request: the runtime's session could not be saved. `--label` tags it in the ledger (labels are kept as given, `token=fleet7` included; a value that looks like a credential is refused); `--force` skips the local budget, cooldown, cap and in-doubt checks. A NAME that differs only in case from one the profile has is refused (`session_exists`), and so is a Windows device name (`con`, `nul`, `com1`, `lpt1.txt`, ...): their files would clash on Windows and macOS |
-| `ps [--all] [--repair \| --no-prune]` | runtimes on the server with local names, age, labels and keep-alive state (`keepaliveDead` when its supervisor died, `keepaliveStopped` when it gave up after repeated failures, or failed to start (`start_failed`), while the runtime is still up, `keepaliveIneffective` while it only pings or runs less often than every 80 min); prunes a vanished one only when two signals agree (and stops its keep-alive only when that supervisor is bound to that very runtime, never one of a later runtime under the name), and never one a live owner watches (a running keep-alive, an unfinished measurement on this host): that owner records the end itself; a session whose runtime the ledger records as released or gone is pruned without asking Colab (and its bound keep-alive stopped): the ledger is the authority there, and Colab's proxy was seen answering for at least 1-2 min after a release; a listed session the ledger has no open `runtime.create` for (a pass-through's, recorded while the ledger could not be written) gets one, `purpose: reconciled`; lists assigns whose outcome is still unknown as `pendingAssigns` (`inProgress: true` while another gc_profile is still making one); flags a listed runtime the ledger knows by a name that has no local session (`sessionMissing`, and a warning naming `--repair`), and sessions that do not parse; `--repair` first repairs the local file, before Colab is asked anything (when `sessions.gc.json` does not parse, it is set aside as `sessions.gc.json.damaged-STAMP-ID`, kept 30 days, and the sessions start again from `sessions.json`), then rebuilds lost local sessions from the listing and the ledger: a listed runtime that has no session and was not released gets the name this profile's latest ledger record gives it (never a second session for a runtime, never a name already taken); when Colab cannot be listed, the local repair stands and the answer is ok, with a warning that the restore was skipped, `listingFailed: true` (false otherwise) and that warning in `warnings` (its `runtimes` are then not what the account holds); `--no-prune` is read-only (no pruning, no ledger writes, no settling of assigns; cleanup is `down`'s job either way) |
+| `ps [--all] [--repair \| --no-prune]` | runtimes on the server with local names, age, labels and keep-alive state (`keepaliveDead` when its supervisor died, `keepaliveStopped` when it gave up after repeated failures, or failed to start (`start_failed`), while the runtime is still up, `keepaliveIneffective` while it only pings or runs less often than every 80 min); prunes a vanished one only when two signals agree (and stops its keep-alive only when that supervisor is bound to that very runtime, never one of a later runtime under the name), and never one a live owner watches (a running keep-alive, an unfinished measurement on this host): that owner records the end itself; a session whose runtime the ledger records as released or gone is pruned without asking Colab (and its bound keep-alive stopped): the ledger is the authority there (a later `runtime.create` for it, such as an `adopt`, overrules that), and Colab's proxy was seen answering for 1-2 min after a release; a vanished runtime whose own proxy still answers is kept, whatever the meter says; a listed session the ledger has no open `runtime.create` for (a pass-through's, recorded while the ledger could not be written) gets one, `purpose: reconciled` with `assignedAt: null`, except while the profile's assign lock is held (a `colab new` running then records its own session as it ends); lists assigns whose outcome is still unknown as `pendingAssigns` (`inProgress: true` while another gc_profile is still making one); flags a listed runtime the ledger knows by a name that has no local session (`sessionMissing`, and a warning naming `--repair`), and sessions that do not parse; `--repair` first repairs the local file, before Colab is asked anything (when `sessions.gc.json` does not parse, it is set aside as `sessions.gc.json.damaged-STAMP-ID`, kept 30 days, and the sessions start again from `sessions.json`), then rebuilds lost local sessions from the listing and the ledger: a listed runtime that has no session and was not released gets the name this profile's latest ledger record gives it (never a second session for a runtime, never a name already taken); when Colab cannot be listed, the local repair stands and the answer is ok, with a warning that the restore was skipped, `listingFailed: true` (false otherwise) and that warning in `warnings` (its `runtimes` are then not what the account holds); `--no-prune` is read-only (no pruning, no ledger writes, no settling of assigns; cleanup is `down`'s job either way) |
 | `adopt ENDPOINT --name NAME`, `adopt --all-unnamed` | give a runtime gc_profile did not start (a browser notebook, another machine's) a local name; an ENDPOINT that already has a session under another name is refused (`session_exists`: use that name, or `down` it). The ledger records the backend an earlier record gives the runtime (a pass-through's), else the profile's |
 | `down [NAME\|ENDPOINT] [--all\|--all-profiles [--include-foreign] [--label K=V]]` | unassign, stop keep-alive (and wait until its process has exited), leave the tailnet if it joined one (`tailscale` in its row: `left`, and if not, `reason`, `message` and each attempt's cause; one retry, after interrupting a busy kernel), verify it is gone (through the backend that created it); `--all` releases what gc_profile created, `--all-profiles` does that for every signed-in profile, `--label` only what `up --label` tagged, `--include-foreign` also browser/GPU runtimes. A runtime with no local session (lost, or a torn `sessions.json`) still gets its keep-alive stopped (found by the ledger's name, only when it is bound to that very runtime) and its tailnet leave (through the listing's proxy URL and token, `"via": "listing"`). A sweep fails (`assign_in_doubt`, or `partial_failure`) while an assign it reconciled (one with its `--label`s whose process has ended) is still of unknown outcome (`pendingAssigns`): one may land after it and bill. One another gc_profile is still making is listed (`inProgress: true`), not failed over |
 | `exec [NAME] [-f FILE\|-f -\|--file=-] [--timeout S] [-- CODE]` | run Python on the kernel (`-f FILE` and `-f -` or `--file=-`, stdin, are read as UTF-8, a leading BOM dropped; stdin is never read otherwise); the exit code is the remote `SystemExit` code; on `--timeout` or Ctrl-C the cell is interrupted on the kernel. Streamed output keeps the remote bytes (no CRLF on Windows), so `> file` works as with `ssh` from cmd.exe or a POSIX shell. ⚠ PowerShell re-encodes whatever it captures or redirects (CRLF line ends; UTF-16 in 5.1): for a byte-exact copy there, use `get` |
@@ -258,11 +258,15 @@ Nothing revokes implicitly.
   `gc_profile proxy`): measured, a runtime that got only an SSH command every
   20 min after its warm-up, no kernel execution, was never reclaimed idle up
   to its 6 h cap. SSH over a runtime's tailnet node (`tailscale`), which never
-  passes Colab's proxy, is not measured yet. `up` and `ps` therefore report
+  passes Colab's proxy, is not measured yet, and neither is whether an open
+  SSH connection with nothing on it counts. `up` and `ps` therefore report
   `expectedReclaimAt`: the last activity gc_profile knows of (its own
   `exec`/`sh`/keep-alive, and its `ssh`/`proxy` sessions, noted as each
-  starts and as it ends; not a browser's), or the assignment, plus 175 min
-  (just before the earliest reclaim measured, at minute 176.3).
+  starts and as it ends, not in between; one that never connected, ssh's
+  exit 255 or the bridge's 1 or 2, notes nothing; not a browser's), or the
+  assignment, plus 175 min (just before the earliest reclaim measured, at
+  minute 176.3). A long, idle SSH session can therefore be reclaimed before
+  its end note; a busy one reads as idle since its start.
 - `keepalive` (and `up --keepalive`) runs a no-op on the kernel every N
   minutes (`--mode exec`, the default; at most 80). A failed cycle (network
   blip, grant refresh) is retried after 10 min, so one failed cycle leaves at
@@ -481,7 +485,16 @@ as `pendingAssigns` (and `down --all` fails), and a retried `up NAME` refuses
 (`assign_in_doubt`) rather than assign a second runtime under the name. A release goes
 through the backend that created the runtime and closes its ledger entry only
 when the listing **and** a second signal (a successful unassign, the
-runtime's own proxy answering 404/410, or the meter) agree it is gone. An
+runtime's own proxy answering 404/410, or the meter, on the tunnel, whose
+meter it is) agree it is gone. Anywhere else (`ps`, a keep-alive cycle, the
+official CLI's `colab stop`), a runtime missing from the listing whose own
+proxy still answers is alive: the listing and the meter come from the same
+Colab service, and one glitch can fool both. The proxy lingers after an
+unassign (200 for a minute or more, 404 from about 2.3 min, measured), so a
+runtime released elsewhere is seen gone a few minutes later; one gc_profile
+released is the ledger's to settle. The meter stands in only when the proxy
+cannot be asked, and on the public backend (whose runtimes the tunnel's
+meter does not count) not at all. An
 empty listing is believed only when the meter agrees. When the signals
 disagree nothing is pruned and the command says so.
 
@@ -570,15 +583,22 @@ gc_profile never knew is `session_not_found`.
 
 `up` and `ps` carry `createdAt` (when gc_profile recorded the assignment; a
 repeated `up NAME` returns the original time), `ageMinutes`,
-`lastKernelActivityAt` (the last `exec`, `sh` or exec keep-alive cycle
+`lastActivityAt` (the last `exec`, `sh` or exec keep-alive cycle
 gc_profile ran there, or the start or end of a `gc_profile ssh` or `proxy`
-session, which goes through Colab's proxy and counts as activity too
-(measured); null if none since the assignment) and
+session that connected, which goes through Colab's proxy and counts as
+activity too (measured); null if none since the assignment),
+`lastActivitySource` (`kernel`, `ssh` or `proxy`; null when unknown),
+`lastKernelActivityAt` (deprecated: the same value as `lastActivityAt`,
+under its name from before SSH counted) and
 `expectedReclaimAt`: the later of the two plus 175 min, just before the
 earliest reclaim measured after that much kernel idleness (see [Runtimes](#runtimes-ssh-and-keep-alive)).
 It is an estimate for planning, not a promise: kernel activity from
-elsewhere (a browser, another machine) is not seen, and for an adopted
-runtime `createdAt` is the adoption.
+elsewhere (a browser, another machine) is not seen; for an adopted
+runtime `createdAt` is the adoption; and for a `reconciled` one (a session
+whose ledger record was lost, recorded when `ps` or a pass-through found it,
+`assignedAt: null` in the ledger) `createdAt` and `ageMinutes` are null, and
+so is `expectedReclaimAt` unless gc_profile has seen activity there (then it
+counts from that).
 
 ### Error reasons
 
@@ -605,11 +625,13 @@ Every `error.reason` gc_profile emits, by where it comes from. A test
 | `skippedProfiles[].reason` (not an error) | `not_signed_in`, `recovery_failed`, and `up --profiles`' failover reasons |
 
 The launchers report a failed environment sync on stderr even with `-q`
-(as a JSON line, `{"event": "env_sync_failed", ...}`, with `--json` or
-`GC_PROFILE_JSON=1`), but only when the installed packages then differ from
-`uv.lock` (`uv sync --check --no-install-project`): the installed version
-runs, and new source on old packages fails at import with nothing else
-saying why. A sync that failed only because a running gc_profile holds the
+(a plain `gc_profile: warning: ...` line, from every launcher, whatever the
+arguments), and gc_profile adds it to a `--json` answer's `warnings`
+(`env_sync_failed: ...`, first; the launcher hands it over as
+`GC_PROFILE_ENV_SYNC_FAILED=1`), but only when the installed packages then
+differ from `uv.lock` (`uv sync --check --no-install-project`): the
+installed version runs, and new source on old packages fails at import with
+nothing else saying why. A sync that failed only because a running gc_profile holds the
 project's own (editable) files changes nothing that runs, and is not reported.
 
 ---

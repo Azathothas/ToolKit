@@ -19,12 +19,25 @@ from .errors import EXIT_FAILED
 _ENVELOPE = ("ok", "exitCode", "error", "redacted")
 
 
+# What a launcher's failed `uv sync` leaves for gc_profile (GC_PROFILE_ENV_SYNC_FAILED=1, see cli.main): its
+# own warning already went to stderr; a --json answer carries it in `warnings` as well.
+ENV_SYNC_FAILED = ("env_sync_failed: could not install the packages uv.lock asks for (files in use?); running the "
+                   "installed ones")
+
+
 class Output:
-    def __init__(self, *, json_mode: bool = False, quiet: bool = False):
+    def __init__(self, *, json_mode: bool = False, quiet: bool = False, notices: list[str] | None = None):
         self.json = json_mode
         self.quiet = quiet
         self.color = (not json_mode and sys.stderr.isatty() and "NO_COLOR" not in os.environ)
         self.pending: tuple | None = None
+        # Warnings about this run itself, not the command (ENV_SYNC_FAILED): first in a JSON answer's `warnings`.
+        self.notices = list(notices or [])
+
+    def _with_notices(self, data: dict) -> dict:
+        if not self.notices:
+            return data
+        return {**data, "warnings": [*self.notices, *(data.get("warnings") or [])]}
 
     def info(self, message: str) -> None:
         """Progress for humans; never on stdout, never in JSON."""
@@ -77,7 +90,8 @@ class Output:
                 envelope.update(exitCode=code, error=error)
             if changed:
                 envelope["redacted"] = True
-            sys.stdout.write(json.dumps({**envelope, **data}, indent=2, ensure_ascii=True, default=str) + "\n")
+            sys.stdout.write(json.dumps({**envelope, **self._with_notices(data)}, indent=2, ensure_ascii=True,
+                                        default=str) + "\n")
             sys.stdout.flush()
             return code
         if human is not None:
@@ -96,7 +110,7 @@ class Output:
 
         error = redact(error)
         if self.json:
-            sys.stdout.write(json.dumps({"ok": False, "exitCode": exit_code, "error": error},
+            sys.stdout.write(json.dumps(self._with_notices({"ok": False, "exitCode": exit_code, "error": error}),
                                         indent=2, ensure_ascii=True, default=str) + "\n")
             sys.stdout.flush()
             return

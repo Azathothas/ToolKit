@@ -54,7 +54,9 @@ if (-not $uv) {
 # reported, -q or not, only when the installed packages differ from uv.lock (new
 # source on old packages fails at import with nothing else saying why): one that
 # failed over the project's own editable reinstall alone changes nothing that
-# runs. With --json or GC_PROFILE_JSON=1 the notice is a JSON line.
+# runs. As every launcher does: a plain warning on stderr, and
+# GC_PROFILE_ENV_SYNC_FAILED=1 for gc_profile, which adds it to a --json answer's
+# `warnings` (set for uv's run only: this script may run in the caller's session).
 # From here on native commands decide by exit code: Windows PowerShell 5.1
 # turns a native command's redirected stderr into an error record, which
 # 'Stop' would throw (NativeCommandError) before the fallback below runs.
@@ -63,14 +65,9 @@ $ErrorActionPreference = 'Continue'
 if ($LASTEXITCODE -ne 0) {
     & $uv.Source sync --frozen --check --no-install-project --inexact --quiet --project $PSScriptRoot *>$null
 }
-if ($LASTEXITCODE -ne 0) {
-    $notice = 'could not install the packages uv.lock asks for (files in use?); running the installed ones'
-    $words = if ($passed -contains '--') { $passed[0..([Array]::IndexOf($passed, '--'))] } else { $passed }
-    if ($env:GC_PROFILE_JSON -eq '1' -or $words -contains '--json') {
-        [Console]::Error.WriteLine('{"event": "env_sync_failed", "message": "' + $notice + '"}')
-    } else {
-        [Console]::Error.WriteLine("gc_profile: warning: $notice")
-    }
+$syncFailed = $LASTEXITCODE -ne 0
+if ($syncFailed) {
+    [Console]::Error.WriteLine('gc_profile: warning: could not install the packages uv.lock asks for (files in use?); running the installed ones')
 }
 # PowerShell decodes a native command's output with [Console]::OutputEncoding whenever it
 # captures it ($j = gc_profile ..., | ConvertFrom-Json, > file), and encodes what it pipes in
@@ -104,6 +101,8 @@ if ($verbatim) {
     $env:GC_PROFILE_UV_ARGS = @($words | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
 }
 $saved = [Console]::OutputEncoding, $global:OutputEncoding
+$savedSyncFailed = $env:GC_PROFILE_ENV_SYNC_FAILED
+$env:GC_PROFILE_ENV_SYNC_FAILED = if ($syncFailed) { '1' } else { $null }
 $utf8 = New-Object System.Text.UTF8Encoding $false
 try { [Console]::OutputEncoding = $utf8 } catch { }  # no console to set (e.g. a service)
 $global:OutputEncoding = $utf8
@@ -123,5 +122,6 @@ try {
     try { [Console]::OutputEncoding = $saved[0] } catch { }
     $global:OutputEncoding = $saved[1]
     Remove-Item Env:GC_PROFILE_UV_ARGS -ErrorAction SilentlyContinue
+    $env:GC_PROFILE_ENV_SYNC_FAILED = $savedSyncFailed
 }
 exit $LASTEXITCODE

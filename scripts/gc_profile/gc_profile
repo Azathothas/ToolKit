@@ -62,19 +62,15 @@ esac
 # A failed sync is reported, -q or not, only when the installed packages differ
 # from uv.lock (after a pull that adds a dependency, new source on old packages
 # fails at import with nothing else saying why); a sync that failed over the
-# project's own editable reinstall alone changes nothing that runs. With --json
-# (or GC_PROFILE_JSON=1) the notice is a JSON line.
+# project's own editable reinstall alone changes nothing that runs. As every
+# launcher does: a plain warning on stderr, and GC_PROFILE_ENV_SYNC_FAILED=1 for
+# gc_profile, which adds it to a --json answer's `warnings`.
+unset GC_PROFILE_ENV_SYNC_FAILED
 if ! "$uv" sync --frozen --quiet --project "$here" 2>/dev/null &&
     ! "$uv" sync --frozen --check --no-install-project --inexact --quiet --project "$here" >/dev/null 2>&1; then
-    json=${GC_PROFILE_JSON:-}
-    for arg in "$@"; do
-        case $arg in --json) json=1 ;; --) break ;; esac
-    done
-    if [ "$json" = 1 ]; then
-        echo '{"event": "env_sync_failed", "message": "could not install the packages uv.lock asks for (files in use?); running the installed ones"}' >&2
-    else
-        echo "gc_profile: warning: could not install the packages uv.lock asks for (files in use?); running the installed ones" >&2
-    fi
+    GC_PROFILE_ENV_SYNC_FAILED=1
+    export GC_PROFILE_ENV_SYNC_FAILED
+    echo "gc_profile: warning: could not install the packages uv.lock asks for (files in use?); running the installed ones" >&2
 fi
 # -P (safe_path): `python -m` would put the current directory first on sys.path, so a
 # filelock.py (or any module name) planted where gc_profile is run would be imported.

@@ -82,7 +82,9 @@ rule (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   files are read, under its lock): an entry whose endpoint gc_profile's copy
   lacks is taken (the official CLI created it: `new`, `run`, the session
   `ssh` creates), unless the ledger has that endpoint `runtime.release`d or
-  `runtime.gone` (`ledger.released_endpoints()`); a name gc_profile already
+  `runtime.gone` with no later `runtime.create` for it
+  (`ledger.released_endpoints()`, the same reading as `ledger.ended()`, which
+  `ps` prunes by); a name gc_profile already
   uses (in any case) for another runtime is never replaced: the entry comes
   under a name of its own (`a-` and the endpoint's last six letters or
   digits, as `adopt --all-unnamed` names; a pass-through reports it as
@@ -112,7 +114,10 @@ rule (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   and no older writer drops it; compaction keeps every closed line for
   `KEEP_RECENT` (7 days) in the live file, which `released_endpoints()`
   reads. `adopt`, gc_profile's own write, is not filtered: it may write an
-  endpoint the ledger once called gone (`ps --repair` restores none). Its own
+  endpoint the ledger once called gone, and its `runtime.create` (later than
+  that `runtime.gone`) takes the endpoint out of `released_endpoints()`:
+  absorb and `ps --repair` treat it as live again (until round 18 a
+  runtime once recorded gone, even by mistake, was excluded for good). Its own
   read-modify-writes are one step under the lock and keyed by endpoint
   (`remove_if(name, endpoint)` for every release or gone runtime,
   `update_if` for the kernel's token refresh): a release never removes, and
@@ -193,7 +198,17 @@ session whose endpoint has no open `runtime.create` (and that gc_profile did
 not release or see gone) is recorded, so one whose record failed (a ledger
 that could not be read or written at the end of an earlier pass-through)
 is recorded by the next pass-through, or by `ps` (for a listed one), as
-`purpose: reconciled`. A gc_profile killed mid-run needs no marker: what the official CLI
+`purpose: reconciled`, with `assignedAt: null` (`ledger.NULLABLE`: kept
+though null): it was assigned at some unknown time before that line, so
+`createdAt` and `ageMinutes` are null for it, and `expectedReclaimAt` too
+unless its activity file says more (then it counts from that). `ps` skips
+this while the profile's assign lock is held (`throttle.assign_busy`, which
+does not wait): a `colab new` holds it for its whole run and records its own
+session (`purpose: colab`) as it ends, so a `ps` meanwhile no longer labels
+that session `reconciled` first. A pass-through `run`, `ssh` or `exec` that
+creates a runtime holds no such lock: a `ps` while it runs can still record
+its session as `reconciled` (with no `assignedAt`) before its own end does.
+That race only labels: the runtime is recorded and tracked either way. A gc_profile killed mid-run needs no marker: what the official CLI
 added is absorbed by the next read, and nothing it removed is taken. A torn
 `sessions.json` afterwards (the official CLI killed mid-write) adds nothing,
 with a warning; after `colab stop` the sessions it named are checked with
@@ -324,7 +339,12 @@ by design:
 - every meter-based check (an empty listing, the second "gone" signal,
   `usage`, orphan closing in `ps`) reports `meter_unavailable` /
   `listing_unverified` or keeps things open instead of guessing; an empty
-  public listing is accepted without a meter, since there will be none;
+  public listing is accepted without a meter, since there will be none.
+  The meter is never a "gone" signal for a public runtime, even while the
+  tunnel still answers (`ColabApi.meter_agrees` is None unless
+  `backend == "tunnel"`): it counts the tunnel's runtimes, not this
+  listing's. There a proxy 200 means alive and a missing proxy means
+  unknown;
 - keep-alive runs on kernel activity alone (`--mode ping` is refused);
 - a runtime is released and verified only through the backend recorded with
   it, so switching a profile's backend never "releases" a runtime the other
@@ -341,7 +361,7 @@ by design:
 | answers an empty listing the meter contradicts (or cannot confirm, on the tunnel) | `listing_unverified`; `down --all` releases nothing and fails instead of "nothing to release" |
 | answers the meter with neither `consumptionRateHourly` nor `assignmentsCount` (a literal `{}`) | no information: never "0 runtimes", so never the second signal that a runtime is gone, nor a confirmation of an empty listing (a real meter sends its rate, 0 included; JSON omits only a zero count) |
 | cannot be asked (an OAuth refresh, a listing error, a changed schema) during a keep-alive cycle | the cycle's listing check is "unknown", not a failure: the no-op still runs (on the stored proxy token if needed) and only its own failure counts; a listing that shows the runtime gone (two signals) or replaced still stops the supervisor |
-| drops a runtime from the listing that still answers | keeps it while the meter counts more runtimes than the listing shows (a listing lagging behind an assign) or cannot say (`listing_inconsistent`; `meter_unavailable` when no second signal exists), never assigns a duplicate; one the meter does not count either is gone (`confirm_gone`): observed live, Colab's proxy kept answering 200 with a real `/api/kernels` list for at least 1-2 min after an unassign (204, the listing empty, the meter at rate 0 and 0 assignments). A session whose runtime the ledger records as released or gone is pruned by `ps` without asking the proxy at all |
+| drops a runtime from the listing that still answers | keeps it, whatever the meter says (`confirm_gone`: the listing and the meter are one Colab service, so one glitch can fool both, and the runtime's own proxy is the only independent check; round 17 took one the meter did not count as gone, and round 18 reverted that), never assigns a duplicate; the meter is the second signal only when the proxy cannot be asked, and only on the tunnel (`listing_inconsistent`; `meter_unavailable` when no second signal exists). Observed live, Colab's proxy kept answering 200 with a real `/api/kernels` list for 1-2 min after an unassign (204, the listing empty, the meter at rate 0 and 0 assignments), 404 from about 2.3 min: a runtime released elsewhere is seen gone that much later, the safe direction. A session whose runtime the ledger records as released or gone (with no later `runtime.create`) is pruned by `ps` without asking the proxy at all; `down`'s own release is verified by the listing and the meter even while the proxy lingers (`verify_gone`: its unassign, answered 2xx or 404, is the evidence `confirm_gone` lacks) |
 | answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call) |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
 | throttles an account (503 HTML, or 429, on POST assign; on the public backend a create operation failing with code 8, RESOURCE_EXHAUSTED) | `throttled` + per-account cooldown file (30 min, doubling to 60), whatever ErrorInfo comes with it (`RATE_LIMIT_EXCEEDED` stays in `details.errorInfo`); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the runtime cap; `up --profiles` fails over, but never over an assign whose outcome is unknown (`details.assignOutcome: "unknown"`): that one may still land, so it ends in `assign_in_doubt` |
@@ -400,11 +420,18 @@ are uv reinstalling the project itself (editable, so nothing that runs
 changes; any touch of `pyproject.toml` triggers it), so after a failed sync
 the launcher asks `uv sync --frozen --check --no-install-project --inexact`
 whether every locked package is installed at its locked version. Only when
-it is not is a warning printed, even with `-q` (as
-`{"event": "env_sync_failed", ...}` with `--json` / `GC_PROFILE_JSON=1`,
-which every launcher looks for among gc_profile's own words, before `--`):
-after a pull that adds a dependency, new source on old packages fails at
-import, and this line is the only clue. uv itself never comes from the
+it is not is a warning printed, even with `-q`: after a pull that adds a
+dependency, new source on old packages fails at import, and this line is
+the only clue. Every launcher prints the same plain line on stderr, whatever
+the arguments (none of them scans its arguments for `--json` any more), and
+sets `GC_PROFILE_ENV_SYNC_FAILED=1` for the run it starts (clearing one the
+caller had, and in `gc_profile.ps1` restoring the caller's value
+afterwards, since a script may run in the caller's session). `cli.main`
+pops it (no child inherits it) and `Output` puts
+`env_sync_failed: ...` first in a JSON answer's `warnings`, an error
+answer's too; text mode adds nothing to the launcher's line. Until round 18
+the launchers printed a JSON line on stderr instead, with `--json` among
+gc_profile's own words. uv itself never comes from the
 current directory: cmd.exe (and `where`) look there before PATH, so
 `gc_profile.cmd` sets `NoDefaultCurrentDirectoryInExePath=1`, resolves
 `uv.exe` with `%~$PATH:I`, which searches PATH alone (else `%XDG_BIN_HOME%`,
@@ -480,11 +507,14 @@ with its arguments parsed a second time, so an `&` escaped for the first
 parse (`print(1)^^^&calc` typed at a prompt reaches the launcher as
 `print(1)^&calc`) would split the shim's command line and run what follows.
 As a batch file it is itself subject to cmd.exe's parsing of its arguments
-(quote `&`, `|`, `<`, `>`, `^`; `%` in a batch file is `%%`). It scans its
-own words for `--json` once, at the top, with SHIFT and GOTO: until round
-17 that scan ran in `call :sync_failed %*`, and CALL parses its line a
-second time, so an argument holding an escaped `&` or `|` aborted the call
-silently and a failed sync went unreported.
+(quote `&`, `|`, `<`, `>`, `^`; `%` in a batch file is `%%`). It reads
+none of its arguments itself; they reach uv only through `%*` on the run
+line. Until round 17 a `call :sync_failed %*` scanned them for `--json`
+(CALL parses its line a second time, so an escaped `&` or `|` aborted it
+silently); round 17's SHIFT/GOTO scan (`if "%~1"==""`) still exited 255 on
+a quote mid-word followed by an escaped metacharacter (`"a b"c^&x`) and
+stopped at an empty `""`; round 18 removed the scan (see the failed sync
+above).
 `tests/test_launchers.py` runs it with a `uv.exe` stand-in only.
 
 A process without a console at all (started detached: a background job of a
@@ -539,6 +569,27 @@ open `measure.start`, written on this host, by a pid whose start time still
 matches): otherwise its row is `skipped: measurement_gone` with a hint to
 release the runtime with `down`, since nothing would ever release it and the
 keep-alive would keep it billing until the experiment's deadline.
+
+`<profile>/activity/<endpoint>` holds the last activity gc_profile saw there
+and its source (`2026-12-09T10:00:00Z kernel`; a file from before round 18
+holds the time alone, read with no source): `kernel` for an `exec`, `sh` or
+exec keep-alive cycle (every `ACTIVITY_BEAT` while a cell runs), `ssh` for
+`gc_profile ssh`, `proxy` for the ssh-config ProxyCommand. `up` and `ps` show
+it as `lastActivityAt` and `lastActivitySource` (`lastKernelActivityAt` is
+the deprecated name, the same value) and count `expectedReclaimAt` from it.
+What is measured: a runtime that got only short SSH commands (connect, run,
+disconnect, every 20 min) was never reclaimed idle, so a connection through
+Colab's proxy counts. What is not: whether an open connection with nothing on
+it counts. So an SSH session is noted as it starts and as it ends, not in
+between: the bridge is the official CLI's code in a child process (gc_profile
+does not see its bytes), and with ssh-config's `ServerAliveInterval 30` bytes
+flow every 30 s anyway, so a byte count could not tell idle from busy. A
+session that never connected takes its start note back (only if nothing else
+noted activity since) and notes nothing at its end: `colab ssh` exits with
+ssh's 255, the bridge (`ssh --proxy-mode`) with 1 (handshake failed) or 2 (no
+key or session), or the call was refused before the official CLI ran. A
+session ended by a signal (ssh ends its ProxyCommand with SIGHUP: 130 here)
+did connect.
 
 - `runtime.assigning` is written before every assign request, so a process
   killed between the POST and its `runtime.create` still leaves the nbh.
@@ -686,7 +737,11 @@ decisions. Not verified on a real systemd here: that it takes a bare
 `--setenv=NAME` and `StandardOutput=append:` (an older systemd that does
 not fails systemd-run, and the supervisor starts in a new session), what
 a real `systemctl --user show` prints for a unit that `--collect` has
-unloaded (read as ended: `LoadState=not-found` or `ActiveState=inactive`),
+unloaded (read as ended: `LoadState=not-found` or `ActiveState=inactive`;
+`tests/test_round18.py` maps a fixture of that output, exit 0,
+`LoadState=not-found`, `ActiveState=inactive`, `Result=success`,
+`ExecMainStatus=0`, reconstructed from systemd's documented behaviour and
+not captured on a live lingering host: still unverified there),
 and that a real service's supervisor survives a logout with lingering. On Windows it must also leave the job object of whatever
 started it: terminals, agents' sandboxes, CI runners and Task Scheduler run
 their processes in jobs, often with kill-on-close. `CREATE_BREAKAWAY_FROM_JOB`
@@ -788,7 +843,18 @@ under the lock too: a `starting` or `running` record always gets its stop
 file, so a supervisor still being spawned finds it (or the `stopped` record
 `stop` then writes, `stopMethod: while_starting`; its answer says
 `exited: null`, `method: "while_starting"`) and never runs; `start`
-then closes its own `keepalive.start` in the ledger with that stop. `stop`
+then closes its own `keepalive.start` in the ledger with that stop. `start`
+writes its `keepalive.start` under the record's lock, in the same step as the
+record's `spawn`: the supervisor (and `stop`) write the `stopped` record under
+that lock before their `keepalive.stop`, so a stop after it comes after it in
+the ledger, and a record already stopped by then (the supervisor ran, and
+ended, before `start` got the lock back) gets a closing `keepalive.stop`
+from `start` right after it (at worst a second stop line, never an open
+start). Until round 18 the line was written after the lock, and a supervisor
+that stopped in between left a `keepalive.start` open for good. A record a
+later start took is that start's: the earlier start writes nothing (its
+supervisor never runs), since a stop line would close the later start's
+`keepalive.start`, which has the same key. `stop`
 re-reads the record while it waits and ends the supervisor's own pid (with
 its launcher only while the supervisor has not recorded itself), and says
 `exited` only once that process is gone. A record that does not parse is

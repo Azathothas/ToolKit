@@ -429,8 +429,14 @@ def _activity_path(profile: Profile, endpoint: str):
     return profile_dir(profile.name) / "activity" / endpoint
 
 
-def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False) -> None:
-    """Remember that the runtime's kernel ran something now (Colab reclaims one idle for about 3 h).
+# What a runtime's activity file says the last activity was: the kernel ran something (exec, sh, an exec
+# keep-alive cycle), or a `gc_profile ssh` or `proxy` session went through Colab's proxy.
+ACTIVITY_SOURCES = ("kernel", "ssh", "proxy")
+
+
+def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False, source: str = "kernel") -> str | None:
+    """Remember that the runtime saw activity now, and from what (ACTIVITY_SOURCES): Colab reclaims one idle
+    for about 3 h. Returns what the file now holds (None when nothing was written).
 
     `refresh`: only update a file that exists. A cell still running when another process released the
     runtime (and dropped its file) must not leave a new one behind.
@@ -439,12 +445,31 @@ def note_activity(profile: Profile, endpoint: str, *, refresh: bool = False) -> 
 
     path = _activity_path(profile, endpoint)
     if path is None or (refresh and not path.exists()):
-        return
+        return None
+    text = f"{iso()} {source}"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(path, iso().encode("ascii"))
+        atomic_write(path, text.encode("ascii"))
     except (OSError, GcError):
-        pass  # best effort: it only refines an estimate
+        return None  # best effort: it only refines an estimate
+    return text
+
+
+def take_back_activity(profile: Profile, endpoint: str, noted: str | None, previous: str | None) -> None:
+    """Undo a note_activity that turned out not to be activity (an SSH session that never connected): the file
+    goes back to `previous` (its raw text, or no file), unless something else noted activity since."""
+    import contextlib
+
+    from .fsutil import atomic_write
+
+    path = _activity_path(profile, endpoint)
+    if path is None or noted is None or _raw_activity(profile, endpoint) != noted:
+        return
+    with contextlib.suppress(OSError, GcError):
+        if previous is None:
+            path.unlink()
+        else:
+            atomic_write(path, previous.encode("ascii"))
 
 
 def forget_activity(profile: Profile, endpoint: str) -> None:
@@ -457,8 +482,7 @@ def forget_activity(profile: Profile, endpoint: str) -> None:
             path.unlink()
 
 
-def last_activity(profile: Profile, endpoint: str) -> str | None:
-    """When gc_profile last saw the runtime's kernel run something (exec, sh, keep-alive), or None."""
+def _raw_activity(profile: Profile, endpoint: str) -> str | None:
     path = _activity_path(profile, endpoint)
     if path is None:
         return None
@@ -466,6 +490,18 @@ def last_activity(profile: Profile, endpoint: str) -> str | None:
         return path.read_text(encoding="ascii").strip() or None
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def activity(profile: Profile, endpoint: str) -> tuple[str | None, str | None]:
+    """(when, source): the runtime's last activity gc_profile saw, and what it was (ACTIVITY_SOURCES; None for
+    a file written before sources were recorded), or (None, None)."""
+    when, _, source = (_raw_activity(profile, endpoint) or "").partition(" ")
+    return (when or None), (source if when and source in ACTIVITY_SOURCES else None)
+
+
+def last_activity(profile: Profile, endpoint: str) -> str | None:
+    """When gc_profile last saw activity on the runtime (activity), or None."""
+    return activity(profile, endpoint)[0]
 
 
 def _strip_ansi(text: str) -> str:

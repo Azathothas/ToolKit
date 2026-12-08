@@ -12,7 +12,8 @@ Two backends with one interface:
   URL, the `connectionInfo`/`runtimeSpec` field names and DELETE semantics
   are read from the announcement, not observed. There is no public meter:
   `ccu_info` still calls the tunnel, so when the tunnel goes, every
-  meter-based check reports `meter_unavailable` instead of guessing. There
+  meter-based check reports `meter_unavailable` instead of guessing, and it
+  is never a "gone" signal for a public runtime (`meter_agrees`). There
   is no public keep-alive route either: keep-alive uses kernel activity.
 
 `api_for(profile)` picks one: profile `backend` (tunnel|public|auto), else
@@ -591,30 +592,37 @@ class ColabApi:
         """Whether two independent signals agree the runtime is gone.
 
         Signal 1: it is missing from the listing. Signal 2: its own proxy
-        answers 404/410, or the meter's runtime count is not higher than what
-        the listing shows. The proxy answering 200 is no proof of life on its
-        own: after an unassign it was seen answering (a real /api/kernels
-        list) for a minute or more while the listing was empty and the meter
-        counted nothing. So an answering runtime the meter does not count
-        either is gone (lingering, no longer assigned); one the meter counts
-        (a listing lagging behind an assign) is not. True: gone. False: listed, or
-        answering while the meter counts more (or cannot say). None: missing
-        from the listing but no second signal is available (meter unavailable).
+        answers 404/410, or - only when the proxy cannot be asked - the
+        meter's runtime count is not higher than what the listing shows. A
+        proxy that answers 200 means alive: the listing and the meter come
+        from the same Colab service, so one glitch can fool both, and the
+        proxy is the only independent check. (It does linger after an
+        unassign, 200 for a minute or more, 404 from about 2.3 min: a
+        release gc_profile made is the ledger's to settle, runtimes._ended;
+        one made elsewhere is seen a few minutes later.) The meter counts only
+        on the backend it belongs to (the tunnel). True: gone. False: listed,
+        answering, or the meter counts more. None: missing from the listing
+        but no second signal is available.
         """
         live = self.assignments()
         if any(item.matches(endpoint, url, runtime_id) for item in live):
             return False
         alive = self.proxy_alive(url, token, expires)
-        if alive is False:
-            return True
+        if alive is not None:
+            return not alive
+        return self.meter_agrees(len(live))
+
+    def meter_agrees(self, listed: int) -> bool | None:
+        """Whether the meter counts no more runtimes than the `listed` ones (a second signal that one missing
+        from the listing is gone); None when it cannot say: no reply, a reply without a rate or a count (`{}`),
+        or a meter that belongs to another backend than the listing (the public one's is the tunnel's)."""
+        if self.backend != "tunnel":
+            return None
         try:
             count = meter_count(self.ccu_info())
         except GcError:
-            count = None
-        if count is None:
-            # A reply without a rate or a count (`{}`) says nothing about this runtime.
-            return False if alive else None
-        return count <= len(live)
+            return None
+        return None if count is None else count <= listed
 
 
 class PublicApi(ColabApi):
