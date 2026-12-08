@@ -41,6 +41,9 @@ STALE_INTENT = timedelta(minutes=30)
 # Colab's side (the public API's operation runs up to 10 min): until its intent is this old, an
 # empty `find` does not close it.
 ASSIGN_GRACE = timedelta(minutes=15)
+# An intent Colab cannot be asked about (its backend fails or refuses to answer) is closed at this
+# age: past STALE_INTENT and the public API's 10-minute create operation, nothing is in flight.
+INTENT_MAX = timedelta(minutes=45)
 # `up NAME` with an assign of NAME in doubt asks Colab this many more times, this far apart, before refusing.
 IN_DOUBT_POLLS, IN_DOUBT_POLL_SECONDS = 3, 5
 # Answers after which nothing can land under the nbh, once `find` confirms nothing did.
@@ -96,7 +99,8 @@ def add_commands(add) -> None:
     p = add("exec", "run Python on a runtime's kernel: -- CODE, -f FILE, or -f - (stdin)")
     p.add_argument("target", nargs="?", help="session name (default: the only one)")
     p.add_argument("code", nargs="*", help=argparse_hidden())
-    p.add_argument("-f", "--file", help="file with the code; - reads stdin")
+    p.add_argument("-f", "--file", help="file with the code; - reads stdin (--file=- under Windows PowerShell 5.1 "
+                                        "-File, which refuses a lone -)")
     p.add_argument("--timeout", type=float, default=0,
                    help="idle timeout in seconds (0: none); on timeout the cell is interrupted")
 
@@ -341,7 +345,9 @@ def assign_tracked(api, profile: Profile, *, shape: str, name: str | None, purpo
             if failure and reason == "throttled":
                 cooldown = throttle.note_throttled(profile)
                 failure.details = {**failure.details, "retryAfterSeconds": cooldown["seconds"], "perAccount": True}
-            refused = checked and failure is not None and (
+            # The API saw its only allocating request refused (a 4xx, a throttle), or Colab refused it and
+            # nothing is there.
+            refused = getattr(api, "assign_refused", False) or checked and failure is not None and (
                 reason in REFUSALS or "code" in failure.details  # a finished public-API operation's error
                 or 400 <= (failure.details.get("status") or 0) < 500)
             if landed:
@@ -365,46 +371,77 @@ def assign_tracked(api, profile: Profile, *, shape: str, name: str | None, purpo
 def reconcile_intents(api, profile: Profile, out: Output, *, name: str | None = None) -> list[str]:
     """Settle assigns whose outcome never reached the ledger (a killed process, a lost reply).
 
-    A runtime that landed under the intent's nbh is recorded as created (so
-    it is managed and `down --all` releases it); an intent with nothing
-    behind it is closed as abandoned once it is older than ASSIGN_GRACE,
-    whether or not its process is alive (Colab may still complete it).
-    Intents of a live process younger than STALE_INTENT are still in
-    progress and left alone. `name` limits this to one session name.
-    Returns the endpoints found.
+    Each intent is asked about through the backend that made it. A runtime
+    that landed under the intent's nbh is recorded as created (so it is
+    managed and `down --all` releases it); an intent with nothing behind it
+    is closed as abandoned once it is older than ASSIGN_GRACE, whether or not
+    its process is alive (Colab may still complete it). An intent Colab
+    cannot be asked about is closed too: past ASSIGN_GRACE when its backend
+    refuses this account outright (a 400/403/404: it could not have created
+    anything either), past INTENT_MAX whatever the failure; should a runtime
+    have landed after all, `ps` lists it as foreign. Intents of a live
+    process younger than STALE_INTENT are still in progress and left alone.
+    `name` limits this to one session name. Returns the endpoints found.
     """
+    from contextlib import ExitStack
+
     from . import ledger
-    from .keepalive import process_started
 
     found = []
     now = datetime.now(timezone.utc)
-    for item in ledger.open_items():
-        if (item.get("event") != "runtime.assigning" or item.get("profile") != profile.name
-                or item.get("backend", api.backend) != api.backend or not item.get("nbh")
-                or (name is not None and item.get("name") != name)):
-            continue
-        at = ledger.parse_at(item.get("at"))
-        age = now - at if at is not None else None
-        running = item.get("host") == socket.gethostname() and process_started(item.get("pid")) is not None
-        if running and age is not None and age < STALE_INTENT:
-            continue
-        try:
-            landed = api.find(item["nbh"], shape=item.get("shape") or "standard")
-        except GcError as error:
-            out.warn(f"could not reconcile an interrupted assign ({item['nbh']}): {error.reason}")
-            continue
-        fields = {k: item.get(k) for k in ("profile", "name", "shape", "nbh", "purpose", "run", "labels")}
-        if landed:
-            ledger.record("runtime.create", **fields, email=profile.email, endpoint=landed["endpoint"],
-                          key=landed["endpoint"], runtimeId=landed.get("runtimeId"), backend=api.backend,
-                          note="reconciled: the assigning process died before recording it")
-            out.warn(f"found {landed['endpoint']} from an interrupted assign ({item.get('name') or 'unnamed'}); "
-                     "it is in the ledger now")
-            found.append(landed["endpoint"])
-        elif age is None or age >= ASSIGN_GRACE:
-            ledger.record("runtime.create_failed", profile=profile.name, name=item.get("name"), shape=item.get("shape"),
-                          nbh=item["nbh"], reason="abandoned", backend=api.backend, run=item.get("run"))
+    with ExitStack() as stack:
+        apis = {api.backend: api}
+        for item in ledger.open_items():
+            if (item.get("event") != "runtime.assigning" or item.get("profile") != profile.name
+                    or not item.get("nbh") or (name is not None and item.get("name") != name)):
+                continue
+            age = _intent_age(item, now)
+            if _intent_in_progress(item, age):
+                continue
+            backend = item.get("backend") or api.backend
+            try:
+                if backend not in apis:
+                    apis[backend] = stack.enter_context(_api(profile, backend=backend))
+                landed = apis[backend].find(item["nbh"], shape=item.get("shape") or "standard")
+            except GcError as error:
+                refuses = (error.details or {}).get("status") in (400, 403, 404)
+                if age is None or age >= INTENT_MAX or refuses and age >= ASSIGN_GRACE:
+                    ledger.record("runtime.create_failed", profile=profile.name, name=item.get("name"),
+                                  shape=item.get("shape"), nbh=item["nbh"], reason="abandoned", backend=backend,
+                                  run=item.get("run"), cause=error.reason)
+                    out.warn(f"closed an interrupted assign ({item['nbh']}) that Colab cannot be asked about "
+                             f"({error.reason}); a runtime it got would show in ps as foreign")
+                else:
+                    out.warn(f"could not reconcile an interrupted assign ({item['nbh']}): {error.reason}")
+                continue
+            if landed:
+                fields = {k: item.get(k) for k in ("profile", "name", "shape", "nbh", "purpose", "run", "labels")}
+                ledger.record("runtime.create", **fields, email=profile.email, endpoint=landed["endpoint"],
+                              key=landed["endpoint"], runtimeId=landed.get("runtimeId"), backend=backend,
+                              note="reconciled: the assigning process died before recording it")
+                out.warn(f"found {landed['endpoint']} from an interrupted assign ({item.get('name') or 'unnamed'}); "
+                         "it is in the ledger now")
+                found.append(landed["endpoint"])
+            elif age is None or age >= ASSIGN_GRACE:
+                ledger.record("runtime.create_failed", profile=profile.name, name=item.get("name"),
+                              shape=item.get("shape"), nbh=item["nbh"], reason="abandoned", backend=backend,
+                              run=item.get("run"))
     return found
+
+
+def _intent_age(item: dict, now: datetime) -> timedelta | None:
+    from . import ledger
+
+    at = ledger.parse_at(item.get("at"))
+    return now - at if at is not None else None
+
+
+def _intent_in_progress(item: dict, age: timedelta | None) -> bool:
+    """An intent of a live process on this host, younger than STALE_INTENT: its assign is still running."""
+    from .keepalive import process_started
+
+    return (age is not None and age < STALE_INTENT and item.get("host") == socket.gethostname()
+            and process_started(item.get("pid")) is not None)
 
 
 def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = None,
@@ -728,20 +765,29 @@ def _recover_session(profile: Profile, name: str, out: Output, *, force: bool = 
     return None
 
 
-def _pending_assigns(profile_name: str, *, name: str | None = None) -> list[dict]:
-    """A profile's assigns whose outcome is not known yet (open intents): Colab may still complete them."""
+def _pending_assigns(profile_name: str, *, name: str | None = None, labels: dict | None = None) -> list[dict]:
+    """A profile's assigns whose outcome is not known yet (open intents): Colab may still complete them.
+
+    `inProgress`: its process is still assigning. `settlesInSeconds`: when
+    reconciling closes it if nothing landed (ASSIGN_GRACE; INTENT_MAX while
+    Colab cannot be asked).
+    """
     from . import ledger
 
     now = datetime.now(timezone.utc)
     rows = []
     for item in ledger.open_items():
         if (item.get("event") != "runtime.assigning" or item.get("profile") != profile_name
-                or (name is not None and item.get("name") != name)):
+                or (name is not None and item.get("name") != name)
+                or (labels and not labels.items() <= (item.get("labels") or {}).items())):
             continue
-        at = ledger.parse_at(item.get("at"))
-        left = int((at + ASSIGN_GRACE - now).total_seconds()) if at else 0
+        age = _intent_age(item, now)
+        left = 0.0
+        if age is not None:
+            left = (ASSIGN_GRACE - age if age < ASSIGN_GRACE else INTENT_MAX - age).total_seconds()
         rows.append({"profile": profile_name, "name": item.get("name"), "nbh": item.get("nbh"), "at": item.get("at"),
-                     "age": _age(item.get("at")), "settlesInSeconds": max(left, 0)})
+                     "age": _age(item.get("at")), "inProgress": _intent_in_progress(item, age),
+                     "settlesInSeconds": max(int(left), 0)})
     return rows
 
 
@@ -1103,11 +1149,13 @@ def cmd_down(args, out: Output):
         results += released
         skipped += foreign
         if sweep:
-            # Assigns of unknown outcome left after reconciling: one may still land and bill.
-            mine = _pending_assigns(profile.name)
-            if mine:
-                pending += mine
-                in_doubt.append({"profile": profile.name, "error": _assign_in_doubt(profile, None, mine).as_dict()})
+            # Assigns of unknown outcome left after reconciling, among the sweep's labels: one may still
+            # land and bill. One another gc_profile is still making is listed, not failed over.
+            mine = _pending_assigns(profile.name, labels=labels)
+            pending += mine
+            doubt = [p for p in mine if not p["inProgress"]]
+            if doubt:
+                in_doubt.append({"profile": profile.name, "error": _assign_in_doubt(profile, None, doubt).as_dict()})
     problems += unchecked_problems(skipped_profiles)
     single = not args.all_profiles
     data = {"profile": profiles[0].name if single else None, "runtimes": results, "skippedForeign": skipped,
@@ -1142,9 +1190,13 @@ def cmd_down(args, out: Output):
 
 def print_pending(pending: list[dict]) -> None:
     for p in pending:
+        what = f"{p['profile']}: an assign of {p['name'] or 'an unnamed runtime'} ({p['nbh']}, {p['age'] or '?'} old)"
+        if p.get("inProgress"):
+            print(f"{what} is in progress in another gc_profile", file=sys.stderr)
+            continue
         when = f"in {p['settlesInSeconds']}s or sooner" if p["settlesInSeconds"] else "once Colab answers"
-        print(f"{p['profile']}: an assign of {p['name'] or 'an unnamed runtime'} ({p['nbh']}, {p['age'] or '?'} old) "
-              f"has an unknown outcome and may still land; ps or down --all settles it {when}", file=sys.stderr)
+        print(f"{what} has an unknown outcome and may still land; ps or down --all settles it {when}",
+              file=sys.stderr)
 
 
 def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
@@ -1232,7 +1284,7 @@ def _code_from(args) -> str:
     if words:
         return " ".join(words)
     # Never read stdin uninvited: an agent's subprocess often has a stdin that never closes.
-    raise UsageError("Give code after --, a file with -f FILE, or -f - to read it from stdin.",
+    raise UsageError("Give code after --, a file with -f FILE, or -f - (--file=-) to read it from stdin.",
                      hint="PowerShell drops a bare --; quote it: gc_profile exec dev '--' 'print(1)'")
 
 
@@ -1241,49 +1293,67 @@ def _shell_wrapper(command: str) -> str:
     return child_cell(["bash", "-lc", command], epilogue="if _rc:\n    raise SystemExit(_rc)\n")
 
 
-# After the child exits, how long its pipes may still deliver what it wrote. A background job it
-# left inherited them and holds them open, so waiting for EOF would wait for that job.
+# After the child exits, the cell ends once its pipes have been quiet this long: a background job
+# it left inherited them and holds them open, so waiting for EOF would wait for that job. A job that
+# keeps writing ends it DRAIN_MAX_SECONDS after the exit.
 DRAIN_SECONDS = 1.0
+DRAIN_MAX_SECONDS = 10.0
+# Chunks (up to 64 KiB each) queued between the pipes and the cell: past this the pumps wait, and so
+# does the child, as on a terminal. A slow cell then never holds a backlog it would have to cut.
+QUEUED_CHUNKS = 64
 
 
 def child_cell(argv: list[str], *, cwd: str | None = None, merge_stderr: bool = False, epilogue: str = "") -> str:
     """Kernel code that runs `argv` as a child process and streams its output into the cell.
 
     A child writes to the kernel process's own fd 1/2, which never reaches the
-    cell's output, so its pipes are pumped (by threads, into a queue drained
-    on the kernel's main thread) into sys.stdout/sys.stderr as they arrive.
-    The cell ends when the child exits (plus DRAIN_SECONDS for output still in
-    the pipes), not at EOF: a background job (`server &`, `nohup x &`) keeps
-    the pipes open. The pumps keep reading and discard what comes later, so
-    such a job never blocks on a full pipe and never gets SIGPIPE. The child
-    runs in its own process group: when the cell is interrupted (--timeout,
-    Ctrl-C) while it still runs, the whole group is killed, whatever the
-    kernel's SIGINT reached; a child that has exited leaves its background
-    jobs alone. `epilogue` runs after it with the exit status in `_rc`.
+    cell's output, so its pipes are pumped (by threads, into a bounded queue
+    drained on the kernel's main thread) into sys.stdout/sys.stderr as they
+    arrive. The cell ends at EOF, or, after the child has exited, once its
+    pipes have been quiet for DRAIN_SECONDS (DRAIN_MAX_SECONDS at most): a
+    background job (`server &`, `nohup x &`) keeps the pipes open. Whatever
+    is queued by then is still written. Then the pumps keep reading and
+    discard what comes later, so such a job never blocks on a full pipe and
+    never gets SIGPIPE. The child runs in its own process group: when the
+    cell is interrupted (--timeout, Ctrl-C) while it still runs, the whole
+    group is killed, whatever the kernel's SIGINT reached; a child that has
+    exited leaves its background jobs alone. `epilogue` runs after it with
+    the exit status in `_rc`.
     """
     stderr, streams = ("_sp.STDOUT", "('out',)") if merge_stderr else ("_sp.PIPE", "('out', 'err')")
     return f"""import codecs as _cd, os as _os, queue as _q, signal as _sg, subprocess as _sp, sys as _sys
 import threading as _th, time as _tm
 def _pump(_src, _name, _box, _done):
+    def _put(_item):
+        while not _done.is_set():
+            try:
+                return _box.put(_item, timeout=0.2)
+            except _q.Full:
+                pass
     try:
         for _chunk in iter(lambda: _src.read1(65536), b''):
-            if not _done.is_set():
-                _box.put((_name, _chunk))
+            _put((_name, _chunk))
     except (OSError, ValueError):
         pass
-    _box.put((_name, None))
+    _put((_name, None))
+def _emit(_name, _chunk):
+    _dst = _sys.stdout if _name == 'out' else _sys.stderr
+    _dst.write(_dec[_name].decode(_chunk))
+    _dst.flush()
 _p = _sp.Popen({argv!r}, cwd={cwd!r}, stdin=_sp.DEVNULL, stdout=_sp.PIPE, stderr={stderr}, start_new_session=True)
-_box, _done, _dec = _q.Queue(), _th.Event(), {{}}
+_box, _done, _dec = _q.Queue({QUEUED_CHUNKS!r}), _th.Event(), {{}}
 try:
     for _name in {streams}:
         _dec[_name] = _cd.getincrementaldecoder('utf-8')('replace')
         _th.Thread(target=_pump, args=(_p.stdout if _name == 'out' else _p.stderr, _name, _box, _done),
                    daemon=True).start()
-    _open, _end = len(_dec), None
+    _open, _exited, _heard = len(_dec), None, None
     while _open:
-        if _end is None and _p.poll() is not None:
-            _end = _tm.monotonic() + {DRAIN_SECONDS!r}
-        _wait = 0.2 if _end is None else _end - _tm.monotonic()
+        if _exited is None and _p.poll() is not None:
+            _exited = _heard = _tm.monotonic()
+        _wait = 0.2
+        if _exited is not None:
+            _wait = min(_heard + {DRAIN_SECONDS!r}, _exited + {DRAIN_MAX_SECONDS!r}) - _tm.monotonic()
         if _wait <= 0:
             break  # the child has exited; what still holds its pipes is a background job
         try:
@@ -1293,10 +1363,16 @@ try:
         if _chunk is None:
             _open -= 1
             continue
-        _dst = _sys.stdout if _name == 'out' else _sys.stderr
-        _dst.write(_dec[_name].decode(_chunk))
-        _dst.flush()
+        _emit(_name, _chunk)
+        _heard = _tm.monotonic()
     _done.set()
+    while True:  # what was queued before the pumps stopped
+        try:
+            _name, _chunk = _box.get_nowait()
+        except _q.Empty:
+            break
+        if _chunk is not None:
+            _emit(_name, _chunk)
     for _name, _d in _dec.items():
         (_sys.stdout if _name == 'out' else _sys.stderr).write(_d.decode(b'', final=True))
     _rc = _p.wait()

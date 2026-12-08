@@ -31,13 +31,19 @@ if ($LASTEXITCODE -ne 0) {
 # captures it ($j = gc_profile ..., | ConvertFrom-Json, > file), and encodes what it pipes in
 # ("code" | gc_profile exec -f -) with $OutputEncoding (ASCII in 5.1): both UTF-8, what gc_profile
 # writes and reads, for this call only. Pipeline input is passed on; a script does not forward it.
+# Run with -File and a redirected stdin, though, its pipeline input is this process's stdin (no
+# command line invoked it: $MyInvocation.Line is empty), which uv inherits untouched: $input would
+# be its lines decoded with the console code page and re-joined with CRLF. The variable is looked up
+# by name: PowerShell (5.1 and 7) reads stdin away from a script that mentions it.
+$fromStdin = -not $MyInvocation.Line -and [Console]::IsInputRedirected
 $saved = [Console]::OutputEncoding, $global:OutputEncoding
 $utf8 = New-Object System.Text.UTF8Encoding $false
 try { [Console]::OutputEncoding = $utf8 } catch { }  # no console to set (e.g. a service)
 $global:OutputEncoding = $utf8
 try {
-    if ($MyInvocation.ExpectingInput) {
-        $input | & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
+    if ($MyInvocation.ExpectingInput -and -not $fromStdin) {
+        $ExecutionContext.SessionState.PSVariable.GetValue('input') |
+            & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
     } else {
         & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -m gcprofile @args
     }

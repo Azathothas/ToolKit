@@ -162,7 +162,7 @@ by design:
 | answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` |
 | throttles an account (503 HTML, or 429, on POST assign) | `throttled` + per-account cooldown file (30 min, doubling to 60); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the 3-runtime cap; `up --profiles` fails over |
-| kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate; while nothing has landed and the intent is younger than 15 minutes, `up NAME` refuses (`assign_in_doubt`), `ps` lists it as `pendingAssigns` and `down --all` fails |
+| kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate; while nothing has landed and the intent is younger than 15 minutes (45 while Colab cannot be asked about it), `up NAME` refuses (`assign_in_doubt`), `ps` lists it as `pendingAssigns` and `down --all` fails (not over one whose process still runs, `inProgress`, nor one without the sweep's `--label`s) |
 | leaves a kernel busy (an exec that timed out, Ctrl-C) | the cell is interrupted (`POST /api/kernels/<id>/interrupt`) if it was ours and had started; a command that finds the kernel busy fails `kernel_busy` |
 | redirects an API call (to sign-in or elsewhere) | `auth_redirect` / `redirected`, never parsed as data |
 | returns a google.rpc ErrorInfo | its own slug: `public_api_disabled`, `quota_project_denied`, `scope_insufficient` |
@@ -201,7 +201,13 @@ runs. Output a script's native command writes reaches its caller as strings,
 decoded with `[Console]::OutputEncoding` (an OEM code page), and pipeline
 input is encoded with `$OutputEncoding` (ASCII in 5.1); the launcher sets
 both to UTF-8 for the call and restores them, and forwards `$input`, which a
-script does not do by itself. `--json` output is ASCII (`\uXXXX`), so it
+script does not do by itself. Under `-File` with a redirected stdin the
+script's pipeline input is the process's stdin: `$input` would decode it with
+the console code page and re-join its lines with CRLF, so the launcher leaves
+it to uv, which inherits the handle. It looks `$input` up by name: a script
+that mentions it has stdin read away before it runs (so a never-closing
+stdin would hang every call). Windows PowerShell 5.1 `-File` rejects a lone
+`-` argument before the script runs; `--file=-` is the spelling for it. `--json` output is ASCII (`\uXXXX`), so it
 survives any decoding. Re-joined lines still end in CRLF and `>` in 5.1
 writes UTF-16: byte-exact files need cmd.exe, a POSIX shell or `get`.
 `gc_profile.cmd` runs `call uv sync`, so a `uv` that is itself a batch shim
@@ -222,16 +228,24 @@ supervisor write `runtime.gone` when Colab reclaims a runtime on its own.
 - `runtime.assigning` is written before every assign request, so a process
   killed between the POST and its `runtime.create` still leaves the nbh.
   The assigning process closes it with `create_failed` only when nothing can
-  land: the request never reached the POST (`posted: false`), or Colab
-  refused it (a 4xx, a throttle, a finished public-API operation's error)
-  and `GET assign?nbh=` confirms nothing is there. A network error, a 5xx or
+  land: the request never reached the POST (`posted: false`), its only
+  allocating request was answered with a refusal (a 4xx but 408/409, a
+  throttle, a finished public-API operation's error: the API's
+  `assign_refused`), or Colab refused it and `GET assign?nbh=` confirms
+  nothing is there. A network error, a 5xx or
   an interruption leaves it open (`error.details.assignOutcome: "unknown"`).
   `ps`, `down --all` and `up NAME` (for that name) ask Colab for an open
   intent once its process is gone (or 30 minutes passed): a runtime that
   landed is recorded as created (managed, released by `down --all`, taken
   over by a retried `up NAME`); an empty one is closed as `create_failed` /
   `abandoned` only once the intent is 15 minutes old (`ASSIGN_GRACE`), since
-  Colab may still complete it.
+  Colab may still complete it. Each intent is asked about through the backend
+  that made it. One that cannot be asked about is closed as `abandoned` (with
+  `cause`) past `ASSIGN_GRACE` when that backend answers 400/403/404, and past
+  45 minutes (`INTENT_MAX`) whatever the failure, so nothing stays in doubt
+  forever. Sweeps fail only over intents whose process has ended (or that are
+  30 minutes old) and that carry the sweep's labels; `pendingAssigns` marks
+  the others `inProgress`.
 - `runtime.create` records the `backend` (tunnel when absent: older lines),
   optional `labels` (`up --label`), and `purpose` (`up`, `measure`, `adopt`,
   `colab`, ...). The assign budget counts each nbh once from its intent on

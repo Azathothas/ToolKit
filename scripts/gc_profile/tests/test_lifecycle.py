@@ -1378,3 +1378,177 @@ def test_colab_new_holds_the_lock_and_honours_a_throttle(colab, monkeypatch):
     assert seen == {"locked": True, "env": {"COLAB_CLI_ASSIGN_RETRIES": "0"}}
     assert throttle.state(profile())["cooldownUntil"] and throttle.state(profile())["recentAssigns"] == 1
     assert events("runtime.create_failed")[-1]["reason"] == "throttled"
+
+
+# ==== audit round 4 (D1 = round 4, finding 1) ===========================================================
+
+# ---- D1: a cell slower than its child still gets every line ---------------------------------------------------
+
+class SlowConsole:
+    """A cell's stdout as the kernel has it: every flush is a round trip."""
+
+    def __init__(self, delay):
+        self.delay, self.parts = delay, []
+
+    def write(self, text):
+        self.parts.append(text)
+
+    def flush(self):
+        import time
+
+        time.sleep(self.delay)
+
+    def lines(self):
+        return "".join(self.parts).split()
+
+
+def test_a_chatty_childs_last_line_reaches_a_slow_cell(monkeypatch):  # D1
+    import sys
+
+    lines = 50000
+    code = runtimes.child_cell([sys.executable, "-u", "-c", f"for i in range(1, {lines + 1}): print(i)"],
+                               epilogue="assert _rc == 0\n")
+    console = SlowConsole(0.001)
+    monkeypatch.setattr(sys, "stdout", console)
+    exec(compile(code, "<cell>", "exec"), {})
+    assert console.lines()[-1] == str(lines) and len(console.lines()) == lines
+
+
+def test_a_background_job_that_keeps_writing_ends_the_cell_at_the_cap(monkeypatch, tmp_path):  # D1
+    import sys
+    import time
+
+    job = tmp_path / "job.py"
+    job.write_text("import time\nfor _ in range(120):\n    print('tick', flush=True)\n    time.sleep(0.05)\n")
+    child = tmp_path / "child.py"
+    child.write_text(f"import subprocess, sys\nsubprocess.Popen([sys.executable, {str(job)!r}], stdout=sys.stdout)\n"
+                     "print('started', flush=True)\n")
+    monkeypatch.setattr(runtimes, "DRAIN_MAX_SECONDS", 2.0)
+    code = runtimes.child_cell([sys.executable, str(child)])
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    t0 = time.monotonic()
+    exec(compile(code, "<cell>", "exec"), {})
+    assert 2.0 <= time.monotonic() - t0 < 5.0  # never quiet for DRAIN_SECONDS: the cap ends it
+    words = stdout.getvalue().split()
+    assert words[0] == "started" and set(words[1:]) == {"tick"}
+
+
+# ---- D3: an intent nothing can settle does not stay open forever ----------------------------------------------
+
+def ago(minutes):
+    from datetime import datetime, timezone
+
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+DISABLED = {"error": {"code": 403, "status": "PERMISSION_DENIED", "details": [
+    {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED"}]}}
+
+
+def forbidden(method="GET"):
+    return ColabApiError(method, "https://colaboratory.googleapis.com/v1/runtimes", 403, json.dumps(DISABLED),
+                         context="assign" if method == "POST" else "")
+
+
+def test_a_refused_create_closes_its_intent_even_when_find_fails(colab):  # D3
+    api = colab["alpha"]
+
+    def assign(**kwargs):
+        api.assign_posted = api.assign_refused = True
+        raise forbidden("POST")
+
+    def find(nbh, shape="standard"):
+        raise forbidden()
+
+    api.assign, api.find = assign, find
+    with pytest.raises(GcError) as caught:
+        runtimes.assign_tracked(api, profile(), shape="standard", name="w1", purpose="up")
+    assert caught.value.reason == "public_api_disabled" and "assignOutcome" not in caught.value.details
+    assert events("runtime.create_failed")[-1]["reason"] == "public_api_disabled" and not ledger.open_items()
+
+
+def test_apis_say_when_their_only_allocating_request_was_refused(monkeypatch):  # D3
+    from test_colab import FakeResponse, api_with
+    from test_robustness import public_with
+
+    from gcprofile import colab as colab_module
+
+    monkeypatch.setattr(colab_module.time, "sleep", lambda s: None)
+    cases = [
+        (public_with([FakeResponse(403, DISABLED)]), True),  # the POST itself: nothing was created
+        (public_with([FakeResponse(200, {"name": "operations/op", "done": False}), FakeResponse(403, DISABLED)]),
+         False),  # the operation it started cannot be polled: it may still finish
+        (api_with([FakeResponse(200, {"token": "x"}), FakeResponse(412, {})]), True),
+        # a POST of unknown outcome came first: refusing the second one settles nothing
+        (api_with([FakeResponse(200, {"token": "x"}), FakeResponse(502, ""), FakeResponse(200, {"token": "y"}),
+                   FakeResponse(200, {"token": "z"}), FakeResponse(412, {})]), False),
+    ]
+    for api, refused in cases:
+        with pytest.raises(GcError):
+            api.assign()
+        assert api.assign_refused is refused
+
+
+@pytest.fixture
+def backends(colab, monkeypatch):
+    """alpha has a tunnel and a public backend; each intent must be asked about through its own."""
+    apis = {"tunnel": colab["alpha"], "public": FakeApi(backend="public")}
+    monkeypatch.setattr(runtimes, "_api", lambda p, backend=None, **k: apis[backend or "tunnel"])
+    return apis
+
+
+def failing_find(error):
+    def find(nbh, shape="standard"):
+        raise error
+    return find
+
+
+def test_an_intent_colab_cannot_be_asked_about_is_closed_in_time(backends):  # D3
+    backends["public"].find = failing_find(forbidden())
+    backends["tunnel"].find = failing_find(GcError("unavailable", "outage"))
+    dead = {"profile": "alpha", "pid": 2 ** 30, "shape": "standard"}
+    ledger.record("runtime.assigning", **dead, nbh="PUB", backend="public", at=ago(20))  # refused outright
+    ledger.record("runtime.assigning", **dead, nbh="PUB-YOUNG", backend="public", at=ago(5))
+    ledger.record("runtime.assigning", **dead, nbh="OUTAGE", backend="tunnel", at=ago(20))
+    ledger.record("runtime.assigning", **dead, nbh="OUTAGE-OLD", backend="tunnel", at=ago(50))
+    runtimes.reconcile_intents(backends["tunnel"], profile(), Output(quiet=True))
+    closed = {e["nbh"]: e for e in events("runtime.create_failed")}
+    assert sorted(closed) == ["OUTAGE-OLD", "PUB"] and closed["PUB"]["cause"] == "public_api_disabled"
+    pending = {p["nbh"]: p for p in runtimes._pending_assigns("alpha")}
+    assert sorted(pending) == ["OUTAGE", "PUB-YOUNG"]
+    assert 24 * 60 <= pending["OUTAGE"]["settlesInSeconds"] <= 25 * 60  # INTENT_MAX, not "retry in 60s" forever
+
+
+def test_an_intent_of_another_backend_no_longer_blocks_sweeps_or_its_name(backends, run_cli):  # D3
+    """The live case: an up on the public backend got 403 SERVICE_DISABLED, then the profile went back to tunnel."""
+    backends["public"].find = failing_find(forbidden())
+    ledger.record("runtime.assigning", profile="alpha", name="w1", nbh="PUB", shape="standard", backend="public",
+                  pid=2 ** 30, at=ago(16))
+    code, _, _, data = run_cli("down", "--all", json_out=True)
+    assert code == 0 and data["pendingAssigns"] == [] and not ledger.open_items()
+    code, _, _, data = run_cli("up", "w1", json_out=True)
+    assert code == 0 and data["changed"] is True
+
+
+# ---- D4: a sweep fails only over assigns it would release ------------------------------------------------------
+
+def test_a_sweep_does_not_fail_over_an_assign_another_process_is_making(colab, run_cli):  # D4
+    ledger.record("runtime.assigning", profile="alpha", name="devbox", nbh="BUSY", shape="standard",
+                  backend="tunnel")  # this (live) process, just now
+    code, _, _, data = run_cli("down", "--all", json_out=True)
+    assert code == 0 and [(p["nbh"], p["inProgress"]) for p in data["pendingAssigns"]] == [("BUSY", True)]
+    code, _, err, _ = run_cli("down", "--all")
+    assert code == 0 and "in progress" in err
+
+
+def test_a_labelled_sweep_fails_only_over_assigns_with_its_labels(colab, run_cli):  # D4
+    ledger.record("runtime.assigning", profile="alpha", name="other", nbh="N1", shape="standard", backend="tunnel",
+                  pid=2 ** 30, labels={"pool": "build"})
+    code, _, _, data = run_cli("down", "--all", "--label", "pool=ephemeral", json_out=True)
+    assert code == 0 and data["pendingAssigns"] == []
+    ledger.record("runtime.assigning", profile="alpha", name="mine", nbh="N2", shape="standard", backend="tunnel",
+                  pid=2 ** 30, labels={"pool": "ephemeral", "team": "x"})
+    code, _, _, data = run_cli("down", "--all", "--label", "pool=ephemeral", json_out=True)
+    assert code == 1 and data["error"]["reason"] == "assign_in_doubt"
+    assert [p["nbh"] for p in data["pendingAssigns"]] == ["N2"]

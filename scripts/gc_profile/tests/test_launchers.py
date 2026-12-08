@@ -1,8 +1,12 @@
-"""The launchers for real (C3, B7, B11), with a stand-in `uv` first on PATH.
+"""The launchers for real (C3, B7, B11, D2, D5), with a stand-in `uv` first on PATH.
 
-The fake uv fails `sync` (as when a running gc_profile holds files) and runs
-`python -m gcprofile ...` for `run`, so these tests never touch .venv or the
-network. Each launcher is tested with every shell found on this machine.
+The stand-in fails `sync` (as when a running gc_profile holds files), records
+every call in a marker file, and for `run` either records the stdin it was
+handed (FAKE_UV_STDIN) or runs `python -m gcprofile ...` from this checkout.
+Every launch gets an environment built here (PATH, GC_PROFILES_CONFIG, HOME,
+USERPROFILE all inside tmp_path), passed with env=, and every test checks the
+marker before trusting a result: a real uv must never run against the real
+profiles. Each launcher is tested with every shell found on this machine.
 """
 
 import json
@@ -16,14 +20,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTE = "café 中文"  # survives neither cp437/cp1252 decoding nor 5.1's ASCII $OutputEncoding
+CODE = "print('café 中文')\nx = 1\n".encode()  # LF only, no trailing CRLF: byte-exact or not at all
 
 FAKE_UV = r'''
 import os, subprocess, sys
 args = sys.argv[1:]
+with open(os.environ["FAKE_UV_MARKER"], "a", encoding="utf-8") as f:
+    f.write(" ".join(args[:1]) + "\n")
 if args[:1] == ["sync"]:
     sys.exit(1)
 rest = args[args.index("-m") + 2:]
-if os.environ.get("FAKE_UV_STDIN"):  # record what the launcher piped in, byte for byte
+if os.environ.get("FAKE_UV_STDIN"):  # record what the launcher handed on, byte for byte
     with open(os.environ["FAKE_UV_STDIN"], "wb") as f:
         f.write(sys.stdin.buffer.read())
     sys.exit(0)
@@ -34,10 +41,28 @@ POWERSHELLS = [shell for shell in ("pwsh", "powershell") if shutil.which(shell)
                and (shell == "pwsh" or sys.platform == "win32")]
 
 
+class Sandbox:
+    def __init__(self, root: Path):
+        self.root = root
+        self.marker = root / "uv-calls.txt"
+        self.env = {}
+
+    def calls(self) -> list[str]:
+        return self.marker.read_text(encoding="utf-8").split() if self.marker.exists() else []
+
+    def launch(self, argv: list[str], *, stdin=subprocess.DEVNULL, **env) -> subprocess.CompletedProcess:
+        result = subprocess.run(argv, capture_output=True, stdin=stdin, timeout=120, env={**self.env, **env},
+                                cwd=self.root)  # with USERPROFILE moved, 5.1 caches modules under the cwd
+        assert "run" in self.calls(), f"the stand-in uv never ran: {result.stderr.decode(errors='replace')}"
+        return result
+
+
 @pytest.fixture
-def fake_uv(tmp_path, isolated, monkeypatch):
-    bin_dir = tmp_path / "bin"
+def sandbox(tmp_path):
+    box = Sandbox(tmp_path)
+    bin_dir, home = tmp_path / "bin", tmp_path / "home"
     bin_dir.mkdir()
+    home.mkdir()
     (bin_dir / "fake_uv.py").write_text(FAKE_UV, encoding="utf-8")
     if sys.platform == "win32":
         (bin_dir / "uv.cmd").write_bytes(f'@"{sys.executable}" "%~dp0fake_uv.py" %*\r\n'.encode())
@@ -45,21 +70,24 @@ def fake_uv(tmp_path, isolated, monkeypatch):
         script = bin_dir / "uv"
         script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$(dirname "$0")/fake_uv.py" "$@"\n')
         script.chmod(0o755)
-    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
-    isolated.write_text(json.dumps({"version": 1, "default": "p1", "settings": {},
-                                    "profiles": {"p1": {"email": "p1@example.com", "notes": NOTE}}}),
-                        encoding="utf-8")
-    return tmp_path
+    config = tmp_path / "gc_profiles.json"
+    config.write_text(json.dumps({"version": 1, "default": "p1", "settings": {},
+                                  "profiles": {"p1": {"email": "p1@example.com", "notes": NOTE}}}),
+                      encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GC_PROFILE", "UV_", "VIRTUAL_ENV"))}
+    env.update(PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], PYTHONPATH=str(ROOT / "src"),
+               GC_PROFILES_CONFIG=str(config), HOME=str(home), USERPROFILE=str(home),
+               FAKE_UV_MARKER=str(box.marker), NO_COLOR="1")
+    box.env = env
+    return box
 
 
-def launch(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, **kwargs)
+def powershell(shell: str) -> list[str]:
+    return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "gc_profile.ps1")]
 
 
 def launchers() -> list[list[str]]:
-    found = [[shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "gc_profile.ps1")]
-             for shell in POWERSHELLS]
+    found = [powershell(shell) for shell in POWERSHELLS]
     if sys.platform == "win32":
         found.append(["cmd.exe", "/d", "/c", str(ROOT / "gc_profile.cmd")])
     else:
@@ -67,18 +95,23 @@ def launchers() -> list[list[str]]:
     return found
 
 
-@pytest.mark.parametrize("launcher", launchers(), ids=lambda argv: Path(argv[0]).stem + "-" + Path(argv[-1]).name)
-def test_a_failed_sync_is_reported_and_the_installed_version_runs(fake_uv, launcher):  # B7, B11
-    result = launch([*launcher, "version", "--json"])
+def ids(argv):
+    return Path(argv[0]).stem + "-" + Path(argv[-1]).name
+
+
+@pytest.mark.parametrize("launcher", launchers(), ids=ids)
+def test_a_failed_sync_is_reported_and_the_installed_version_runs(sandbox, launcher):  # B7, B11
+    result = sandbox.launch([*launcher, "version", "--json"])
     assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True
     assert json.loads(result.stderr.decode().strip().splitlines()[0])["event"] == "env_sync_failed"
-    result = launch([*launcher, "-q", "version"])
+    result = sandbox.launch([*launcher, "-q", "version"])
     assert result.returncode == 0 and b"gc_profile: warning: could not update" in result.stderr
+    assert sandbox.calls() == ["sync", "run", "sync", "run"]
 
 
 @pytest.mark.parametrize("shell", POWERSHELLS)
-def test_powershell_keeps_non_ascii_in_what_it_captures_and_pipes(fake_uv, shell):  # C3
-    driver = fake_uv / "drive.ps1"
+def test_powershell_keeps_non_ascii_in_what_it_captures_and_pipes(sandbox, shell):  # C3
+    driver = sandbox.root / "drive.ps1"
     driver.write_text(r'''param($launcher, $note, $stdinFile)
 $before = [Console]::OutputEncoding.WebName
 $j = & $launcher show p1 --json 2>$null | ConvertFrom-Json
@@ -89,8 +122,43 @@ Remove-Item Env:FAKE_UV_STDIN
 [Console]::Out.Write("json=$($j.notes -eq $note) human=$($human.Contains($note)) restored=$($before -eq [Console]::OutputEncoding.WebName)")
 ''', encoding="ascii")
     note = "".join(f"$([char]0x{ord(c):x})" for c in NOTE)
-    stdin_file = fake_uv / "stdin.bin"
-    result = launch([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                     f'& "{driver}" "{ROOT / "gc_profile.ps1"}" "{note}" "{stdin_file}"'])
+    stdin_file = sandbox.root / "stdin.bin"
+    result = sandbox.launch([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                             f'& "{driver}" "{ROOT / "gc_profile.ps1"}" "{note}" "{stdin_file}"'])
     assert result.stdout.decode().strip() == "json=True human=True restored=True", result.stderr.decode()
     assert stdin_file.read_bytes().rstrip(b"\r\n") == NOTE.encode("utf-8")
+
+
+@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("launcher", launchers(), ids=ids)
+def test_a_redirected_stdin_reaches_gc_profile_byte_for_byte(sandbox, launcher, piped):  # D2, D5
+    """`pwsh -File gc_profile.ps1 exec --file=- < x.py`, or a subprocess with a pipe for stdin.
+
+    --file=- because Windows PowerShell 5.1 refuses a lone `-` argument to -File.
+    """
+    source, received = sandbox.root / "code.py", sandbox.root / "received.bin"
+    source.write_bytes(CODE)
+    argv = [*launcher, "exec", "--file=-"]
+    if piped:
+        sandbox.env["FAKE_UV_STDIN"] = str(received)
+        result = subprocess.run(argv, input=CODE, capture_output=True, timeout=120, env=sandbox.env,
+                                cwd=sandbox.root)
+        assert "run" in sandbox.calls(), result.stderr.decode(errors="replace")
+    else:
+        with source.open("rb") as stdin:
+            result = sandbox.launch(argv, stdin=stdin, FAKE_UV_STDIN=str(received))
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert received.read_bytes() == CODE
+
+
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_a_stdin_that_never_closes_does_not_hold_up_a_command(sandbox, shell):  # D2
+    """An agent's subprocess often has a stdin pipe it never closes; only -f - may read it."""
+    proc = subprocess.Popen([*powershell(shell), "version"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=sandbox.env, cwd=sandbox.root)
+    try:
+        code = proc.wait(timeout=60)
+    finally:
+        proc.kill()
+        proc.communicate()
+    assert code == 0 and "run" in sandbox.calls()

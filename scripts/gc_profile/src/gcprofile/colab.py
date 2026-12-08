@@ -125,6 +125,11 @@ class ColabApiError(GcError):
         self.status = status
 
 
+def refuses(error: ColabApiError) -> bool:
+    """A 4xx answer to an allocating request: it was not carried out (409 says it already was)."""
+    return 400 <= error.status < 500 and error.status not in (408, 409)
+
+
 def _error_info(body: str) -> str | None:
     try:
         data = json.loads(_strip(body or ""))
@@ -261,6 +266,9 @@ class ColabApi:
     # throttle). True until an assign says otherwise, so callers that never
     # assigned through this object assume the worst.
     assign_posted = True
+    # Whether the last assign() failed with a definite refusal of its only allocating request (a 4xx
+    # but 408/409, a throttle, a finished operation's error): nothing can land under its nbh.
+    assign_refused = False
 
     def __init__(self, credentials, *, quota_project: str | None = None, retries: int = 3):
         from google.auth.transport.requests import AuthorizedSession
@@ -372,7 +380,7 @@ class ColabApi:
         a throttled POST is not repeated (every attempt extends the window);
         it only re-reads the same nbh once, in case it landed anyway.
         """
-        self.assign_posted = False
+        self.assign_posted = self.assign_refused = False
         if shape not in SHAPES:
             raise GcError("bad_shape", f"Unknown shape '{shape}'. Use: {', '.join(SHAPES)}.")
         nbh = nbh or notebook_hash()
@@ -412,8 +420,10 @@ class ColabApi:
                     landed = self._find_quietly(nbh, shape)
                     if landed:
                         return landed, nbh
+                    self.assign_refused = last is None
                     raise
                 if error.status not in (502, 504) and error.reason != "unavailable":
+                    self.assign_refused = last is None and refuses(error)
                     raise
                 last = error
             except GcError as error:  # network/timeout: the POST may have landed
@@ -583,7 +593,7 @@ class PublicApi(ColabApi):
 
     def assign(self, *, shape: str = "standard", nbh: str | None = None, variant: str | None = None,
                accelerator: str | None = None) -> tuple[dict, str]:
-        self.assign_posted = False
+        self.assign_posted = self.assign_refused = False
         if shape not in PUBLIC_SHAPES:
             raise GcError("bad_shape", f"Unknown shape '{shape}'. Use: {', '.join(PUBLIC_SHAPES)}.")
         nbh = nbh or notebook_hash()
@@ -599,6 +609,7 @@ class PublicApi(ColabApi):
                 found = self.get_runtime(runtime_id)
                 if found:
                     return found.response(), nbh
+            self.assign_refused = isinstance(error, ColabApiError) and refuses(error)
             raise
         deadline = time.monotonic() + 600
         while not operation.get("done"):
@@ -618,6 +629,7 @@ class PublicApi(ColabApi):
                 if found:
                     return found.response(), nbh
             reason = LRO_CODES.get(code, "provider_error")
+            self.assign_refused = True
             raise GcError(reason, f"The public API refused the runtime: {error.get('message') or code}.",
                           details={"code": code})
         runtime = operation.get("response") or {}
