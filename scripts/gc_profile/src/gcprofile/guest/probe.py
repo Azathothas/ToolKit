@@ -1773,6 +1773,111 @@ def section_time():
     return result
 
 
+def _device_check(path):
+    entry = {"exists": os.path.exists(path)}
+    if entry["exists"]:
+        try:
+            fd = os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+            os.close(fd)
+            entry["openRw"] = True
+        except OSError as exc:
+            entry["openRw"] = False
+            entry["errno"] = errno_name(exc.errno)
+    return entry
+
+
+def _tail_or_ok(record):
+    if record.get("rc") == 0:
+        return {"ok": True}
+    return {"ok": False, "rc": record.get("rc"), "error": record.get("error") or tail(record.get("stderr"), 200)}
+
+
+def section_fleet():
+    """What a VPS-style fleet setup needs: init, devices, net admin, cgroups, mounts."""
+    import tempfile
+
+    result = {}
+    try:
+        result["pid1"] = {"comm": read_value("/proc/1/comm"),
+                          "cmdline": (read_text("/proc/1/cmdline") or "").replace("\0", " ").strip()[:200]}
+    except Exception as exc:  # noqa: BLE001 (report, never raise)
+        result["pid1"] = {"error": describe_exception(exc)}
+    result["systemdRunning"] = os.path.isdir("/run/systemd/system")
+    result["devices"] = {path: _device_check(path) for path in
+                         ("/dev/net/tun", "/dev/fuse", "/dev/kvm", "/dev/loop-control", "/dev/vhost-net")}
+    result["loopDevices"] = len([n for n in os.listdir("/dev") if re.fullmatch(r"loop\d+", n)]) if os.path.isdir("/dev") else None
+    caps = (read_text("/proc/self/status") or "")
+    eff = re.search(r"^CapEff:\s*([0-9a-f]+)", caps, re.M)
+    if eff:
+        value = int(eff.group(1), 16)
+        result["capNetAdmin"] = bool(value & (1 << 12))
+        result["capSysModule"] = bool(value & (1 << 16))
+        result["capSysAdmin"] = bool(value & (1 << 21))
+    result["libModules"] = os.path.isdir("/lib/modules/" + os.uname().release)
+    result["procSysWritable"] = os.access("/proc/sys/net/ipv4/ip_forward", os.W_OK)
+    result["ipForward"] = read_value("/proc/sys/net/ipv4/ip_forward")
+    # Network admin in the container's own netns (bridges, tun, iptables need it).
+    if shutil.which("ip"):
+        name = "gcpdummy0"
+        added = run(["ip", "link", "add", name, "type", "dummy"], timeout=10)
+        result["ipLinkAddDummy"] = _tail_or_ok(added)
+        if added.get("rc") == 0:
+            run(["ip", "link", "del", name], timeout=10)
+        # ... and inside a fresh user+net namespace, where an unprivileged user owns it.
+        if shutil.which("unshare"):
+            nested = run(["unshare", "-Urn", "sh", "-c", "ip link add v0 type veth peer name v1 && ip link set v0 up"],
+                         timeout=15)
+            result["vethInUserNetns"] = _tail_or_ok(nested)
+    if shutil.which("iptables"):
+        result["iptables"] = _tail_or_ok(run(["iptables", "-L", "-n"], timeout=10))
+    # cgroup v2 delegation: can we make a child group and enable controllers?
+    base = "/sys/fs/cgroup"
+    probe_group = os.path.join(base, "gcp-probe")
+    try:
+        os.mkdir(probe_group)
+        result["cgroupMkdir"] = True
+        try:
+            controllers = read_value(os.path.join(base, "cgroup.subtree_control"))
+            result["cgroupSubtreeControl"] = controllers
+        finally:
+            os.rmdir(probe_group)
+    except OSError as exc:
+        result["cgroupMkdir"] = False
+        result["cgroupMkdirError"] = errno_name(exc.errno)
+    # Mounts a container runtime would make.
+    scratch = tempfile.mkdtemp(prefix="gcp-fleet-")
+    try:
+        lower, upper, work, merged = (os.path.join(scratch, d) for d in ("l", "u", "w", "m"))
+        for d in (lower, upper, work, merged):
+            os.mkdir(d)
+        overlay = run(["mount", "-t", "overlay", "overlay", "-o",
+                       "lowerdir={},upperdir={},workdir={}".format(lower, upper, work), merged], timeout=10)
+        result["overlayMount"] = _tail_or_ok(overlay)
+        if overlay.get("rc") == 0:
+            run(["umount", merged], timeout=10)
+        image = os.path.join(scratch, "img")
+        with open(image, "wb") as handle:
+            handle.truncate(8 << 20)
+        loop = run(["losetup", "--find", "--show", image], timeout=10)
+        result["loopAttach"] = _tail_or_ok(loop)
+        if loop.get("rc") == 0 and (loop.get("stdout") or "").strip():
+            run(["losetup", "-d", loop["stdout"].strip()], timeout=10)
+    except Exception as exc:  # noqa: BLE001
+        result["mountError"] = describe_exception(exc)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    result["tools"] = {name: bool(shutil.which(name)) for name in
+                       ("incus", "lxc", "lxd", "docker", "podman", "runc", "crun", "systemd-nspawn", "debootstrap",
+                        "apt-get", "iptables", "nft", "ip", "tailscale", "sshd")}
+    sshd_ports = []
+    for line in (read_text("/proc/net/tcp") or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) > 3 and parts[3] == "0A":
+            sshd_ports.append(int(parts[1].split(":")[1], 16))
+    result["listeningTcpPorts"] = sorted(set(sshd_ports))
+    return result
+
+
 SECTIONS = (
     ("os", section_os),
     ("cpu", section_cpu),
@@ -1791,6 +1896,7 @@ SECTIONS = (
     ("env", section_env),
     ("colab", section_colab),
     ("time", section_time),
+    ("fleet", section_fleet),
 )
 
 
