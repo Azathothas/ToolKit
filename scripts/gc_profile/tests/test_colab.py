@@ -205,3 +205,18 @@ def test_a_404_after_a_failed_release_request_is_released_not_gone():  # H5
     assert public.unassign("m-s-1", runtime_id="r1") is True
     public.session = FakeSession([FakeResponse(404, "")])
     assert public.unassign("m-s-1", runtime_id="r1") is None
+
+
+def test_a_release_retry_honours_retry_after_and_a_429_releases_nothing(monkeypatch):  # I4
+    slept = []
+    monkeypatch.setattr(colab.time, "sleep", slept.append)
+    public = colab.PublicApi.__new__(colab.PublicApi)
+    public.quota_project, public.retries = "q", 2
+    # A 429 was refused unprocessed: a 404 after it is as unproven as a first one.
+    public.session = FakeSession([FakeResponse(429, "", headers={"Retry-After": "7"}), FakeResponse(404, "")])
+    assert public.unassign("m-s-1", runtime_id="r1") is None and slept == [7.0]
+    public.session = FakeSession([FakeResponse(429, "", headers={"Retry-After": "9999"}), FakeResponse(503, ""),
+                                  FakeResponse(404, "")])
+    assert public.unassign("m-s-1", runtime_id="r1") is True and slept[1] == 120.0  # bounded
+    public.session = FakeSession([FakeResponse(429, ""), FakeResponse(204, "")])
+    assert public.unassign("m-s-1", runtime_id="r1") is True and slept[-1] == 3

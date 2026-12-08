@@ -10,14 +10,17 @@ Two signals, either or both (`--mode`):
          reclaiming. Tunnel backend only: the public API has no such route,
          so there `both` runs on exec alone from the first cycle and `ping`
          is refused.
+Whenever exec is part of the mode, only kernel activity makes a cycle good: a
+cycle whose ping succeeded but whose exec failed is a failed cycle (retried,
+counted towards giving up). The ping's own health is tracked apart.
 
 A supervisor watches one runtime: the endpoint NAME's session had when it
 started. It stops by itself when that runtime is gone, when NAME's session
 is removed or now names another runtime, after repeated failures, or after
---max-hours; `stop` asks it to exit through a stop file
-and only force-terminates a process whose start time still matches the one
-recorded, so a reused PID is never killed. Every start and stop is in the
-ledger. State lives in <profile>/keepalive/<name>.json, its log beside it.
+--max-hours; `stop` asks it to exit through a stop file (which carries the
+reason its own keepalive.stop records) and only force-terminates a process
+whose start time still matches the one recorded, so a reused PID is never
+killed. Every start and stop is in the ledger. State lives in <profile>/keepalive/<name>.json, its log beside it.
 
 Nothing restarts a supervisor that dies with its machine session: a reboot,
 a logoff (Windows), sleep or hibernation, `wsl --shutdown` or WSL's idle
@@ -283,8 +286,9 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
 def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
     """Ask the supervisor to exit; terminate it only if it is provably ours and stuck.
 
-    `reason` is what the ledger records when the stop is recorded here (the
-    supervisor was dead or had to be terminated), e.g. "runtime released".
+    `reason` (e.g. "runtime released") is what the ledger records: the stop
+    file carries it to the supervisor, and it is recorded here when the
+    supervisor was dead or had to be terminated.
     """
     from . import ledger
 
@@ -293,7 +297,7 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
         return {"name": name, "state": current.get("state", "none"), "changed": False}
     terminated = False
     if current["state"] == "running":
-        _stop_path(profile, name).write_text(iso(), encoding="utf-8")
+        write_json(_stop_path(profile, name), {"at": iso(), "reason": reason})
         deadline = time.monotonic() + STOP_WAIT
         while time.monotonic() < deadline and _is_ours(current):
             time.sleep(0.25)
@@ -324,7 +328,7 @@ def resume(profile: Profile, *, out=None) -> list[dict]:
             continue
         # An interval above MAX_INTERVAL (from before the cap) would be refused: it never kept the runtime anyway.
         status_ = start(profile, name, interval_minutes=min(float(current.get("intervalMinutes") or 20), MAX_INTERVAL),
-                        mode=current.get("mode") or "both", max_hours=float(current.get("maxHours") or 24),
+                        mode=current.get("mode") or "exec", max_hours=float(current.get("maxHours") or 24),
                         experiment=current.get("experiment"))
         resumed.append(status_)
     return resumed
@@ -361,6 +365,14 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     def stop_requested() -> bool:
         return signalled["flag"] or _stop_path(profile, name).exists()
 
+    def requested_reason() -> str:
+        # What `stop` was asked for (e.g. "session replaced"); a SIGTERM or an older stop file says no more.
+        with contextlib.suppress(GcError):
+            data = read_json(_stop_path(profile, name), default=None)
+            if isinstance(data, dict) and isinstance(data.get("reason"), str) and data["reason"]:
+                return data["reason"]
+        return "requested"
+
     with contextlib.suppress(ValueError, OSError):
         signal.signal(signal.SIGTERM, lambda *_: signalled.__setitem__("flag", True))
     # A venv launcher may sit between `start` and this process: record the
@@ -375,7 +387,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
             reason = "max_hours"
             break
         if stop_requested():
-            reason = "requested"
+            reason = requested_reason()
             break
         session = _local_sessions(profile).get(name)
         if session is None:
@@ -389,7 +401,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
             reason = "session_replaced"
             break
         started = time.monotonic()
-        ok = False
+        kernel_ok = ping_ok = False
         notes = []
         fields: dict = {}
         try:
@@ -421,7 +433,7 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
                     elif verdict == "ok":
                         fields["lastPingOkAt"] = iso()
                         ping_failures = 0
-                        ok = True
+                        ping_ok = True
                     elif verdict != "unknown":
                         ping_failures += 1
                     if ping_failures >= MAX_FAILURES and effective_mode == "both":
@@ -432,23 +444,30 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
                                       key=f"{profile.name}/{name}", note=fields["degraded"])
             if effective_mode in ("exec", "both"):
                 try:
-                    result = kernel.execute(profile, name, "pass", timeout=120, prelude=False, history=False)
+                    # Only on the runtime checked above: `up NAME` may have replaced it since.
+                    result = kernel.execute(profile, name, "pass", timeout=120, prelude=False, history=False,
+                                            endpoint=endpoint)
                     notes.append(f"exec exit {result.exit_code}")
                     if result.exit_code == 0:
                         fields["lastExecOkAt"] = iso()
-                        ok = True
+                        kernel_ok = True
                 except GcError as error:
                     if error.reason in ("kernel_busy", "exec_idle_timeout"):
                         notes.append("exec queued behind a running cell (kernel busy: alive)")
                         fields["lastExecOkAt"] = iso()
                         kernel.note_activity(profile, session.endpoint)  # a running cell is kernel activity
-                        ok = True
+                        kernel_ok = True
+                    elif error.reason in ("session_replaced", "runtime_gone"):
+                        reason = error.reason  # runtime_gone: exec confirmed it and dropped the session
+                        break
                     else:
                         raise
         except GcError as error:
             notes.append(f"error {error.reason}: {error.message}")
         except Exception as error:  # the supervisor must outlive one bad cycle
             notes.append(f"error {type(error).__name__}: {error}")
+        # The ping alone does not keep a runtime: it makes a cycle good only when it is all this one sends.
+        ok = ping_ok if effective_mode == "ping" else kernel_ok
         pings += 1
         failures = 0 if ok else failures + 1
         log("; ".join(notes) or "no signal sent")

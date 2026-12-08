@@ -239,7 +239,13 @@ whose process (pid and start time) recorded the runtime's `runtime.create`
 (`run`, `lifetime`), at most 170 h after its `measure.start`; `ps
 --no-prune` writes nothing at all. A release whose retry is answered 404
 after a 5xx or a lost reply records `runtime.release`: the first request took
-effect.
+effect. After only 429s (refused unprocessed; the public backend's retries
+wait for its Retry-After, at most 120 s) that 404 is as unproven as a first
+one: `runtime.gone` once two signals agree. `keepalive.stop` carries the
+reason the supervisor was stopped for (`session replaced`, `runtime gone`,
+`runtime released`, `measurement finished`; `requested` for a plain `stop`),
+whether the supervisor records it on its way out or `stop` does for one that
+was dead or had to be terminated.
 
 - `runtime.assigning` is written before every assign request, so a process
   killed between the POST and its `runtime.create` still leaves the nbh.

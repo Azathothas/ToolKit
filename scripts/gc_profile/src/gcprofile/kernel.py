@@ -36,7 +36,8 @@ class ExecResult:
     outputs: list = field(default_factory=list)
 
 
-def _fresh_state(profile: Profile, name: str):
+def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
+    """NAME's session with a fresh proxy token; `endpoint`: refuse unless NAME still names that runtime."""
     from .colab import api_for
     from .runtimes import _store
 
@@ -44,6 +45,8 @@ def _fresh_state(profile: Profile, name: str):
     state = store.get(name)
     if state is None:
         raise GcError("session_not_found", f"No runtime named '{name}' in profile '{profile.name}'.")
+    if endpoint and state.endpoint != endpoint:
+        raise GcError("session_replaced", f"'{name}' is now {state.endpoint}, not {endpoint}.")
     expires = state.token_expires_at
     if expires is not None and expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
@@ -127,17 +130,18 @@ def _status(error: Exception) -> int | None:
 def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
             on_stdout: Callable[[str], None] | None = None,
             on_stderr: Callable[[str], None] | None = None,
-            prelude: bool = True, history: bool = True) -> ExecResult:
+            prelude: bool = True, history: bool = True, endpoint: str | None = None) -> ExecResult:
     """Execute `code`; stream text through the callbacks; return exit code and captured text.
 
     `timeout` is an idle limit in seconds (no message for that long fails); 0 waits forever.
     `prelude` changes into /content first (as `colab exec` does); `history=False`
-    keeps the cell out of the kernel's input history.
+    keeps the cell out of the kernel's input history. `endpoint` refuses
+    (`session_replaced`) unless NAME still names that runtime.
     """
     from .compat import exit_code_helpers
 
     _exit_code_from_outputs, _is_systemexit = exit_code_helpers()
-    store, state = _fresh_state(profile, name)
+    store, state = _fresh_state(profile, name, endpoint)
 
     def on_kernel(kernel_id):
         _update(store, name, kernel_id=kernel_id)

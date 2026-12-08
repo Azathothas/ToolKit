@@ -123,6 +123,7 @@ class ColabApiError(GcError):
             details["body"] = _short(body)
         super().__init__(reason, f"{method} {path} returned HTTP {status}.", hint=hint, details=details)
         self.status = status
+        self.retry_after = _retry_after(headers or {})
 
 
 def refuses(error: ColabApiError) -> bool:
@@ -319,7 +320,7 @@ class ColabApi:
             if 200 <= response.status_code < 300:  # unassign answers 204
                 return _decode(response.text, url) if expect_json else response.text
             if retry and response.status_code in RETRYABLE and attempt + 1 < attempts:
-                delay = _retry_after(response) or min(2 ** attempt * 3, 30)
+                delay = _retry_after(response.headers) or min(2 ** attempt * 3, 30)
                 time.sleep(delay)
                 continue
             raise ColabApiError(method, url, response.status_code, response.text, headers=response.headers,
@@ -470,25 +471,32 @@ class ColabApi:
 
     def _release(self, method: str, url: str, *, headers: dict | None = None,
                  statuses=(500, 502, 503, 504)) -> bool | None:
-        """Send a release, retrying a 5xx (`statuses`) or a network error. True: released.
+        """Send a release, retrying a 5xx or 429 (`statuses`, after its Retry-After) or a network error.
 
-        None: the route answered the first request 404 (see unassign). A 404 to
-        a retry is the earlier request having taken effect - it reached Colab,
-        which answered 5xx or whose reply was lost: released, not already gone.
+        True: released. None: the route answered 404 with no earlier request
+        that may have taken effect (see unassign): gone, or the route moved.
+        A 404 after a 5xx or a lost reply is that request having taken effect
+        (it reached Colab): released, not already gone. A 429 was refused
+        unprocessed, so a 404 after it means the same as a first one.
         """
+        maybe_released = False
         for attempt in range(self.retries + 1):
+            delay = min(3 * 2 ** attempt, 20)
             try:
                 self._request(method, url, headers=headers, retry=False)
                 return True
             except ColabApiError as error:
                 if error.status == 404:
-                    return True if attempt else None
+                    return True if maybe_released else None
                 if error.status not in statuses or attempt == self.retries:
                     raise
+                maybe_released = maybe_released or error.status != 429
+                delay = error.retry_after or delay
             except GcError as error:
                 if error.reason != "network" or attempt == self.retries:
                     raise
-            time.sleep(min(3 * 2 ** attempt, 20))
+                maybe_released = True
+            time.sleep(delay)
         return True
 
     def keep_alive(self, endpoint: str) -> str:
@@ -709,8 +717,9 @@ def _decode(text: str, url: str = "") -> Any:
                       details={"body": _short(text, 300)}) from None
 
 
-def _retry_after(response) -> float | None:
-    value = response.headers.get("Retry-After")
+def _retry_after(headers) -> float | None:
+    """A reply's Retry-After in seconds (at most 120), or None."""
+    value = headers.get("Retry-After")
     try:
         return min(float(value), 120.0) if value else None
     except ValueError:

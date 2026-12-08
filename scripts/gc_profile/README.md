@@ -204,11 +204,14 @@ Nothing revokes implicitly.
   most about 90 min without kernel activity, and even 5 in a row about 130,
   well before the ~3 h mark. `--mode ping` only pings the
   keep-alive route, which does not keep a runtime alive, and `both` does
-  both. A long `exec`/`sh` keeps the kernel busy, which counts too: it is
+  both; there only the no-op counts, so a cycle whose ping succeeds but
+  whose no-op fails is a failed cycle (retried, and counted towards giving
+  up). A long `exec`/`sh` keeps the kernel busy, which counts too: it is
   recorded as activity while it runs, and so is a keep-alive cycle that finds
   the kernel busy. It keeps the runtime it was started for: it stops by
   itself when that runtime is gone, when NAME's session is removed or names
-  a new runtime (`up NAME` after a reclaim), after 6 failed cycles in a row
+  a new runtime (`up NAME` after a reclaim, even between its check and its
+  no-op), after 6 failed cycles in a row
   (about an hour), or after `--max-hours` (default 24, a cap for the
   supervisor, not a promise that Colab keeps the runtime that long). On the public backend
   there is no keep-alive route, so it runs on kernel activity alone.

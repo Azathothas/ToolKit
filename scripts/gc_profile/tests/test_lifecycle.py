@@ -416,7 +416,7 @@ def fake_kernel(monkeypatch, behaviour):
         def stop(self):
             pass
 
-    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n: (store, state))
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None: (store, state))
     monkeypatch.setattr(kernel, "_runtime_class", lambda: Runtime)
     return runtimes_made
 
@@ -522,7 +522,7 @@ def supervise(monkeypatch, *, mode="both", max_hours=2.0, executes=None, interva
     calls = []
 
     def execute(*a, **k):
-        calls.append(a)
+        calls.append(k)
         if executes:
             return executes()
         return kernel.ExecResult(0)
@@ -695,7 +695,7 @@ class Streamed:
 
 def test_get_streams_large_files_to_disk(two_profiles, monkeypatch, tmp_path):
     state = SimpleNamespace(url="https://u", token="T")
-    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n: (None, state))
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None: (None, state))
     asked = []
     monkeypatch.setattr("requests.get", lambda url, **k: (asked.append((url, k["stream"])),
                                                            Streamed(200, [b"ab", b"cd"]))[1])
@@ -705,7 +705,8 @@ def test_get_streams_large_files_to_disk(two_profiles, monkeypatch, tmp_path):
 
 
 def test_get_falls_back_to_the_contents_api_on_404(two_profiles, monkeypatch, tmp_path):
-    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n: (None, SimpleNamespace(url="https://u", token="T")))
+    state = SimpleNamespace(url="https://u", token="T")
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None: (None, state))
     monkeypatch.setattr("requests.get", lambda url, **k: Streamed(404))
 
     class Contents:
@@ -2028,3 +2029,73 @@ def test_lifetime_marks_its_keepalive_as_the_experiments(colab, run_cli, monkeyp
     code, _, _, data = run_cli("measure", "lifetime", "--keepalive", "ping", "--max-hours", "0.000000001",
                                "--out", str(tmp_path), json_out=True)
     assert code == 0 and started[0]["experiment"] == data["run"] and started[0]["mode"] == "ping"
+
+
+# ---- I: round 8 -------------------------------------------------------------------------------------------
+
+def test_in_mode_both_a_good_ping_does_not_make_up_for_a_failed_exec(colab, monkeypatch):  # I1
+    colab["alpha"] = FakeApi("m-s-1")  # the ping route answers 200 every time
+    session("dev", "m-s-1")
+    times = []
+
+    def broken():
+        times.append(keepalive.time.monotonic())
+        raise GcError("kernel_unreachable", "no")
+
+    state, _ = supervise(monkeypatch, mode="both", interval=keepalive.MAX_INTERVAL, max_hours=6, executes=broken)
+    assert state["stopReason"] == "too_many_failures" and state["failures"] == keepalive.MAX_FAILURES
+    assert {b - a for a, b in zip(times, times[1:])} == {keepalive.RETRY_MINUTES * 60}
+    assert "lastPingOkAt" in state and "lastOkAt" not in state and keepalive.gave_up(state)
+
+
+def test_a_ping_only_supervisor_counts_its_pings(colab, monkeypatch):  # I1
+    colab["alpha"] = FakeApi("m-s-1")
+    session("dev", "m-s-1")
+    state, calls = supervise(monkeypatch, mode="ping", max_hours=1)
+    assert state["failures"] == 0 and state["stopReason"] == "max_hours" and calls == [] and "lastOkAt" in state
+
+
+def test_resume_defaults_an_unknown_mode_to_exec(colab, monkeypatch):  # I1
+    started = []
+    monkeypatch.setattr(keepalive, "start", lambda p, name, **k: started.append(k) or {"name": name})
+    session("dev", "m-s-1")
+    keepalive._state_path(profile(), "dev").write_text(json.dumps({"state": "running", "pid": 2 ** 30}))
+    keepalive.resume(profile())
+    assert started[0]["mode"] == "exec"
+
+
+def test_a_supervisor_runs_its_noop_only_on_its_own_runtime(colab, monkeypatch):  # I2
+    colab["alpha"] = FakeApi("m-s-1", "m-s-2")
+    session("dev", "m-s-1")
+
+    def replaced_meanwhile():
+        raise GcError("session_replaced", "'dev' is now m-s-2, not m-s-1.")  # `up dev` between check and exec
+
+    state, calls = supervise(monkeypatch, mode="exec", executes=replaced_meanwhile)
+    assert calls[0]["endpoint"] == "m-s-1" and len(calls) == 1
+    assert state["stopReason"] == "session_replaced" and state.get("failures", 0) == 0
+    session("dev", "m-s-2")
+    with pytest.raises(GcError) as caught:
+        kernel.execute(profile(), "dev", "pass", endpoint="m-s-1")
+    assert caught.value.reason == "session_replaced"
+    assert kernel.last_activity(profile(), "m-s-2") is None
+
+
+def test_a_supervisor_asked_to_stop_records_why(colab, monkeypatch):  # I3
+    colab["alpha"] = FakeApi("m-s-1")
+    session("dev", "m-s-1")
+    monkeypatch.setattr(keepalive.signal, "signal", lambda *a: None)
+    keepalive._state_path(profile(), "dev").write_text(json.dumps(
+        {"state": "running", "pid": 2 ** 30, "endpoint": "m-s-1", "intervalMinutes": 20, "mode": "exec"}))
+    checks = []
+
+    def is_ours(state):
+        checks.append(state)
+        if len(checks) == 2:  # stop() is waiting: the supervisor finds the stop file and exits on its own
+            keepalive.run(profile(), "dev", interval_minutes=20, mode="exec", max_hours=1, endpoint="m-s-1")
+        return len(checks) == 1
+
+    monkeypatch.setattr(keepalive, "_is_ours", is_ours)
+    assert keepalive.stop(profile(), "dev", reason="session replaced")["terminated"] is False
+    assert [e["reason"] for e in events("keepalive.stop")] == ["session replaced"]
+    assert keepalive.status(profile(), "dev")["stopReason"] == "session replaced"
