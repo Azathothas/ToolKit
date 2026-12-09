@@ -8,7 +8,8 @@ known independently, means a pin bump touches one file, and
 Pin-bump procedure (docs/internals.md has the long form):
   1. uv lock --upgrade-package google-colab-cli
   2. uv run --frozen pytest   (the contract test must stay green)
-  3. diff upstream runtime.py, state.py, contents.py, client.py, auth.py, commands/ssh.py
+  3. diff upstream runtime.py, state.py, contents.py, client.py, auth.py, history.py, common.py,
+     commands/ssh.py, commands/session.py
   4. live smoke: up, sh, put/get, ssh, keepalive one interval, down; ledger --open empty
   5. update docs/internals.md
 """
@@ -42,6 +43,35 @@ KEYRING_SLOT = (getattr(_auth, "KEYRING_SERVICE_NAME", "google-colab-cli"),
                 getattr(_auth, "KEYRING_USERNAME", "oauth_token"))
 
 OAUTH_CLIENT_ENV = "GC_PROFILE_OAUTH_CLIENT"
+
+
+# ---- the official CLI's history log ------------------------------------------------------------------
+# A session the official CLI drops gets a `session_terminated` event in its history log (HistoryLogger,
+# under ~ as profile_env sets it), with the reason: user_requested (its stop: commands/session.py _stopOne,
+# after the unassign) or pruned (one listing missed it: common.py State.prune_session). upstream.SessionsGuard
+# reads it to tell a `colab stop` from a prune.
+
+try:
+    from colab_cli.history import HistoryLogger as _HistoryLogger
+except Exception:  # noqa: BLE001 (a moved logger degrades to the pinned folder)
+    _HistoryLogger = None
+
+
+def _history_dir() -> str:
+    """HistoryLogger's default log_dir (under ~), else the pinned one."""
+    import inspect
+
+    try:
+        default = inspect.signature(_HistoryLogger.__init__).parameters["log_dir"].default
+    except Exception:  # noqa: BLE001
+        default = None
+    return default if isinstance(default, str) and default.startswith("~/") else "~/.config/colab-cli/history"
+
+
+HISTORY_DIR: tuple[str, ...] = tuple(_history_dir()[2:].split("/"))  # under ~, e.g. (".config", "colab-cli", "history")
+HISTORY_TERMINATED = "session_terminated"
+HISTORY_STOPPED = "user_requested"
+HISTORY_PRUNED = "pruned"
 
 
 def oauth_client_config() -> dict:
@@ -254,8 +284,29 @@ def contract_problems() -> list[str]:
             problems.append(f"the official CLI's commands changed: {sorted(group.commands)}")
         if parse_command_line(["--auth", "adc", "start", "-s", "x"]) != ("new", {"auth"}, {"session": "x"}):
             problems.append("the official CLI's command line no longer parses as gc_profile reads it")
+        problems += history_problems()
     except Exception as error:  # noqa: BLE001 (report, never crash)
         problems.append(f"{type(error).__name__}: {error}")
+    return problems
+
+
+def history_problems() -> list[str]:
+    """What changed in the official CLI's history log as SessionsGuard reads it (offline, from its source)."""
+    import inspect
+
+    from colab_cli.commands.session import _stopOne
+    from colab_cli.common import State
+
+    problems = []
+    if HISTORY_DIR != (".config", "colab-cli", "history"):
+        problems.append(f"the official CLI's history log moved to ~/{'/'.join(HISTORY_DIR)}")
+    for where, function, reason in (("commands/session.py _stopOne", _stopOne, HISTORY_STOPPED),
+                                    ("common.py State.prune_session", State.prune_session, HISTORY_PRUNED)):
+        source = inspect.getsource(function)
+        if f'"{HISTORY_TERMINATED}"' not in source or f'"reason": "{reason}"' not in source:
+            problems.append(f"{where} no longer logs {HISTORY_TERMINATED} with reason {reason}")
+    if "unassign(" not in inspect.getsource(_stopOne).split(HISTORY_TERMINATED)[0]:
+        problems.append("commands/session.py _stopOne no longer unassigns before it logs user_requested")
     return problems
 
 

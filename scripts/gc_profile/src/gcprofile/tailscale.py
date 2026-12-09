@@ -632,11 +632,18 @@ def _attempt_error(entry: dict, error: GcError) -> None:
 
 def _error_dict(error: GcError) -> dict:
     """A GcError as a leave attempt keeps it: reason, message, hint, its exit code when not 1 (`exitCode`: 130
-    for a Ctrl-C) and its details (redacted already: the partial output, `interrupted`, and the one-time
-    tailnetWarning a runtime_gone carries; kernel._forget_gone closed the join already: nothing says it again)."""
+    for a Ctrl-C) and its details (redacted already: `interrupted`, the one-time tailnetWarning a runtime_gone
+    carries, as kernel._forget_gone closed the join already and nothing says it again, and of the partial
+    output only its `tail`, the last 300 characters of stdout and of stderr: the ledger and down's JSON keep
+    each attempt, and the partial output may be 256 KiB of each)."""
+    details = {k: v for k, v in error.details.items() if k not in ("stdout", "stderr")}
+    tail = {k: error.details[k][-300:] for k in ("stdout", "stderr") if isinstance(error.details.get(k), str)
+            and error.details[k]}
+    if tail:
+        details["tail"] = tail
     return {"reason": error.reason, "message": error.message, **({"hint": error.hint} if error.hint else {}),
             **({"exitCode": error.exit_code} if error.exit_code != EXIT_FAILED else {}),
-            **({"details": dict(error.details)} if error.details else {})}
+            **({"details": details} if details else {})}
 
 
 def _attempt_cause(entry: dict) -> dict | None:

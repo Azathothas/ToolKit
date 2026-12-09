@@ -281,6 +281,7 @@ NOT_IN_A_CYCLE = {
     "colab_cli.cli", "typer",              # the official CLI's own parser: pass-throughs
     "google_auth_oauthlib.flow",           # login
     "packaging.markers", "packaging.specifiers", "packaging.version",  # doctor, keepalive resume's lock check
+    "colab_cli.common", "colab_cli.commands.session",  # doctor's contract check of the history log (compat.history_problems)
 }
 
 

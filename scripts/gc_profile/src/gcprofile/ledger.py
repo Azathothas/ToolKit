@@ -34,6 +34,7 @@ EVENTS = {
     "runtime.create_failed": "an assignment attempt failed",
     "runtime.release": "a runtime was unassigned by gc_profile",
     "runtime.gone": "a runtime disappeared without gc_profile releasing it",
+    "runtime.stop_requested": "the official CLI's stop unassigned a runtime Colab still listed (its end is a release)",
     "keepalive.start": "a keep-alive supervisor started",
     "keepalive.stop": "a keep-alive supervisor stopped",
     "keepalive.degraded": "a keep-alive fell back to kernel activity only",
@@ -140,6 +141,16 @@ def ended(records: list[dict] | None = None) -> dict:
         elif item.get("event") == "runtime.create":
             found.pop(endpoint, None)
     return found
+
+
+def stop_requested(endpoint: str, records: list[dict] | None = None) -> bool:
+    """A `colab stop` unassigned ENDPOINT (runtime.stop_requested) since its latest runtime.create: its end, when
+    a later check confirms it, is a release, not a reclaim."""
+    records = entries() if records is None else records
+    for item in reversed(records):
+        if item.get("endpoint") == endpoint and item.get("event") in ("runtime.create", "runtime.stop_requested"):
+            return item["event"] == "runtime.stop_requested"
+    return False
 
 
 def released_endpoints(records: list[dict] | None = None) -> set:

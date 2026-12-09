@@ -190,11 +190,25 @@ Then, without the lock: a session it was handed that is still gc_profile's
 and gone from its file is checked with Colab. One its `stop` stopped itself
 (`SessionsGuard._stopped`: the last `session_terminated` the official CLI
 appended to its history log in this run says `user_requested`, not
-`pruned`; with nothing to read there, the session `-s` names, or with
-neither `-s` nor `--all` the only one handed) is a release once the listing
-lacks it (`verify_gone(..., released=True)`, up to `STOP_VERIFY_SECONDS`;
-its proxy lingers, so it is not asked): `runtime.release`, `verifiedGone:
-true`. Any other (`sync_sessions`' prune after one listing missed the
+`pruned`; with nothing to read there, and only when the official CLI exited
+0 (`exec_passthrough` hands its exit code to the guard: a failed stop says
+nothing about an unassign), the session `-s` names, or with neither `-s`
+nor `--all` the only one handed; its options are read by the official
+CLI's own parser, `read_words`, so `-sdev` and `--session=dev` count) is a
+release once the listing lacks it (`verify_gone(..., released=True)`, up to
+`STOP_VERIFY_SECONDS`; its proxy lingers, so it is not asked):
+`runtime.release`, `verifiedGone: true`. One Colab still lists after that
+is kept, with a `runtime.stop_requested` record: whichever check later
+confirms it gone (`ps`, `exec`, the keep-alive, `up NAME`: `forget_gone`;
+`down`: `release_tracked`) records `runtime.release` for it (its minted join
+closes with `runtime_released`), not `runtime.gone`. The history log's
+folder (HistoryLogger's default `log_dir`, read from upstream), its
+`session_terminated` event and the `user_requested`/`pruned` reasons are
+`compat.HISTORY_*`; `compat.history_problems` (in the contract check and
+`tests/test_upstream_contract.py`) checks them against the installed
+upstream's `history.py`, `commands/session.py` (`_stopOne` unassigns, then
+logs `user_requested`) and `common.py` (`State.prune_session` logs
+`pruned`). Any other (`sync_sessions`' prune after one listing missed the
 runtime, which `stop --all` and a stop with no `-s` run first) is dropped
 once two signals agree the runtime is gone (`judge_gone`: `runtime.gone`),
 kept otherwise, with an `info:` line; the sessions it created are recorded in the ledger
@@ -381,7 +395,7 @@ by design:
 | answers the meter with neither `consumptionRateHourly` nor `assignmentsCount` (a literal `{}`) | no information: never "0 runtimes", so never the second signal that a runtime is gone, nor a confirmation of an empty listing (a real meter sends its rate, 0 included; JSON omits only a zero count) |
 | cannot be asked (an OAuth refresh, a listing error, a changed schema) during a keep-alive cycle | the cycle's listing check is "unknown", not a failure: the no-op still runs (on the stored proxy token if needed) and only its own failure counts; a listing that shows the runtime gone (two signals) or replaced still stops the supervisor |
 | drops a runtime from the listing that still answers | keeps it, whatever the meter says (`confirm_gone`: the listing and the meter are one Colab service, so one glitch can fool both, and the runtime's own proxy is the only independent check; round 17 took one the meter did not count as gone, and round 18 reverted that), never assigns a duplicate; the meter is the second signal only when the proxy cannot be asked, and only on the tunnel (`listing_inconsistent`; `meter_unavailable` when no second signal exists). Observed live, Colab's proxy kept answering 200 with a real `/api/kernels` list for 1-2 min after an unassign (204, the listing empty, the meter at rate 0 and 0 assignments), 404 from about 2.3 min: a runtime released elsewhere is seen gone that much later, the safe direction. A session whose runtime the ledger records as released or gone (with no later `runtime.create`) is pruned by `ps` without asking the proxy at all; `down`'s own release is verified by the listing and the meter even while the proxy lingers (`verify_gone`: its unassign, answered 2xx or 404, is the evidence `confirm_gone` lacks); an unassign that raised (a network error, a 5xx, a timeout) is no such evidence, so then `confirm_gone`'s rules apply (a proxy 200 is alive, the meter counts only when the proxy cannot be asked) |
-| answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call) |
+| answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call); never for a runtime whose end the ledger records already (`ledger.ended`: the leave before the release found it gone, or another check meanwhile): that record is the proof, so `verifiedGone: true`, `alreadyGone: true`, and what the brief check (or the unassign) found is a `warning` |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` (verifiably: missing from the listing, and its proxy answers 404/410, or cannot be asked and the meter agrees) |
 | throttles an account (503 HTML, or 429, on POST assign; on the public backend a create operation failing with code 8, RESOURCE_EXHAUSTED) | `throttled` + per-account cooldown file (30 min, doubling to 60), whatever ErrorInfo comes with it (`RATE_LIMIT_EXCEEDED` stays in `details.errorInfo`); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the runtime cap; `up --profiles` fails over, but never over an assign whose outcome is unknown (`details.assignOutcome: "unknown"`): that one may still land, so it ends in `assign_in_doubt` |
 | kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate; while nothing has landed and the intent is younger than 15 minutes (45 while Colab cannot be asked about it), `up NAME` refuses (`assign_in_doubt`), `ps` lists it as `pendingAssigns` and `down --all` fails (not over one whose process still runs, `inProgress`, nor one without the sweep's `--label`s) |
@@ -407,7 +421,8 @@ measurement manifest, result file and row (meter, polls, steps, guest logs).
 
 1. `uv lock --upgrade-package google-colab-cli`
 2. `uv run --frozen pytest` (the contract test must stay green)
-3. diff upstream `runtime.py`, `state.py`, `contents.py`, `client.py`, `auth.py`, `commands/ssh.py`
+3. diff upstream `runtime.py`, `state.py`, `contents.py`, `client.py`, `auth.py`, `history.py`, `common.py`,
+   `commands/ssh.py`, `commands/session.py`
 4. live smoke: `up`, `sh`, `put`/`get`, `ssh`, `keepalive` for one interval, `down`; `ledger --open` empty
 5. update this file
 
@@ -561,7 +576,9 @@ lines stay valid. `ledger --open` pairs openers (`runtime.assigning`,
 `runtime.create`, `keepalive.start`, `tailscale.join`, `measure.start`) with
 closers (`runtime.create`/`runtime.create_failed` for an assign, keyed by its
 nbh; `runtime.release`/`runtime.gone`, `keepalive.stop`, `tailscale.leave`,
-`measure.finish`, keyed by endpoint or run ID). `ps`, `up`, `exec`/`sh`
+`measure.finish`, keyed by endpoint or run ID); `runtime.stop_requested` (a
+`colab stop` Colab still listed afterwards) opens and closes nothing: it
+makes that runtime's later end a release. `ps`, `up`, `exec`/`sh`
 and the keep-alive supervisor write `runtime.gone` (and drop the local
 session and `<profile>/activity/<endpoint>`) when two signals agree Colab
 reclaimed a runtime on its own. Only the runtime's proxy answering 404/410
@@ -588,7 +605,9 @@ official CLI pruned all go through it (one a `colab stop` stopped itself
 is released, as by `down`: the listing's lack of it settles it, and
 `forget_gone(..., released=True)` records it as one: `runtime.release` with
 `verifiedGone: true`, its minted join closed with `reason:
-runtime_released`). `runtimes.forget_gone` (and
+runtime_released`; so is one with a `runtime.stop_requested` since its
+latest `runtime.create`, `ledger.stop_requested`: a `colab stop` Colab still
+listed for 10 s). `runtimes.forget_gone` (and
 `down --forget`) also closes the runtime's open `tailscale.join` with a
 `tailscale.leave` (`ok: false`, `reason: runtime_gone`, note "ephemeral
 node; the tailnet drops it") when its `keySource` is `minted`; any other
@@ -721,7 +740,10 @@ did connect.
   has exited before the leave runs anything on the kernel, tries the leave
   once more after a failure (interrupting the kernel first if it was busy;
   not after a Ctrl-C, `interrupted`, nor once it found the runtime gone or
-  tailscaled missing), and returns the same account in its row (`tailscale`). A runtime `down`
+  tailscaled missing), and returns the same account in its row (`tailscale`).
+  A Ctrl-C during the leave stops the leave only: the release goes ahead
+  (billing stops; the safe default), the row says `leaveSkipped:
+  "interrupted"`, and `down` exits as the release does. A runtime `down`
   releases without a local session (lost, or a torn file; `down --all` finds
   it through the ledger) gets the same: its supervisor is found by the name
   in its `runtime.create` and stopped if it is bound to this very endpoint
@@ -1058,8 +1080,10 @@ runtime) writes one `tailscale.leave` record, the same for both
 (`tailscale.settle_leave`): `hostname`, `ok`, `note` (`left (tailscale
 down)`, `left (before release)`, or why it did not log out), `attempts`
 (each attempt's cause: an error, with its hint, its exit code when not 1
-(`exitCode`: 130 for a Ctrl-C) and its `details` (the partial output,
-`interrupted`, and from a `runtime_gone` the one-time `tailnetWarning`), or
+(`exitCode`: 130 for a Ctrl-C) and its `details` (of the partial output
+only its `tail`, the last 300 characters of `stdout` and of `stderr`, never
+the up to 256 KiB of each an exec keeps; `interrupted`, and from a
+`runtime_gone` the one-time `tailnetWarning`: `tailscale._error_dict`), or
 the guest's result; an interrupt of a busy kernel that found the runtime
 gone keeps the attempt's own error, `kernel_busy`, and adds its own as
 `interruptError`, the attempt's `reason` then `runtime_gone`), `socket` and
@@ -1083,7 +1107,10 @@ interrupt of a busy kernel does: `kernel.interrupt` raises `runtime_gone`
 rather than swallow it, and is not deferred, as `down` has an answer) found
 it through `kernel._forget_gone`, which closed the join then (and recorded
 `runtime.gone`: `down` still unassigns and verifies it, for 5 s, but
-`release_tracked(..., already_gone=True)` writes no second end record): its
+`release_tracked(..., already_gone=True)` writes no second end record, and
+takes that leave's two signals as the proof: `verifiedGone: true`,
+`alreadyGone: true`, and a brief check that does not agree, or a failed
+unassign, is a `warning`, never `release_unverified`): its
 warning is in the `runtime_gone` error's `details` that `tailscale down`
 answers, and on `down`'s row (`tailnetWarning`, also in its `tailscale`).
 `tailscale down` answers a failed leave's error as it was raised: its exit

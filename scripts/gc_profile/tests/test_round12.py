@@ -227,16 +227,20 @@ def test_a_torn_file_after_the_official_cli_is_no_change(colab, signed_in, monke
     assert "was cut short" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("code", [0, 1])
 @pytest.mark.parametrize("listed", [False, True], ids=["confirmed-gone", "still-listed"])
 def test_a_torn_file_after_colab_stop_drops_only_what_colab_confirms_gone(colab, signed_in, monkeypatch,
-                                                                          capsys, listed):  # M7
+                                                                          capsys, listed, code):  # M7
     colab["alpha"] = FakeApi(*(["m-s-1", "m-s-2"] if listed else ["m-s-2"]), proxy=False)
     session("dev", "m-s-1")
     session("w2", "m-s-2")
-    official_cli(monkeypatch, lambda argv: sessions_path("alpha").write_text("", encoding="utf-8") or 1)
+    official_cli(monkeypatch, lambda argv: sessions_path("alpha").write_text("", encoding="utf-8") or code or None)
     cli.main(["colab", "--", "stop", "-s", "dev"])
     assert _names() == ({"dev", "w2"} if listed else {"w2"})
-    assert bool(events("runtime.release")) is not listed and not events("runtime.gone")  # a stop: released (Z2)
+    # Exit 0 with no history log: a stop, released (Z2). Exit 1 (round 26, AB2): nothing says it unassigned, so
+    # two signals (its proxy's 404) find it gone, a reclaim.
+    assert bool(events("runtime.release")) is (not listed and code == 0)
+    assert bool(events("runtime.gone")) is (not listed and code == 1)
     if listed:
         assert "kept 'dev'" in capsys.readouterr().err
 

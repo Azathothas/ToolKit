@@ -305,11 +305,13 @@ def forget_gone(profile: Profile, name: str | None, endpoint: str, *, note: str,
     never brings it back), then drop its local session (if NAME is still that runtime), activity file and first
     miss. Its tailnet join is closed too (tailscale.close_gone_join); returns what to add to the caller's
     warning about a node whose key gc_profile did not mint, or None (`defer_unminted`: see close_gone_join).
-    `released` (a `colab stop` through the pass-through, confirmed gone): runtime.release with verifiedGone
-    instead, and the join closes with reason runtime_released. `fields` go into the record."""
+    `released` (a `colab stop` through the pass-through, confirmed gone; or one Colab still listed after it,
+    ledger.stop_requested): runtime.release with verifiedGone instead, and the join closes with reason
+    runtime_released. `fields` go into the record."""
     from . import ledger
     from .tailscale import close_gone_join
 
+    released = released or ledger.stop_requested(endpoint)
     ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
                   endpoint=endpoint, key=endpoint, note=note, **({"verifiedGone": True} if released else {}),
                   **fields)
@@ -850,6 +852,9 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
 
     `already_gone`: the leave before it found the runtime gone, and recorded its runtime.gone then
     (kernel._forget_gone): it is still unassigned and verified, briefly (5 s), but no second end record is written.
+    That leave's two signals are the proof: verifiedGone and alreadyGone, and a brief check (or an unassign) that
+    does not agree is a `warning`, never an error. The same for any endpoint whose end the ledger records already
+    (ledger.ended): it is never reported as open.
 
     A runtime is released and verified through the backend that created it:
     another backend's "released" or "not listed" says nothing about it.
@@ -886,21 +891,37 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
                        expires=expires, wait=30 if error is None and not already_gone else 5,
                        failed=error is not None)
     tracked = any(i.get("endpoint") == endpoint for i in ledger.open_items())
-    if gone is True and (released or tracked or name) and not already_gone:
-        ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
-                      endpoint=endpoint, key=endpoint, verifiedGone=True, run=run)
+    # A `colab stop` unassigned it first (Colab still listed it then): its end is that release.
+    stop_first = ledger.stop_requested(endpoint)
+    if gone is True and (released or tracked or name or stop_first) and not already_gone:
+        ledger.record("runtime.release" if released or stop_first else "runtime.gone", profile=profile.name,
+                      name=name, endpoint=endpoint, key=endpoint, verifiedGone=True, run=run)
     if gone is True:
         forget_activity(profile, endpoint)
         # A leave that ran first (down NAME) closed its join already; a runtime with no session (measure's,
         # a lost one) never had one run: its join closes here, and one not minted by gc_profile is warned about.
         tailnet = close_gone_join(profile, name, endpoint,
-                                  reason="runtime_released" if released else "runtime_gone")
+                                  reason="runtime_released" if released or stop_first else "runtime_gone")
         if tailnet:
             result["tailnetWarning"] = tailnet
     if gone is True and error is not None:
         # The unassign call failed, yet the runtime is verifiably gone: done, with a warning.
         result["warning"] = error
         error = None
+    ended = None if gone is True else ledger.ended().get(endpoint)
+    if gone is not True and (already_gone or ended is not None):
+        # Its end is recorded already (the leave's two signals: kernel._forget_gone, or another check meanwhile):
+        # that is the proof, so it is never reported open. What this brief check found is a warning.
+        recorded = f" ({ended.get('event')} at {ended.get('at')})" if ended else ""
+        result["warning"] = error or {
+            "reason": "release_unverified",
+            "message": f"{endpoint}: this check could not confirm it gone again (still listed, or the signals "
+                       f"disagree); its end is recorded already{recorded}.",
+            "hint": f"Check with gc_profile -p {profile.name} ps."}
+        for warning in close_ended_joins(profile, endpoint=endpoint).values():
+            result["tailnetWarning"] = warning
+        result.update(released=bool(released), verifiedGone=True, error=None, alreadyGone=True)
+        return result
     if error is None and gone is not True:
         error = {"reason": "release_unverified",
                  "message": f"{endpoint}: the release could not be confirmed (still listed, or the signals disagree); "
@@ -909,7 +930,7 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
     # The unassign route answered 404 and two signals agree it is gone: Colab reclaimed it (or it was
     # released elsewhere) before this call. A failed call is not that: it may have released it.
     result.update(released=bool(released), verifiedGone=gone, error=error,
-                  alreadyGone=released is None and result.get("warning") is None and gone is True)
+                  alreadyGone=already_gone or (released is None and result.get("warning") is None and gone is True))
     return result
 
 
@@ -1974,6 +1995,9 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
                 result["tailnetWarning"] = left["tailnetWarning"]  # the leave found it gone: said once, here
             if name and result["error"] is None:
                 _store(profile).remove_if(name, endpoint)
+            if any(a.get("reason") == "interrupted" for a in (left or {}).get("attempts", [])):
+                # A Ctrl-C during the leave stops the leave only: the release goes ahead (billing stops).
+                result["leaveSkipped"] = "interrupted"
             results.append({"profile": profile.name, **result, **({"tailscale": left} if left is not None else {})})
         meter = _safe_meter(api) or {}
     return results, skipped, meter

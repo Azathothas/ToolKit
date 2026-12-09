@@ -135,3 +135,70 @@ def test_the_command_line_parses_as_gc_profile_reads_it():
     assert parse_command_line(["new", "--session=w", "-h"])[2] == {"session": "w", "help": True}
     assert parse_command_line(["-h", "new"])[1] == {"help"}
     assert parse_command_line(["ssh", "dev", "-h"])[2] == {"cmd": ["dev", "-h"]}  # ssh's command, not help
+
+
+def test_the_history_log_is_where_and_as_gc_profile_reads_it():
+    """upstream.SessionsGuard tells a `colab stop` from a prune by the official CLI's history log (round 26, AB2):
+    its folder, event and reasons are in compat; a pin bump that moves or renames any of them fails here."""
+    from colab_cli.history import HistoryLogger
+
+    from gcprofile import compat
+
+    default = inspect.signature(HistoryLogger.__init__).parameters["log_dir"].default
+    assert default == "~/.config/colab-cli/history" and compat.HISTORY_DIR == (".config", "colab-cli", "history")
+    assert (compat.HISTORY_TERMINATED, compat.HISTORY_STOPPED, compat.HISTORY_PRUNED) == (
+        "session_terminated", "user_requested", "pruned")
+    assert compat.history_problems() == []
+
+
+def _logged(folder):
+    from colab_cli.history import HistoryLogger
+
+    return HistoryLogger(str(folder)).get_history("dev")
+
+
+def test_stop_logs_user_requested_after_its_unassign(tmp_path, monkeypatch):
+    """commands/session.py _stopOne, run with stand-ins (offline): it unassigns, then logs user_requested."""
+    from types import SimpleNamespace
+
+    from colab_cli.commands import session
+    from colab_cli.common import state
+    from colab_cli.history import HistoryLogger
+
+    from gcprofile import compat
+
+    order = []
+
+    class Runtime:
+        def __init__(self, *a, **k):
+            pass
+
+        def stop(self, **k):
+            pass
+
+    monkeypatch.setattr(session, "ColabRuntime", Runtime)
+    monkeypatch.setattr(state, "_client", SimpleNamespace(unassign=lambda endpoint: order.append(("unassign",
+                                                                                                    endpoint))))
+    monkeypatch.setattr(state, "_store", SimpleNamespace(remove=lambda name: order.append(("remove", name))))
+    monkeypatch.setattr(state, "_history", HistoryLogger(str(tmp_path)))
+    session._stopOne("dev", SimpleNamespace(url="u", token="t", kernel_id=None, endpoint="m-s-1"))
+    assert order == [("unassign", "m-s-1"), ("remove", "dev")]
+    assert [(e["event_type"], e["reason"]) for e in _logged(tmp_path)] == [
+        (compat.HISTORY_TERMINATED, compat.HISTORY_STOPPED)]
+
+
+def test_a_prune_logs_pruned(tmp_path, monkeypatch):
+    """common.py State.prune_session, run with stand-ins (offline): it logs pruned."""
+    from types import SimpleNamespace
+
+    from colab_cli.common import State
+    from colab_cli.history import HistoryLogger
+
+    from gcprofile import compat
+
+    state = State()
+    state._store = SimpleNamespace(remove=lambda name: None)
+    state._history = HistoryLogger(str(tmp_path))
+    state.prune_session("dev")
+    assert [(e["event_type"], e["reason"]) for e in _logged(tmp_path)] == [
+        (compat.HISTORY_TERMINATED, compat.HISTORY_PRUNED)]

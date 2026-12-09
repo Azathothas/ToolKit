@@ -127,7 +127,8 @@ def test_an_interrupted_tailscale_down_exits_130(colab, run_cli, monkeypatch):  
     code, _, _, data = run_cli("tailscale", "down", "dev", json_out=True)
     assert code == 130 and data["ok"] is False and data["exitCode"] == 130
     assert data["error"]["reason"] == "interrupted"
-    assert data["error"]["details"]["stdout"] == "half way\n" and data["error"]["details"]["interrupted"] is True
+    # Of the partial output only its tail (round 26: a leave attempt never keeps all of it).
+    assert data["error"]["details"]["tail"]["stdout"] == "half way\n" and data["error"]["details"]["interrupted"] is True
 
 
 # ---- AA3: a Ctrl-C during down's leave is not retried -------------------------------------------------------------
