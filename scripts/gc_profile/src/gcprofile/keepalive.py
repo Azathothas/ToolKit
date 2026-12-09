@@ -1001,14 +1001,15 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
             # This supervisor owns the runtime's end (ps leaves it alone): record it and drop the
             # session, so `down NAME` reports it as already gone.
             reason = RUNTIME_GONE
-            # A join whose key gc_profile did not mint stays open: the next ps or down warns about it, once.
+            # A join whose key gc_profile did not mint stays open (here and at the exec below): the next ps, or a
+            # down of this runtime, closes it and warns about it, once.
             forget_gone(profile, name, session.endpoint, note="seen by keep-alive", defer_unminted=True)
             break
         if effective_mode in ("exec", "both"):
             try:
                 # Only on the runtime checked above: `up NAME` may have replaced it since.
                 result = kernel.execute(profile, name, "pass", timeout=120, prelude=False, history=False,
-                                        endpoint=endpoint)
+                                        endpoint=endpoint, defer_unminted=True)
                 notes.append(f"exec exit {result.exit_code}")
                 if result.exit_code == 0:
                     fields["lastExecOkAt"] = iso()

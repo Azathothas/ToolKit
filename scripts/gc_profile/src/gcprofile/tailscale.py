@@ -526,8 +526,9 @@ def close_gone_join(profile, name: str | None, endpoint: str, *, reason: str = "
     runtime_released from release_tracked), as the tailnet drops such a node by itself. Any other key's (an
     --authkey-file one, which may not be ephemeral): reason runtime_ended_node_unverified, since nothing can reach
     the node any more; returns what to add to the caller's warning then (the only time it is said), else None.
-    `defer_unminted` (a caller nobody watches: the keep-alive) leaves the latter open, for the next ps or down
-    to close and warn about (runtimes.close_ended_joins)."""
+    `defer_unminted` (a caller whose output nobody reads: the keep-alive, a `colab --` pass-through) leaves the
+    latter open, for the next ps (or a down of that same runtime) to close and warn about
+    (runtimes.close_ended_joins)."""
     from . import ledger
 
     joined = _join_record(endpoint)

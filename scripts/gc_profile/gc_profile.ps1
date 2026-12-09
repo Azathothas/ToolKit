@@ -100,12 +100,15 @@ if ($verbatim) {
     $words = @('run', '--frozen', '--no-sync', '--quiet', '--project', $PSScriptRoot, 'python', '-P', '-m', 'gcprofile') + $passed
     $env:GC_PROFILE_UV_ARGS = @($words | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
 }
-$saved = [Console]::OutputEncoding, $global:OutputEncoding
+$saved = [Console]::OutputEncoding, $global:OutputEncoding, [Console]::InputEncoding
 $savedSyncFailed = $env:GC_PROFILE_ENV_SYNC_FAILED
 $env:GC_PROFILE_ENV_SYNC_FAILED = if ($syncFailed) { '1' } else { $null }
 $utf8 = New-Object System.Text.UTF8Encoding $false
 try { [Console]::OutputEncoding = $utf8 } catch { }  # no console to set (e.g. a service)
 $global:OutputEncoding = $utf8
+# Windows PowerShell 5.1 writes a native command's piped stdin through [Console]::InputEncoding: under code
+# page 65001 that is UTF-8 with a BOM, and EF BB BF would reach gc_profile first.
+try { [Console]::InputEncoding = $utf8 } catch { }
 try {
     $piped = $MyInvocation.ExpectingInput -and -not $fromStdin
     if ($verbatim -and $piped) {
@@ -120,6 +123,7 @@ try {
     }
 } finally {
     try { [Console]::OutputEncoding = $saved[0] } catch { }
+    try { [Console]::InputEncoding = $saved[2] } catch { }
     $global:OutputEncoding = $saved[1]
     Remove-Item Env:GC_PROFILE_UV_ARGS -ErrorAction SilentlyContinue
     $env:GC_PROFILE_ENV_SYNC_FAILED = $savedSyncFailed

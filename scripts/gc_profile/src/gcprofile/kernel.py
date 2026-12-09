@@ -38,7 +38,7 @@ class ExecResult:
     outputs: list = field(default_factory=list)
 
 
-def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
+def _fresh_state(profile: Profile, name: str, endpoint: str | None = None, *, defer_unminted: bool = False):
     """NAME's session with a fresh proxy token; `endpoint`: refuse unless NAME still names that runtime.
 
     The token is refreshed from Colab's listing when it is within REFRESH_MARGIN of expiry, or when its
@@ -76,7 +76,7 @@ def _fresh_state(profile: Profile, name: str, endpoint: str | None = None):
                 if gone:
                     raise GcError("runtime_gone", f"Runtime '{name}' ({state.endpoint}) is gone from the server.",
                                   hint="Start a new one: gc_profile up",
-                                  details=_forget_gone(profile, name, state.endpoint))
+                                  details=_forget_gone(profile, name, state.endpoint, defer_unminted))
                 if gone is None:
                     raise GcError("meter_unavailable", f"'{name}' is missing from Colab's listing and nothing can "
                                   f"confirm whether it is gone ({no_second_signal(api)}).",
@@ -188,18 +188,21 @@ def _status(error: Exception) -> int | None:
 def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
             on_stdout: Callable[[str], None] | None = None,
             on_stderr: Callable[[str], None] | None = None,
-            prelude: bool = True, history: bool = True, endpoint: str | None = None) -> ExecResult:
+            prelude: bool = True, history: bool = True, endpoint: str | None = None,
+            defer_unminted: bool = False) -> ExecResult:
     """Execute `code`; stream text through the callbacks; return exit code and captured text.
 
     `timeout` is an idle limit in seconds (no message for that long fails); 0 waits forever.
     `prelude` changes into /content first (as `colab exec` does); `history=False`
     keeps the cell out of the kernel's input history. `endpoint` refuses
-    (`session_replaced`) unless NAME still names that runtime.
+    (`session_replaced`) unless NAME still names that runtime. `defer_unminted` (the keep-alive, whose output
+    nobody reads): a runtime found gone leaves a join whose key gc_profile did not mint open, for ps to close and
+    warn about (tailscale.close_gone_join).
     """
     from .compat import exit_code_helpers
 
     _exit_code_from_outputs, _is_systemexit = exit_code_helpers()
-    store, state = _fresh_state(profile, name, endpoint)
+    store, state = _fresh_state(profile, name, endpoint, defer_unminted=defer_unminted)
 
     def on_kernel(kernel_id):
         # Best effort: the next exec finds the kernel again (or starts one); never this exec's result.
@@ -281,7 +284,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
             if verdict is True:
                 raise GcError("runtime_gone", f"Runtime '{name}' is gone from the server.",
                               hint="Start a new one: gc_profile up",
-                              details=_forget_gone(profile, name, state.endpoint)) from None
+                              details=_forget_gone(profile, name, state.endpoint, defer_unminted)) from None
             if verdict == UNCONFIRMED:
                 raise _unconfirmed(name, state.endpoint) from None
             raise GcError("kernel_unreachable", f"Could not reach the kernel of '{name}': {error}") from None
@@ -454,12 +457,12 @@ def _unconfirmed(name: str, endpoint: str) -> GcError:
                    hint="Retry in 3 min (a second miss confirms it gone); nothing was pruned.")
 
 
-def _forget_gone(profile: Profile, name: str, endpoint: str) -> dict | None:
+def _forget_gone(profile: Profile, name: str, endpoint: str, defer_unminted: bool = False) -> dict | None:
     """forget_gone; a warning about its tailnet node goes to stderr, and back as the runtime_gone error's
-    details (`tailnetWarning`)."""
+    details (`tailnetWarning`); none with `defer_unminted` (the join stays open for ps: close_gone_join)."""
     from .runtimes import forget_gone
 
-    tailnet = forget_gone(profile, name, endpoint, note="confirmed gone at exec")
+    tailnet = forget_gone(profile, name, endpoint, note="confirmed gone at exec", defer_unminted=defer_unminted)
     if tailnet:
         print(f"warn: '{name}' ({endpoint}): {tailnet}", file=sys.stderr)
         return {"tailnetWarning": tailnet}

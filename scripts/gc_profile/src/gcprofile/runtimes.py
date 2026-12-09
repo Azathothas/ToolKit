@@ -970,11 +970,20 @@ def cmd_up(args, out: Output):
         for profile in sorted(candidates, key=lambda p: p.name):
             stack.enter_context(locked(profile_dir(profile.name) / "locks" / f"up-{name}.lock", timeout=600))
         skipped: list[dict] = []
-        data = _up_existing(candidates, name, wanted, args, out, skipped)
-        if data is None:
-            # An account that could not be checked for NAME is not assigned NAME either (a duplicate).
-            unchecked = {s["profile"] for s in skipped}
-            data = _up_failover([p for p in candidates if p.name not in unchecked], name, shape, args, out, skipped)
+        tailnet: list[dict] = []  # an earlier NAME found gone: its node's warning goes into the answer too
+        try:
+            data = _up_existing(candidates, name, wanted, args, out, skipped, tailnet)
+            if data is None:
+                # An account that could not be checked for NAME is not assigned NAME either (a duplicate).
+                unchecked = {s["profile"] for s in skipped}
+                data = _up_failover([p for p in candidates if p.name not in unchecked], name, shape, args, out,
+                                    skipped)
+        except GcError as error:
+            if tailnet:
+                error.details = {**error.details, "tailnetWarnings": tailnet}
+            raise
+        if tailnet:
+            data["tailnetWarnings"] = tailnet
     profile_used = config.resolve(data["profile"])
     error, error_code = None, 1
     try:
@@ -1028,14 +1037,16 @@ def cmd_up(args, out: Output):
 
 
 def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, out: Output,
-                 skipped: list[dict]) -> dict | None:
+                 skipped: list[dict], tailnet: list[dict] | None = None) -> dict | None:
     """The live runtime already called NAME in any candidate account, or None.
 
     A session missing from the listing is forgotten only when a second signal
     agrees it is gone; otherwise assigning would make a duplicate. With
     several candidates, an account whose ledger records cannot be checked (a
     revoked grant, an outage) is added to `skipped` and left out, unless an
-    assign of NAME there is in doubt: then nothing is assigned anywhere.
+    assign of NAME there is in doubt: then nothing is assigned anywhere. A
+    forgotten runtime's tailnet warning is added to `tailnet` ({name, endpoint,
+    tailnetWarning}).
     """
     from . import keepalive, ledger
 
@@ -1083,9 +1094,11 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                                        f"(gc_profile -p {profile.name} down {name}; --forget drops it unverified).")
                 # Its keep-alive goes with it: it would otherwise hold the runtime assigned next under NAME.
                 stop_bound_supervisor(profile, name, existing.endpoint, reason=keepalive.RUNTIME_GONE)
-                tailnet = forget_gone(profile, name, existing.endpoint, note="confirmed gone at up")
-                if tailnet:
-                    out.warn(f"'{name}' ({existing.endpoint}) is gone: {tailnet}")
+                warning = forget_gone(profile, name, existing.endpoint, note="confirmed gone at up")
+                if warning:
+                    out.warn(f"'{name}' ({existing.endpoint}) is gone: {warning}")
+                    if tailnet is not None:
+                        tailnet.append({"name": name, "endpoint": existing.endpoint, "tailnetWarning": warning})
                 continue
         details = {"profile": profile.name, "name": name, "endpoint": live.endpoint, "shape": live.shape}
         if shape and live.shape != shape:
@@ -1508,7 +1521,11 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                                                 **fields})
 
     def gone_item(name: str | None, endpoint: str, tailnet: str | None = None, **fields) -> None:
-        tailnet = tailnet or ended_joins.pop(endpoint, None)  # closed before the loop (close_ended_joins)
+        early = ended_joins.pop(endpoint, None)  # closed before the loop (close_ended_joins): this item's now
+        if early and report is not None:
+            report["tailnetWarnings"] = [w for w in report.get("tailnetWarnings", [])
+                                         if (w["profile"], w["endpoint"]) != (profile.name, endpoint)]
+        tailnet = tailnet or early
         unlisted("gone", name, endpoint, **fields, **({"tailnetWarning": tailnet} if tailnet else {}))
 
     def first_miss(endpoint: str) -> str | None:
@@ -1549,6 +1566,13 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
             ended_joins = close_ended_joins(profile, records)
             for endpoint, warning in ended_joins.items():
                 out.warn(f"{endpoint}: {warning}")
+            if report is not None:
+                # In the report at once (a GcError later in this check must not lose what was said only now);
+                # one that lands on a `gone` item below moves there (gone_item).
+                names = {i.get("endpoint"): i.get("name") for i in records if i.get("event") == "tailscale.join"}
+                report.setdefault("tailnetWarnings", []).extend(
+                    {"profile": profile.name, "name": names.get(e), "endpoint": e, "tailnetWarning": w}
+                    for e, w in ended_joins.items())
         for name, state in sessions.items():
             listed = next((item for item in live if item.matches(state.endpoint, state.url)), None)
             if listed is not None:
@@ -1646,11 +1670,6 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                 unlisted("unconfirmed", open_runtimes[endpoint].get("name"), endpoint,
                          reason="meter_once" if agrees else "no_second_signal" if agrees is None else "meter_disagrees",
                          firstMissAt=iso(missed[endpoint]) if endpoint in missed else None)
-        if report is not None:  # joins closed for runtimes that ended before this check (none of its `gone`)
-            names = {i.get("endpoint"): i.get("name") for i in records if i.get("event") == "tailscale.join"}
-            report.setdefault("tailnetWarnings", []).extend(
-                {"profile": profile.name, "name": names.get(e), "endpoint": e, "tailnetWarning": w}
-                for e, w in ended_joins.items())
         if prune and readable and not throttle.assign_busy(profile, out.warn):
             # A listed session the ledger has no open runtime.create for (a pass-through's record lost while
             # the ledger could not be read): recorded now, so it is tracked like every other. Not while the
@@ -1985,7 +2004,7 @@ def _forget(profile: Profile, name: str | None, state, endpoint: str, records: l
                                 else "down --forget: not listed, not verified gone"),
                           verified=proven, forgotten=True)
     if tailnet:
-        out.warn(tailnet)
+        out.warn(f"{endpoint}: {tailnet}")
     return {"profile": profile.name, "name": known, "endpoint": endpoint, "released": False,
             "verifiedGone": True if proven else None, "error": None, "alreadyGone": False, "forgotten": True,
             **({"tailnetWarning": tailnet} if tailnet else {})}

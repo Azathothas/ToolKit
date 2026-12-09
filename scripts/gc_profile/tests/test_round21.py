@@ -224,14 +224,17 @@ def test_the_keepalive_leaves_a_file_join_to_the_next_ps(colab, monkeypatch, cap
     assert not open_joins()
 
 
-def test_the_official_cli_guard_warns_about_a_join_left_open(colab, signed_in, monkeypatch, capsys):  # W6
+@pytest.mark.parametrize("source", ["minted", "file"])
+def test_the_official_cli_guard_closes_a_minted_join_and_leaves_a_file_one_for_ps(colab, signed_in, monkeypatch,
+                                                                                   capsys, source):  # W6, Y3
+    """Round 23 (Y3): a pass-through has no JSON of its own, so a file key's join waits for the next ps."""
     colab["alpha"] = FakeApi(proxy=False)
     session("dev", "m-s-1")
-    joined("m-s-1", "file")
+    joined("m-s-1", source)
     official_cli(monkeypatch, lambda argv: _official_store().remove("dev"))
     assert cli.main(["colab", "--", "sessions"]) == 0
-    err = capsys.readouterr().err
-    assert "warn: 'dev' (m-s-1):" in err and "admin console" in err
+    assert "admin console" not in capsys.readouterr().err
+    assert open_joins() == (set() if source == "minted" else {"m-s-1"})
 
 
 # ---- W7, W10: a first miss from the future is no first miss; the old file goes -------------------------------------

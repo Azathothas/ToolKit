@@ -277,10 +277,10 @@ class SessionsGuard:
                         gone.append(name)
         for name in gone:
             with _suppressed():
-                tailnet = forget_gone(self.profile, name, dropped[name]["endpoint"],
-                                      note=f"dropped by the official CLI (colab {self.command}), confirmed gone")
-                if tailnet:
-                    print(f"warn: '{name}' ({dropped[name]['endpoint']}): {tailnet}", file=sys.stderr)
+                # A pass-through has no JSON answer of its own: a join whose key gc_profile did not mint stays
+                # open, for the next ps to close and report (tailnetWarnings), once.
+                forget_gone(self.profile, name, dropped[name]["endpoint"], defer_unminted=True,
+                            note=f"dropped by the official CLI (colab {self.command}), confirmed gone")
         for name in sorted(set(dropped) - set(gone)):
             print(f"info: kept '{name}' ({dropped[name]['endpoint']}): the official CLI dropped its session, but "
                   f"Colab does not confirm its runtime gone (check: gc_profile -p {self.profile.name} ps).",

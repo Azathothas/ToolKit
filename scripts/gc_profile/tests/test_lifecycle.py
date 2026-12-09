@@ -427,7 +427,7 @@ def fake_kernel(monkeypatch, behaviour):
         def stop(self):
             pass
 
-    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None: (store, state))
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None, **_: (store, state))
     monkeypatch.setattr(kernel, "_runtime_class", lambda: Runtime)
     return runtimes_made
 
@@ -723,7 +723,7 @@ class Streamed:
 
 def test_get_streams_large_files_to_disk(two_profiles, monkeypatch, tmp_path):
     state = SimpleNamespace(url="https://u", token="T")
-    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None: (None, state))
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None, **_: (None, state))
     asked = []
     monkeypatch.setattr("requests.get", lambda url, **k: (asked.append((url, k["stream"])),
                                                            Streamed(200, [b"ab", b"cd"]))[1])
@@ -734,7 +734,7 @@ def test_get_streams_large_files_to_disk(two_profiles, monkeypatch, tmp_path):
 
 def test_get_falls_back_to_the_contents_api_on_404(two_profiles, monkeypatch, tmp_path):
     state = SimpleNamespace(url="https://u", token="T")
-    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None: (None, state))
+    monkeypatch.setattr(kernel, "_fresh_state", lambda p, n, endpoint=None, **_: (None, state))
     monkeypatch.setattr("requests.get", lambda url, **k: Streamed(404))
 
     class Contents:

@@ -586,9 +586,11 @@ def cmd_lifetime(args, out: Output):
                     manifest["released"] = {"endpoint": endpoint, "released": False, "verifiedGone": None,
                                             "error": error.as_dict()}
             else:
-                # As every other confirmed-gone path: also its activity, first miss and minted tailnet join.
+                # As every other confirmed-gone path: also its activity, first miss and tailnet join (its
+                # warning goes into the manifest, and so the answer, too).
                 tailnet = forget_gone(profile, name, endpoint, note=f"reclaimed after {gone_at} min", run=run_id)
                 if tailnet:
+                    manifest["tailnetWarning"] = tailnet
                     out.warn(f"[{run_id}] {endpoint}: {tailnet}")
         release_error = (manifest.get("released") or {}).get("error")
         if release_error is None:

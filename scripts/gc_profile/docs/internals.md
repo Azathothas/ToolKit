@@ -470,8 +470,12 @@ stderr into an error record, which `'Stop'` would throw before the fallback
 runs. Output a script's native command writes reaches its caller as strings,
 decoded with `[Console]::OutputEncoding` (an OEM code page), and pipeline
 input is encoded with `$OutputEncoding` (ASCII in 5.1); the launcher sets
-both to UTF-8 for the call and restores them, and forwards `$input`, which a
-script does not do by itself. Under `-File` with a redirected stdin the
+both to UTF-8 (no BOM) for the call and restores them, and forwards `$input`,
+which a script does not do by itself. It sets and restores
+`[Console]::InputEncoding` the same way: 5.1 writes a native command's piped
+stdin through it, and under code page 65001 that is UTF-8 with a BOM, so
+EF BB BF would arrive first (with no console to set, the two `[Console]`
+encodings are left as they are). Under `-File` with a redirected stdin the
 script's pipeline input is the process's stdin: `$input` would decode it with
 the console code page and re-join its lines with CRLF, so the launcher leaves
 it to uv, which inherits the handle. It looks `$input` up by name: a script
@@ -581,11 +585,16 @@ node; the tailnet drops it") when its `keySource` is `minted`; any other
 join is closed too (`reason: runtime_ended_node_unverified`: nothing can
 reach the node once its runtime is gone), and the one warning, in the JSON
 as `tailnetWarning`, says to remove the node in the admin console if its key
-was not ephemeral (`tailscale.close_gone_join`). The keep-alive supervisor,
-whose log nobody reads, leaves such a join open (`defer_unminted`) for the
-next `ps` or `down` to close and warn about. `measure lifetime` confirms a reclaim of its
+was not ephemeral (`tailscale.close_gone_join`); `up NAME` puts it in its
+answer's `tailnetWarnings`. The keep-alive supervisor, whose log nobody
+reads (at its listing check and at its exec, `kernel.execute(...,
+defer_unminted=True)`), and a session a `colab --` pass-through dropped (no
+JSON of its own) leave such a join open (`defer_unminted`) for the next
+`ps` to close and warn about (or a `down` of that same runtime; a `down` of
+another one leaves it to `ps`). `measure lifetime` confirms a reclaim of its
 runtime its own way (`GONE_CONFIRM_SECONDS`, `firstMissAt` in its polls),
-asking its proxy first, then records it through `forget_gone` too. A verified
+asking its proxy first, then records it through `forget_gone` too (the
+warning as `tailnetWarning` in its manifest and answer). A verified
 release (`runtimes.release_tracked`: `down`, measurements) closes the join
 the same way (`reason: runtime_released` for a minted key) when no leave ran
 first, or one ran and failed; the warning is `tailnetWarning` in its result.
@@ -1050,8 +1059,9 @@ while its runtime runs. A runtime that ends without a leave (reclaimed, `down
 --forget`, or released with no leave run, or a failed one) closes the join
 (`ok: false`, `reason: runtime_gone`, or `runtime_released` after a release,
 for a minted key; `runtime_ended_node_unverified` for any other, with one
-warning, `tailnetWarning` in the JSON, to remove the node in the admin
-console if its key was not ephemeral); `ps` closes any such join an older
+warning, `tailnetWarning` in the JSON (for one a keep-alive or a
+pass-through found gone: in the next `ps`'s `tailnetWarnings`), to remove
+the node in the admin console if its key was not ephemeral); `ps` closes any such join an older
 version left open.
 
 Traffic over the tailnet (SSH or otherwise) is not activity (measured): a

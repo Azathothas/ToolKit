@@ -241,23 +241,38 @@ def test_a_failed_sync_that_changes_nothing_that_runs_is_quiet(sandbox, launcher
     assert sandbox.calls() == ["sync", "check", "run"]
 
 
+@pytest.mark.parametrize("codepage", [65001, 437] if sys.platform == "win32" else [None])
 @pytest.mark.parametrize("shell", POWERSHELLS)
-def test_powershell_keeps_non_ascii_in_what_it_captures_and_pipes(sandbox, shell):  # C3
+def test_powershell_keeps_non_ascii_in_what_it_captures_and_pipes(sandbox, shell, codepage):  # C3, Y2
+    """Whatever the caller's console code page: under 65001, Windows PowerShell 5.1's stdin writer for a native
+    command takes [Console]::InputEncoding, UTF-8 with a BOM, and sends EF BB BF first (Y2). On Windows the
+    shell runs in a console of its own (no window) under `chcp CODEPAGE`, never in the one running the tests."""
     driver = sandbox.root / "drive.ps1"
     driver.write_text(r'''param($launcher, $note, $stdinFile)
-$before = [Console]::OutputEncoding.WebName
+$before = "$([Console]::OutputEncoding.WebName) $([Console]::InputEncoding.CodePage)"
 $j = & $launcher show p1 --json 2>$null | ConvertFrom-Json
 $human = (& $launcher show p1 2>$null) -join "`n"
 $env:FAKE_UV_STDIN = $stdinFile
 $note | & $launcher exec -f - 2>$null
 Remove-Item Env:FAKE_UV_STDIN
-[Console]::Out.Write("json=$($j.notes -eq $note) human=$($human.Contains($note)) restored=$($before -eq [Console]::OutputEncoding.WebName)")
+$after = "$([Console]::OutputEncoding.WebName) $([Console]::InputEncoding.CodePage)"
+[Console]::Out.Write("json=$($j.notes -eq $note) human=$($human.Contains($note)) restored=$($before -eq $after) cp=$([Console]::InputEncoding.CodePage)")
 ''', encoding="ascii")
     note = "".join(f"$([char]0x{ord(c):x})" for c in NOTE)
     stdin_file = sandbox.root / "stdin.bin"
-    result = sandbox.launch([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                             f'& "{driver}" "{ROOT / "gc_profile.ps1"}" "{note}" "{stdin_file}"'])
-    assert result.stdout.decode().strip() == "json=True human=True restored=True", result.stderr.decode()
+    argv = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+            f'& "{driver}" "{ROOT / "gc_profile.ps1"}" "{note}" "{stdin_file}"']
+    if codepage is None:
+        result = sandbox.launch(argv)
+    else:
+        # cmd /s /c "...": the outer quotes go and the rest runs as written (no `&` or `%` outside its quotes).
+        line = f'cmd /d /s /c "chcp {codepage} >nul & {subprocess.list2cmdline(argv)}"'
+        result = bounded(line, sandbox.root, capture_output=True, stdin=subprocess.DEVNULL, env=sandbox.env,
+                         cwd=sandbox.root, creationflags=subprocess.CREATE_NO_WINDOW)
+        assert "run" in sandbox.calls(), result.stderr.decode(errors="replace")
+    said, _, cp = result.stdout.decode().strip().partition(" cp=")
+    assert said == "json=True human=True restored=True", result.stderr.decode()
+    assert codepage is None or cp == str(codepage)  # the code page asked for is the one it ran under
     assert stdin_file.read_bytes().rstrip(b"\r\n") == NOTE.encode("utf-8")
 
 
