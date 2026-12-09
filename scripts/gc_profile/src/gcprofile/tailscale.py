@@ -47,6 +47,8 @@ OAUTH_TOKEN_URL = "https://api.tailscale.com/api/v2/oauth/token"
 TAG_RE = re.compile(r"tag:[A-Za-z0-9][A-Za-z0-9-]*\Z")
 # A failed leave is tried once more after this many seconds (V11).
 LEAVE_RETRY_SECONDS = 3.0
+# The output a failed interactive `tailscale down` raises with (its leave attempt, which is recorded, keeps 300 chars).
+LEAVE_ERROR_TAIL = 4096
 BASE = "/opt/gc_profile/tailscale"
 # tailscale(1)'s own default on Linux, so a plain `tailscale status` on the runtime finds the daemon.
 SOCKET = "/var/run/tailscale/tailscaled.sock"
@@ -566,7 +568,7 @@ def _leave_message(reason: str | None) -> str:
 
 
 def leave(profile, name: str | None, endpoint: str, *, retry: bool = True,
-          direct: tuple[str, str] | None = None) -> dict:
+          direct: tuple[str, str] | None = None, errors: list | None = None) -> dict:
     """Run the leave on the runtime, once more after a failure (interrupting a busy kernel first).
 
     Returns {"left": bool, "attempts": [...]} with each attempt's cause: the
@@ -577,6 +579,9 @@ def leave(profile, name: str | None, endpoint: str, *, retry: bool = True,
     session (`down --all` found it through the ledger): the leave runs through
     that proxy instead (kernel.execute_direct), and a busy kernel is not
     interrupted (that needs the session's kernel id).
+
+    `errors`: each GcError an attempt caught is appended to it, as raised (the last one is the last attempt's
+    cause, _attempt_cause): `tailscale down` raises it with more of its output than an attempt keeps.
     """
     import time
 
@@ -607,15 +612,16 @@ def leave(profile, name: str | None, endpoint: str, *, retry: bool = True,
                 entry["reason"] = guest.get("reason") or "logout_failed"
         except GcError as error:
             _attempt_error(entry, error)
-            for key in ("stdout", "stderr"):
-                if error.details.get(key):
-                    entry.setdefault("tail", {})[key] = error.details[key][-300:]
+            if errors is not None:
+                errors.append(error)
             if error.reason == "kernel_busy" and attempt == 0 and retry and direct is None:
                 try:
                     entry["interrupted"] = kernel.interrupt(profile, name)
                 except GcError as gone:  # the interrupt found the runtime gone: its join is closed now
                     # The attempt's own cause (kernel_busy) stays its `error`; the interrupt's is beside it.
                     entry.update(interrupted=False, reason=gone.reason, interruptError=_error_dict(gone))
+                    if errors is not None:
+                        errors.append(gone)
         attempts.append(entry)
         if entry["reason"] in ("tailscaled_gone", "socket_missing", "session_not_found", "runtime_gone",
                                "interrupted"):
@@ -630,14 +636,14 @@ def _attempt_error(entry: dict, error: GcError) -> None:
     entry.update(reason=error.reason, error=_error_dict(error))
 
 
-def _error_dict(error: GcError) -> dict:
+def _error_dict(error: GcError, keep: int = 300) -> dict:
     """A GcError as a leave attempt keeps it: reason, message, hint, its exit code when not 1 (`exitCode`: 130
     for a Ctrl-C) and its details (redacted already: `interrupted`, the one-time tailnetWarning a runtime_gone
     carries, as kernel._forget_gone closed the join already and nothing says it again, and of the partial
-    output only its `tail`, the last 300 characters of stdout and of stderr: the ledger and down's JSON keep
-    each attempt, and the partial output may be 256 KiB of each)."""
+    output only its `tail`, the last `keep` (300) characters of stdout and of stderr: the ledger and down's JSON
+    keep each attempt, and the partial output may be 256 KiB of each)."""
     details = {k: v for k, v in error.details.items() if k not in ("stdout", "stderr")}
-    tail = {k: error.details[k][-300:] for k in ("stdout", "stderr") if isinstance(error.details.get(k), str)
+    tail = {k: error.details[k][-keep:] for k in ("stdout", "stderr") if isinstance(error.details.get(k), str)
             and error.details[k]}
     if tail:
         details["tail"] = tail
@@ -843,16 +849,21 @@ def cmd_tailscale(args, out: Output):
             data["tail"] = (result.stdout or "")[-600:]
         failure = "tailscale_join_failed"
     elif args.action == "down":
-        left = leave(profile, name, endpoint, retry=False)
+        raised: list[GcError] = []
+        left = leave(profile, name, endpoint, retry=False, errors=raised)
         last = left["attempts"][-1]
+        joined = _join_record(endpoint)
+        # The same record (and rule) as `down`'s leave before release, also for a leave that errs (a minted
+        # key's join closes): one a runtime_gone closed already is no longer open.
+        settled = settle_leave(profile, name, endpoint, joined, left, when="tailscale down") if joined else None
         cause = _attempt_cause(last)
-        if cause:  # as raised: its hint, exit code (130 for a Ctrl-C) and details (the one-time tailnetWarning)
+        if cause:  # as raised: its hint, exit code (130 for a Ctrl-C), details (the one-time tailnetWarning) and
+            # the last LEAVE_ERROR_TAIL characters of its output (an attempt keeps 300: it is recorded)
+            cause = _error_dict(raised[-1], keep=LEAVE_ERROR_TAIL) if raised else cause
             raise GcError(cause["reason"], cause["message"], hint=cause.get("hint"),
                           exit_code=cause.get("exitCode", EXIT_FAILED), details=cause.get("details"))
         data = {"ok": left["left"], **(last.get("guest") or {}), **({"tail": last["tail"]} if "tail" in last else {})}
-        joined = _join_record(endpoint)
-        if joined is not None:  # the same record (and rule) as `down`'s leave before release
-            settled = settle_leave(profile, name, endpoint, joined, left, when="tailscale down")
+        if settled is not None:
             data["note"] = settled["note"]
         if not data.get("ok") and data.get("reason") in ("tailscaled_gone", "socket_missing", "logout_failed",
                                                           "logout_timeout"):

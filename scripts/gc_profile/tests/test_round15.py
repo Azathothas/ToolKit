@@ -222,8 +222,11 @@ def test_ps_repair_restores_only_runtimes_with_no_session_unreleased_and_this_pr
     ledger.record("runtime.release", profile="alpha", name="w2", endpoint="m-s-2", key="m-s-2")  # released
     created("m-s-3", who="beta", name="b3")  # another profile's record
     created("m-s-4", name="w4")       # this one is restored
-    code, _, _, _ = run_cli("ps", "--repair", json_out=True)
-    assert code == 0 and _endpoints() == {"x": "m-s-1", "w4": "m-s-4"}
+    code, _, _, data = run_cli("ps", "--repair", json_out=True)
+    # Round 27 (AC1): m-s-2 is still listed, so its release record was wrong: ps reopens it (`relisted`), and
+    # then it is a runtime with no session like m-s-4.
+    assert [r["endpoint"] for r in data["relisted"]] == ["m-s-2"]
+    assert code == 0 and _endpoints() == {"x": "m-s-1", "w2": "m-s-2", "w4": "m-s-4"}
 
 
 def test_adopt_refuses_a_runtime_that_has_a_session_under_another_name(colab, run_cli):  # Q6

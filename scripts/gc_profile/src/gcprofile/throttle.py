@@ -72,11 +72,12 @@ def state(profile: Profile, *, now: datetime | None = None) -> dict:
     # counted: one that failed before its POST (posted: false), adoptions,
     # which assign nothing, and records of a runtime assigned at an unknown
     # earlier time (`reconciled`, `assignedAt: null`): written when found, not
-    # when assigned.
+    # when assigned; and a runtime listed again after the ledger recorded its
+    # end (`relisted`, `assignedAt: null`: runtimes.reopen_relisted).
     events = ("runtime.assigning", "runtime.create", "runtime.create_failed")
     rows = [item for item in ledger.entries()
             if item.get("profile") == profile.name and item.get("event") in events
-            and item.get("purpose") not in ("adopt", "reconciled")
+            and item.get("purpose") not in ("adopt", "reconciled", "relisted")
             and not ("assignedAt" in item and item["assignedAt"] is None)]
     unposted = {item.get("nbh") for item in rows
                 if item.get("event") == "runtime.create_failed" and item.get("posted") is False and item.get("nbh")}

@@ -117,7 +117,9 @@ rule (`gcprofile/sessionstore.py`, through `compat.state_store()`):
   endpoint the ledger once called gone, and its `runtime.create` (later than
   that `runtime.gone`) takes the endpoint out of `released_endpoints()`:
   absorb and `ps --repair` treat it as live again (until round 18 a
-  runtime once recorded gone, even by mistake, was excluded for good). Its own
+  runtime once recorded gone, even by mistake, was excluded for good). So
+  does the `purpose: relisted` record `ps` or `down` writes for a runtime
+  Colab still lists after the ledger recorded its end (round 27). Its own
   read-modify-writes are one step under the lock and keyed by endpoint
   (`remove_if(name, endpoint)` for every release or gone runtime,
   `update_if` for the kernel's token refresh): a release never removes, and
@@ -206,9 +208,11 @@ folder (HistoryLogger's default `log_dir`, read from upstream), its
 `session_terminated` event and the `user_requested`/`pruned` reasons are
 `compat.HISTORY_*`; `compat.history_problems` (in the contract check and
 `tests/test_upstream_contract.py`) checks them against the installed
-upstream's `history.py`, `commands/session.py` (`_stopOne` unassigns, then
-logs `user_requested`) and `common.py` (`State.prune_session` logs
-`pruned`). Any other (`sync_sessions`' prune after one listing missed the
+upstream's `history.py` (a default `log_dir` that is not a `~/` path is a
+problem, though the pinned folder is read then), `commands/session.py`
+(`_stopOne` unassigns, then logs `user_requested`) and `common.py`
+(`State` makes its logger as `HistoryLogger()`, with that default folder;
+`State.prune_session` logs `pruned`). Any other (`sync_sessions`' prune after one listing missed the
 runtime, which `stop --all` and a stop with no `-s` run first) is dropped
 once two signals agree the runtime is gone (`judge_gone`: `runtime.gone`),
 kept otherwise, with an `info:` line; the sessions it created are recorded in the ledger
@@ -395,7 +399,8 @@ by design:
 | answers the meter with neither `consumptionRateHourly` nor `assignmentsCount` (a literal `{}`) | no information: never "0 runtimes", so never the second signal that a runtime is gone, nor a confirmation of an empty listing (a real meter sends its rate, 0 included; JSON omits only a zero count) |
 | cannot be asked (an OAuth refresh, a listing error, a changed schema) during a keep-alive cycle | the cycle's listing check is "unknown", not a failure: the no-op still runs (on the stored proxy token if needed) and only its own failure counts; a listing that shows the runtime gone (two signals) or replaced still stops the supervisor |
 | drops a runtime from the listing that still answers | keeps it, whatever the meter says (`confirm_gone`: the listing and the meter are one Colab service, so one glitch can fool both, and the runtime's own proxy is the only independent check; round 17 took one the meter did not count as gone, and round 18 reverted that), never assigns a duplicate; the meter is the second signal only when the proxy cannot be asked, and only on the tunnel (`listing_inconsistent`; `meter_unavailable` when no second signal exists). Observed live, Colab's proxy kept answering 200 with a real `/api/kernels` list for 1-2 min after an unassign (204, the listing empty, the meter at rate 0 and 0 assignments), 404 from about 2.3 min: a runtime released elsewhere is seen gone that much later, the safe direction. A session whose runtime the ledger records as released or gone (with no later `runtime.create`) is pruned by `ps` without asking the proxy at all; `down`'s own release is verified by the listing and the meter even while the proxy lingers (`verify_gone`: its unassign, answered 2xx or 404, is the evidence `confirm_gone` lacks); an unassign that raised (a network error, a 5xx, a timeout) is no such evidence, so then `confirm_gone`'s rules apply (a proxy 200 is alive, the meter counts only when the proxy cannot be asked) |
-| answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call); never for a runtime whose end the ledger records already (`ledger.ended`: the leave before the release found it gone, or another check meanwhile): that record is the proof, so `verifiedGone: true`, `alreadyGone: true`, and what the brief check (or the unassign) found is a `warning` |
+| answers 404 on unassign (gone, or route moved) | `release_unverified` unless the listing and a second signal agree (then `alreadyGone: true`: it went before the call); a runtime whose end the ledger records already (`ledger.ended`: the leave before the release found it gone, or another check meanwhile) is not reported open while the check cannot decide (`verify_gone` answers None: signals disagree): that record is the proof, so `verifiedGone: true`, `alreadyGone: true`, and what the brief check (or the unassign) found is a `warning`. One Colab still lists at the end of the check (`verify_gone` answers False) proves that record (or the leave's verdict) wrong: `release_unverified` (a failed unassign's error in its `details.unassignError`), its session and tailnet join are kept, and a recorded end is reopened (`runtimes.reopen_relisted`: a `runtime.create` with `purpose: relisted`, `assignedAt: null`, so `ledger.ended` drops the stale end and `ledger --open` shows it) |
+| lists a runtime whose end the ledger records (a wrong meter-only verdict, say) | `ps` reopens it the same way (`purpose: relisted`), at once (being listed is positive evidence: no debounce), with a warning and a `relisted` item in its JSON (`end`, `endAt`, `reopened`; `--no-prune` warns and writes nothing); before anything reads that end: its tailnet join is not closed as an ended runtime's, and the ledger's word on an end (a session pruned without asking the proxy) stays only for a runtime Colab does not list |
 | fails the unassign call, yet the runtime is verifiably gone | released, with the call's error as a `warning` (verifiably: missing from the listing, and its proxy answers 404/410, or cannot be asked and the meter agrees) |
 | throttles an account (503 HTML, or 429, on POST assign; on the public backend a create operation failing with code 8, RESOURCE_EXHAUSTED) | `throttled` + per-account cooldown file (30 min, doubling to 60), whatever ErrorInfo comes with it (`RATE_LIMIT_EXCEEDED` stays in `details.errorInfo`); a budget of 5 per 20 min refuses locally, one assign at a time per account, no request at the runtime cap; `up --profiles` fails over, but never over an assign whose outcome is unknown (`details.assignOutcome: "unknown"`): that one may still land, so it ends in `assign_in_doubt` |
 | kills `up` mid-assign (SIGTERM, a timeout, TerminateProcess), or the network drops during the POST | SIGTERM/SIGHUP/SIGBREAK unwind like Ctrl-C; the `runtime.assigning` intent stays open (Colab may still complete the assign), `ps` / `down --all` reconcile it by nbh, and a retried `up NAME` takes over what landed instead of assigning a duplicate; while nothing has landed and the intent is younger than 15 minutes (45 while Colab cannot be asked about it), `up NAME` refuses (`assign_in_doubt`), `ps` lists it as `pendingAssigns` and `down --all` fails (not over one whose process still runs, `inProgress`, nor one without the sweep's `--label`s) |
@@ -716,7 +721,8 @@ did connect.
   the others `inProgress`.
 - `runtime.create` records the `backend` (tunnel when absent: older lines),
   optional `labels` (`up --label`), and `purpose` (`up`, `measure`, `adopt`,
-  `colab`, `reconciled`: a session found with no open `runtime.create`, ...). Labels are identifiers, stored and shown as given: the
+  `colab`, `reconciled`: a session found with no open `runtime.create`, `relisted`: a listed runtime whose
+  end the ledger recorded, reopened, ...). Labels are identifiers, stored and shown as given: the
   redaction that scrubs every value under a secret-named key (`token`,
   `password`, ...) does not apply to the keys inside a `labels` map, which
   are the user's names (`--label token=fleet7` stays selectable with
@@ -724,7 +730,7 @@ did connect.
   pattern, and `up` refuses a label value that looks like a credential, so
   what is stored is what was given. The assign budget counts each nbh once from its intent on
   (so an assign of unknown outcome counts), and ignores adoptions, records
-  of a runtime found later (`purpose: reconciled`, or `assignedAt: null`)
+  of a runtime found later (`purpose: reconciled` or `relisted`, or `assignedAt: null`)
   and failures that never reached the POST.
 - `tailscale.join` records the socket tailscaled listens on (and the key's
   `minter`, `api` or `oauth`, and its `tags`); the leave logs out through that
@@ -1110,11 +1116,18 @@ it through `kernel._forget_gone`, which closed the join then (and recorded
 `release_tracked(..., already_gone=True)` writes no second end record, and
 takes that leave's two signals as the proof: `verifiedGone: true`,
 `alreadyGone: true`, and a brief check that does not agree, or a failed
-unassign, is a `warning`, never `release_unverified`): its
+unassign, is a `warning`, never `release_unverified`, unless that check
+still finds it listed: then the leave's verdict was wrong, and it is
+`release_unverified`, reopened in the ledger as `purpose: relisted`): its
 warning is in the `runtime_gone` error's `details` that `tailscale down`
 answers, and on `down`'s row (`tailnetWarning`, also in its `tailscale`).
 `tailscale down` answers a failed leave's error as it was raised: its exit
-code (130 for a Ctrl-C) and details.
+code (130 for a Ctrl-C) and details, with the last 4 KiB
+(`tailscale.LEAVE_ERROR_TAIL`) of stdout and of stderr as `details.tail`
+(the attempt itself, which the ledger and `down`'s JSON keep, keeps 300
+characters of each, once: in its `error.details.tail`); before it raises,
+the join is settled as for any other failed leave (`settle_leave`: a minted
+key's join closes with its `tailscale.leave` record).
 
 Traffic over the tailnet (SSH or otherwise) is not activity (measured): a
 worker reached only over the tailnet is reclaimed about 3 h after its last

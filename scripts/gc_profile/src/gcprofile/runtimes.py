@@ -346,6 +346,25 @@ def close_ended_joins(profile: Profile, records: list[dict] | None = None, *,
     return warnings
 
 
+def reopen_relisted(profile: Profile, endpoint: str, end: dict, *, name: str | None = None,
+                    backend: str | None = None, records: list[dict] | None = None) -> dict:
+    """Colab lists ENDPOINT, yet the ledger records its end (END: a runtime.gone or runtime.release, e.g. a wrong
+    meter-only verdict): being listed is positive evidence, so a runtime.create with `purpose: relisted` reopens
+    it (ledger.ended drops the stale end, `ledger --open` shows it, and it is released or pruned like any other).
+    Like a `reconciled` record, `assignedAt: null`: it assigns nothing, so it never counts against the budget."""
+    from . import ledger
+
+    created = _created(endpoint, records)
+    keep = {k: created.get(k) for k in ("email", "name", "backend", "runtimeId", "shape", "accelerator", "labels",
+                                        "run", "unconfirmed")}
+    keep.update(email=keep["email"] or profile.email, name=name or keep["name"],
+                backend=keep["backend"] or backend)
+    return ledger.record("runtime.create", profile=profile.name, endpoint=endpoint, key=endpoint, **keep,
+                         purpose="relisted", assignedAt=None,
+                         note=f"listed by Colab after the ledger recorded its end ({end.get('event')} at "
+                              f"{end.get('at')})")
+
+
 def judge_gone(api, profile: Profile, liveness: dict):
     """confirm_gone, with a meter verdict debounced like ps's orphans: True (its proxy answered 404/410, or the meter
     agreed at this check and at one at least ORPHAN_DEBOUNCE earlier), UNCONFIRMED (the meter agreed, but no such
@@ -854,7 +873,9 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
     (kernel._forget_gone): it is still unassigned and verified, briefly (5 s), but no second end record is written.
     That leave's two signals are the proof: verifiedGone and alreadyGone, and a brief check (or an unassign) that
     does not agree is a `warning`, never an error. The same for any endpoint whose end the ledger records already
-    (ledger.ended): it is never reported as open.
+    (ledger.ended): it is never reported as open. Only while the check cannot decide (verify_gone: None): one that
+    still finds it listed (False) proves that end, or the leave's verdict, wrong. Then it is release_unverified,
+    and a recorded end is reopened (reopen_relisted).
 
     A runtime is released and verified through the backend that created it:
     another backend's "released" or "not listed" says nothing about it.
@@ -909,7 +930,20 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
         result["warning"] = error
         error = None
     ended = None if gone is True else ledger.ended().get(endpoint)
-    if gone is not True and (already_gone or ended is not None):
+    if gone is False and (already_gone or ended is not None):
+        # Still listed at the end of the wait: positive evidence that its recorded end (or the leave's verdict)
+        # was wrong. It stays open (reopened in the ledger), and nothing that follows a release runs.
+        if ended is not None:
+            reopen_relisted(profile, endpoint, ended, name=name, backend=api.backend)
+        recorded = (f" though the ledger recorded its end ({ended.get('event')} at {ended.get('at')})" if ended
+                    else " though the leave found it gone")
+        result.update(released=bool(released), verifiedGone=False, error={
+            "reason": "release_unverified",
+            "message": f"{endpoint}: Colab still lists it,{recorded}; it stays open in the ledger and may bill.",
+            "hint": f"Check with gc_profile -p {profile.name} ps, then retry gc_profile -p {profile.name} down "
+                    f"{endpoint}.", **({"details": {"unassignError": error}} if error else {})})
+        return result
+    if gone is None and (already_gone or ended is not None):
         # Its end is recorded already (the leave's two signals: kernel._forget_gone, or another check meanwhile):
         # that is the proof, so it is never reported open. What this brief check found is a warning.
         recorded = f" ({ended.get('event')} at {ended.get('at')})" if ended else ""
@@ -1539,7 +1573,8 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
     and report["unconfirmed"], those kept (`reason`: meter_once, with `firstMissAt`; no_second_signal,
     meter_disagrees, still_answers, owner, or not_checked under --no-prune). A `gone` item whose tailnet join
     was closed with a key gc_profile did not mint carries `tailnetWarning`; report["tailnetWarnings"] has such a
-    join of a runtime that ended before this check."""
+    join of a runtime that ended before this check. report["relisted"]: listed runtimes whose end the ledger
+    recorded (`end`, `endAt`), reopened (`reopened`; false under --no-prune) with reopen_relisted."""
     from . import keepalive, ledger, throttle
     from .fsutil import iso
 
@@ -1587,6 +1622,26 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
                      f"(not removed), and no session is written until it is fixed: {sessions_path(profile.name)}")
         records = ledger.entries()
         ended = _ended(records)
+        # Listed, yet the ledger records its end (a wrong verdict, e.g. a meter-only one): being listed is positive
+        # evidence, so it is reopened before anything below reads that end. The ledger's word on an end (a session
+        # pruned without asking the proxy, its join closed) is only for a runtime Colab does not list.
+        relisted = [a.endpoint for a in live if a.endpoint in ended
+                    and ended[a.endpoint].get("profile") in (None, profile.name)]
+        for endpoint in relisted:
+            end, name = ended[endpoint], next((n for n, s in sessions.items() if s.endpoint == endpoint), None)
+            if prune:
+                reopen_relisted(profile, endpoint, end, name=name, backend=api.backend, records=records)
+            out.warn(f"{endpoint} is listed by Colab, yet the ledger recorded its end ({end.get('event')} at "
+                     f"{end.get('at')}); " + (f"reopened it in the ledger: it bills until released (gc_profile -p "
+                                              f"{profile.name} down {endpoint})." if prune else
+                                              "left the ledger as is (--no-prune)."))
+            if report is not None:
+                report.setdefault("relisted", []).append({"profile": profile.name, "name": name, "endpoint": endpoint,
+                                                          "end": end.get("event"), "endAt": end.get("at"),
+                                                          "reopened": prune})
+        if prune and relisted:
+            records = ledger.entries()
+            ended = _ended(records)
         ended_joins: dict[str, str] = {}
         if prune:  # a first miss of a runtime listed again is forgotten
             _missed(profile, found=[item.endpoint for item in live])
@@ -1753,7 +1808,7 @@ def cmd_ps(args, out: Output):
     prune = not args.no_prune
     config = Config.load()
     rows, problems, skipped, pending, warnings = [], [], [], [], []
-    report: dict = {"unconfirmed": [], "gone": [], "tailnetWarnings": []}
+    report: dict = {"unconfirmed": [], "gone": [], "relisted": [], "tailnetWarnings": []}
     if args.all:
         targets, skipped = signed_in_profiles(config)
         for profile in targets:

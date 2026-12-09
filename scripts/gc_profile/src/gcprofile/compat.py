@@ -57,15 +57,27 @@ except Exception:  # noqa: BLE001 (a moved logger degrades to the pinned folder)
     _HistoryLogger = None
 
 
-def _history_dir() -> str:
-    """HistoryLogger's default log_dir (under ~), else the pinned one."""
+_PINNED_HISTORY_DIR = "~/.config/colab-cli/history"
+
+
+def _history_default():
+    """HistoryLogger's default log_dir as upstream has it (None when it cannot be read)."""
     import inspect
 
     try:
-        default = inspect.signature(_HistoryLogger.__init__).parameters["log_dir"].default
+        return inspect.signature(_HistoryLogger.__init__).parameters["log_dir"].default
     except Exception:  # noqa: BLE001
-        default = None
-    return default if isinstance(default, str) and default.startswith("~/") else "~/.config/colab-cli/history"
+        return None
+
+
+def _under_home(default) -> bool:
+    return isinstance(default, str) and default.startswith("~/")
+
+
+def _history_dir() -> str:
+    """HistoryLogger's default log_dir (under ~), else the pinned one (history_problems reports that)."""
+    default = _history_default()
+    return default if _under_home(default) else _PINNED_HISTORY_DIR
 
 
 HISTORY_DIR: tuple[str, ...] = tuple(_history_dir()[2:].split("/"))  # under ~, e.g. (".config", "colab-cli", "history")
@@ -291,15 +303,24 @@ def contract_problems() -> list[str]:
 
 
 def history_problems() -> list[str]:
-    """What changed in the official CLI's history log as SessionsGuard reads it (offline, from its source)."""
+    """What changed in the official CLI's history log as SessionsGuard reads it (offline, from its source):
+    HistoryLogger's default folder (a path under ~, the pinned one), State's logger made with that default (no
+    arguments), and the events and reasons its stop and prune log."""
     import inspect
+    import re
 
     from colab_cli.commands.session import _stopOne
     from colab_cli.common import State
 
     problems = []
-    if HISTORY_DIR != (".config", "colab-cli", "history"):
+    default = _history_default()
+    if not _under_home(default):
+        problems.append(f"the official CLI's HistoryLogger default log_dir is {default!r}, not a path under ~")
+    elif HISTORY_DIR != tuple(_PINNED_HISTORY_DIR[2:].split("/")):
         problems.append(f"the official CLI's history log moved to ~/{'/'.join(HISTORY_DIR)}")
+    calls = re.findall(r"HistoryLogger\(([^)]*)\)", inspect.getsource(State))
+    if not calls or any(call.strip() for call in calls):
+        problems.append("common.py State no longer makes its HistoryLogger() with the default folder")
     for where, function, reason in (("commands/session.py _stopOne", _stopOne, HISTORY_STOPPED),
                                     ("common.py State.prune_session", State.prune_session, HISTORY_PRUNED)):
         source = inspect.getsource(function)
