@@ -606,18 +606,37 @@ def leave(profile, name: str | None, endpoint: str, *, retry: bool = True,
                     return {"left": True, "attempts": attempts}
                 entry["reason"] = guest.get("reason") or "logout_failed"
         except GcError as error:
-            entry.update(reason=error.reason, error={"reason": error.reason, "message": error.message})
+            _attempt_error(entry, error)
             for key in ("stdout", "stderr"):
                 if error.details.get(key):
                     entry.setdefault("tail", {})[key] = error.details[key][-300:]
             if error.reason == "kernel_busy" and attempt == 0 and retry and direct is None:
-                entry["interrupted"] = kernel.interrupt(profile, name)
+                try:
+                    entry["interrupted"] = kernel.interrupt(profile, name)
+                except GcError as gone:  # the interrupt found the runtime gone: its join is closed now
+                    entry["interrupted"] = False
+                    _attempt_error(entry, gone)
         attempts.append(entry)
         if entry["reason"] in ("tailscaled_gone", "socket_missing", "session_not_found", "runtime_gone"):
             break  # another try would find the same
         if attempt == 0 and retry:
             time.sleep(LEAVE_RETRY_SECONDS)
     return {"left": False, "attempts": attempts}
+
+
+def _attempt_error(entry: dict, error: GcError) -> None:
+    """A leave attempt's GcError: its reason, message and hint, and (in `details`) the one-time tailnetWarning a
+    runtime_gone carries (kernel._forget_gone closed the join already: nothing says it again)."""
+    warning = error.details.get("tailnetWarning")
+    entry.update(reason=error.reason, error={"reason": error.reason, "message": error.message,
+                                             **({"hint": error.hint} if error.hint else {}),
+                                             **({"details": {"tailnetWarning": warning}} if warning else {})})
+
+
+def attempts_warning(left: dict) -> str | None:
+    """The tailnetWarning one of a leave's attempts (from leave()) found, if any."""
+    return next((a["error"]["details"]["tailnetWarning"] for a in left.get("attempts", [])
+                 if (a.get("error") or {}).get("details", {}).get("tailnetWarning")), None)
 
 
 def settle_leave(profile, name: str | None, endpoint: str, joined: dict, left: dict, *, when: str,
@@ -651,6 +670,8 @@ def settle_leave(profile, name: str | None, endpoint: str, joined: dict, left: d
     elif minted:
         note = (f"not logged out ({reason}); its key was a minted ephemeral one, so the tailnet removes the node "
                 "some time after it goes offline (remove it in the admin console to drop it now)")
+    elif attempts_warning(left):
+        note = f"not logged out ({reason}); the runtime is gone, and its join was closed then (tailnetWarning)"
     else:
         note = (f"not logged out ({reason}); if its key was not ephemeral, remove the node in the Tailscale admin "
                 "console (" + ("it stays open in gc_profile ledger --open" if when == "tailscale down"
@@ -678,7 +699,9 @@ def leave_before_release(profile, name: str | None, endpoint: str, out: Output, 
     after it goes offline); the record carries the cause. A node joined with
     an --authkey-file key may not be ephemeral: the warning says so, and its
     join stays open until the release verifies the runtime gone
-    (release_tracked: close_gone_join).
+    (release_tracked: close_gone_join). A leave that finds the runtime gone
+    (its exec, or the busy kernel's interrupt) closed the join then: the
+    answer carries that one-time `tailnetWarning`, which `down` puts on its row.
 
     `direct`: the listing's (url, token) for a runtime without a local session (see leave()).
     """
@@ -693,6 +716,8 @@ def leave_before_release(profile, name: str | None, endpoint: str, out: Output, 
     if direct is not None:
         answer["via"] = "listing"  # no local session: through the listing's proxy URL and token
     answer.update(leave(profile, name, endpoint, direct=direct))
+    if attempts_warning(answer):  # the leave found the runtime gone, which closed the join: said once, here
+        answer["tailnetWarning"] = attempts_warning(answer)
     settled = settle_leave(profile, name, endpoint, joined, answer, when="before release",
                            via="listing" if direct is not None else None)
     answer["note"] = settled["note"]
@@ -802,8 +827,9 @@ def cmd_tailscale(args, out: Output):
     elif args.action == "down":
         left = leave(profile, name, endpoint, retry=False)
         last = left["attempts"][-1]
-        if "error" in last:
-            raise GcError(last["error"]["reason"], last["error"]["message"])
+        if "error" in last:  # with its hint, and the one-time tailnetWarning when it found the runtime gone
+            raise GcError(last["error"]["reason"], last["error"]["message"], hint=last["error"].get("hint"),
+                          details=last["error"].get("details"))
         data = {"ok": left["left"], **(last.get("guest") or {}), **({"tail": last["tail"]} if "tail" in last else {})}
         joined = _join_record(endpoint)
         if joined is not None:  # the same record (and rule) as `down`'s leave before release

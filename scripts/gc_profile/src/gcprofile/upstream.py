@@ -278,8 +278,10 @@ class SessionsGuard:
         for name in gone:
             with _suppressed():
                 # A pass-through has no JSON answer of its own: a join whose key gc_profile did not mint stays
-                # open, for the next ps to close and report (tailnetWarnings), once.
+                # open, for the next ps to close and report (tailnetWarnings), once. A `colab stop` is a
+                # release (runtime.release, verified; a minted join closes as runtime_released).
                 forget_gone(self.profile, name, dropped[name]["endpoint"], defer_unminted=True,
+                            released=self.command in REMOVERS,
                             note=f"dropped by the official CLI (colab {self.command}), confirmed gone")
         for name in sorted(set(dropped) - set(gone)):
             print(f"info: kept '{name}' ({dropped[name]['endpoint']}): the official CLI dropped its session, but "

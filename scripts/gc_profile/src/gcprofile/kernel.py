@@ -419,7 +419,10 @@ def interrupt(profile: Profile, name: str) -> bool:
     """Interrupt whatever cell NAME's kernel is running (someone else's too). Best effort; True when sent.
 
     For `down`, whose runtime is about to go anyway: its last exec (the
-    tailnet leave) must not queue behind a cell that never ends.
+    tailnet leave) must not queue behind a cell that never ends. A runtime
+    found gone (`runtime_gone`) is raised, not swallowed: its join was closed
+    then, and the error's details carry the one-time tailnetWarning (the
+    leave puts it on `down`'s row). Not deferred: `down` has an answer.
     """
     from .compat import interrupt_kernel
 
@@ -434,6 +437,10 @@ def interrupt(profile: Profile, name: str) -> bool:
             return True
         finally:
             runtime.stop()
+    except GcError as error:
+        if error.reason == "runtime_gone":
+            raise
+        return False
     except Exception:  # noqa: BLE001 (best effort: the leave's retry reports what happens next)
         return False
 

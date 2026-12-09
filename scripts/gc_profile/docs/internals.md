@@ -578,7 +578,9 @@ and `exec`/`sh` refuse with `gone_unconfirmed` (also after a kernel
 401/404), a keep-alive cycle notes it, and nothing is pruned. `ps` (sessions and orphans), `exec`/`sh` (`_fresh_state`, and a
 kernel 401/404), `up NAME`, the keep-alive supervisor and a session the
 official CLI pruned all go through it (one `colab stop` dropped was
-released, as by `down`: one check settles it). `runtimes.forget_gone` (and
+released, as by `down`: one check settles it, and `forget_gone(...,
+released=True)` records it as one: `runtime.release` with `verifiedGone:
+true`, its minted join closed with `reason: runtime_released`). `runtimes.forget_gone` (and
 `down --forget`) also closes the runtime's open `tailscale.join` with a
 `tailscale.leave` (`ok: false`, `reason: runtime_gone`, note "ephemeral
 node; the tailnet drops it") when its `keySource` is `minted`; any other
@@ -1046,7 +1048,8 @@ A leave (`tailscale down NAME`, or `down` before it releases a joined
 runtime) writes one `tailscale.leave` record, the same for both
 (`tailscale.settle_leave`): `hostname`, `ok`, `note` (`left (tailscale
 down)`, `left (before release)`, or why it did not log out), `attempts`
-(each attempt's cause: an error, or the guest's result), `socket` and
+(each attempt's cause: an error, with its hint and, from a `runtime_gone`,
+the one-time `tailnetWarning` in its `details`, or the guest's result), `socket` and
 `daemons` (from the last attempt's guest result, also on success; the
 join's socket when there is none), `reason` (only when it did not log out:
 `tailscaled_gone`, `socket_missing`, `logout_failed`, `logout_timeout`,
@@ -1062,7 +1065,12 @@ for a minted key; `runtime_ended_node_unverified` for any other, with one
 warning, `tailnetWarning` in the JSON (for one a keep-alive or a
 pass-through found gone: in the next `ps`'s `tailnetWarnings`), to remove
 the node in the admin console if its key was not ephemeral); `ps` closes any such join an older
-version left open.
+version left open. A leave whose exec finds the runtime gone (or whose
+interrupt of a busy kernel does: `kernel.interrupt` raises `runtime_gone`
+rather than swallow it, and is not deferred, as `down` has an answer) found
+it through `kernel._forget_gone`, which closed the join then: its warning is
+in the `runtime_gone` error's `details` that `tailscale down` answers, and on
+`down`'s row (`tailnetWarning`, also in its `tailscale`).
 
 Traffic over the tailnet (SSH or otherwise) is not activity (measured): a
 worker reached only over the tailnet is reclaimed about 3 h after its last

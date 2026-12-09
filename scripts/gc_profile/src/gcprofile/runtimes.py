@@ -300,22 +300,25 @@ def _liveness(state) -> dict:
 
 
 def forget_gone(profile: Profile, name: str | None, endpoint: str, *, note: str, defer_unminted: bool = False,
-                **fields) -> str | None:
+                released: bool = False, **fields) -> str | None:
     """A runtime two signals agree is gone: record runtime.gone (first: a sessions file that still names it
     never brings it back), then drop its local session (if NAME is still that runtime), activity file and first
     miss. Its tailnet join is closed too (tailscale.close_gone_join); returns what to add to the caller's
     warning about a node whose key gc_profile did not mint, or None (`defer_unminted`: see close_gone_join).
-    `fields` go into the record."""
+    `released` (a `colab stop` through the pass-through, confirmed gone): runtime.release with verifiedGone
+    instead, and the join closes with reason runtime_released. `fields` go into the record."""
     from . import ledger
     from .tailscale import close_gone_join
 
-    ledger.record("runtime.gone", profile=profile.name, name=name, endpoint=endpoint, key=endpoint, note=note,
+    ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
+                  endpoint=endpoint, key=endpoint, note=note, **({"verifiedGone": True} if released else {}),
                   **fields)
     if name:
         _store(profile).remove_if(name, endpoint)
     forget_activity(profile, endpoint)
     _missed(profile, found=[endpoint])
-    return close_gone_join(profile, name, endpoint, defer_unminted=defer_unminted)
+    return close_gone_join(profile, name, endpoint, defer_unminted=defer_unminted,
+                           reason="runtime_released" if released else "runtime_gone")
 
 
 def close_ended_joins(profile: Profile, records: list[dict] | None = None, *,
@@ -1960,6 +1963,8 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
                                      state=sessions.get(name) if name else None)
             if left is None and result.get("tailnetWarning"):  # a leave that ran warned already
                 out.warn(f"{known or endpoint}: {result['tailnetWarning']}")
+            if left is not None and left.get("tailnetWarning") and not result.get("tailnetWarning"):
+                result["tailnetWarning"] = left["tailnetWarning"]  # the leave found it gone: said once, here
             if name and result["error"] is None:
                 _store(profile).remove_if(name, endpoint)
             results.append({"profile": profile.name, **result, **({"tailscale": left} if left is not None else {})})

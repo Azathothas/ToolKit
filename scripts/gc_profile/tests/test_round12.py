@@ -236,7 +236,7 @@ def test_a_torn_file_after_colab_stop_drops_only_what_colab_confirms_gone(colab,
     official_cli(monkeypatch, lambda argv: sessions_path("alpha").write_text("", encoding="utf-8") or 1)
     cli.main(["colab", "--", "stop", "-s", "dev"])
     assert _names() == ({"dev", "w2"} if listed else {"w2"})
-    assert bool(events("runtime.gone")) is not listed
+    assert bool(events("runtime.release")) is not listed and not events("runtime.gone")  # a stop: released (Z2)
     if listed:
         assert "kept 'dev'" in capsys.readouterr().err
 
