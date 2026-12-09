@@ -10,7 +10,9 @@ real ~/.config/colab-cli is never touched.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import re
 import subprocess
 import sys
 
@@ -151,8 +153,8 @@ def read_words(words: list[str]) -> tuple[str | None, dict]:
     return command, {**options, **({"help": True} if "help" in given else {})}
 
 
-def _stop_targets(words: list[str], sessions: dict) -> dict:
-    """The sessions `colab stop WORDS` names: -s/--session NAME-or-endpoint; --all, or none named, every one."""
+def _stop_named(words: list[str]) -> str | None:
+    """The NAME-or-endpoint `colab stop WORDS` gives with -s/--session, if any."""
     named = None
     it = iter(words)
     for word in it:
@@ -160,9 +162,33 @@ def _stop_targets(words: list[str], sessions: dict) -> dict:
             named = next(it, None)
         elif word.startswith("--session="):
             named = word.split("=", 1)[1]
+    return named
+
+
+def _stop_targets(words: list[str], sessions: dict) -> dict:
+    """The sessions `colab stop WORDS` names: -s/--session NAME-or-endpoint; --all, or none named, every one."""
+    named = _stop_named(words)
     if named is None:
         return dict(sessions)
     return {name: entry for name, entry in sessions.items() if named in (name, entry.get("endpoint"))}
+
+
+def _history_path(profile: Profile, name: str | None):
+    """The official CLI's history log for a session (or for the endpoint a stop by endpoint logs under)."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", name or "") or name.startswith("."):
+        return None
+    return profile_home(profile.name) / ".config" / "colab-cli" / "history" / f"{name}.jsonl"
+
+
+def _history_size(path) -> int:
+    try:
+        return path.stat().st_size if path is not None else 0
+    except OSError:
+        return 0
+
+
+# How long a session the official CLI just stopped may stay listed before it is left to ps (seconds).
+STOP_VERIFY_SECONDS = 10.0
 
 
 def _suppressed():
@@ -217,9 +243,14 @@ class SessionsGuard:
         self.handed: dict | None = None  # the sessions written for the official CLI (None: none could be read)
         self.answer: dict | None = None
         self.created: list[str] = []  # endpoints of the sessions the official CLI created (recorded in the ledger)
+        self.marks: dict[str, int] = {}  # a stop's history logs (by session name and endpoint): their size before
 
     def __enter__(self):
         self.handed = self.store.begin_passthrough(require=self.require)
+        if self.command in REMOVERS:
+            with _suppressed():
+                self.marks = {key: _history_size(_history_path(self.profile, key)) for name, entry in
+                              (self.handed or {}).items() for key in (name, entry.get("endpoint")) if key}
         return self
 
     def __exit__(self, *exc):
@@ -250,10 +281,38 @@ class SessionsGuard:
             print(f"warn: could not record the sessions the official CLI created: {_said(error)}", file=sys.stderr)
         return False
 
+    def _stopped(self, name: str, entry: dict, dropped: dict) -> bool:
+        """Whether `colab stop` stopped this session itself (and unassigned it), rather than pruning it because
+        one listing missed it (`--all`, or no -s, lists before it stops). Its history log says which: the last
+        session_terminated appended in this run (under the session's name, or the endpoint a stop by endpoint
+        logs under), user_requested or pruned. With nothing to read there: the session -s names, or with
+        neither -s nor --all the only session it was handed (the one it resolves to); never one of --all's."""
+        reason = None
+        for key in (name, entry.get("endpoint")):
+            path = _history_path(self.profile, key)
+            if path is None:
+                continue
+            with _suppressed():
+                with open(path, "rb") as log:
+                    log.seek(self.marks.get(key, 0))
+                    tail = log.read().decode("utf-8", "replace")
+                for line in tail.splitlines():
+                    with _suppressed():
+                        event = json.loads(line)
+                        if isinstance(event, dict) and event.get("event_type") == "session_terminated":
+                            reason = event.get("reason")
+        if reason is not None:
+            return reason == "user_requested"
+        if _stop_named(self.words) is not None:
+            return name in _stop_targets(self.words, dropped)
+        return "--all" not in self.words and list(self.handed or {}) == [name]
+
     def _dropped(self, answer: dict) -> None:
         """Sessions the official CLI was handed and dropped (`colab stop`, or its prune of what one listing
-        missed); after a `stop` whose write was cut short, the ones it named. Each is dropped only once Colab
-        confirms its runtime gone (two signals), and kept otherwise."""
+        missed); after a `stop` whose write was cut short, the ones it named. One `colab stop` stopped itself
+        (_stopped) is a release once Colab no longer lists it, as `down`'s own is: its proxy keeps answering
+        for minutes after an unassign, so it is not asked. Any other is dropped only once Colab confirms its
+        runtime gone (two signals, judge_gone), and kept otherwise."""
         dropped = answer["vanished"]
         if answer["plain"] != "ok" and self.command in REMOVERS:
             handed = {e.get("endpoint") for e in self.handed.values()}
@@ -262,27 +321,34 @@ class SessionsGuard:
         if not dropped:
             return
         from .colab import api_for
-        from .runtimes import forget_gone, judge_gone
+        from .runtimes import forget_gone, judge_gone, verify_gone
 
-        gone = []
+        stopped = {name for name, entry in dropped.items()
+                   if self.command in REMOVERS and self._stopped(name, entry, dropped)}
+        gone, released = [], set()
         with _suppressed():
             with api_for(self.profile) as api:
                 for name, entry in dropped.items():
                     liveness = {"endpoint": entry["endpoint"], "url": entry.get("url"), "token": entry.get("token"),
                                 "expires": entry.get("token_expires_at")}
-                    # `colab stop` released it (as `down` does): one check settles it. A session the official
-                    # CLI pruned after one listing missed it waits for a second miss when only the meter agrees.
-                    if (api.confirm_gone(**liveness) if self.command in REMOVERS
-                            else judge_gone(api, self.profile, liveness) is True):
+                    if name in stopped and verify_gone(api, endpoint=entry["endpoint"], released=True,
+                                                       url=entry.get("url"), wait=STOP_VERIFY_SECONDS) is True:
+                        gone.append(name)
+                        released.add(name)
+                    # A session pruned after one listing missed it waits for a second miss when only the meter
+                    # agrees; one stopped that Colab still lists is judged the same way.
+                    elif judge_gone(api, self.profile, liveness) is True:
                         gone.append(name)
         for name in gone:
             with _suppressed():
                 # A pass-through has no JSON answer of its own: a join whose key gc_profile did not mint stays
-                # open, for the next ps to close and report (tailnetWarnings), once. A `colab stop` is a
-                # release (runtime.release, verified; a minted join closes as runtime_released).
+                # open, for the next ps to close and report (tailnetWarnings), once. One `colab stop` stopped is
+                # a release (runtime.release, verifiedGone; a minted join closes as runtime_released).
                 forget_gone(self.profile, name, dropped[name]["endpoint"], defer_unminted=True,
-                            released=self.command in REMOVERS,
-                            note=f"dropped by the official CLI (colab {self.command}), confirmed gone")
+                            released=name in released,
+                            note=(f"stopped by the official CLI (colab {self.command}), no longer listed"
+                                  if name in released else
+                                  f"dropped by the official CLI (colab {self.command}), confirmed gone"))
         for name in sorted(set(dropped) - set(gone)):
             print(f"info: kept '{name}' ({dropped[name]['endpoint']}): the official CLI dropped its session, but "
                   f"Colab does not confirm its runtime gone (check: gc_profile -p {self.profile.name} ps).",

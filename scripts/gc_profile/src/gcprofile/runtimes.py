@@ -845,8 +845,11 @@ def verify_gone(api, *, endpoint: str, released: bool | None, url: str | None = 
 
 
 def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, run: str | None = None,
-                    state=None, runtime_id: str | None = None) -> dict:
+                    state=None, runtime_id: str | None = None, already_gone: bool = False) -> dict:
     """Unassign, verify with two signals, record. The ledger closes only on proof.
+
+    `already_gone`: the leave before it found the runtime gone, and recorded its runtime.gone then
+    (kernel._forget_gone): it is still unassigned and verified, briefly (5 s), but no second end record is written.
 
     A runtime is released and verified through the backend that created it:
     another backend's "released" or "not listed" says nothing about it.
@@ -880,9 +883,10 @@ def release_tracked(api, profile: Profile, endpoint: str, *, name: str | None, r
     except GcError as failure:
         error = failure.as_dict()
     gone = verify_gone(api, endpoint=endpoint, released=released, url=url, token=token, runtime_id=runtime_id,
-                       expires=expires, wait=30 if error is None else 5, failed=error is not None)
+                       expires=expires, wait=30 if error is None and not already_gone else 5,
+                       failed=error is not None)
     tracked = any(i.get("endpoint") == endpoint for i in ledger.open_items())
-    if gone is True and (released or tracked or name):
+    if gone is True and (released or tracked or name) and not already_gone:
         ledger.record("runtime.release" if released else "runtime.gone", profile=profile.name, name=name,
                       endpoint=endpoint, key=endpoint, verifiedGone=True, run=run)
     if gone is True:
@@ -1959,8 +1963,11 @@ def _down_profile(profile: Profile, args, labels: dict | None, out: Output):
                     left = leave_before_release(profile, known, endpoint, out, supervisor=stopped,
                                                 direct=(item.url, item.token))
             out.info(f"Releasing {known or endpoint}...")
+            # A leave that found it gone recorded its runtime.gone: still unassigned (and verified), no second record.
             result = release_tracked(apis[origin], profile, endpoint, name=known,
-                                     state=sessions.get(name) if name else None)
+                                     state=sessions.get(name) if name else None,
+                                     already_gone=any(a.get("reason") == "runtime_gone"
+                                                      for a in (left or {}).get("attempts", [])))
             if left is None and result.get("tailnetWarning"):  # a leave that ran warned already
                 out.warn(f"{known or endpoint}: {result['tailnetWarning']}")
             if left is not None and left.get("tailnetWarning") and not result.get("tailnetWarning"):

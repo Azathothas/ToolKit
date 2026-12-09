@@ -34,7 +34,7 @@ import re
 from pathlib import Path
 
 from .config import Config
-from .errors import GcError, UsageError
+from .errors import EXIT_FAILED, GcError, UsageError
 from .output import Output, kv
 
 VERSION = "1.106.4"
@@ -614,29 +614,40 @@ def leave(profile, name: str | None, endpoint: str, *, retry: bool = True,
                 try:
                     entry["interrupted"] = kernel.interrupt(profile, name)
                 except GcError as gone:  # the interrupt found the runtime gone: its join is closed now
-                    entry["interrupted"] = False
-                    _attempt_error(entry, gone)
+                    # The attempt's own cause (kernel_busy) stays its `error`; the interrupt's is beside it.
+                    entry.update(interrupted=False, reason=gone.reason, interruptError=_error_dict(gone))
         attempts.append(entry)
-        if entry["reason"] in ("tailscaled_gone", "socket_missing", "session_not_found", "runtime_gone"):
-            break  # another try would find the same
+        if entry["reason"] in ("tailscaled_gone", "socket_missing", "session_not_found", "runtime_gone",
+                               "interrupted"):
+            break  # another try would find the same (or the user stopped it: Ctrl-C)
         if attempt == 0 and retry:
             time.sleep(LEAVE_RETRY_SECONDS)
     return {"left": False, "attempts": attempts}
 
 
 def _attempt_error(entry: dict, error: GcError) -> None:
-    """A leave attempt's GcError: its reason, message and hint, and (in `details`) the one-time tailnetWarning a
-    runtime_gone carries (kernel._forget_gone closed the join already: nothing says it again)."""
-    warning = error.details.get("tailnetWarning")
-    entry.update(reason=error.reason, error={"reason": error.reason, "message": error.message,
-                                             **({"hint": error.hint} if error.hint else {}),
-                                             **({"details": {"tailnetWarning": warning}} if warning else {})})
+    """A leave attempt's GcError (see _error_dict), and its reason."""
+    entry.update(reason=error.reason, error=_error_dict(error))
+
+
+def _error_dict(error: GcError) -> dict:
+    """A GcError as a leave attempt keeps it: reason, message, hint, its exit code when not 1 (`exitCode`: 130
+    for a Ctrl-C) and its details (redacted already: the partial output, `interrupted`, and the one-time
+    tailnetWarning a runtime_gone carries; kernel._forget_gone closed the join already: nothing says it again)."""
+    return {"reason": error.reason, "message": error.message, **({"hint": error.hint} if error.hint else {}),
+            **({"exitCode": error.exit_code} if error.exit_code != EXIT_FAILED else {}),
+            **({"details": dict(error.details)} if error.details else {})}
+
+
+def _attempt_cause(entry: dict) -> dict | None:
+    """What ended a leave attempt: the interrupt's error when it found the runtime gone, else the attempt's."""
+    return entry.get("interruptError") or entry.get("error")
 
 
 def attempts_warning(left: dict) -> str | None:
     """The tailnetWarning one of a leave's attempts (from leave()) found, if any."""
-    return next((a["error"]["details"]["tailnetWarning"] for a in left.get("attempts", [])
-                 if (a.get("error") or {}).get("details", {}).get("tailnetWarning")), None)
+    return next((cause["details"]["tailnetWarning"] for cause in map(_attempt_cause, left.get("attempts", []))
+                 if (cause or {}).get("details", {}).get("tailnetWarning")), None)
 
 
 def settle_leave(profile, name: str | None, endpoint: str, joined: dict, left: dict, *, when: str,
@@ -662,8 +673,8 @@ def settle_leave(profile, name: str | None, endpoint: str, joined: dict, left: d
     if not ok:
         reason = last.get("reason")
         message = _leave_message(reason)
-        if last.get("error"):
-            message += f": {last['error']['message']}"
+        if _attempt_cause(last):
+            message += f": {_attempt_cause(last)['message']}"
     minted = joined.get("keySource") == "minted"
     if ok:
         note = f"left ({when})"
@@ -827,9 +838,10 @@ def cmd_tailscale(args, out: Output):
     elif args.action == "down":
         left = leave(profile, name, endpoint, retry=False)
         last = left["attempts"][-1]
-        if "error" in last:  # with its hint, and the one-time tailnetWarning when it found the runtime gone
-            raise GcError(last["error"]["reason"], last["error"]["message"], hint=last["error"].get("hint"),
-                          details=last["error"].get("details"))
+        cause = _attempt_cause(last)
+        if cause:  # as raised: its hint, exit code (130 for a Ctrl-C) and details (the one-time tailnetWarning)
+            raise GcError(cause["reason"], cause["message"], hint=cause.get("hint"),
+                          exit_code=cause.get("exitCode", EXIT_FAILED), details=cause.get("details"))
         data = {"ok": left["left"], **(last.get("guest") or {}), **({"tail": last["tail"]} if "tail" in last else {})}
         joined = _join_record(endpoint)
         if joined is not None:  # the same record (and rule) as `down`'s leave before release

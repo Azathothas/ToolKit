@@ -187,10 +187,17 @@ not find), write the `sessions.json` it will read (a damaged one is
 written back from gc_profile's copy), and keep the sessions it was handed in
 this process. After it, under the lock: absorb what it added, and mirror.
 Then, without the lock: a session it was handed that is still gc_profile's
-and gone from its file (its `stop`, or `sync_sessions`' prune after one
-listing missed the runtime) is checked with Colab: dropped once two signals
-agree the runtime is gone (`runtime.gone`), kept otherwise, with an `info:`
-line; the sessions it created are recorded in the ledger
+and gone from its file is checked with Colab. One its `stop` stopped itself
+(`SessionsGuard._stopped`: the last `session_terminated` the official CLI
+appended to its history log in this run says `user_requested`, not
+`pruned`; with nothing to read there, the session `-s` names, or with
+neither `-s` nor `--all` the only one handed) is a release once the listing
+lacks it (`verify_gone(..., released=True)`, up to `STOP_VERIFY_SECONDS`;
+its proxy lingers, so it is not asked): `runtime.release`, `verifiedGone:
+true`. Any other (`sync_sessions`' prune after one listing missed the
+runtime, which `stop --all` and a stop with no `-s` run first) is dropped
+once two signals agree the runtime is gone (`judge_gone`: `runtime.gone`),
+kept otherwise, with an `info:` line; the sessions it created are recorded in the ledger
 (`runtime.create`, `purpose: colab`, the backend `upstream.PASSTHROUGH_BACKEND`,
 the one `profile_env` sets: `colab ssh` and `proxy`'s auto-created runtimes
 too). What counts is the ledger, not what the official CLI was handed: every
@@ -577,10 +584,11 @@ kept or found gone at that check, under `unconfirmed` or `gone`), `up NAME`
 and `exec`/`sh` refuse with `gone_unconfirmed` (also after a kernel
 401/404), a keep-alive cycle notes it, and nothing is pruned. `ps` (sessions and orphans), `exec`/`sh` (`_fresh_state`, and a
 kernel 401/404), `up NAME`, the keep-alive supervisor and a session the
-official CLI pruned all go through it (one `colab stop` dropped was
-released, as by `down`: one check settles it, and `forget_gone(...,
-released=True)` records it as one: `runtime.release` with `verifiedGone:
-true`, its minted join closed with `reason: runtime_released`). `runtimes.forget_gone` (and
+official CLI pruned all go through it (one a `colab stop` stopped itself
+is released, as by `down`: the listing's lack of it settles it, and
+`forget_gone(..., released=True)` records it as one: `runtime.release` with
+`verifiedGone: true`, its minted join closed with `reason:
+runtime_released`). `runtimes.forget_gone` (and
 `down --forget`) also closes the runtime's open `tailscale.join` with a
 `tailscale.leave` (`ok: false`, `reason: runtime_gone`, note "ephemeral
 node; the tailnet drops it") when its `keySource` is `minted`; any other
@@ -711,8 +719,9 @@ did connect.
   how many tailscaled run, the logout's exit code and output tails,
   redacted) say why. `down` stops the keep-alive and waits until its process
   has exited before the leave runs anything on the kernel, tries the leave
-  once more after a failure (interrupting the kernel first if it was busy),
-  and returns the same account in its row (`tailscale`). A runtime `down`
+  once more after a failure (interrupting the kernel first if it was busy;
+  not after a Ctrl-C, `interrupted`, nor once it found the runtime gone or
+  tailscaled missing), and returns the same account in its row (`tailscale`). A runtime `down`
   releases without a local session (lost, or a torn file; `down --all` finds
   it through the ledger) gets the same: its supervisor is found by the name
   in its `runtime.create` and stopped if it is bound to this very endpoint
@@ -1048,8 +1057,12 @@ A leave (`tailscale down NAME`, or `down` before it releases a joined
 runtime) writes one `tailscale.leave` record, the same for both
 (`tailscale.settle_leave`): `hostname`, `ok`, `note` (`left (tailscale
 down)`, `left (before release)`, or why it did not log out), `attempts`
-(each attempt's cause: an error, with its hint and, from a `runtime_gone`,
-the one-time `tailnetWarning` in its `details`, or the guest's result), `socket` and
+(each attempt's cause: an error, with its hint, its exit code when not 1
+(`exitCode`: 130 for a Ctrl-C) and its `details` (the partial output,
+`interrupted`, and from a `runtime_gone` the one-time `tailnetWarning`), or
+the guest's result; an interrupt of a busy kernel that found the runtime
+gone keeps the attempt's own error, `kernel_busy`, and adds its own as
+`interruptError`, the attempt's `reason` then `runtime_gone`), `socket` and
 `daemons` (from the last attempt's guest result, also on success; the
 join's socket when there is none), `reason` (only when it did not log out:
 `tailscaled_gone`, `socket_missing`, `logout_failed`, `logout_timeout`,
@@ -1068,9 +1081,13 @@ the node in the admin console if its key was not ephemeral); `ps` closes any suc
 version left open. A leave whose exec finds the runtime gone (or whose
 interrupt of a busy kernel does: `kernel.interrupt` raises `runtime_gone`
 rather than swallow it, and is not deferred, as `down` has an answer) found
-it through `kernel._forget_gone`, which closed the join then: its warning is
-in the `runtime_gone` error's `details` that `tailscale down` answers, and on
-`down`'s row (`tailnetWarning`, also in its `tailscale`).
+it through `kernel._forget_gone`, which closed the join then (and recorded
+`runtime.gone`: `down` still unassigns and verifies it, for 5 s, but
+`release_tracked(..., already_gone=True)` writes no second end record): its
+warning is in the `runtime_gone` error's `details` that `tailscale down`
+answers, and on `down`'s row (`tailnetWarning`, also in its `tailscale`).
+`tailscale down` answers a failed leave's error as it was raised: its exit
+code (130 for a Ctrl-C) and details.
 
 Traffic over the tailnet (SSH or otherwise) is not activity (measured): a
 worker reached only over the tailnet is reclaimed about 3 h after its last
