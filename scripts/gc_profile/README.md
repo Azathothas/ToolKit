@@ -251,8 +251,8 @@ Nothing revokes implicitly.
   something** (measured, see [measurements/](measurements/README.md)):
   with no keep-alive two runs were gone between minute 176 and 186, and
   with the keep-alive route pinged every 20 min (HTTP 200 each time) between
-  minute 181 and 186; one whose kernel ran a no-op every 20 min was still up
-  at minute 206 (how long that lasts at most is not measured yet). Pings do
+  minute 181 and 186; one whose kernel ran a no-op every 20 min was never
+  reclaimed up to its 8 h cap (longer is not measured). Pings do
   not count; `exec`, `sh` and an exec keep-alive do, and so does SSH through
   Colab's proxy (`gc_profile ssh`, and the ssh-config `ProxyCommand`,
   `gc_profile proxy`): measured, a runtime that got only an SSH command every

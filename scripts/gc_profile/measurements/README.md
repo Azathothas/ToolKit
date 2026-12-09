@@ -132,7 +132,9 @@ runtime that got only SSH commands every 20 min outlived its 6 h cap.
 SSH over a runtime's tailnet node does **not** count (it never passes Colab's
 proxy), and neither does tailscaled's own traffic: a worker reached only over
 the tailnet needs an exec keep-alive to live past about 3 h. How long an
-exec-kept runtime lasts at most is not measured beyond 8 h (the cap of the one run, which Colab never reclaimed).
+exec-kept runtime lasts at most is not measured beyond 8 h (the cap of the
+one run, which Colab never reclaimed); Colab may still end sessions at its
+own maximum (not reached here).
 
 ## Fleet probe (`fleet/`)
 
