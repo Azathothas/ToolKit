@@ -78,20 +78,6 @@ def install(destination: Path, *, sync: bool, out: Output) -> dict:
     shutil.rmtree(staged, ignore_errors=True)
     staged.mkdir()
     files = _copy_tree(staged)
-    synced = None
-    if sync:
-        uv = find_tool("uv")
-        if uv is None:
-            raise GcError("uv_missing", "uv is not on PATH: the installed copy cannot build its environment.",
-                          hint="Install uv, or pass --no-sync (the first call of the installed command syncs).",
-                          exit_code=2)
-        out.info(f"Building the installed copy's environment from uv.lock ({staged})...")
-        run = subprocess.run([uv, "sync", "--frozen", "--no-dev", "--quiet", "--project", str(staged)],
-                             capture_output=True, text=True)
-        if run.returncode != 0:
-            shutil.rmtree(staged, ignore_errors=True)
-            raise GcError("install_failed", f"uv sync failed in the copy: {run.stderr.strip()[-400:]}")
-        synced = True
     replaced = copy.exists()
     if replaced:
         shutil.rmtree(previous, ignore_errors=True)
@@ -103,6 +89,22 @@ def install(destination: Path, *, sync: bool, out: Output) -> dict:
                           hint="A keep-alive started from the installed command runs from it: stop it "
                                "(gc_profile -p P keepalive stop NAME), install, then start it again.") from None
     staged.rename(copy)
+    synced = None
+    if sync:
+        # In place, after the rename: the environment records its project's path (the editable install), so one
+        # built in the staging directory would point at a directory that no longer exists.
+        uv = find_tool("uv")
+        if uv is None:
+            raise GcError("uv_missing", "uv is not on PATH: the installed copy cannot build its environment.",
+                          hint="Install uv, or pass --no-sync (the first call of the installed command syncs).",
+                          exit_code=2)
+        out.info(f"Building the installed copy's environment from uv.lock ({copy})...")
+        run = subprocess.run([uv, "sync", "--frozen", "--no-dev", "--quiet", "--project", str(copy)],
+                             capture_output=True, text=True)
+        if run.returncode != 0:
+            raise GcError("install_failed", f"uv sync failed in the installed copy: {run.stderr.strip()[-400:]}",
+                          hint="The copy is in place; its first call syncs again.")
+        synced = True
     _write(destination / "gc_profile.cmd", CMD_ENTRY)
     _write(destination / "gc_profile.ps1", PS1_ENTRY)
     _write(destination / "gc_profile", SH_ENTRY, executable=True)
