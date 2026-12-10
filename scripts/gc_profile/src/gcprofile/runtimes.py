@@ -1211,6 +1211,7 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
             recovered = True
         with _api(profile) as api:
             live = api.refresh_proxy(existing.endpoint, url=existing.url)
+            meter = _safe_meter(api) or {} if live is not None else {}
             if live is not None:
                 remember_proxy(_store(profile), name, existing, live)
             else:
@@ -1249,6 +1250,8 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                 **_runtime_timing(profile, live.endpoint)}
         data["recovered"] = bool(recovered)
         data["cuPerHour"] = _shape_rate(live.shape)
+        # As on a fresh assign: the account's meter, so a repeated `up NAME` answers the same shape.
+        data["account"] = {"balance": meter.get("currentBalance"), "ratePerHour": meter.get("consumptionRateHourly")}
         pattern = _cpu_pattern(args)
         if pattern is not None:
             model = _cpu_model(profile, name)
