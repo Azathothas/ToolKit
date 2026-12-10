@@ -185,8 +185,9 @@ def add_commands(add) -> None:
     p = add("fetch", "have the runtime download a URL itself (its own internet path, ~90 MB/s measured; nothing "
                      "passes through this machine or the tailnet)")
     p.add_argument("target", metavar="NAME")
-    p.add_argument("url", help="http(s) URL; a credential in it never reaches output or the kernel's history")
-    p.add_argument("remote", nargs="?", help="destination (default /content/ + the URL's file name)")
+    p.add_argument("url", metavar="URL", help="http(s) URL; a credential in it never reaches output or the kernel's "
+                                              "history")
+    p.add_argument("remote", nargs="?", metavar="REMOTE", help="destination (default /content/ + the URL's file name)")
     p.add_argument("--sha256", help="refuse (and delete) the file unless its SHA-256 is this")
     p.add_argument("--timeout", type=float, default=3600, help="seconds the download may take (default 3600)")
 

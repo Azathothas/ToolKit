@@ -175,7 +175,7 @@ def cmd_shapes(args, out: Output):
 
                 parts = [f"{label(k)}: {', '.join(v) if isinstance(v, list) else v}" for k, v in eligible.items()]
                 print(f"{a['profile']}: {a.get('balance', 0):.2f} CU, burning {a.get('ratePerHour')} CU/h, "
-                      f"{a.get('assignments')} runtimes held" + (f"; {'; '.join(parts)}" if parts else ""))
+                      f"{a.get('assignments')} runtime{'' if a.get('assignments') == 1 else 's'} held" + (f"; {'; '.join(parts)}" if parts else ""))
             else:
                 print(f"{a['profile']}: {a['error']['reason']}")
 

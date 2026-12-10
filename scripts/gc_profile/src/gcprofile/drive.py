@@ -66,8 +66,9 @@ def add_commands(add) -> None:
     p.add_argument("--path", default=None, help=f"mount point (default {DEFAULT_MOUNT}); for token: where the "
                                                 f"token file goes (default {RUNTIME_TOKEN})")
     p.add_argument("--wait", type=float, default=0, metavar="SECONDS",
-                   help="mount: when Colab asks for consent, print the URL and wait this long for it (default 0: "
-                        "fail at once with drive_consent_required)")
+                   help="mount: when Colab asks for consent, print the URL and wait this long for it, counted from "
+                        "when the URL is printed (the consent check before it takes a few seconds; default 0: fail at "
+                        "once with drive_consent_required)")
     p.add_argument("--open", action="store_true", help="mount: also open the consent URL in a browser here")
     p.add_argument("--project", help="setup: the GCP project to use (default: the profile's driveProject, else "
                                      "its only project, else a new one with --create)")
