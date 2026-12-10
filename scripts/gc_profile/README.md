@@ -432,7 +432,8 @@ downlink, about 260 ms from the runtime.
   tailscaled logs `failed to force-set UDP read buffer size to 7340032: operation not
   permitted`: the runtime has no `CAP_NET_ADMIN` (nor `CAP_SYS_NICE`), its `net.core` sysctls are
   hidden, and the WireGuard socket stays at 416 KiB and drops bursts (660 receive-buffer drops in
-  one 32 MiB transfer). Measured 1.4 to 3.0 MB/s, one stream or four. Move bulk data with `put`
+  one 32 MiB transfer). Measured 1.4 to 3.0 MB/s, one stream or four, and the same with static-pkgs'
+  patched `tailscale-ws-1.106.4.2` (1.6 to 2.5 MB/s): none of its patches changes the UDP receive. Move bulk data with `put`
   (8 streams reached 4.9 to 6.0 MB/s, this PC's uplink; one stream 0.75 to 1.7 MB/s), `fetch`
   (82.6 MB/s from the internet), or Drive with a token.
 - Colab's front end forwards only Jupyter's routes: another port, or the node server's own
@@ -554,6 +555,7 @@ over to `usage-<stamp>.jsonl` (`usage --history` reads those too).
 | `GC_PROFILE_MAX_RUNTIMES` | the runtime cap `up` checks locally (default 3, observed on Pro; 0: no local check); a profile's `maxRuntimes` (`set --max-runtimes`) wins |
 | `GC_PROFILE_OAUTH_CLIENT` | path to your own Desktop OAuth client JSON (loopback sign-in only), in case Google ever blocks the official CLI's |
 | `GC_PROFILE_TAILSCALE_VERSION`, `GC_PROFILE_TAILSCALE_SHA256_AMD64`/`_ARM64`, `GC_PROFILE_TAILSCALE_BASE_URL` | move or mirror the tailscale pin |
+| `GC_PROFILE_TAILSCALE_URL_AMD64`/`_ARM64` | one tarball per architecture, named any way (a static-pkgs `tailscale-ws` release), used only with its `_SHA256_` pin; its members ending in `/tailscale` and `/tailscaled` are installed |
 | `GC_PROFILE_PODVM_URL`, `GC_PROFILE_PODVM_SHA256`, `GC_PROFILE_PODVM_IMAGE` | move or mirror the podvm pin used by `measure --only podutils` |
 | `TS_API_KEY_FILE`, `TS_AUTH_KEY_FILE` | defaults for `tailscale up --api-key-file` (an API access token or an OAuth client secret) / `--authkey-file` |
 | `COLAB_CLI_REQUEST_TIMEOUT` | the official CLI's request timeout, honoured too |

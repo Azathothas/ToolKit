@@ -295,7 +295,10 @@ def pin() -> dict:
 
     GC_PROFILE_TAILSCALE_VERSION with GC_PROFILE_TAILSCALE_SHA256_AMD64 / _ARM64
     move the pin; GC_PROFILE_TAILSCALE_BASE_URL points at a mirror laid out like
-    pkgs.tailscale.com/stable.
+    pkgs.tailscale.com/stable. GC_PROFILE_TAILSCALE_URL_AMD64 / _ARM64 name one tarball
+    each, laid out any way (a static-pkgs release: `tailscale-ws-VERSION-linux-amd64.tar.gz`);
+    a URL without its SHA-256 is refused, as a moved version is. The tarball's members
+    ending in /tailscale and /tailscaled are what is installed.
     """
     version = os.environ.get("GC_PROFILE_TAILSCALE_VERSION", VERSION)
     sha = dict(SHA256)
@@ -306,11 +309,18 @@ def pin() -> dict:
         elif version != VERSION:
             sha.pop(arch, None)  # a moved version without its checksum is refused
     base = os.environ.get("GC_PROFILE_TAILSCALE_BASE_URL", "https://pkgs.tailscale.com/stable").rstrip("/")
-    return {"version": version, "sha256": sha, "base": base}
+    urls = {}
+    for arch in ("amd64", "arm64"):
+        url = os.environ.get(f"GC_PROFILE_TAILSCALE_URL_{arch.upper()}")
+        if url:
+            urls[arch] = url
+            if not os.environ.get(f"GC_PROFILE_TAILSCALE_SHA256_{arch.upper()}"):
+                sha.pop(arch, None)
+    return {"version": version, "sha256": sha, "base": base, "urls": urls}
 
 
 def tarball_url(release: dict, arch: str) -> str:
-    return f"{release['base']}/tailscale_{release['version']}_{arch}.tgz"
+    return (release.get("urls") or {}).get(arch) or f"{release['base']}/tailscale_{release['version']}_{arch}.tgz"
 
 
 def guest_install_code(release: dict, local_tarball: str | None = None) -> str:
@@ -339,7 +349,7 @@ else:
             data = open(local, 'rb').read()
             os.unlink(local)
         else:
-            url = release['base'] + '/tailscale_' + release['version'] + '_' + arch + '.tgz'
+            url = (release.get('urls') or dict()).get(arch) or (release['base'] + '/tailscale_' + release['version'] + '_' + arch + '.tgz')
             data = urllib.request.urlopen(url, timeout=120).read()
     except Exception as error:
         result(ok=False, reason='pin_unavailable', arch=arch, error=type(error).__name__ + ': ' + str(error)[:200])

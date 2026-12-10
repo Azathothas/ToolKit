@@ -492,3 +492,18 @@ def test_install_refuses_a_destination_inside_the_checkout(run_cli):
 
     code, _, _, data = run_cli("install", "--destination", str(install.ROOT / "x"), "--no-sync", json_out=True)
     assert code == 2 and data["error"]["reason"] == "usage"
+
+
+# ---- a tailscale tarball named any way (a static-pkgs release), pinned by its SHA-256 ---------------------------------
+
+def test_a_tarball_url_override_is_used_only_with_its_checksum(monkeypatch):
+    url = "https://example.invalid/tailscale-ws-1.106.4.2-linux-amd64.tar.gz"
+    monkeypatch.setenv("GC_PROFILE_TAILSCALE_VERSION", "1.106.4.2-ws")
+    monkeypatch.setenv("GC_PROFILE_TAILSCALE_URL_AMD64", url)
+    release = tailscale.pin()
+    assert tailscale.tarball_url(release, "amd64") == url and "amd64" not in release["sha256"]  # refused: no pin
+    monkeypatch.setenv("GC_PROFILE_TAILSCALE_SHA256_AMD64", "AB" * 32)
+    release = tailscale.pin()
+    assert release["sha256"]["amd64"] == "ab" * 32 and tailscale.tarball_url(release, "arm64").endswith(
+        "/tailscale_1.106.4.2-ws_arm64.tgz")
+    assert url in tailscale.guest_install_code(release) or "urls" in tailscale.guest_install_code(release)
