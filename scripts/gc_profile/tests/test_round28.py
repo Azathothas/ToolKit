@@ -552,7 +552,7 @@ def test_tailscale_down_of_a_runtime_that_never_joined_is_done(colab, run_cli, m
     monkeypatch.setattr(tailscale, "leave", lambda *a, **k: {"left": False, "attempts": [
         {"exit": 0, "guest": {"ok": False, "reason": "tailscaled_gone", "socketExists": False}}]})
     code, _, _, data = run_cli("tailscale", "down", "dev", json_out=True)
-    assert code == 0 and data["left"] is True and "not joined" in data["note"]
+    assert code == 0 and data["ok"] is True and data["left"] is False and data["notJoined"] is True
 
 
 def test_cost_defaults_to_a_week_and_every_open_runtime(colab, run_cli):

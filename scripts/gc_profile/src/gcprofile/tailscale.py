@@ -925,7 +925,8 @@ def cmd_tailscale(args, out: Output):
             data["note"] = settled["note"]
         if not data.get("ok") and joined is None and data.get("reason") in ("tailscaled_gone", "socket_missing"):
             # Nothing was joined (the ledger has no open join) and nothing runs: nothing to leave, which is done.
-            data = {"ok": True, "note": "not joined: no tailscaled on the runtime and no join on record"}
+            data = {"ok": True, "notJoined": True,
+                    "note": "not joined: no tailscaled on the runtime and no join on record, so nothing to leave"}
         elif not data.get("ok") and data.get("reason") in ("tailscaled_gone", "socket_missing", "logout_failed",
                                                             "logout_timeout"):
             data["message"] = _leave_message(data["reason"])
@@ -955,7 +956,11 @@ def cmd_tailscale(args, out: Output):
             error["hint"] = (f"The runtime is still assigned and bills: retry, or release it with gc_profile -p "
                              f"{profile.name} down {name}." if not (data.get("release") or {}).get("released")
                              else "The runtime was released (--release-on-failure).")
-    out.result({"profile": profile.name, "name": name, "hostname": hostname, step: done, **data},
+    if data.get("notJoined"):
+        done_value = False  # succeeded (nothing to leave), and nothing was left
+    else:
+        done_value = done
+    out.result({"profile": profile.name, "name": name, "hostname": hostname, step: done_value, **data},
                lambda d: print(kv([(k, json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in d.items()])),
                error=error)
 

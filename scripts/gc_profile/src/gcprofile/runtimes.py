@@ -192,7 +192,7 @@ def add_commands(add) -> None:
 
     p = add("keepalive", "run a no-op on an idle runtime's kernel every N minutes: Colab reclaims a runtime "
                          "whose kernel ran nothing for about 3 h")
-    p.add_argument("action", choices=("start", "stop", "status", "resume", "run"),
+    p.add_argument("action", choices=("start", "stop", "status", "resume", "run"), metavar="{start,stop,status,resume}",
                    help="resume restarts supervisors that died (reboot, crash) or gave up after repeated "
                         "failures, for runtimes still up")
     p.add_argument("target", nargs="?")
@@ -710,7 +710,8 @@ def _check_cap(api, profile: Profile) -> None:
         return  # no meter: Colab decides
     if count is not None and count >= cap:
         raise GcError("too_many_assignments",
-                      f"Profile '{profile.name}' already holds {count} runtimes (its cap is {cap}).",
+                      f"Profile '{profile.name}' already holds {count} runtime{'' if count == 1 else 's'} (its cap "
+                      f"is {cap}).",
                       hint=f"Stop one (gc_profile down) or use another profile (gc_profile up --profiles a,b). If "
                            f"Colab allows this account more, raise the cap (gc_profile set {profile.name} "
                            f"--max-runtimes N, or {MAX_RUNTIMES_ENV}; 0 turns the local check off): Colab's "
@@ -1454,6 +1455,7 @@ def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Ou
     labels = _labels(getattr(args, "label", None))
     attempts: list[dict] = []
     for attempt in range(1, tries + 1):
+        # Said before the account's local checks (budget, cap), which may still refuse with nothing sent.
         out.info(f"Assigning a {shape} CPU runtime for '{profile.name}' as '{name}'"
                  + (f" (try {attempt}/{tries}, want CPU /{args.cpu}/)" if pattern else "") + "...")
         try:
