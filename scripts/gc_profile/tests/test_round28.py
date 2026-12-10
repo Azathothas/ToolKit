@@ -479,7 +479,11 @@ def test_install_copies_the_tool_writes_three_entries_and_keeps_the_previous_cop
     copy = dest / "gc_profile.d"
     assert (copy / "uv.lock").is_file() and (copy / "src" / "gcprofile" / "cli.py").is_file()
     assert not (copy / "tests").exists() and not list(copy.rglob("__pycache__"))
-    assert (dest / "gc_profile.cmd").read_bytes().startswith(b'@"%~dp0gc_profile.d\\gc_profile.cmd" %*\r\n')
+    cmd = (dest / "gc_profile.cmd").read_bytes()
+    assert b'"%~dp0gc_profile.d\\gc_profile.cmd" %*\r\n' in cmd and b".gc_profile.installing" in cmd
+    assert not (dest / ".gc_profile.installing").exists()  # the marker the entries wait on is gone after install
+    assert ".gc_profile.installing" in (dest / "gc_profile.ps1").read_text() and \
+        ".gc_profile.installing" in (dest / "gc_profile").read_text()
     assert "gc_profile.d" in (dest / "gc_profile.ps1").read_text() and "gc_profile.d/gc_profile" in \
         (dest / "gc_profile").read_text()
     (copy / "marker").write_text("old")

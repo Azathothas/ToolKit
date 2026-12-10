@@ -22,9 +22,25 @@ COPIED_FILES = ("gc_profile", "gc_profile.ps1", "gc_profile.cmd", "pyproject.tom
                 "README.md")
 COPY_DIR = "gc_profile.d"
 
-CMD_ENTRY = '@"%~dp0gc_profile.d\\gc_profile.cmd" %*\r\nexit /b %ERRORLEVEL%\r\n'
+# While `install` swaps the copy and builds its environment it leaves this marker beside the entries, and each entry
+# waits for it to go (at most INSTALL_WAIT seconds, so a marker a killed install left behind cannot block for good):
+# a command started mid-install would otherwise import from a half-built environment (dogfood, 2026-12-10).
+MARKER = ".gc_profile.installing"
+INSTALL_WAIT = 120
+CMD_ENTRY = ('@echo off\r\n'
+             'setlocal\r\n'
+             'set /a gcp_i=0\r\n'
+             ':gcp_wait\r\n'
+             'if exist "%~dp0' + MARKER + '" if %gcp_i% lss ' + str(INSTALL_WAIT) + ' (set /a gcp_i+=1 & '
+             '>nul 2>&1 ping -n 2 127.0.0.1 & goto gcp_wait)\r\n'
+             'endlocal & "%~dp0gc_profile.d\\gc_profile.cmd" %*\r\n'
+             'exit /b %ERRORLEVEL%\r\n')
 PS1_ENTRY = """# gc_profile, installed: runs the frozen copy beside this file (gc_profile install writes it).
 # SPDX-License-Identifier: 0BSD
+$gcpWait = 0
+while ((Test-Path -LiteralPath "$PSScriptRoot\\""" + MARKER + """") -and $gcpWait -lt """ + str(INSTALL_WAIT) + """) {
+    Start-Sleep -Seconds 1; $gcpWait++
+}
 if ($MyInvocation.ExpectingInput) { $input | & "$PSScriptRoot\\gc_profile.d\\gc_profile.ps1" @args }
 else { & "$PSScriptRoot\\gc_profile.d\\gc_profile.ps1" @args }
 exit $LASTEXITCODE
@@ -32,7 +48,10 @@ exit $LASTEXITCODE
 SH_ENTRY = """#!/bin/sh
 # gc_profile, installed: runs the frozen copy beside this file (gc_profile install writes it).
 # SPDX-License-Identifier: 0BSD
-exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)/gc_profile.d/gc_profile" "$@"
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+i=0
+while [ -e "$here/""" + MARKER + """" ] && [ "$i" -lt """ + str(INSTALL_WAIT) + """ ]; do sleep 1; i=$((i + 1)); done
+exec "$here/gc_profile.d/gc_profile" "$@"
 """
 
 
@@ -78,6 +97,17 @@ def install(destination: Path, *, sync: bool, out: Output) -> dict:
     shutil.rmtree(staged, ignore_errors=True)
     staged.mkdir()
     files = _copy_tree(staged)
+    marker = destination / MARKER
+    marker.write_text("installing\n", encoding="ascii")
+    try:
+        return _swap(destination, copy, staged, previous, files, sync=sync, out=out)
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def _swap(destination: Path, copy: Path, staged: Path, previous: Path, files: int, *, sync: bool, out: Output) -> dict:
+    from .fsutil import find_tool
+
     replaced = copy.exists()
     if replaced:
         shutil.rmtree(previous, ignore_errors=True)
