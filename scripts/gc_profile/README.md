@@ -433,7 +433,8 @@ downlink, about 260 ms from the runtime.
   permitted`: the runtime has no `CAP_NET_ADMIN` (nor `CAP_SYS_NICE`), its `net.core` sysctls are
   hidden, and the WireGuard socket stays at 416 KiB and drops bursts (660 receive-buffer drops in
   one 32 MiB transfer). Measured 1.4 to 3.0 MB/s, one stream or four, and the same with static-pkgs'
-  patched `tailscale-ws-1.106.4.2` (1.6 to 2.5 MB/s): none of its patches changes the UDP receive. Move bulk data with `put`
+  patched `tailscale-ws-1.106.4.2` (1.6 to 2.5 MB/s): none of its patches changes the UDP receive.
+  [PodUtils/static-pkgs#43](https://github.com/PodUtils/static-pkgs/issues/43) asks for one that does. Move bulk data with `put`
   (8 streams reached 4.9 to 6.0 MB/s, this PC's uplink; one stream 0.75 to 1.7 MB/s), `fetch`
   (82.6 MB/s from the internet), or Drive with a token.
 - Colab's front end forwards only Jupyter's routes: another port, or the node server's own

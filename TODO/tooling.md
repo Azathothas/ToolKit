@@ -3871,3 +3871,8 @@ eight streams and 19.6 s with one, SHA-256 equal on both ends. `fetch` pulled 41
   not carry over: the approval belongs to the round in the URL's `state`. It now polls that round.
 - `up --drive-token` failed after the assign, because the token cell printed its answer without
   the result marker. The failure still named the runtime as assigned, as designed.
+
+⚠ **The tailnet's inbound limit stays.** Static-pkgs' patched `tailscale-ws-1.106.4.2` measured the
+same, 1.6 to 2.5 MB/s with 299 receive-buffer drops, because none of its patches changes the UDP
+receive. The request for one is
+[PodUtils/static-pkgs#43](https://github.com/PodUtils/static-pkgs/issues/43).
