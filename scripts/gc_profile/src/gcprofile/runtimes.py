@@ -35,6 +35,12 @@ SHAPE_ALIASES = {"standard": "standard", "std": "standard", "highmem": "highmem"
 UPSTREAM_SHAPE = {"standard": "STANDARD", "highmem": "HIGH_RAM"}
 KEEPALIVE_MINUTES = (1.0, MAX_INTERVAL)
 UPLOAD_CHUNK = 8 << 20
+# put/get in parallel (measured 2026-12-10 from a PC with a ~46 Mbit/s uplink to a us-west3 runtime, RTT ~260 ms:
+# one stream of 4 MiB contents-API parts 0.75 MB/s, eight 6.0 MB/s, the uplink itself). Each part is one request
+# through Colab's proxy, whose round trip, not the line, limits a single stream.
+TRANSFER_STREAMS = 8
+TRANSFER_PART = 4 << 20
+PART_RETRIES = 3
 # Observed on Colab Pro: the 4th concurrent CPU runtime is refused with 412. The default of the local
 # check (runtime_cap): a profile's `maxRuntimes` or GC_PROFILE_MAX_RUNTIMES moves it, 0 turns it off.
 RUNTIME_CAP = 3
@@ -84,6 +90,12 @@ def add_commands(add) -> None:
     p.add_argument("--max-hours", type=float, default=24.0,
                    help="with --keepalive: stop the supervisor after this long (default 24, max 168); not a "
                         "promise that the runtime lives that long (see README: Runtimes)")
+    p.add_argument("--release-at-end", action="store_true",
+                   help="with --keepalive: release the runtime when --max-hours ends, instead of leaving it to bill "
+                        "until Colab reclaims it about 3 h later")
+    p.add_argument("--drive-token", action="store_true",
+                   help=f"write a drive.file token into the runtime ({'/dev/shm/gc_profile/drive-token.json'}); with "
+                        "--keepalive, kept fresh by it (see drive setup)")
     p.add_argument("--wait", action="store_true", help="also start the kernel and wait until it answers")
     p.add_argument("--cpu", metavar="REGEX",
                    help="re-roll until /proc/cpuinfo's model matches (e.g. EPYC); rejected runtimes are released")
@@ -157,12 +169,26 @@ def add_commands(add) -> None:
     p.add_argument("target")
     p.add_argument("local")
     p.add_argument("remote", nargs="?")
+    p.add_argument("--streams", type=int, default=TRANSFER_STREAMS,
+                   help=f"parallel requests (default {TRANSFER_STREAMS}; 1: one sequential stream); a file larger than "
+                        f"one part goes up in {TRANSFER_PART >> 20} MiB parts, joined and SHA-256-checked on the runtime")
 
     p = add("get", "download a file from a runtime (relative paths are under /content; default: into the "
                    "current directory)")
     p.add_argument("target")
     p.add_argument("remote")
     p.add_argument("local", nargs="?")
+    p.add_argument("--streams", type=int, default=1,
+                   help="parallel ranged requests (default 1: measured, one stream already filled a 90 Mbit/s "
+                        "downlink; more help only where one request's round trip is the limit)")
+
+    p = add("fetch", "have the runtime download a URL itself (its own internet path, ~90 MB/s measured; nothing "
+                     "passes through this machine or the tailnet)")
+    p.add_argument("target")
+    p.add_argument("url", help="http(s) URL; a credential in it never reaches output or the kernel's history")
+    p.add_argument("remote", nargs="?", help="destination (default /content/ + the URL's file name)")
+    p.add_argument("--sha256", help="refuse (and delete) the file unless its SHA-256 is this")
+    p.add_argument("--timeout", type=float, default=3600, help="seconds the download may take (default 3600)")
 
     p = add("keepalive", "run a no-op on an idle runtime's kernel every N minutes: Colab reclaims a runtime "
                          "whose kernel ran nothing for about 3 h")
@@ -178,15 +204,24 @@ def add_commands(add) -> None:
     p.add_argument("--max-hours", type=float, default=24.0,
                    help="stop the supervisor after this long (default 24, max 168); not a promise that the "
                         "runtime lives that long")
+    p.add_argument("--release-at-end", action="store_true",
+                   help="start: release the runtime when --max-hours ends (it would otherwise bill until Colab "
+                        "reclaims it, about 3 h later)")
+    p.add_argument("--drive-token", action="store_true",
+                   help="start: keep a fresh drive.file token in the runtime's /dev/shm (needs drive setup; interval "
+                        "at most 30 min, as a token lasts an hour)")
     p.add_argument("--endpoint", help=argparse_hidden())  # run: the runtime the supervisor keeps
     p.add_argument("--spawn-token", help=argparse_hidden())  # run: the start that spawned it (keepalive.record_self)
     p.add_argument("--all-profiles", action="store_true",
                    help="with resume: every signed-in profile (for a boot or logon task)")
 
-    from . import measure, tailscale
+    from . import accounting, drive, install, measure, tailscale
 
     measure.add_commands(add)
     tailscale.add_commands(add)
+    drive.add_commands(add)
+    accounting.add_commands(add)
+    install.add_commands(add)
 
 
 def argparse_hidden():
@@ -1057,9 +1092,16 @@ def cmd_up(args, out: Output):
             if result.exit_code != 0:
                 raise GcError("kernel_not_ready", f"The kernel of '{name}' answered with exit {result.exit_code}.",
                               details={"stderr": result.stderr[-400:]})
+        if getattr(args, "drive_token", False):
+            from .drive import push_token
+
+            out.info(f"Writing a drive.file token into '{name}'...")
+            data["driveToken"] = push_token(profile_used, name)
         if args.keepalive:
             data["keepalive"] = _keepalive_start(profile_used, name, interval=args.keepalive, mode="exec",
-                                                 max_hours=args.max_hours, out=out)
+                                                 max_hours=args.max_hours, out=out,
+                                                 release_at_end=getattr(args, "release_at_end", False),
+                                                 drive_token=getattr(args, "drive_token", False))
     except GcError as failure:
         # The runtime exists and bills: the answer still names it, so it can be released or retried.
         error, error_code = failure.as_dict(), failure.exit_code
@@ -2103,6 +2145,21 @@ def _forget(profile: Profile, name: str | None, state, endpoint: str, records: l
 
 # ---- exec / sh -----------------------------------------------------------------------------------
 
+def release_by_name(profile: Profile, name: str, out: Output) -> dict:
+    """`down NAME`, as its own command would (keep-alive stopped, tailnet left, release verified), for a caller
+    that decided to release: {released, verifiedGone, releaseError}."""
+    import argparse
+
+    ns = argparse.Namespace(target=name, all=False, all_profiles=False, include_foreign=False, label=[], forget=False)
+    try:
+        rows, _skipped, _meter = _down_profile(profile, ns, None, out)
+    except GcError as error:
+        return {"released": False, "verifiedGone": None, "releaseError": error.as_dict()}
+    row = rows[0] if rows else {}
+    return {"released": bool(row.get("released") or row.get("alreadyGone")), "verifiedGone": row.get("verifiedGone"),
+            "releaseError": row.get("error")}
+
+
 def _exec_capture(profile: Profile, name: str, code: str, idle_timeout: float = 600, **kwargs):
     """Run code on the kernel without echoing it; returns kernel.ExecResult."""
     from . import kernel
@@ -2122,7 +2179,7 @@ def _code_from(args) -> str:
             raise UsageError("Give code either with -f FILE or after --, not both.")
         try:
             # UTF-8, stdin as bytes: sys.stdin's own decoding follows the console code page on
-            # Windows (cp1252 turns "é" into "Ã©"). utf-8-sig drops the BOM that Windows PowerShell
+            # Windows (cp1252 turns an e-acute, U+00E9, into two characters). utf-8-sig drops the BOM that Windows PowerShell
             # 5.1 writes (Out-File, Set-Content -Encoding UTF8); on the kernel it is a SyntaxError.
             if args.file == "-":
                 return sys.stdin.buffer.read().decode("utf-8-sig")
@@ -2189,7 +2246,7 @@ def _emit(_name, _chunk):
     _dst.write(_dec[_name].decode(_chunk))
     _dst.flush()
 _p = _sp.Popen({argv!r}, cwd={cwd!r}, stdin=_sp.DEVNULL, stdout=_sp.PIPE, stderr={stderr}, start_new_session=True)
-_box, _done, _dec = _q.Queue({QUEUED_CHUNKS!r}), _th.Event(), {{}}
+_box, _done, _dec = _q.Queue({QUEUED_CHUNKS!r}), _th.Event(), dict()
 try:
     for _name in {streams}:
         _dec[_name] = _cd.getincrementaldecoder('utf-8')('replace')
@@ -2478,19 +2535,142 @@ def upload_bytes(profile: Profile, name: str, remote: str, data: bytes) -> None:
     upload_stream(profile, name, remote, io.BytesIO(data), len(data))
 
 
+def _sha256_file(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for piece in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
+def _join_parts_code(parts_dir: str, count: int, remote: str, size: int, sha256: str) -> str:
+    """A cell that joins the uploaded parts into /remote atomically, checks size and SHA-256, removes the parts."""
+    return (
+        "import hashlib, json, os, shutil\n"
+        f"d, n, dst, size, want = {('/' + parts_dir)!r}, {count}, {('/' + remote)!r}, {size}, {sha256!r}\n"
+        "r = {'ok': False}\n"
+        "try:\n"
+        "    os.makedirs(os.path.dirname(dst) or '/', exist_ok=True)\n"
+        "    tmp = dst + '.gc_put'\n"
+        "    h = hashlib.sha256()\n"
+        "    with open(tmp, 'wb') as out:\n"
+        "        for i in range(n):\n"
+        "            with open(os.path.join(d, 'p%06d' % i), 'rb') as part:\n"
+        "                while True:\n"
+        "                    b = part.read(1 << 20)\n"
+        "                    if not b: break\n"
+        "                    h.update(b); out.write(b)\n"
+        "    got = os.path.getsize(tmp)\n"
+        "    if got != size or h.hexdigest() != want:\n"
+        "        os.unlink(tmp)\n"
+        "        r.update(cause='mismatch', bytes=got, sha256=h.hexdigest())\n"
+        "    else:\n"
+        "        os.replace(tmp, dst)\n"
+        "        r.update(ok=True, bytes=got, sha256=want)\n"
+        "finally:\n"
+        "    shutil.rmtree(d, ignore_errors=True)\n"
+        "print('GCP_RESULT ' + json.dumps(r))\n")
+
+
+def upload_parallel(profile: Profile, name: str, remote: str, local: Path, size: int, *, streams: int,
+                    part: int = TRANSFER_PART) -> dict:
+    """Upload `local` as parts in parallel through the contents API, then join and verify them on the runtime.
+
+    Each part is one request (its own file under /tmp), retried PART_RETRIES times; the runtime joins them in
+    order into a temporary file beside /remote, checks its size and SHA-256 against this file's, and only then
+    renames it into place: a cut or mismatched upload never replaces what was there.
+    """
+    import secrets
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+
+    from .measure import parse_result
+
+    sha256 = _sha256_file(local)
+    count = max(1, -(-size // part))
+    parts_dir = f"tmp/gc_put_{secrets.token_hex(6)}"
+    local_state = threading.local()
+
+    def client():
+        if getattr(local_state, "client", None) is None:
+            local_state.client = _contents(profile, name)
+        return local_state.client
+
+    def send(index: int) -> None:
+        with open(local, "rb") as stream:
+            stream.seek(index * part)
+            piece = stream.read(part)
+        expected = min(part, size - index * part)
+        if len(piece) != expected:
+            raise GcError("upload_source_changed", f"The local file changed during the upload (part {index}).",
+                          hint="Retry once nothing is writing to it; the remote file was not replaced.")
+        path = f"{parts_dir}/p{index:06d}"
+        payload = {"name": path.rsplit("/", 1)[-1], "path": path, "type": "file", "format": "base64",
+                   "content": base64.b64encode(piece).decode("ascii"), "chunk": 1}
+        for attempt in range(PART_RETRIES + 1):
+            try:
+                client()._request("PUT", path, json_data=payload)
+                return
+            except (requests.RequestException, FileNotFoundError) as error:
+                local_state.client = None
+                if attempt == PART_RETRIES:
+                    raise GcError("upload_failed", f"Part {index} of /{remote} failed {PART_RETRIES + 1} times: "
+                                                   f"{error}") from None
+
+    try:
+        _contents(profile, name)._request("PUT", parts_dir, json_data={"type": "directory"})
+    except (requests.RequestException, FileNotFoundError) as error:
+        raise GcError("upload_failed", f"Could not make /{parts_dir} on '{name}': {error}") from None
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(streams, count))) as pool:
+            for future in [pool.submit(send, i) for i in range(count)]:
+                future.result()
+    except BaseException:
+        with contextlib.suppress(Exception):
+            _exec_capture(profile, name, f"import shutil; shutil.rmtree({('/' + parts_dir)!r}, ignore_errors=True)", 60,
+                          history=False)
+        raise
+    result = _exec_capture(profile, name, _join_parts_code(parts_dir, count, remote, size, sha256), 600,
+                           history=False)
+    joined = parse_result(result.stdout or "") or {}
+    if not joined.get("ok"):
+        raise GcError("upload_failed", f"The parts of /{remote} did not join into this file "
+                                       f"({joined.get('cause') or 'no answer from the kernel'}); nothing was replaced.",
+                      details={"expected": {"bytes": size, "sha256": sha256},
+                               "got": {k: joined.get(k) for k in ("bytes", "sha256")},
+                               "stderr": (result.stderr or "")[-400:]})
+    return {"parts": count, "streams": max(1, min(streams, count)), "sha256": sha256}
+
+
 def cmd_put(args, out: Output):
+    import time
+
     profile = _resolve_profile(args)
     name, _s, _e = _named(profile, args.target)
     local = Path(args.local)
     if not local.is_file():
         raise UsageError(f"{local} is not a file.")
+    if not 1 <= args.streams <= 32:
+        raise UsageError("--streams takes 1 to 32.")
     target = args.remote or f"/content/{local.name}"
     remote = _remote(target + local.name if target.endswith("/") else target)
     size = local.stat().st_size
-    with open(local, "rb") as stream:
-        upload_stream(profile, name, remote, stream, size)
-    out.result({"profile": profile.name, "name": name, "local": str(local), "remote": "/" + remote, "bytes": size},
-               lambda d: print(f"uploaded {d['local']} -> {d['remote']} ({d['bytes']} bytes)"))
+    started = time.monotonic()
+    extra: dict = {"streams": 1}
+    if args.streams > 1 and size > TRANSFER_PART:
+        extra = upload_parallel(profile, name, remote, local, size, streams=args.streams)
+    else:
+        with open(local, "rb") as stream:
+            upload_stream(profile, name, remote, stream, size)
+    seconds = time.monotonic() - started
+    out.result({"profile": profile.name, "name": name, "local": str(local), "remote": "/" + remote, "bytes": size,
+                **extra, "seconds": round(seconds, 2), "mbPerSecond": round(size / seconds / 1e6, 2) if seconds else None},
+               lambda d: print(f"uploaded {d['local']} -> {d['remote']} ({d['bytes']} bytes, {d['seconds']} s"
+                               + (f", {d['streams']} streams" if d.get("streams", 1) > 1 else "") + ")"))
 
 
 def _local_name(name: str) -> str:
@@ -2548,28 +2728,181 @@ def _download(profile: Profile, name: str, remote: str, local: Path) -> int:
     return len(data)
 
 
+def _download_ranges(profile: Profile, name: str, remote: str, local: Path, streams: int) -> int | None:
+    """Download with parallel byte ranges from the /files route. None when it does not apply (no range support,
+    a small file, a hidden one): the caller then streams it in one request."""
+    import tempfile
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.parse import quote
+
+    import requests
+
+    from .colab import CLIENT_AGENT
+    from .fsutil import _replace_with_retry
+    from .kernel import _fresh_state
+
+    _store_, state = _fresh_state(profile, name)
+    url = f"{state.url.rstrip('/')}/files/{quote(remote, safe='/')}"
+    params = {"authuser": "0", "colab-runtime-proxy-token": state.token}
+    headers = {"X-Colab-Runtime-Proxy-Token": state.token, "X-Colab-Client-Agent": CLIENT_AGENT}
+    try:
+        with requests.get(url, params=params, headers={**headers, "Range": "bytes=0-0"}, stream=True,
+                          timeout=(30, 60), allow_redirects=False) as probe:
+            total_text = (probe.headers.get("Content-Range") or "").rpartition("/")[2]
+            if probe.status_code != 206 or not total_text.isdigit():
+                return None
+    except requests.RequestException:
+        return None
+    total = int(total_text)
+    if total < 2 * TRANSFER_PART:
+        return None
+    count = -(-total // TRANSFER_PART)
+    local.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=f".{local.name}.", suffix=".tmp", dir=local.parent)
+    os.close(fd)
+    sessions = threading.local()
+
+    def fetch(index: int) -> None:
+        start = index * TRANSFER_PART
+        end = min(total, start + TRANSFER_PART) - 1
+        for attempt in range(PART_RETRIES + 1):
+            try:
+                session = getattr(sessions, "s", None) or requests.Session()
+                sessions.s = session
+                response = session.get(url, params=params, headers={**headers, "Range": f"bytes={start}-{end}"},
+                                       timeout=(30, 300), allow_redirects=False)
+                if response.status_code != 206 or len(response.content) != end - start + 1:
+                    raise requests.RequestException(f"HTTP {response.status_code}, {len(response.content)} bytes")
+                with open(temp, "r+b") as sink:
+                    sink.seek(start)
+                    sink.write(response.content)
+                return
+            except requests.RequestException as error:
+                sessions.s = None
+                if attempt == PART_RETRIES:
+                    raise GcError("download_failed", f"Range {start}-{end} of /{remote} failed: {error}") from None
+
+    try:
+        with open(temp, "r+b") as sink:
+            sink.truncate(total)
+        with ThreadPoolExecutor(max_workers=max(1, min(streams, count))) as pool:
+            for future in [pool.submit(fetch, i) for i in range(count)]:
+                future.result()
+        with open(temp, "r+b") as sink:
+            os.fsync(sink.fileno())
+        _replace_with_retry(temp, local)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+    return total
+
+
 def cmd_get(args, out: Output):
+    import time
+
     profile = _resolve_profile(args)
     name, _s, _e = _named(profile, args.target)
+    if not 1 <= args.streams <= 32:
+        raise UsageError("--streams takes 1 to 32.")
     remote = _remote(args.remote)
     local = Path(args.local) if args.local else Path(_local_name(PurePosixPath(remote).name))
     if local.is_dir():
         local = local / _local_name(PurePosixPath(remote).name)
+    started = time.monotonic()
+    streams = 1
     try:
-        size = _download(profile, name, remote, local)
+        size = _download_ranges(profile, name, remote, local, args.streams) if args.streams > 1 else None
+        if size is None:
+            size = _download(profile, name, remote, local)
+        else:
+            streams = args.streams
     except OSError as error:
         raise GcError("local_write_failed", f"Cannot write {local}: {error}",
                       hint="Give a LOCAL path this machine accepts.", exit_code=2) from None
-    out.result({"profile": profile.name, "name": name, "remote": "/" + remote, "local": str(local), "bytes": size},
-               lambda d: print(f"downloaded {d['remote']} -> {d['local']} ({d['bytes']} bytes)"))
+    seconds = time.monotonic() - started
+    out.result({"profile": profile.name, "name": name, "remote": "/" + remote, "local": str(local), "bytes": size,
+                "streams": streams, "seconds": round(seconds, 2),
+                "mbPerSecond": round(size / seconds / 1e6, 2) if seconds else None},
+               lambda d: print(f"downloaded {d['remote']} -> {d['local']} ({d['bytes']} bytes, {d['seconds']} s)"))
+
+
+def _fetch_code(url: str, remote: str, sha256: str | None, timeout: float) -> str:
+    """A cell that downloads URL into /remote on the runtime (curl, else urllib), atomically and checked."""
+    return (
+        "import hashlib, json, os, shutil, subprocess, time, urllib.request\n"
+        f"url, dst, want, limit = {url!r}, {('/' + remote)!r}, {sha256!r}, {timeout!r}\n"
+        "os.makedirs(os.path.dirname(dst) or '/', exist_ok=True)\n"
+        "tmp = dst + '.gc_fetch'\n"
+        "r = {'ok': False}\n"
+        "t0 = time.monotonic()\n"
+        "try:\n"
+        "    curl = shutil.which('curl')\n"
+        "    if curl:\n"
+        "        p = subprocess.run([curl, '-fsSL', '--retry', '3', '--max-time', str(int(limit)), '-o', tmp, url],\n"
+        "                           capture_output=True, text=True)\n"
+        "        if p.returncode != 0:\n"
+        "            raise RuntimeError('curl exit %d: %s' % (p.returncode, p.stderr.strip()[-300:]))\n"
+        "    else:\n"
+        "        with urllib.request.urlopen(url, timeout=60) as resp, open(tmp, 'wb') as out:\n"
+        "            shutil.copyfileobj(resp, out, 1 << 20)\n"
+        "    h = hashlib.sha256()\n"
+        "    with open(tmp, 'rb') as f:\n"
+        "        for b in iter(lambda: f.read(1 << 20), b''): h.update(b)\n"
+        "    size = os.path.getsize(tmp)\n"
+        "    secs = time.monotonic() - t0\n"
+        "    if want and h.hexdigest() != want.lower():\n"
+        "        os.unlink(tmp)\n"
+        "        r.update(reason='checksum_mismatch', sha256=h.hexdigest(), bytes=size)\n"
+        "    else:\n"
+        "        os.replace(tmp, dst)\n"
+        "        r.update(ok=True, path=dst, bytes=size, sha256=h.hexdigest(), seconds=round(secs, 2),\n"
+        "                 mbPerSecond=round(size / secs / 1e6, 2) if secs else None)\n"
+        "except Exception as e:\n"
+        "    if os.path.exists(tmp): os.unlink(tmp)\n"
+        "    r.update(reason='fetch_failed', message='%s: %s' % (type(e).__name__, e))\n"
+        "print('GCP_RESULT ' + json.dumps(r))\n")
+
+
+def cmd_fetch(args, out: Output):
+    from urllib.parse import urlsplit
+
+    from .measure import parse_result
+
+    profile = _resolve_profile(args)
+    name, _s, _e = _named(profile, args.target)
+    parts = urlsplit(args.url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise UsageError("fetch takes an http:// or https:// URL.")
+    if args.sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", args.sha256):
+        raise UsageError("--sha256 takes 64 hex digits.")
+    base = PurePosixPath(parts.path).name or "download"
+    target = args.remote or f"/content/{base}"
+    remote = _remote(target + base if target.endswith("/") else target)
+    out.info(f"'{name}' is downloading it itself...")
+    result = _exec_capture(profile, name, _fetch_code(args.url, remote, args.sha256, args.timeout),
+                           args.timeout + 120, history=False)
+    data = parse_result(result.stdout or "") or {"reason": "fetch_failed", "message": "no answer from the kernel"}
+    ok = data.pop("ok", False)
+    error = None
+    if not ok:
+        reason = data.get("reason") or "fetch_failed"
+        error = {"reason": reason, "message": f"'{name}' could not fetch the URL ({reason})"
+                 + (f": {data['message']}" if data.get("message") else "") + "; nothing was replaced."}
+    out.result({"profile": profile.name, "name": name, "remote": "/" + remote, **data},
+               lambda d: print(f"fetched -> {d['remote']} ({d.get('bytes')} bytes, {d.get('mbPerSecond')} MB/s)"),
+               error=error)
 
 
 # ---- keep-alive ---------------------------------------------------------------------------------------
 
-def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str, max_hours: float, out: Output):
+def _keepalive_start(profile: Profile, name: str, *, interval: float, mode: str, max_hours: float, out: Output,
+                     release_at_end: bool = False, drive_token: bool = False):
     from . import keepalive
 
-    status = keepalive.start(profile, name, interval_minutes=interval, mode=mode, max_hours=max_hours)
+    status = keepalive.start(profile, name, interval_minutes=interval, mode=mode, max_hours=max_hours,
+                             release_at_end=release_at_end, drive_token=drive_token)
     state = _local_sessions(profile).get(name)
     reclaim = (_runtime_timing(profile, state.endpoint)["expectedReclaimAt"]
                if state else None)
@@ -2681,6 +3014,7 @@ def cmd_keepalive(args, out: Output):
     profile = _resolve_profile(args)
     if args.action == "run":  # the detached supervisor itself
         return keepalive.run(profile, args.target, interval_minutes=args.interval, mode=args.mode,
+                             release_at_end=args.release_at_end, drive_token=args.drive_token,
                              max_hours=args.max_hours, endpoint=args.endpoint, spawn_token=args.spawn_token)
     if args.action == "resume":
         return _keepalive_resume(profile, out)
@@ -2698,6 +3032,7 @@ def cmd_keepalive(args, out: Output):
             raise UsageError("--max-hours must be more than 0 and at most 168.")
         name, _s, _e = _named(profile, args.target)
         status = _keepalive_start(profile, name, interval=args.interval, mode=args.mode,
+                                  release_at_end=args.release_at_end, drive_token=args.drive_token,
                                   max_hours=args.max_hours, out=out)
     else:
         name = args.target if args.target else _named(profile, None)[0]
@@ -2711,7 +3046,7 @@ def register():
 
     HANDLERS.update({
         "up": cmd_up, "adopt": cmd_adopt, "ps": cmd_ps, "down": cmd_down, "exec": cmd_exec, "sh": cmd_sh, "ssh": cmd_ssh,
-        "proxy": cmd_proxy, "ssh-config": cmd_ssh_config, "put": cmd_put, "get": cmd_get,
+        "proxy": cmd_proxy, "ssh-config": cmd_ssh_config, "put": cmd_put, "get": cmd_get, "fetch": cmd_fetch,
         "keepalive": cmd_keepalive,
     })
 

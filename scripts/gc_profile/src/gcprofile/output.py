@@ -44,6 +44,15 @@ class Output:
         if not self.quiet:
             print(message, file=sys.stderr, flush=True)
 
+    def event(self, event_name: str, **fields) -> None:
+        """One JSON line on stderr in JSON mode (an agent relays it while the command waits); nothing otherwise."""
+        if self.json:
+            import json
+
+            from .errors import redact
+
+            print(json.dumps(redact({"event": event_name, **fields})), file=sys.stderr, flush=True)
+
     def warn(self, message: str) -> None:
         prefix = "\x1b[33mwarn\x1b[0m" if self.color else "warn"
         print(f"{prefix}: {message}", file=sys.stderr, flush=True)

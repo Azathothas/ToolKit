@@ -9,7 +9,7 @@ import json
 import os
 import subprocess
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -439,8 +439,13 @@ def test_the_spawn_path_shows_in_status_the_resume_log_and_doctor(colab, run_cli
     from gcprofile.config import data_dir
 
     session("dev", "m-s-1")
+    from gcprofile.fsutil import iso
+
+    # Started an hour ago, so its --max-hours deadline is ahead whatever day the suite runs (a fixed date
+    # here expired on 2026-12-10 and the supervisor was then "not resumed: max_hours").
+    started = iso(datetime.now(timezone.utc) - timedelta(hours=1))
     keepalive._merge(profile(), "dev", state="running", pid=2 ** 30, endpoint="m-s-1", intervalMinutes=20,
-                     mode="exec", startedAt="2026-12-08T00:00:00Z", maxHours=48)
+                     mode="exec", startedAt=started, maxHours=48)
     warning = "could not leave this process's job (no breakaway, WMI failed: OSError: blocked); ..."
     monkeypatch.setattr(spawn, "spawn_detached",
                         lambda argv, **k: {"pid": os.getpid(), "path": "in_job", "warning": warning})

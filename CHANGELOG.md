@@ -21,6 +21,14 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-10
+
+### 2026-12-10T16:48:01Z: `scripts/gc_profile/` drives Google Colab runtimes, and reaches Drive with no click
+
+**Record:** `TOOL-43` in [`TODO/tooling.md`](TODO/tooling.md).
+**Deployed:** no deploy, and no tag. vps-setup runs it by path, and its row in
+[`docs/consumers.md`](docs/consumers.md) says what it changes.
+
 ## 2026-12-08
 
 ### 2026-12-08T02:26:31Z: `host.sh` unit firewall deletes its own route rule with ufw's route syntax

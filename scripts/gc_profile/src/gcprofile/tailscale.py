@@ -39,8 +39,8 @@ from .output import Output, kv
 
 VERSION = "1.106.4"
 SHA256 = {
-    "amd64": "b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1",
-    "arm64": "60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d",
+    "amd64": "b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1",  # PINNED_SHA256
+    "arm64": "60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d",  # PINNED_SHA256
 }
 TAILNET_API = "https://api.tailscale.com/api/v2/tailnet/-/keys"
 OAUTH_TOKEN_URL = "https://api.tailscale.com/api/v2/oauth/token"
@@ -104,7 +104,7 @@ def tun_ready(sock, daemon):
     try:
         r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'status', '--json'], capture_output=True,
                            text=True, timeout=10)
-        state = json.loads(r.stdout or '{{}}').get('BackendState')
+        state = (json.loads(r.stdout) if r.stdout else dict()).get('BackendState')
     except Exception as error:
         return 'status failed: ' + type(error).__name__
     if not state or state == 'NoState':
@@ -192,6 +192,9 @@ def add_commands(add) -> None:
                    help="try a TUN device first (makes /dev/net/tun with mknod if missing), falling back to "
                         "userspace networking and saying why; unverified on Colab, whose runtime lacks "
                         "CAP_NET_ADMIN (measured), so expect the fallback there")
+    p.add_argument("--release-on-failure", action="store_true",
+                   help="up: if the join fails, release the runtime (verified gone) instead of leaving it billing; "
+                        "the answer says so either way (details.assigned, details.released)")
     p.add_argument("--proxy", type=int, nargs="?", const=PROXY_PORT, metavar="PORT",
                    help=f"also run tailscaled's SOCKS5 and HTTP proxy on localhost:PORT (default {PROXY_PORT}); off "
                         "by default: any process on the runtime, and a nested guest that reaches its loopback, "
@@ -319,7 +322,7 @@ local = {local_tarball!r}
 base = {BASE!r}
 def result(**fields):
     print('GCP_RESULT ' + json.dumps(fields))
-arch = {{'x86_64': 'amd64', 'aarch64': 'arm64'}}.get(platform.machine())
+arch = dict(x86_64='amd64', aarch64='arm64').get(platform.machine())
 binary = os.path.join(base, 'tailscale')
 marker = os.path.join(base, 'version')
 current = open(marker).read().strip() if os.path.exists(marker) and os.path.exists(binary) else None
@@ -348,7 +351,7 @@ else:
             open(path, 'wb').write(data)
             # The 'data' filter (3.12+, and security releases before) refuses links and special
             # files; 3.14 defaults to it. Asking for it also silences 3.13's DeprecationWarning.
-            safe = {{'filter': 'data'}} if hasattr(tarfile, 'data_filter') else {{}}
+            safe = dict(filter='data') if hasattr(tarfile, 'data_filter') else dict()
             with tarfile.open(path) as tar:
                 for member in tar.getmembers():
                     if member.name.endswith(('/tailscale', '/tailscaled')):
@@ -417,8 +420,8 @@ finally:
     os.unlink(keyfile)
 print(r.stdout[-500:], r.stderr[-500:])
 s = subprocess.run([binary, '--socket', sock, 'status', '--json'], capture_output=True, text=True)
-info = json.loads(s.stdout) if s.returncode == 0 else {{}}
-me = info.get('Self') or {{}}
+info = json.loads(s.stdout) if s.returncode == 0 else dict()
+me = info.get('Self') or dict()
 print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'),
                                    'hostname': me.get('HostName'), 'socket': sock, 'proxy': proxy_port(),
                                    'networking': networking(), 'tunFallback': fallback}}))
@@ -476,7 +479,7 @@ def daemons():
         if argv and argv[0] == {BASE + '/tailscaled'!r}.encode():
             found.append(int(pid))
     return found
-result = {{'socket': sock, 'socketExists': os.path.exists(sock), 'daemons': len(daemons())}}
+result = dict(socket=sock, socketExists=os.path.exists(sock), daemons=len(daemons()))
 if not result['daemons']:
     result.update(ok=False, reason='tailscaled_gone')
 elif not result['socketExists']:
@@ -503,8 +506,8 @@ import json, os, subprocess
 {GUEST_PROXY_PORT}
 {GUEST_NETWORKING}
 r = subprocess.run([{BASE + '/tailscale'!r}, '--socket', sock, 'status', '--json'], capture_output=True, text=True)
-info = json.loads(r.stdout) if r.returncode == 0 else {{}}
-me = info.get('Self') or {{}}
+info = json.loads(r.stdout) if r.returncode == 0 else dict()
+me = info.get('Self') or dict()
 print('GCP_RESULT ' + json.dumps({{'ok': r.returncode == 0, 'backend': info.get('BackendState'),
                                   'ips': me.get('TailscaleIPs'), 'dns': me.get('DNSName'), 'socket': sock,
                                   'proxy': proxy_port(), 'networking': networking()}}))
@@ -751,6 +754,108 @@ def leave_before_release(profile, name: str | None, endpoint: str, out: Output, 
     return answer
 
 
+def _join(args, out: Output, profile, name: str, endpoint: str, hostname: str, tags: list[str]):
+    """tailscale up's work; returns (the guest's answer, the failure reason when it is not ok)."""
+    from . import ledger
+    from .measure import parse_result
+    from .runtimes import _contents, _exec_capture
+
+    key = source = minter = None
+    secret = _read_key(args.api_key_file, "TS_API_KEY_FILE", ("tskey-api-", "tskey-client-"))
+    if secret is None:
+        found = _read_key(args.authkey_file, "TS_AUTH_KEY_FILE", ("tskey-auth-", "tskey-client-"))
+        if found is not None and found.startswith("tskey-client-"):
+            secret = found  # an OAuth client secret: mint with it, never send it to the runtime
+        elif found is not None:
+            key, source = found, "file"
+        del found
+    if secret is not None:
+        if not tags:
+            raise UsageError("Minting a key needs at least one --tag (ephemeral nodes should be tagged; a key "
+                             "minted through an OAuth client must be).")
+        key, minter = mint(secret, tags, f"gc_profile {hostname}")
+        source = "minted"
+        del secret
+    if not key:
+        raise UsageError("Give --api-key-file (preferred: an API access token or an OAuth client secret) or "
+                         "--authkey-file.")
+    mode = "TUN, else userspace" if args.tun else "userspace"
+    out.info(f"Joining {hostname} to the tailnet ({mode} networking, key: {source})...")
+    import base64
+    import secrets
+
+    release = pin()
+    installed = parse_result(_exec_capture(profile, name, guest_install_code(release), 600,
+                                           history=False).stdout or "") or {"ok": False}
+    if not installed.get("ok") and installed.get("reason") == "pin_unavailable":
+        # The runtime cannot reach the release host: fetch it here and push it over.
+        out.info("The runtime cannot download tailscale; sending it from this machine...")
+        from .runtimes import upload_bytes
+
+        staged_tarball = f"tmp/gc_ts_{secrets.token_hex(8)}.tgz"
+        upload_bytes(profile, name, staged_tarball, host_tarball(release, installed.get("arch") or "amd64"))
+        installed = parse_result(_exec_capture(profile, name, guest_install_code(release, "/" + staged_tarball),
+                                               600, history=False).stdout or "") or {"ok": False}
+    if not installed.get("ok"):
+        del key
+        raise GcError(installed.get("reason") or "tailscale_install_failed",
+                      f"tailscale could not be installed on '{name}'.", details=installed)
+    staged = f"tmp/gc_ts_{secrets.token_hex(8)}.key"
+    client = _contents(profile, name)
+    try:
+        client._request("PUT", staged, json_data={
+            "name": staged.rsplit("/", 1)[-1], "path": staged, "type": "file", "format": "base64",
+            "content": base64.b64encode(key.encode()).decode("ascii")})
+    except Exception as error:  # requests errors quote the proxy URL; GcError redacts it
+        raise GcError("upload_failed", f"Could not stage the key on '{name}': {error}") from None
+    finally:
+        del key
+    try:
+        result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh, args.proxy,
+                                                            tags, tun=args.tun), 600, history=False)
+    finally:
+        # The guest deletes the key as soon as it reads it; if the exec never
+        # got that far, the key must not stay on the runtime's disk.
+        with contextlib.suppress(Exception):
+            client._request("DELETE", staged)
+    data = parse_result(result.stdout or "") or {"ok": False}
+    data["version"] = installed.get("version")
+    if data.get("ok") and data.get("proxy") != args.proxy:
+        # tailscaled was already running (an earlier join): it keeps the proxy it was started with.
+        out.warn(f"tailscaled on '{name}' was already running "
+                 + (f"with its proxy on localhost:{data['proxy']}" if data.get("proxy") else "without a proxy")
+                 + f"; to change that: gc_profile -p {profile.name} tailscale down {name}, then up again.")
+    if args.tun and data.get("tunFallback"):
+        out.warn(f"TUN mode did not work on '{name}' ({data['tunFallback']}); tailscaled runs with userspace "
+                 "networking instead (outbound tailnet connections need --proxy).")
+    elif args.tun and data.get("ok") and data.get("networking") == "userspace":
+        out.warn(f"tailscaled on '{name}' was already running with userspace networking; to try TUN: "
+                 f"gc_profile -p {profile.name} tailscale down {name}, then up --tun again.")
+    if data.get("ok"):
+        ledger.record("tailscale.join", profile=profile.name, name=name, endpoint=endpoint,
+                      key=f"ts/{endpoint}", hostname=hostname, ips=data.get("ips"), keySource=source,
+                      minter=minter, tags=tags or None, socket=data.get("socket"),
+                      version=installed.get("version"), networking=data.get("networking"),
+                      tunRequested=True if args.tun else None, tunFallback=data.get("tunFallback"))
+    else:
+        data["tail"] = (result.stdout or "")[-600:]
+    failure = "tailscale_join_failed"
+    return data, failure
+
+
+def _held(profile, name: str, endpoint: str) -> dict:
+    return {"profile": profile.name, "name": name, "endpoint": endpoint, "assigned": True,
+            "release": f"gc_profile -p {profile.name} down {name}"}
+
+
+def _release_failed(profile, name: str, out: Output) -> dict:
+    """--release-on-failure: `down NAME`, as its own command would, and what came of it."""
+    from .runtimes import release_by_name
+
+    out.info(f"Releasing '{name}' after the failed join (--release-on-failure)...")
+    return release_by_name(profile, name, out)
+
+
 def cmd_tailscale(args, out: Output):
     from . import ledger
     from .measure import parse_result
@@ -767,87 +872,20 @@ def cmd_tailscale(args, out: Output):
         raise UsageError("--tag goes with tailscale up.")
     if args.tun and args.action != "up":
         raise UsageError("--tun goes with tailscale up.")
+    if getattr(args, "release_on_failure", False) and args.action != "up":
+        raise UsageError("--release-on-failure goes with tailscale up.")
     if args.action == "up":
-        key = source = minter = None
-        secret = _read_key(args.api_key_file, "TS_API_KEY_FILE", ("tskey-api-", "tskey-client-"))
-        if secret is None:
-            found = _read_key(args.authkey_file, "TS_AUTH_KEY_FILE", ("tskey-auth-", "tskey-client-"))
-            if found is not None and found.startswith("tskey-client-"):
-                secret = found  # an OAuth client secret: mint with it, never send it to the runtime
-            elif found is not None:
-                key, source = found, "file"
-            del found
-        if secret is not None:
-            if not tags:
-                raise UsageError("Minting a key needs at least one --tag (ephemeral nodes should be tagged; a key "
-                                 "minted through an OAuth client must be).")
-            key, minter = mint(secret, tags, f"gc_profile {hostname}")
-            source = "minted"
-            del secret
-        if not key:
-            raise UsageError("Give --api-key-file (preferred: an API access token or an OAuth client secret) or "
-                             "--authkey-file.")
-        mode = "TUN, else userspace" if args.tun else "userspace"
-        out.info(f"Joining {hostname} to the tailnet ({mode} networking, key: {source})...")
-        import base64
-        import secrets
-
-        release = pin()
-        installed = parse_result(_exec_capture(profile, name, guest_install_code(release), 600,
-                                               history=False).stdout or "") or {"ok": False}
-        if not installed.get("ok") and installed.get("reason") == "pin_unavailable":
-            # The runtime cannot reach the release host: fetch it here and push it over.
-            out.info("The runtime cannot download tailscale; sending it from this machine...")
-            from .runtimes import upload_bytes
-
-            staged_tarball = f"tmp/gc_ts_{secrets.token_hex(8)}.tgz"
-            upload_bytes(profile, name, staged_tarball, host_tarball(release, installed.get("arch") or "amd64"))
-            installed = parse_result(_exec_capture(profile, name, guest_install_code(release, "/" + staged_tarball),
-                                                   600, history=False).stdout or "") or {"ok": False}
-        if not installed.get("ok"):
-            del key
-            raise GcError(installed.get("reason") or "tailscale_install_failed",
-                          f"tailscale could not be installed on '{name}'.", details=installed)
-        staged = f"tmp/gc_ts_{secrets.token_hex(8)}.key"
-        client = _contents(profile, name)
         try:
-            client._request("PUT", staged, json_data={
-                "name": staged.rsplit("/", 1)[-1], "path": staged, "type": "file", "format": "base64",
-                "content": base64.b64encode(key.encode()).decode("ascii")})
-        except Exception as error:  # requests errors quote the proxy URL; GcError redacts it
-            raise GcError("upload_failed", f"Could not stage the key on '{name}': {error}") from None
-        finally:
-            del key
-        try:
-            result = _exec_capture(profile, name, guest_up_code("/" + staged, hostname, not args.no_ssh, args.proxy,
-                                                                tags, tun=args.tun), 600, history=False)
-        finally:
-            # The guest deletes the key as soon as it reads it; if the exec never
-            # got that far, the key must not stay on the runtime's disk.
-            with contextlib.suppress(Exception):
-                client._request("DELETE", staged)
-        data = parse_result(result.stdout or "") or {"ok": False}
-        data["version"] = installed.get("version")
-        if data.get("ok") and data.get("proxy") != args.proxy:
-            # tailscaled was already running (an earlier join): it keeps the proxy it was started with.
-            out.warn(f"tailscaled on '{name}' was already running "
-                     + (f"with its proxy on localhost:{data['proxy']}" if data.get("proxy") else "without a proxy")
-                     + f"; to change that: gc_profile -p {profile.name} tailscale down {name}, then up again.")
-        if args.tun and data.get("tunFallback"):
-            out.warn(f"TUN mode did not work on '{name}' ({data['tunFallback']}); tailscaled runs with userspace "
-                     "networking instead (outbound tailnet connections need --proxy).")
-        elif args.tun and data.get("ok") and data.get("networking") == "userspace":
-            out.warn(f"tailscaled on '{name}' was already running with userspace networking; to try TUN: "
-                     f"gc_profile -p {profile.name} tailscale down {name}, then up --tun again.")
-        if data.get("ok"):
-            ledger.record("tailscale.join", profile=profile.name, name=name, endpoint=endpoint,
-                          key=f"ts/{endpoint}", hostname=hostname, ips=data.get("ips"), keySource=source,
-                          minter=minter, tags=tags or None, socket=data.get("socket"),
-                          version=installed.get("version"), networking=data.get("networking"),
-                          tunRequested=True if args.tun else None, tunFallback=data.get("tunFallback"))
-        else:
-            data["tail"] = (result.stdout or "")[-600:]
-        failure = "tailscale_join_failed"
+            data, failure = _join(args, out, profile, name, endpoint, hostname, tags)
+        except GcError as error:
+            # The runtime was assigned before this and bills until released: every failure names it, so a script
+            # that lost its own record (a host file written only after the join) can still release it by name.
+            error.details = {**error.details, **_held(profile, name, endpoint)}
+            if args.release_on_failure:
+                error.details.update(_release_failed(profile, name, out))
+            raise
+        if not data.get("ok") and args.release_on_failure:
+            data["release"] = _release_failed(profile, name, out)
     elif args.action == "down":
         raised: list[GcError] = []
         left = leave(profile, name, endpoint, retry=False, errors=raised)
@@ -882,6 +920,12 @@ def cmd_tailscale(args, out: Output):
         error = {"reason": reason, "message": f"tailscale {args.action} on '{name}' failed ({reason})"
                  + (f": {data['message']}." if data.get("message") else "."),
                  "details": {k: v for k, v in data.items() if k in ("tail", "stderr", "stdout", "socket", "daemons")}}
+        if args.action == "up":
+            error["details"].update(_held(profile, name, endpoint))
+            error["details"].update(data.get("release") or {})
+            error["hint"] = (f"The runtime is still assigned and bills: retry, or release it with gc_profile -p "
+                             f"{profile.name} down {name}." if not (data.get("release") or {}).get("released")
+                             else "The runtime was released (--release-on-failure).")
     out.result({"profile": profile.name, "name": name, "hostname": hostname, step: done, **data},
                lambda d: print(kv([(k, json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in d.items()])),
                error=error)

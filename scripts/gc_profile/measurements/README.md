@@ -1,16 +1,11 @@
-# Measurements: Colab Pro CPU runtimes (2026-12-08)
+# Measurements: Colab Pro CPU runtimes
 
 Live runs made with `gc_profile` 1.0.0 (official `google-colab-cli` 0.8.1)
 on one Colab **Pro** account. Every runtime was created and released through
-the ledger (`~/.gc_profiles.d/ledger.jsonl`). Raw data sits next to this file:
-
-| directory | what |
-| --- | --- |
-| [`runs/`](runs/) | `measure run --shape all --count 2 --only probe,bench,podutils`: 4 full runs |
-| [`lottery/`](lottery/) | `measure run --shape all --count 8 --only probe`: which hardware an allocation gets |
-| [`experiments/`](experiments/) | `measure concurrency`, `measure lifetime`, `up --cpu` |
-| [`fleet/`](fleet/) | `measure run --only probe` for the vps-setup fleet workers: the probe's `fleet` section (init, devices, mounts, cgroups, kernel hardening, an unauthenticated Jupyter API) |
-| [`summary.md`](summary.md) | `measure summarize --markdown` over `runs/` |
+the ledger (`~/.gc_profiles.d/ledger.jsonl`). The raw run directories (`runs/`, `lottery/`,
+`experiments/`, `fleet/`) were not carried into this repository: they name the accounts.
+[`summary.md`](summary.md) is `measure summarize --markdown` over `runs/`, with the
+account names replaced. The two accounts are `acct1` and `acct2` below.
 
 Each run directory has `manifest.json` (timings, meter samples, release
 proof), `probe.json`, `bench.json`, `podutils.json` and the raw guest logs.
@@ -138,37 +133,35 @@ own maximum (not reached here).
 
 ## Fleet probe (`fleet/`)
 
-The probe's `fleet` section records what a VPS-style worker setup can use on
-a runtime. From the recorded run: no `/dev/net/tun` (the vps-setup session makes one with
-`mknod`), `/dev/fuse` usable, no `/dev/kvm`, no loop devices (`losetup`
-finds none). `fleet.overlayMount`, an overlay whose upper and work dirs sit on
-the runtime's root filesystem, fails: the root is itself an overlay, which
-overlayfs refuses as an upper dir. Probes from this version on also record
-`fleet.overlayMountTmpfs`, the same mount with upper and work on a fresh
-tmpfs, the variant Apptainer's `--writable-tmpfs` and nested guests use.
-Measured on 2026-12-08 (the vps-setup session's `measure run --only probe` on
-the acct1-pro account; its results are noted in
-`fleet/20261208-acct1-pro-probe-and-tun.md`): `fleet.overlayMount`
-`{ok: false, rc: 32}`, `fleet.overlayMountTmpfs` `{ok: true}`.
-Both run in a private mount namespace, so nothing stays mounted. Probes from
-round 10 on record `unshare -m`'s own result apart (`fleet.overlayUnshare`,
-and `unshare` in `fleet.fsMounts`): when it is refused, the overlay mounts are
-made without it and unmounted again (`fleet.overlayPrivateNamespace: false`),
-so a refused unshare no longer reads as an overlay failure. The same run
-records `capNetAdmin: false` (with `CAP_SYS_ADMIN` and `CAP_MKNOD`). **Measured
-on 2026-12-08** (same note file): `tailscale up --tun` on a runtime fails with
-`CreateTUN("tailscale0"): operation not permitted` and falls back cleanly
-(`networking: "userspace"`, `tunFallback` holding that error, and the warning
-line). `mknod c 10 200` works and the device opens, but `TUNSETIFF` needs
-`NET_ADMIN`, and `ip link add` in the runtime's namespace gives `EPERM`. A TUN
-does work inside a user and network namespace the caller creates
-(`unshare --map-auto --map-root-user -n`, then `ip tuntap add` as that
-namespace's root, with `slirp4netns` or `pasta` for egress) and inside a guest
-kernel (UML, podvm): that is how vps-setup's temporary machines run tailscaled
-with a real TUN (see [docs/internals.md](../docs/internals.md#tailscale-on-a-runtime-fleet-workers)).
-`up --tun` reports `tun` only once the `tailscale0` interface exists and the
-daemon's backend is past `NoState`, so a daemon that is still up a moment
-after failing to set up the device is not taken for a working one.
+The probe's `fleet` section records what a VPS-style worker setup can use on a runtime. From the
+recorded run: no `/dev/net/tun` (the vps-setup session makes one with `mknod`), `/dev/fuse` usable,
+no `/dev/kvm`, no loop devices (`losetup` finds none). `fleet.overlayMount`, an overlay whose upper
+and work directories sit on the runtime's root filesystem, fails: the root is itself an overlay,
+which overlayfs refuses as an upper dir. Probes from this version on also record
+`fleet.overlayMountTmpfs`, the same mount with upper and work on a fresh tmpfs, the variant
+Apptainer's `--writable-tmpfs` and nested guests use. Measured (the vps-setup session's `measure run
+--only probe` on the acct1-pro account; its results are noted in
+`fleet/20261208-acct1-pro-probe-and-tun.md`): `fleet.overlayMount` `{ok: false, rc: 32}`,
+`fleet.overlayMountTmpfs` `{ok: true}`.
+
+Both run in a private mount namespace, so nothing stays mounted. Probes from round 10 on record
+`unshare -m`'s own result apart (`fleet.overlayUnshare`, and `unshare` in `fleet.fsMounts`): when it
+is refused, the overlay mounts are made without it and unmounted again
+(`fleet.overlayPrivateNamespace: false`), so a refused unshare no longer reads as an overlay
+failure. The same run records `capNetAdmin: false` (with `CAP_SYS_ADMIN` and `CAP_MKNOD`).
+**Measured ** (same note file): `tailscale up --tun` on a runtime fails with
+`CreateTUN("tailscale0"): operation not permitted` and falls back cleanly (`networking:
+"userspace"`, `tunFallback` holding that error, and the warning line). `mknod c 10 200` works and
+the device opens, but `TUNSETIFF` needs `NET_ADMIN`, and `ip link add` in the runtime's namespace
+gives `EPERM`.
+
+A TUN does work inside a user and network namespace the caller creates (`unshare --map-auto
+--map-root-user -n`, then `ip tuntap add` as that namespace's root, with `slirp4netns` or `pasta`
+for egress) and inside a guest kernel (UML, podvm): that is how vps-setup's temporary machines run
+tailscaled with a real TUN (see
+[docs/internals.md](../docs/internals.md#tailscale-on-a-runtime-fleet-workers)). `up --tun` reports
+`tun` only once the `tailscale0` interface exists and the daemon's backend is past `NoState`, so a
+daemon that is still up a moment after failing to set up the device is not taken for a working one.
 
 ## Reproduce
 

@@ -126,7 +126,7 @@ def test_unknown_measure_step_is_refused_before_anything():
 def test_ssh_quote_and_remote_paths():
     from gcprofile.runtimes import _remote, _ssh_quote
 
-    assert _ssh_quote("C:/Users/A B/key") == '"C:/Users/A B/key"'
+    assert _ssh_quote("C:/Users/user/A B/key") == '"C:/Users/user/A B/key"'
     assert _ssh_quote("C:/x/key") == "C:/x/key"
     assert _remote("/content/a.txt") == "content/a.txt"
     assert _remote("out.txt") == "content/out.txt"  # where exec and sh run

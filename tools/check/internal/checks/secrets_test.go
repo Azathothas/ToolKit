@@ -104,7 +104,8 @@ func TestASystemdUnitIsNotAnEmailAddress(t *testing.T) {
 		// the rule it tests. Exempting a test file from a leak check is exactly
 		// where a real credential would hide, so the fixtures are built from
 		// parts and the whole file stays under the rule.
-		{at("somebody", "example.com"), false},
+		// (A reserved example domain is exempt since TOOL-43: its own test is below.)
+		{at("somebody", "acme.io"), false},
 		{at("first.last", "corp.co.uk"), false},
 		{at("ops", "internal.services"), false},
 		{at("a", "b.servicedesk.io"), false},
@@ -123,5 +124,36 @@ func TestASystemdUnitIsNotAnEmailAddress(t *testing.T) {
 				t.Fatalf("exemptEmail(%q) = %v, want %v", m, got, c.exempt)
 			}
 		})
+	}
+}
+
+// TestAReservedDomainIsNotAnAddress: RFC 2606 and 6761 names are for examples
+// and tests, and a fixture needs an address. ⛔ A real domain that only CONTAINS
+// a reserved name still reports.
+func TestAReservedDomainIsNotAnAddress(t *testing.T) {
+	at := "@"
+	for _, m := range []string{"alpha" + at + "example.com", "Beta" + at + "Example.ORG", "p" + at + "x.example",
+		"private" + at + "example.invalid", "w" + at + "mail.example.net", "q" + at + "host.test"} {
+		if !exemptEmail(m) {
+			t.Errorf("%s was reported as an address", m)
+		}
+	}
+	for _, m := range []string{"a" + at + "example.com.evil.io", "a" + at + "gmail.com", "a" + at + "notexample.com",
+		"a" + at + "invalid.io"} {
+		if exemptEmail(m) {
+			t.Errorf("%s was exempted", m)
+		}
+	}
+}
+
+// TestOnlyALockFileSkipsTheHexRule holds the exemption to one file name.
+func TestOnlyALockFileSkipsTheHexRule(t *testing.T) {
+	if !lockFile("scripts/gc_profile/uv.lock") {
+		t.Error("uv.lock was not a lock file")
+	}
+	for _, f := range []string{"uv.lock.txt", "scripts/x/notes.md", "uv.locked"} {
+		if lockFile(f) {
+			t.Errorf("%s was taken for a lock file", f)
+		}
 	}
 }

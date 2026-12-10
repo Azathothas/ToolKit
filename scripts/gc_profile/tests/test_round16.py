@@ -122,8 +122,8 @@ def test_every_jsonl_appender_starts_on_a_line_of_its_own(isolated, tmp_path):  
 
 def test_an_older_versions_non_ascii_pending_lines_are_archived_once(isolated, monkeypatch):  # R6
     old = "2020-01-01T00:00:00Z"
-    ledger.record("runtime.create", endpoint="e1", key="e1", at=old, note="café")
-    ledger.record("runtime.release", endpoint="e1", key="e1", at=old, note="中文")
+    ledger.record("runtime.create", endpoint="e1", key="e1", at=old, note="caf\u00e9")
+    ledger.record("runtime.release", endpoint="e1", key="e1", at=old, note="\u4e2d\u6587")
     # An older version's compaction whose live replace failed: its pending lines (ensure_ascii=False) are
     # still in the live file.
     pending = ledger_path().with_name("ledger.archive.pending.jsonl")
@@ -132,7 +132,7 @@ def test_an_older_versions_non_ascii_pending_lines_are_archived_once(isolated, m
     monkeypatch.setattr(ledger, "COMPACT_BYTES", 1)
     ledger.record("auth.login", profile="x")
     archive = fsutil.read_jsonl(ledger_path().with_name("ledger.archive.jsonl"))
-    assert [(a["event"], a["note"]) for a in archive] == [("runtime.create", "café"), ("runtime.release", "中文")]
+    assert [(a["event"], a["note"]) for a in archive] == [("runtime.create", "caf\u00e9"), ("runtime.release", "\u4e2d\u6587")]
     assert not pending.exists() and [e["event"] for e in ledger.entries()] == ["auth.login"]
 
 

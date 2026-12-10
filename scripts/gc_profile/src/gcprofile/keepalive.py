@@ -62,6 +62,10 @@ MAX_FAILURES = 6
 # Minutes between cycles at most, and before retrying a failed one (see the module docstring).
 MAX_INTERVAL = 80.0
 RETRY_MINUTES = 10.0
+# --drive-token: a token lasts an hour, so a cycle at most this often renews it in time, once it has less than
+# DRIVE_TOKEN_MARGIN left (a margin wider than the interval plus a retried cycle).
+DRIVE_TOKEN_MAX_INTERVAL = 30.0
+DRIVE_TOKEN_MARGIN = timedelta(minutes=40)
 STOP_POLL = 2.0
 STOP_WAIT = 15.0
 # How long a starting supervisor waits for `start` to finish writing its record (a WMI start takes up to a minute).
@@ -369,7 +373,8 @@ def watches(current: dict, sessions: dict) -> bool:
 
 
 def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float,
-          experiment: str | None = None, deadline_at: datetime | None = None) -> dict:
+          experiment: str | None = None, deadline_at: datetime | None = None, release_at_end: bool = False,
+          drive_token: bool = False) -> dict:
     """Start NAME's supervisor for the runtime NAME's session names now.
 
     `experiment`: the measurement run that owns it (its mode and interval are the experiment's: never flagged).
@@ -387,6 +392,9 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
     if not 1 <= interval_minutes <= MAX_INTERVAL or not 0 < max_hours <= 168:
         raise GcError("bad_keepalive", f"Keep-alive needs 1-{MAX_INTERVAL:g} minute intervals and at most 168 hours.",
                       exit_code=2)
+    if drive_token and (interval_minutes > DRIVE_TOKEN_MAX_INTERVAL or mode == "ping"):
+        raise GcError("bad_keepalive", f"--drive-token needs an exec keep-alive at most every "
+                      f"{DRIVE_TOKEN_MAX_INTERVAL:g} min: a token lasts an hour.", exit_code=2)
     from .colab import configured_backend
 
     if mode == "ping" and configured_backend(profile) == "public":
@@ -406,12 +414,17 @@ def start(profile: Profile, name: str, *, interval_minutes: float, mode: str, ma
     argv = [background_python(), "-P", "-m", "gcprofile", "-p", profile.name, "-q", "keepalive", "run", name,
             "--interval", str(interval_minutes), "--mode", mode, "--max-hours", str(max_hours),
             "--spawn-token", token]
+    if release_at_end:
+        argv.append("--release-at-end")
+    if drive_token:
+        argv.append("--drive-token")
     if endpoint:
         argv += ["--endpoint", endpoint]
     deadline_at = deadline_at or datetime.now(timezone.utc) + timedelta(hours=max_hours)
     state = {"state": STARTING, "startedAt": iso(), "deadlineAt": iso(deadline_at), "endpoint": endpoint,
              "intervalMinutes": interval_minutes, "mode": mode, "maxHours": max_hours, "pings": 0, "failures": 0,
              "experiment": experiment, "spawnToken": token, "startingPid": os.getpid(),
+             "releaseAtEnd": True if release_at_end else None, "driveToken": True if drive_token else None,
              "startingPidStarted": process_started(os.getpid())}
     state = {k: v for k, v in state.items() if v is not None}
     sweep_handoffs(_spawn_dir(profile), _dir(profile))  # handoffs whose bootstrap never ran (and older plaintext ones)
@@ -773,14 +786,23 @@ def resume(profile: Profile, *, out=None) -> list[dict]:
             if left is not None and left <= 0:
                 if current.get("state") == "dead":
                     stop(profile, name, reason=MAX_HOURS)  # it would have stopped by itself by now
-                rows.append({"name": name, "resumed": False, "skipped": MAX_HOURS, "deadlineAt": iso(ends)})
+                row = {"name": name, "resumed": False, "skipped": MAX_HOURS, "deadlineAt": iso(ends)}
+                if current.get("releaseAtEnd") and current.get("state") == "dead":
+                    # It died before its deadline and so never released the runtime it was told to: do it now.
+                    from .output import Output
+                    from .runtimes import release_by_name
+
+                    row["release"] = release_by_name(profile, name, out or Output(quiet=True))
+                rows.append(row)
                 continue
             # An interval above MAX_INTERVAL (from before the cap) would be refused: it never kept the runtime.
             status_ = start(profile, name,
                             interval_minutes=min(float(current.get("intervalMinutes") or 20), MAX_INTERVAL),
                             mode=current.get("mode") or "exec",
                             max_hours=min(left, 168.0) if left is not None else float(current.get("maxHours") or 24),
-                            experiment=current.get("experiment"), deadline_at=ends)
+                            experiment=current.get("experiment"), deadline_at=ends,
+                            release_at_end=bool(current.get("releaseAtEnd")),
+                            drive_token=bool(current.get("driveToken")))
             rows.append({**status_, "resumed": True})
         except GcError as error:
             rows.append({"name": name, "resumed": False, "error": error.as_dict()})
@@ -792,8 +814,35 @@ def resume(profile: Profile, *, out=None) -> list[dict]:
 
 # ---- the supervisor --------------------------------------------------------------------------
 
+def _refresh_drive_token(profile: Profile, name: str, fields: dict) -> str:
+    """--drive-token: a fresh drive.file token on the runtime whenever the one there has less than
+    DRIVE_TOKEN_MARGIN left (or none is known). Returns a note for the log; a failure is noted, never fatal."""
+    try:
+        current = read_json(_state_path(profile, name), default={}) or {}
+    except GcError:
+        current = {}
+    from .ledger import parse_at
+
+    at = parse_at(current.get("driveTokenExpiresAt"))
+    if at is not None and at - datetime.now(timezone.utc) > DRIVE_TOKEN_MARGIN:
+        return "drive token fresh"
+    try:
+        from .drive import push_token
+
+        pushed = push_token(profile, name)
+    except GcError as error:
+        fields["lastDriveTokenErrorAt"] = iso()
+        return f"drive token error {error.reason}: {error.message}"
+    except Exception as error:  # noqa: BLE001 (the supervisor must outlive one bad cycle)
+        fields["lastDriveTokenErrorAt"] = iso()
+        return f"drive token error {type(error).__name__}: {error}"
+    fields["driveTokenExpiresAt"] = pushed.get("expiresAt")
+    return f"drive token renewed until {pushed.get('expiresAt')}"
+
+
 def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_hours: float,
-        endpoint: str | None = None, spawn_token: str | None = None) -> int:
+        endpoint: str | None = None, spawn_token: str | None = None, release_at_end: bool = False,
+        drive_token: bool = False) -> int:
     """The supervisor loop (runs detached; output goes to the .log file).
 
     It keeps `endpoint` alive (none given: the runtime NAME's session names at the first cycle). It runs only
@@ -1014,6 +1063,8 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
                 if result.exit_code == 0:
                     fields["lastExecOkAt"] = iso()
                     kernel_ok = True
+                    if drive_token:
+                        notes.append(_refresh_drive_token(profile, name, fields))
             except GcError as error:
                 if error.reason in ("kernel_busy", "exec_idle_timeout"):
                     notes.append("exec queued behind a running cell (kernel busy: alive)")
@@ -1044,4 +1095,14 @@ def run(profile: Profile, name: str, *, interval_minutes: float, mode: str, max_
     ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}", reason=reason)
     with contextlib.suppress(FileNotFoundError):
         _stop_path(profile, name).unlink()
+    if reason == MAX_HOURS and release_at_end:
+        # Cost control: past --max-hours the runtime would bill on, idle, until Colab's reclaim about 3 h later.
+        # The record says stopped first, so the release's own keep-alive stop finds nothing to wait for.
+        from .output import Output
+        from .runtimes import release_by_name
+
+        log(f"--release-at-end: releasing {name}")
+        released = release_by_name(profile, name, Output(quiet=True))
+        log(f"release: {redact(released)}")
+        update(releasedAtEnd=released.get("released"), releaseAtEndAt=iso())
     return 0

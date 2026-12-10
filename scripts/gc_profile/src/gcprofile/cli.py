@@ -249,7 +249,7 @@ LOCAL_PATHS = ("config", "source", "file", "local", "out", "markdown", "dirs", "
 def native_paths(args) -> None:
     """Git Bash: the sh launcher turns MSYS's argument conversion off, since runtime paths (/content/x) must
     reach gc_profile untouched; it sets GC_PROFILE_MSYS_ARGS=1. Local paths then arrive in MSYS form
-    (/c/Users/me/x, /tmp/x, a ~ the shell expanded): those, and only those, get their Windows form here."""
+    (/c/Users/user/x, /tmp/x, a ~ the shell expanded): those, and only those, get their Windows form here."""
     if os.environ.pop("GC_PROFILE_MSYS_ARGS", None) != "1" or os.name != "nt":
         return
     for dest in LOCAL_PATHS:
@@ -446,7 +446,7 @@ def cmd_list(args, out: Output):
 
     def human(data):
         if not data["profiles"]:
-            print("No profiles. Add one: gc_profile add NAME --email YOU@gmail.com  or  gc_profile import-ag")
+            print("No profiles. Add one: gc_profile add NAME --email YOU@example.com  or  gc_profile import-ag")
             return
         print(table([[("* " if r["default"] else "  ") + r["name"], ",".join(r["aliases"]), r["email"] or "-",
                       "yes" if r["signedIn"] else "no"] for r in data["profiles"]],
@@ -953,7 +953,7 @@ def cmd_colab(args, out: Output):
 
 
 # What the official CLI prints when Colab throttles an allocation (503; a 429 surfaces as "Too Many Requests").
-_THROTTLED_RE = r"Backend returned HTTP 503|Too Many Requests|429"
+_THROTTLED_RE = r"Backend returned HTTP 503|Too Many Requests|\b429\b"
 
 
 def _colab_new(profile, tail: list[str]) -> int:

@@ -70,7 +70,7 @@ func Secrets(t *Tree) Result {
 			if m := homePathRe.FindString(ln.Text); m != "" && !genericHome(m) {
 				r.bad("%s:%d: an absolute home path: %s", f, ln.N, m)
 			}
-			if m := longHexRe.FindString(ln.Text); m != "" && !declaredPin(ln.Text) {
+			if m := longHexRe.FindString(ln.Text); m != "" && !declaredPin(ln.Text) && !lockFile(f) {
 				r.bad("%s:%d: a long hex identifier: %s", f, ln.N, m)
 			}
 		}
@@ -162,7 +162,30 @@ func exemptEmail(m string) bool {
 		}
 	}
 	return strings.HasSuffix(m, "@users.noreply.github.com") ||
-		strings.HasPrefix(m, "noreply@")
+		strings.HasPrefix(m, "noreply@") || reservedDomain(m)
+}
+
+// reservedDomainRe is a domain no address can belong to: RFC 2606 and RFC 6761
+// reserve example.com, .net and .org, and the .example, .invalid and .test
+// top-level domains, for documentation and tests. A test fixture needs an
+// address, and one at a reserved domain fingerprints nobody.
+//
+// ⚠ NARROWED BY THE WHOLE DOMAIN, compared without case. `example.com.evil.io`
+// still reports: the reserved name must be the end of the address.
+var reservedDomainRe = regexp.MustCompile(`(?i)@(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|[a-z0-9-]+\.(?:example|invalid|test))$|@(?:example|invalid|test)$`)
+
+func reservedDomain(m string) bool {
+	return reservedDomainRe.MatchString(m)
+}
+
+// lockFile is a package manager's lock file. Its long hex strings are the
+// published digests of the packages it pins, the same hardening a pinned action
+// is, and uv writes one per locked file: hundreds per lock.
+//
+// ⛔ BY FILE NAME, and only the hex rule. Every other rule of this check still
+// reads the file.
+func lockFile(f string) bool {
+	return path.Base(f) == "uv.lock"
 }
 
 // looksTextual keeps the scan off binary content, which git tracks and grep -I

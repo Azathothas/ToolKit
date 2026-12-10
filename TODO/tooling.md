@@ -3801,3 +3801,73 @@ the finding RESOLVED, exit 0.
   logged "another StormWatch is running" and exited. `install` and `uninstall` now stop
   every running watchdog but themselves, and `install` fails unless the task is Running.
   Driven: the reinstall over the old copy logged `started` from the new one.
+
+## TOOL-43. Colab runtimes are driven from a tool that lives outside this tree, and four of its gaps cost the fleet
+
+**Source** the operator, through the vps-setup session that measured Colab persistence on 2026-12-10
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+`gc_profile` drives Google Colab CPU runtimes for the operator's fleet from a repository of its own.
+The fleet's research found four gaps. A Drive mount waits for Enter at a consent URL and then fails
+with a traceback. No token reaches Drive without a click per runtime. A runtime assigned by `up`
+whose tailnet join then failed was found only by `ps`. Data into a runtime over its tailnet node
+moved at about 2 MB/s, against 92 MB/s from the internet.
+
+## Premise
+
+Measured on the operator's PC and on runtimes of both accounts. The profile's existing grant holds
+`drive.file`, and Google's token endpoint narrows a refresh to it (the answer and tokeninfo carry
+`drive.file` alone, 3599 s). Drive refuses that token with `SERVICE_DISABLED` until a request names
+a quota project with Drive's API on. tailscaled on a runtime logs that it cannot set its UDP read
+buffer, and the socket drops bursts: the runtime has no `CAP_NET_ADMIN`. Colab's front end forwards
+only Jupyter's routes, and one contents-API request at a time is limited by its round trip.
+
+## Approach
+
+Move the tool to `scripts/gc_profile/` with its history: the 47 commits replayed onto `main`,
+the tool credits removed from their messages, the raw measurement runs and the first build's
+research left out because they name accounts. Its profiles and grants stay where they were, in
+the account's home. Then add `drive mount|status|unmount` with `drive_consent_required`,
+`token` and `drive token|setup` for a `drive.file` token with no click, a named runtime in every
+`tailscale up` failure and `--release-on-failure`, parallel `put`, ranged `get` and `fetch`,
+`keepalive --release-at-end` and `--drive-token`, `cost`, `shapes`, and `install`, a frozen copy in
+`~/bin` as cc_profile and ag_profile install. The secrets rule now passes
+RFC 2606 example addresses and the digests in `uv.lock`.
+
+## Consumers
+
+`vps-setup` runs it by path. Its row in [`../docs/consumers.md`](../docs/consumers.md) says what it changes.
+
+## Prove
+
+```bash
+cd scripts/gc_profile && uv run --frozen --no-sync pytest -q -p no:cacheprovider
+```
+
+Exit 0, and no failed case.
+
+---
+
+## Closing
+
+**Closed in the change that adds it.** The suite passes on this host, and the tree rules pass
+over the new files: docs, markers, secrets, control bytes, placeholders, line endings, one home,
+STE, shell, shellcheck and size.
+
+Driven on four standard runtimes of the two accounts, each released and verified gone, with
+`ledger --open` empty at the end. A `drive.file` token written by `drive token` moved 64 MiB up at
+37.6 MB/s and down at 48.8 MB/s through Drive's REST API on the runtime, MD5 checked. `drive
+mount` without a consent answered `drive_consent_required` with the URL; with `--wait` it mounted
+26.6 s after the click, and a remount took 16.4 s with no click. `put` of 32 MiB took 6.9 s with
+eight streams and 19.6 s with one, SHA-256 equal on both ends. `fetch` pulled 41.8 MB at 82.6 MB/s.
+
+⛔ **Two defects found by driving it, each now a case.**
+
+- The consent wait polled a fresh authorization each time, and the click on the first URL did
+  not carry over: the approval belongs to the round in the URL's `state`. It now polls that round.
+- `up --drive-token` failed after the assign, because the token cell printed its answer without
+  the result marker. The failure still named the runtime as assigned, as designed.

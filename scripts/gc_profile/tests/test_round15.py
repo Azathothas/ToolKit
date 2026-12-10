@@ -170,16 +170,16 @@ def test_keepalive_start_on_windows_waits_for_the_supervisor(colab, monkeypatch,
 def test_a_torn_non_ascii_line_hides_only_itself(isolated):  # Q3
     path = ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    whole = json.dumps({"event": "runtime.create", "endpoint": "m-1", "note": "café"}, ensure_ascii=False)
-    torn = json.dumps({"event": "runtime.create", "endpoint": "m-2", "note": "café"}, ensure_ascii=False)
-    torn = torn.encode("utf-8")[:torn.encode("utf-8").index("é".encode("utf-8")) + 1]  # cut inside the é
+    whole = json.dumps({"event": "runtime.create", "endpoint": "m-1", "note": "caf\u00e9"}, ensure_ascii=False)
+    torn = json.dumps({"event": "runtime.create", "endpoint": "m-2", "note": "caf\u00e9"}, ensure_ascii=False)
+    torn = torn.encode("utf-8")[:torn.encode("utf-8").index("\u00e9".encode("utf-8")) + 1]  # cut inside the e-acute
     path.write_bytes(whole.encode("utf-8") + b"\n" + torn)  # what an older version left, killed mid-append
-    ledger.record("runtime.create", profile="alpha", endpoint="m-3", key="m-3", note="中文")
+    ledger.record("runtime.create", profile="alpha", endpoint="m-3", key="m-3", note="\u4e2d\u6587")
     ledger.record("runtime.create", profile="alpha", endpoint="m-4", key="m-4")
     # The append after the tear starts a line of its own (round 16, R2): only the torn line is lost.
     assert [e["endpoint"] for e in ledger.entries()] == ["m-1", "m-3", "m-4"]
     assert path.read_bytes().split(b"\n")[-2].isascii()  # written ASCII-only now: no tear splits a character
-    assert fsutil.read_jsonl(path)[0]["note"] == "café"
+    assert fsutil.read_jsonl(path)[0]["note"] == "caf\u00e9"
 
 
 # ---- Q4: a ledger that cannot be read never breaks a read of the sessions -----------------------------------------

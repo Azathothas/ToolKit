@@ -56,7 +56,7 @@ import urllib.request
 PODVM_TAG = "v0.2.0-beta.43"
 PODVM_ASSET = "podvm-x86_64"
 PODVM_URL = "https://github.com/PodUtils/podvm/releases/download/v0.2.0-beta.43/podvm-x86_64"
-PODVM_SHA256 = "0e639148ca80298af1a70c354c644bfd314d2bf36b33cf27cca3e0777bd50efe"
+PODVM_SHA256 = "0e639148ca80298af1a70c354c644bfd314d2bf36b33cf27cca3e0777bd50efe"  # PINNED_SHA256
 PODVM_SIZE = 9706136
 
 SCHEMA = 1

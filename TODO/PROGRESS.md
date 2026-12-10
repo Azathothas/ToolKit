@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-05T10:20:13Z; it ends on TOOL-42, StormWatch, for the operator
-baseline        dbaff9e, gate 24 of 24
-head            this commit: scripts/stormwatch/ and skills/stormwatch/, TOOL-42 done
-entries         total 287  open 10  blocked 0  done 277
-this session    one ask: a watchdog for what keeps Defender busy, published with its skill
+session started 2026-12-10T15:40:00Z; it ends on TOOL-43, gc_profile, for the operator
+baseline        6564033, the gate not run whole (the operator: focused checks, then push)
+head            this commit: scripts/gc_profile/ with its history, TOOL-43 done
+entries         total 288  open 10  blocked 0  done 278
+this session    one ask: move gc_profile here, fix what the fleet found, add what is worth adding
 ```
 
 ## Baseline
@@ -48,16 +48,16 @@ Measured on this host unless a row says read.
 
 ## This session
 
-- ⭐ **`scripts/stormwatch/stormwatch.ps1`**: a resident watchdog for what keeps Microsoft
-  Defender busy. It reports process-spawn storms, leaked copies of a script loop, a running
-  scan and trace sessions left recording, and alerts through a notification, an event and ntfy.
-- ⭐ **`verify` and `mitigate`**: a report records each process by pid, start time and
-  command line, so `verify` tells a leaked copy from a reused pid. `mitigate` kills only
-  duplicated orphaned copies unless a flag widens it, and never a program that is not a script.
-- ⭐ **`skills/stormwatch/SKILL.md`**: the triage steps for an agent with no other context.
-- ⚠ **Two defects found by driving it, each now a case**: `verify` called Explorer SAFE, and a
-  first `mitigate` killed one of the operator's detached monitors. `TOOL-42` has both.
-- **Installed on the operator's PC** as the logon task `StormWatch`, from `C:\Program Files`.
+- ⭐ **`scripts/gc_profile/`**: Google Colab runtimes from the command line, moved here with its
+  47 commits. Its profiles and grants stay in the account's home; nothing was copied.
+- ⭐ **No click for Drive**: `token` and `drive token` mint a one-hour `drive.file` token from the
+  existing sign-in; `drive setup` made a quota project on each account, with the operator's leave.
+- **`drive mount`** answers `drive_consent_required` with the URL, or waits for the click.
+- **A failed `tailscale up` names the runtime that bills**, and `--release-on-failure` releases it.
+- **Transfers**: parallel `put`, `fetch` on the runtime itself; the tailnet's limit is measured and
+  cannot be fixed on a runtime. `keepalive --release-at-end`, `cost`, `shapes` and `install` are new;
+  the operator's PC runs the installed copy in `~/bin`.
+- **The secrets rule** passes RFC 2606 example addresses and the digests in `uv.lock`.
 
 ## In progress
 
@@ -81,6 +81,8 @@ later one.
 9. **What the measurements left open**: `HOST-12`, then `HOST-14`.
 10. **StormWatch, asked on 2026-12-05**: `TOOL-42`. **Closed:** script, suite, README and
     skill, installed on the operator's PC.
+11. **gc_profile, asked on 2026-12-10**: `TOOL-43`. **Closed:** moved with its history, its fixes
+    and features driven on runtimes of both accounts, every runtime released.
 
 ## Open questions for the operator
 

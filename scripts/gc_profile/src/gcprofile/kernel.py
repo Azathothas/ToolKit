@@ -26,6 +26,11 @@ CONNECT_TIMEOUT = 120
 PARTIAL_CHARS = 256 * 1024
 # While our cell runs, the kernel is busy, which is activity: noted this often (seconds).
 ACTIVITY_BEAT = 60.0
+# A first connection to a fresh runtime's kernel can fail at the websocket before any status code (seen
+# 2026-12-10 on a runtime seconds old: websocket-client's "'NoneType' object has no attribute 'sock'"). Such a
+# failure, with no HTTP status, is retried this many more times, this many seconds apart (times the attempt).
+CONNECT_RETRIES = 2
+CONNECT_RETRY_SECONDS = 3.0
 # The activity files' lock (a note against a take-back) is given up after this long: they only refine an estimate.
 ACTIVITY_LOCK_SECONDS = 5.0
 
@@ -179,6 +184,42 @@ def _runtime_class():
     return Runtime
 
 
+def _connect(runtime, code: str) -> None:
+    """Run the first cell, retrying a connection that failed before any HTTP status (a websocket that never
+    opened). A status (401, 404, ...) or a timeout (a busy kernel) is the caller's to judge, at once."""
+    import time
+
+    attempt = 0
+    while True:
+        try:
+            runtime.execute_code(code, timeout=CONNECT_TIMEOUT)
+            return
+        except TimeoutError:
+            raise
+        except KeyboardInterrupt:
+            raise
+        except Exception as error:
+            if attempt >= CONNECT_RETRIES or _status(error) is not None:
+                raise
+            attempt += 1
+            print(f"warn: connecting to the kernel failed ({type(error).__name__}: {error}); retry {attempt} of "
+                  f"{CONNECT_RETRIES}", file=sys.stderr)
+            _reset(runtime)
+            time.sleep(CONNECT_RETRY_SECONDS * attempt)
+
+
+def _reset(runtime) -> None:
+    """Drop a half-open kernel client so the next attempt connects afresh (best effort)."""
+    try:
+        runtime.stop()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        runtime._kernel_client = None
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _status(error: Exception) -> int | None:
     from .compat import status_code
 
@@ -189,7 +230,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
             on_stdout: Callable[[str], None] | None = None,
             on_stderr: Callable[[str], None] | None = None,
             prelude: bool = True, history: bool = True, endpoint: str | None = None,
-            defer_unminted: bool = False) -> ExecResult:
+            defer_unminted: bool = False, colab_request_hook: Callable | None = None) -> ExecResult:
     """Execute `code`; stream text through the callbacks; return exit code and captured text.
 
     `timeout` is an idle limit in seconds (no message for that long fails); 0 waits forever.
@@ -197,7 +238,8 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     keeps the cell out of the kernel's input history. `endpoint` refuses
     (`session_replaced`) unless NAME still names that runtime. `defer_unminted` (the keep-alive, whose output
     nobody reads): a runtime found gone leaves a join whose key gc_profile did not mint open, for ps to close and
-    warn about (tailscale.close_gone_join).
+    warn about (tailscale.close_gone_join). `colab_request_hook(message, wsclient) -> bool` answers the kernel's
+    `colab_request` messages (Drive's authorization: drive.mount), as the official CLI's automations do.
     """
     from .compat import exit_code_helpers
 
@@ -218,6 +260,8 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     runtime = _runtime_class()(state.url, state.token, kernel_id=state.kernel_id, session_id=None,
                                on_kernel_started=on_kernel, on_session_started=None)
     runtime.store_history = history
+    if colab_request_hook is not None:
+        runtime.colab_request_hook = colab_request_hook
     result = ExecResult(exit_code=0)
     out_parts: list[str] = []
     err_parts: list[str] = []
@@ -268,7 +312,7 @@ def execute(profile: Profile, name: str, code: str, *, timeout: float = 0,
     try:
         try:
             # The prelude doubles as the connection check (it starts the kernel).
-            runtime.execute_code(PRELUDE if prelude else "pass", timeout=CONNECT_TIMEOUT)
+            _connect(runtime, PRELUDE if prelude else "pass")
         except TimeoutError:
             # Connected, but our cell never started: the kernel is running another one.
             raise GcError("kernel_busy", f"The kernel of '{name}' is busy with another cell "

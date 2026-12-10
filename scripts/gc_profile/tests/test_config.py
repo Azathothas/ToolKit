@@ -50,7 +50,7 @@ def test_single_profile_is_implicit_default(isolated):
     ({"bad name": {}}, "name must match"),
     ({"list": {}}, "reserved"),
     ({"x": {"aliases": ["y"]}, "y": {}}, "already used"),
-    ({"x": {"email": "e@x.com"}, "z": {"email": "E@X.com"}}, "already used"),
+    ({"x": {"email": "e@x.example"}, "z": {"email": "E@X.example"}}, "already used"),
     ({"x": {"email": "not-an-email"}}, "not an email"),
     ({"x": {"aliases": "nope"}}, "list of strings"),
     ({"x": {"aliases": ["all"]}}, "unreserved"),

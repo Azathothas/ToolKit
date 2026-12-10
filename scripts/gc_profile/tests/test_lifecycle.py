@@ -507,7 +507,7 @@ def test_exec_without_code_never_waits_on_stdin(two_profiles, run_cli, monkeypat
 
 
 def test_exec_reads_stdin_with_f_dash_as_utf8(monkeypatch):  # B4: not the console code page
-    code = "print('é')\n"
+    code = "print('\u00e9')\n"
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(code.encode("utf-8")), encoding="cp1252"))
     assert runtimes._code_from(Namespace(file="-", code=[])) == code
 
@@ -1199,7 +1199,8 @@ def test_a_keepalive_that_gave_up_is_flagged_and_resumed(colab, run_cli, monkeyp
     monkeypatch.setattr(keepalive, "start", lambda p, name, **k: started.append((name, k)) or {"name": name})
     run_cli("keepalive", "resume", json_out=True)
     assert started == [("dev", {"interval_minutes": 15.0, "mode": "exec", "max_hours": 5.0, "experiment": None,
-                                "deadline_at": None})]  # a file from before deadlines: its own max hours
+                                "deadline_at": None, "release_at_end": False, "drive_token": False})]
+    # (a file from before deadlines: its own max hours; from before round 28: no release at end, no Drive token)
 
 
 def test_a_keepalive_stopped_on_purpose_is_not_flagged(colab, run_cli, monkeypatch):
@@ -1879,7 +1880,7 @@ def test_tailscale_runs_its_proxy_only_when_asked(colab, run_cli, monkeypatch): 
     compile(with_proxy, "guest", "exec")
     install = tailscale.guest_install_code(tailscale.pin())
     compile(install, "guest", "exec")
-    assert "{'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}" in install
+    assert "dict(filter='data') if hasattr(tarfile, 'data_filter') else dict()" in install
 
     # proxy_port() reads the running daemon's command line: older versions always ran the proxy.
     cmdlines = {"7": b"/opt/gc_profile/tailscale/tailscaled\0--socket\0s\0--socks5-server=localhost:1055\0",

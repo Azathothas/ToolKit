@@ -5,24 +5,17 @@ that reads this and acts on it is reading what was true last time.
 
 ---
 
-## 2026-12-05T10:20:13Z to 2026-12-05T10:45:08Z, StormWatch, and it ends on `TOOL-42`
+## 2026-12-10T15:40:00Z to 2026-12-10T16:50:00Z, gc_profile, and it ends on `TOOL-43`
 
 | row | measured |
 | --- | --- |
-| Elapsed | about half an hour in this tree, after about two hours finding the cause on the operator's PC |
-| Commits | 1 on `main` since `dbaff9e`, this one |
-| Released | nothing. No caller fetches `scripts/stormwatch/` |
-| Work | ⭐ **`TOOL-42` done**: the script, its suite, its README and the standalone skill |
-| Driven | ⭐ **on the operator's PC**: two leaked forking loops found, verified SAFE, killed with their forked children, and verified GONE. The suite 44 of 44 under PowerShell 7 and under Windows PowerShell 5.1 |
-| Checks | PSScriptAnalyzer clean on both files with the gate's two exclusions; the gate below |
+| Commits | the 47 replayed commits of gc_profile, and this one |
+| Released | nothing. vps-setup runs it by path |
+| Work | **`TOOL-43` done**: the move, the four fixes the fleet asked for, and six features |
+| Driven | ⭐ **on four standard runtimes of two accounts**, each released and verified gone; Drive by token and by mount, put, get, fetch, the failed-join report |
+| Checks | the suite; the tree rules over the new files. ⚠ The whole gate was not run: the operator asked for focused checks |
 | Health | 10 open, 0 blocked |
 
-⛔ **What the session got wrong.** Its first `verify` called Explorer SAFE; the run stopped
-there, and nothing was killed. Its first live `mitigate` killed one of the operator's own
-processes, a detached PowerShell monitor in notify-only mode, because one orphaned script
-was taken for a leak. Both rules are fixed and each is a case. Earlier, while finding the
-cause, it left a Defender performance recording running for five minutes before it stopped it.
-
-⚠ **What is not measured.** The notification's click was not seen: it was shown, and no
-error was logged. WMI's process-start events at thousands a second may drop some, so the
-rate is a lower bound. Nothing inside WSL is watched.
+⛔ **What the session got wrong.** The first consent URL it gave the operator belonged to an
+earlier authorization round, so that click did not count and a second was needed. Its first
+`up --drive-token` failed after the assign; the failure named the runtime, as designed.

@@ -46,6 +46,7 @@ RESERVED = frozenset({
     "rename", "alias", "unalias", "use", "import-ag", "path", "login", "logout", "whoami", "auth",
     "usage", "up", "start", "new", "ps", "sessions", "down", "stop", "exec", "run", "sh", "shell", "ssh",
     "ssh-config", "put", "get", "keepalive", "measure", "colab", "doctor", "ledger", "proxy", "tailscale",
+    "fetch", "token", "drive", "cost", "shapes", "install",
 })
 
 
@@ -168,7 +169,7 @@ class Config:
                     return self.profile(next(iter(self.profiles)))
                 if not self.profiles:
                     raise GcError("no_profiles", "No profiles exist yet.",
-                                  hint="Run: gc_profile add NAME --email YOU@gmail.com  (or: gc_profile import-ag acct1-pro)")
+                                  hint="Run: gc_profile add NAME --email YOU@example.com  (or: gc_profile import-ag acct1-pro)")
                 raise UsageError("No default profile is set and several exist.",
                                  hint="Pass -p NAME, set GC_PROFILE, or run: gc_profile use NAME")
         folded = word.casefold()

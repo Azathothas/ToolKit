@@ -482,7 +482,8 @@ def test_the_reclaim_estimate_is_before_the_earliest_measured_reclaim():
 
 def test_the_measurements_table_lists_every_directory():
     readme = (ROOT / "measurements" / "README.md").read_text(encoding="utf-8")
-    table = readme.split("| directory | what |", 1)[1].split("\n\n", 1)[0]
+    # The raw run directories stayed out of ToolKit (they name accounts); one added later is listed again.
+    table = readme.split("| directory | what |", 1)[1].split("\n\n", 1)[0] if "| directory | what |" in readme else ""
     for folder in (p for p in (ROOT / "measurements").iterdir() if p.is_dir()):
         assert f"[`{folder.name}/`]" in table, folder.name
 

@@ -9,6 +9,7 @@ The probe, the checks, and the helpers a project inherits.
 | [`cc_profile/`](cc_profile/README.md) | the Claude desktop app as isolated profiles, one per account, with its own suite. A Windows helper, not a check |
 | [`ag_profile/`](ag_profile/README.md) | the Antigravity desktop app as isolated profiles, one per Google account, with its own suite. A Windows helper, not a check |
 | [`stormwatch/`](stormwatch/README.md) | a resident watchdog for what keeps Microsoft Defender busy, with its own suite. A Windows helper, not a check |
+| [`gc_profile/`](gc_profile/README.md) | Google Colab runtimes from the command line, one isolated profile per account, with its own pytest suite. A Python helper run through uv, not a check |
 | [`../tools/windows/wsl-toolkit/`](../tools/windows/wsl-toolkit/README.md) | the native Windows product, in Go. ⛔ Not a script, so nothing in this file's check contract applies to it; [`common/check-go.sh`](common/) is what the gate runs over it. |
 | [`../LICENSES/`](../LICENSES/README.md) | the SPDX texts [`common/fill-license.sh`](common/) reads. ⛔ Not scripts, and four of them must never be edited. |
 
@@ -98,6 +99,7 @@ the language does.**
 | [`../tools/windows/wsl-toolkit/`](../tools/windows/wsl-toolkit/README.md) | ⛔ **Not a check and not a script.** It is a Go module, and the gate's `go` check is the check OVER it. Its release refusals are `repo release`, under [`../tools/repo/`](../tools/repo/). |
 | [`cc_profile/`](cc_profile/README.md) | ⛔ **No twin.** Its job is the Claude desktop app on Windows: an MSIX package, `CreateProcess`, consoles, jobs and shortcuts. A POSIX half would have no such app to start. |
 | [`ag_profile/`](ag_profile/README.md) | ⛔ **No twin.** Its job is the Antigravity desktop app on Windows: isolated user data, `CreateProcess`, consoles, jobs and shortcuts. A POSIX half has no Windows desktop app to launch. |
+| [`gc_profile/`](gc_profile/README.md) | ⛔ **No twin.** It is one Python program, and its three launchers (`gc_profile`, `.ps1`, `.cmd`) each start that program through uv. They differ only in how each shell passes arguments, and its suite drives all three |
 | [`stormwatch/`](stormwatch/README.md) | ⛔ **No twin.** Its job is Microsoft Defender, a scheduled task, WMI process events and Windows notifications. A POSIX half would have none of them to watch. |
 
 ## The check contract

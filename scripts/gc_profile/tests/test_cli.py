@@ -212,7 +212,7 @@ def test_doctor_offline_json(run_cli, two_profiles):
 def test_msys_paths_get_their_windows_form():
     from gcprofile.cli import msys_path
 
-    assert msys_path("/c/Users/me/data.tar") == "C:\\Users\\me\\data.tar"
+    assert msys_path("/c/Users/user/data.tar") == "C:\\Users\\user\\data.tar"
     assert msys_path("/d") == "D:\\"
     for unchanged in ("C:/x", "rel/x", "-", "//server/share/x", "~/x"):
         assert msys_path(unchanged) == unchanged
@@ -224,10 +224,10 @@ def test_only_local_path_arguments_are_converted(monkeypatch):
 
     from gcprofile.cli import native_paths
 
-    args = Namespace(target="dev", local="/c/Users/me/x.tar", remote="/content/x", file="-", dirs=["/c/runs"])
+    args = Namespace(target="dev", local="/c/Users/user/x.tar", remote="/content/x", file="-", dirs=["/c/runs"])
     native_paths(args)  # not asked to: nothing changes
-    assert args.local == "/c/Users/me/x.tar"
+    assert args.local == "/c/Users/user/x.tar"
     monkeypatch.setenv("GC_PROFILE_MSYS_ARGS", "1")
     native_paths(args)
-    assert (args.local, args.remote, args.file, args.dirs) == ("C:\\Users\\me\\x.tar", "/content/x", "-", ["C:\\runs"])
+    assert (args.local, args.remote, args.file, args.dirs) == ("C:\\Users\\user\\x.tar", "/content/x", "-", ["C:\\runs"])
     assert "GC_PROFILE_MSYS_ARGS" not in os.environ  # not inherited by what gc_profile starts

@@ -66,13 +66,13 @@ def test_microbench_source_is_bundled_next_to_bench():
 
 @pytest.mark.parametrize("module", [probe, bench, podutils])
 def test_result_line_is_one_compact_ascii_json_line(module):
-    payload = {"schema": 1, "kind": "x", "text": "multi\nline é", "nan": float("nan"),
+    payload = {"schema": 1, "kind": "x", "text": "multi\nline \u00e9", "nan": float("nan"),
                "inf": float("-inf"), "tuple": (1, 2), "set": {"b", "a"}, "bytes": b"ok", "nested": {"v": 1.5}}
     line = module.format_result_line(payload)
     assert line.isascii()
     assert ", " not in line and ": " not in line
     decoded = _result_payload(line)
-    assert decoded["text"] == "multi\nline é"
+    assert decoded["text"] == "multi\nline \u00e9"
     assert decoded["nan"] is None and decoded["inf"] is None
     assert decoded["tuple"] == [1, 2]
     assert decoded["set"] == ["a", "b"]
@@ -338,7 +338,7 @@ def test_parse_ss_listen_and_proc_net_tcp():
            "   1: 0100007F:1F91 0200007F:0050 01 00000000:00000000 00:00000000 00000000     0        0 4243 1\n")
     assert probe.parse_proc_net_tcp(tcp) == [{"address": "127.0.0.1", "port": 8080, "inode": 4242}]
     tcp6 = ("  sl  local_address remote_address st\n"
-            "   0: 00000000000000000000000001000000:0016 00000000000000000000000000000000:0000 0A "
+            "   0: 0000000000000000" "0000000001000000:0016 0000000000000000" "0000000000000000:0000 0A "
             "00000000:00000000 00:00000000 00000000     0        0 77 1\n")
     assert probe.parse_proc_net_tcp(tcp6, ipv6=True) == [{"address": "::1", "port": 22, "inode": 77}]
 

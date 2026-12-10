@@ -32,8 +32,8 @@ import procutil
 
 ROOT = Path(__file__).resolve().parents[1]
 OFFLINE = Path(__file__).resolve().parent / "offline"
-NOTE = "café 中文"  # survives neither cp437/cp1252 decoding nor 5.1's ASCII $OutputEncoding
-CODE = "print('café 中文')\nx = 1\n".encode()  # LF only, no trailing CRLF: byte-exact or not at all
+NOTE = "caf\u00e9 \u4e2d\u6587"  # survives neither cp437/cp1252 decoding nor 5.1's ASCII $OutputEncoding
+CODE = "print('caf\u00e9 \u4e2d\u6587')\nx = 1\n".encode()  # LF only, no trailing CRLF: byte-exact or not at all
 
 FAKE_UV = r'''
 import json, os, subprocess, sys, threading
@@ -326,7 +326,7 @@ def test_the_sh_launcher_hands_runtime_paths_on_untouched(sandbox, launcher):  #
 
 @pytest.mark.parametrize("launcher", [argv for argv in launchers() if argv[-1].endswith("gc_profile")], ids=ids)
 def test_the_sh_launcher_has_local_paths_converted(sandbox, launcher):  # H4
-    """Git Bash hands `--config /c/Users/me/x.json` (or a `~` it expanded) on unconverted; gc_profile itself
+    """Git Bash hands `--config /c/Users/user/x.json` (or a `~` it expanded) on unconverted; gc_profile itself
     gives such a local path its Windows form (elsewhere the path is used as it is)."""
     config = Path(sandbox.env["GC_PROFILES_CONFIG"])
     given = f"/{config.drive[0].lower()}{config.as_posix()[2:]}" if git_sh() else str(config)
@@ -496,7 +496,7 @@ def test_a_python_the_launcher_starts_is_offline(sandbox, launcher):  # L11
 # ---- L6: PATH shims that hand arguments on as typed ----------------------------------------------------------
 
 CARETS_AND_SPACES = ["a^b", "x y", "^", "c^^d"]
-README_CHECKOUT = "C:\\path\\to\\google-colab"  # where the README's examples put the checkout
+README_CHECKOUT = "C:\\path\\to\\ToolKit\\scripts\\gc_profile"  # where the README's examples put the checkout
 
 
 def _cmd_shim(box, body: str) -> Path:
