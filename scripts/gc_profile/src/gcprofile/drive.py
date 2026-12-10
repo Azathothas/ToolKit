@@ -396,7 +396,8 @@ def _wait_consent(api, profile: Profile, name: str, endpoint: str, url: str, wai
             pass
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
-        time.sleep(CONSENT_POLL_SECONDS)
+        # Never past the deadline: a poll is itself a round trip or two to Colab.
+        time.sleep(max(0.0, min(CONSENT_POLL_SECONDS, deadline - time.monotonic() - 2)))
         if token is not None and _settle(api, endpoint, token):
             return
         if token is None and _propagate(api, endpoint, dryrun=True).get("granted"):

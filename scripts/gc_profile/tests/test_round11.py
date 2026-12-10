@@ -234,8 +234,11 @@ def test_keepalive_status_lists_records_only(colab, run_cli):  # L3
     assert [row["name"] for row in keepalive.all_status(profile())] == ["dev"]
     code, out, _, data = run_cli("keepalive", "status", json_out=True)
     assert code == 0 and "sekrit" not in out
-    code, out, err, _ = run_cli("keepalive", "status")
+    # A supervisor stopped on request is history: listed with --history (round 28), not by default.
+    code, out, err, _ = run_cli("keepalive", "status", "--history")
     assert code == 0 and "dev" in out and "Traceback" not in err
+    code, out, _, _ = run_cli("keepalive", "status")
+    assert code == 0 and "dev" not in out
 
 
 def test_start_sweeps_stale_handoffs(colab, monkeypatch):  # L3

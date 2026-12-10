@@ -30,7 +30,9 @@ NOT_A_START = ("relisted", "reconciled")
 def add_commands(add) -> None:
     p = add("cost", "compute units spent per runtime, from this host's ledger (an estimate; `usage` is the meter)")
     p.add_argument("--all", action="store_true", help="every profile (default: the selected one)")
-    p.add_argument("--since", metavar="DATE", help="only runtimes assigned at or after this (YYYY-MM-DD or ISO time)")
+    p.add_argument("--since", metavar="DATE", default=None,
+                   help="only runtimes assigned at or after this (YYYY-MM-DD or ISO time; `all` for the whole "
+                        "ledger). Default: the last 7 days, and every runtime still open")
     p.add_argument("--label", action="append", default=[], metavar="K=V", help="only runtimes with these labels")
     p.add_argument("--open", action="store_true", help="only runtimes still open (billing now, as far as the ledger "
                                                        "knows)")
@@ -105,13 +107,20 @@ def cmd_cost(args, out: Output):
 
     config = Config.load()
     profile = None if args.all else config.resolve(getattr(args, "profile", None)).name
-    since = _at(args.since + ("T00:00:00Z" if args.since and len(args.since) == 10 else "")) if args.since else None
-    if args.since and since is None:
-        raise UsageError("--since takes YYYY-MM-DD or an ISO time.")
+    from datetime import timedelta
+
+    if args.since is None:
+        since = datetime.now(timezone.utc) - timedelta(days=7)
+    elif args.since == "all":
+        since = None
+    else:
+        since = _at(args.since + ("T00:00:00Z" if len(args.since) == 10 else ""))
+        if since is None:
+            raise UsageError("--since takes YYYY-MM-DD, an ISO time, or all.")
     labels = _labels(args.label)
     rows = [r for r in runtime_costs(ledger.entries())
             if (profile is None or r["profile"] == profile)
-            and (since is None or (r["assignedAt"] and _at(r["assignedAt"]) >= since))
+            and (since is None or r["end"] == "open" or (r["assignedAt"] and _at(r["assignedAt"]) >= since))
             and labels.items() <= (r["labels"] or {}).items()
             and (not args.open or r["end"] == "open")]
     totals: dict[str, dict] = {}
@@ -121,12 +130,13 @@ def cmd_cost(args, out: Output):
         t["hours"] = round(t["hours"] + (r["hours"] or 0), 3)
         t["cu"] = round(t["cu"] + (r["cu"] or 0), 4)
         t["open"] += r["end"] == "open"
-    data = {"profile": profile, "runtimes": rows, "totals": list(totals.values()),
+    data = {"profile": profile, "since": since.strftime("%Y-%m-%dT%H:%M:%SZ") if since else None,
+            "runtimes": rows, "totals": list(totals.values()),
             "cu": round(sum(r["cu"] or 0 for r in rows), 4), "unknownStart": sum(1 for r in rows if r["hours"] is None),
             "rates": {k: v["cuPerHour"] for k, v in SHAPES.items()}}
 
     def human(d):
-        print(table([[r["profile"], r["name"] or "-", r["shape"], r["assignedAt"] or "?", r["end"],
+        print(table([[r["profile"], r["name"] or r["endpoint"], r["shape"], r["assignedAt"] or "?", r["end"],
                       r["hours"] if r["hours"] is not None else "?", r["cu"] if r["cu"] is not None else "?"]
                      for r in d["runtimes"]], ["PROFILE", "NAME", "SHAPE", "ASSIGNED", "END", "HOURS", "CU"]))
         for t in d["totals"]:
@@ -157,8 +167,15 @@ def cmd_shapes(args, out: Output):
                     ["SHAPE", "VCPU", "GIB", "CU/H", "CPUS SEEN"]))
         for a in d["accounts"]:
             if a.get("ok"):
+                eligible = a.get("eligible") or {}
+                def label(key: str) -> str:
+                    if key.startswith("ineligible"):
+                        return key[len("ineligible"):].upper().rstrip("S") + "s not eligible"
+                    return key[len("eligible"):].upper().rstrip("S") + "s" if key.startswith("eligible") else key
+
+                parts = [f"{label(k)}: {', '.join(v) if isinstance(v, list) else v}" for k, v in eligible.items()]
                 print(f"{a['profile']}: {a.get('balance', 0):.2f} CU, burning {a.get('ratePerHour')} CU/h, "
-                      f"{a.get('assignments')} runtimes held; eligible: {a.get('eligible') or '-'}")
+                      f"{a.get('assignments')} runtimes held" + (f"; {'; '.join(parts)}" if parts else ""))
             else:
                 print(f"{a['profile']}: {a['error']['reason']}")
 

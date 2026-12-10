@@ -526,3 +526,42 @@ def test_get_into_a_new_directory_with_a_trailing_slash_makes_it(colab, run_cli,
     monkeypatch.chdir(tmp_path)
     code, _, _, data = run_cli("get", "dev", "/content/f5.bin", "sub/", json_out=True)
     assert code == 0 and (tmp_path / "sub").is_dir() and (tmp_path / "sub" / "f5.bin").read_bytes() == b"abc"
+
+
+# ---- dogfood round 2 (2026-12-10, recovered from the sessions' notes after a crash) --------------------------------
+
+def test_an_empty_name_is_refused_before_anything_is_assigned(colab, run_cli):
+    for argv in (("up", ""), ("up", "--name", "")):
+        code, _, _, data = run_cli(*argv, json_out=True)
+        assert code == 2 and data["error"]["reason"] == "usage"
+    assert colab["alpha"].assigned == []
+
+
+def test_a_released_name_is_runtime_gone_not_unknown(colab, run_cli):
+    created("m-s-9", name="old", shape="standard")
+    ledger.record("runtime.release", profile="alpha", name="old", endpoint="m-s-9", key="m-s-9", verifiedGone=True)
+    code, out, _, _ = run_cli("--json", "sh", "old", "--", "true")
+    data = json.loads(out)
+    assert code == 1 and data["error"]["reason"] == "runtime_gone" and data["error"]["details"]["end"] == "released"
+    code, out, _, _ = run_cli("--json", "sh", "never", "--", "true")
+    assert json.loads(out)["error"]["reason"] == "session_not_found"
+
+
+def test_tailscale_down_of_a_runtime_that_never_joined_is_done(colab, run_cli, monkeypatch):
+    session("dev", "m-s-1")
+    monkeypatch.setattr(tailscale, "leave", lambda *a, **k: {"left": False, "attempts": [
+        {"exit": 0, "guest": {"ok": False, "reason": "tailscaled_gone", "socketExists": False}}]})
+    code, _, _, data = run_cli("tailscale", "down", "dev", json_out=True)
+    assert code == 0 and data["left"] is True and "not joined" in data["note"]
+
+
+def test_cost_defaults_to_a_week_and_every_open_runtime(colab, run_cli):
+    ledger.record("runtime.create", profile="alpha", endpoint="m-old", key="m-old", name="old",
+                  at="2026-01-01T00:00:00Z", shape="standard")
+    ledger.record("runtime.release", profile="alpha", endpoint="m-old", key="m-old", at="2026-01-01T01:00:00Z")
+    ledger.record("runtime.create", profile="alpha", endpoint="m-open", key="m-open", name="open",
+                  at="2026-01-02T00:00:00Z", shape="standard")
+    code, _, _, data = run_cli("cost", json_out=True)
+    assert code == 0 and [r["endpoint"] for r in data["runtimes"]] == ["m-open"] and data["since"]
+    _, _, _, data = run_cli("cost", "--since", "all", json_out=True)
+    assert {r["endpoint"] for r in data["runtimes"]} == {"m-old", "m-open"} and data["since"] is None

@@ -1642,7 +1642,9 @@ def test_down_of_a_name_reused_since_it_went_is_not_settled_by_the_old_record(co
     ledger.record("runtime.gone", profile="alpha", name="dev", endpoint="m-s-1", key="m-s-1")
     ledger.record("runtime.assigning", profile="alpha", name="dev", nbh="N1", shape="standard", backend="tunnel")
     code, _, _, data = run_cli("down", "dev", json_out=True)
-    assert code == 1 and data["error"]["reason"] == "session_not_found"
+    # Not settled by the old gone record, and not "never heard of it" either (round 28, dogfood): the assign of
+    # the reused name may still land and bill.
+    assert code == 1 and data["error"]["reason"] == "assign_in_doubt"
     colab["alpha"].live = [listing("m-s-2")]  # a live runtime is released as usual
     session("dev", "m-s-2")
     created("m-s-2", name="dev")

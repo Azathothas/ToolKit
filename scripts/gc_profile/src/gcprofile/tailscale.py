@@ -190,8 +190,8 @@ def add_commands(add) -> None:
     p.add_argument("--no-ssh", action="store_true", help="do not enable Tailscale SSH")
     p.add_argument("--tun", action="store_true",
                    help="try a TUN device first (makes /dev/net/tun with mknod if missing), falling back to "
-                        "userspace networking and saying why; unverified on Colab, whose runtime lacks "
-                        "CAP_NET_ADMIN (measured), so expect the fallback there")
+                        "userspace networking and saying why. Measured on Colab: TUN is refused (no CAP_NET_ADMIN) "
+                        "and the fallback works")
     p.add_argument("--release-on-failure", action="store_true",
                    help="up: if the join fails, release the runtime (verified gone) instead of leaving it billing; "
                         "the answer says so either way (details.assigned, details.released)")
@@ -788,7 +788,10 @@ def _join(args, out: Output, profile, name: str, endpoint: str, hostname: str, t
         del secret
     if not key:
         raise UsageError("Give --api-key-file (preferred: an API access token or an OAuth client secret) or "
-                         "--authkey-file.")
+                         "--authkey-file, or set TS_API_KEY_FILE / TS_AUTH_KEY_FILE.",
+                         hint="Make an API access token or an OAuth client (scope auth_keys) in the Tailscale admin "
+                              "console; the tag you pass with --tag needs a tagOwners entry, an access rule and an "
+                              "ssh rule in the tailnet policy (README: tailnet policy for fleet workers).")
     mode = "TUN, else userspace" if args.tun else "userspace"
     out.info(f"Joining {hostname} to the tailnet ({mode} networking, key: {source})...")
     import base64
@@ -894,6 +897,13 @@ def cmd_tailscale(args, out: Output):
             if args.release_on_failure:
                 error.details.update(_release_failed(profile, name, out))
             raise
+        if not data.get("ok"):
+            # A daemon that started and could not log in (a bad key) would stay up, NeedsLogin, until a down.
+            with contextlib.suppress(Exception):
+                stopped = parse_result(_exec_capture(profile, name, guest_down_code(data.get("socket")), 120,
+                                                     history=False).stdout or "") or {}
+                data["daemonStopped"] = bool(stopped.get("ok")) or stopped.get("reason") in ("tailscaled_gone",
+                                                                                              "socket_missing")
         if not data.get("ok") and args.release_on_failure:
             data["release"] = _release_failed(profile, name, out)
     elif args.action == "down":
@@ -913,8 +923,11 @@ def cmd_tailscale(args, out: Output):
         data = {"ok": left["left"], **(last.get("guest") or {}), **({"tail": last["tail"]} if "tail" in last else {})}
         if settled is not None:
             data["note"] = settled["note"]
-        if not data.get("ok") and data.get("reason") in ("tailscaled_gone", "socket_missing", "logout_failed",
-                                                          "logout_timeout"):
+        if not data.get("ok") and joined is None and data.get("reason") in ("tailscaled_gone", "socket_missing"):
+            # Nothing was joined (the ledger has no open join) and nothing runs: nothing to leave, which is done.
+            data = {"ok": True, "note": "not joined: no tailscaled on the runtime and no join on record"}
+        elif not data.get("ok") and data.get("reason") in ("tailscaled_gone", "socket_missing", "logout_failed",
+                                                            "logout_timeout"):
             data["message"] = _leave_message(data["reason"])
         failure = "tailscale_leave_failed"
     else:
@@ -923,6 +936,11 @@ def cmd_tailscale(args, out: Output):
         failure = "tailscale_not_running"
     # The guest's own "ok" is this step's outcome; the envelope's "ok" is the command's.
     done = bool(data.pop("ok", False))
+    guest_host = data.pop("hostname", None)
+    if guest_host and guest_host != hostname:
+        data["nodeHostName"] = guest_host  # what the node calls itself (the container's name before a login)
+    if "tail" in data:
+        data["tail"] = "\n".join(line for line in str(data["tail"]).splitlines() if not line.startswith("GCP_RESULT "))
     step = {"up": "joined", "down": "left", "status": "running"}[args.action]
     error = None
     if not done:
@@ -930,6 +948,7 @@ def cmd_tailscale(args, out: Output):
         error = {"reason": reason, "message": f"tailscale {args.action} on '{name}' failed ({reason})"
                  + (f": {data['message']}." if data.get("message") else "."),
                  "details": {k: v for k, v in data.items() if k in ("tail", "stderr", "stdout", "socket", "daemons")}}
+        data.pop("tail", None)  # once, in the error's details
         if args.action == "up":
             error["details"].update(_held(profile, name, endpoint))
             error["details"].update(data.get("release") or {})

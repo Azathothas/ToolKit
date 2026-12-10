@@ -184,7 +184,7 @@ def add_commands(add) -> None:
 
     p = add("fetch", "have the runtime download a URL itself (its own internet path, ~90 MB/s measured; nothing "
                      "passes through this machine or the tailnet)")
-    p.add_argument("target")
+    p.add_argument("target", metavar="NAME")
     p.add_argument("url", help="http(s) URL; a credential in it never reaches output or the kernel's history")
     p.add_argument("remote", nargs="?", help="destination (default /content/ + the URL's file name)")
     p.add_argument("--sha256", help="refuse (and delete) the file unless its SHA-256 is this")
@@ -214,6 +214,8 @@ def add_commands(add) -> None:
     p.add_argument("--spawn-token", help=argparse_hidden())  # run: the start that spawned it (keepalive.record_self)
     p.add_argument("--all-profiles", action="store_true",
                    help="with resume: every signed-in profile (for a boot or logon task)")
+    p.add_argument("--history", action="store_true",
+                   help="with status and no NAME: also the stopped supervisors of runtimes long gone")
 
     from . import accounting, drive, install, measure, tailscale
 
@@ -482,8 +484,35 @@ def _pick(profile: Profile, target: str | None, *, assignments=None):
         return None, None, target
     if re.match(r"^m-[a-z0-9]+-", target):
         return None, None, target
+    _known_end(profile, target)
     raise GcError("session_not_found", f"No runtime named '{target}' in profile '{profile.name}'.",
                   hint="See: gc_profile ps")
+
+
+def _shape_rate(shape: str | None) -> float | None:
+    from .accounting import SHAPES
+
+    return (SHAPES.get(shape or "standard") or {}).get("cuPerHour")
+
+
+def _known_end(profile: Profile, name: str) -> None:
+    """A NAME with no session that the ledger knows: released or gone (runtime_gone, with when), or an assign of
+    it still in doubt (assign_in_doubt). Says nothing for a name the ledger never had."""
+    from . import ledger
+
+    pending = _pending_assigns(profile.name, name=name)
+    if pending:
+        raise _assign_in_doubt(profile, name, pending)
+    last = None
+    for item in ledger.entries():
+        if item.get("profile") == profile.name and item.get("name") == name and item.get("event") in (
+                "runtime.create", "runtime.release", "runtime.gone"):
+            last = item
+    if last and last.get("event") in ("runtime.release", "runtime.gone"):
+        how = "released" if last["event"] == "runtime.release" else "gone"
+        raise GcError("runtime_gone", f"Runtime '{name}' of profile '{profile.name}' is {how} "
+                      f"(at {last.get('at')}).", hint="Start a new one: gc_profile up " + name,
+                      details={"name": name, "endpoint": last.get("endpoint"), "end": how, "at": last.get("at")})
 
 
 def _named(profile: Profile, target: str | None):
@@ -1048,6 +1077,10 @@ def cmd_up(args, out: Output):
     if args.shape and wanted is None:
         raise UsageError(f"Unknown shape '{args.shape}'. Use standard or highmem.")
     shape = wanted or "standard"
+    if args.name == "" or args.name_pos == "":
+        # An empty $NAME in a script must not assign a billing runtime under a random name.
+        raise UsageError("The runtime name is empty.", hint="Give a name (letters, digits, - and _), or none at all "
+                                                            "for a random one.")
     name = args.name or args.name_pos or uuid.uuid4().hex[:6]
     _check_session_name(name)
     _check_interval(args.keepalive)
@@ -1212,8 +1245,8 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                           details=details)
         data = {"profile": profile.name, "name": name, "changed": False, **live.public(),
                 **_runtime_timing(profile, live.endpoint)}
-        if recovered:
-            data["recovered"] = True
+        data["recovered"] = bool(recovered)
+        data["cuPerHour"] = _shape_rate(live.shape)
         pattern = _cpu_pattern(args)
         if pattern is not None:
             model = _cpu_model(profile, name)
@@ -1369,7 +1402,11 @@ def _up_one(profile: Profile, name: str, shape: str, args, out: Output) -> dict:
             "shape": shape, **_timing(_assigned_at(_created(response["endpoint"]))), "secondsToAssign": seconds,
             "backend": api.backend,
             "url": (response.get("runtimeProxyInfo") or {}).get("url"), "labels": _labels(getattr(args, "label", None)),
-            "ratePerHour": meter.get("consumptionRateHourly"), "balance": meter.get("currentBalance")}
+            "ratePerHour": meter.get("consumptionRateHourly"), "balance": meter.get("currentBalance"),
+            # This runtime's own rate (its shape's, measured), beside the account's meter: ratePerHour above is the
+            # account's whole burn rate, every runtime it holds.
+            "cuPerHour": _shape_rate(shape), "recovered": False,
+            "account": {"balance": meter.get("currentBalance"), "ratePerHour": meter.get("consumptionRateHourly")}}
     if attempts:
         data["cpuAttempts"] = attempts
         data["cpuModel"] = attempts[-1]["cpu"]
@@ -2851,7 +2888,8 @@ def _fetch_code(url: str, remote: str, sha256: str | None, timeout: float) -> st
         "        p = subprocess.run([curl, '-fsSL', '--retry', '3', '--max-time', str(int(limit)), '-o', tmp, url],\n"
         "                           capture_output=True, text=True)\n"
         "        if p.returncode != 0:\n"
-        "            raise RuntimeError('curl exit %d: %s' % (p.returncode, p.stderr.strip()[-300:]))\n"
+        "            last = [l for l in p.stderr.splitlines() if l.strip()][-1:] or ['']\n"
+        "            raise RuntimeError('curl exit %d: %s' % (p.returncode, last[0].strip()[-300:]))\n"
         "    else:\n"
         "        with urllib.request.urlopen(url, timeout=60) as resp, open(tmp, 'wb') as out:\n"
         "            shutil.copyfileobj(resp, out, 1 << 20)\n"
@@ -3028,7 +3066,11 @@ def cmd_keepalive(args, out: Output):
         return _keepalive_resume(profile, out)
     if args.action == "status" and args.target is None:
         rows = keepalive.all_status(profile)
-        out.result({"profile": profile.name, "keepalives": rows},
+        if not getattr(args, "history", False):
+            # The live ones, and those that stopped on their own while their runtime may still be up: what needs
+            # a look. --history lists every record.
+            rows = [r for r in rows if r.get("state") not in ("stopped", "none") or keepalive.gave_up(r)]
+        out.result({"profile": profile.name, "keepalives": rows, "history": bool(getattr(args, "history", False))},
                    lambda d: print(table([[r["name"], r["state"], r.get("pid"), r.get("spawn") or "-",
                                            r.get("lastOkAt"), r.get("pings")] for r in d["keepalives"]],
                                          ["NAME", "STATE", "PID", "SPAWN", "LAST OK", "PINGS"])
@@ -3045,8 +3087,17 @@ def cmd_keepalive(args, out: Output):
     else:
         name = args.target if args.target else _named(profile, None)[0]
         status = keepalive.stop(profile, name) if args.action == "stop" else keepalive.status(profile, name)
-    out.result({"profile": profile.name, **status},
-               lambda d: print(kv([(k, v) for k, v in d.items() if k != "profile"])))
+    def human(d):
+        if args.action in ("start", "stop"):
+            print(f"{d.get('name')}: {d.get('state')}"
+                  + (f", pid {d['pid']}, every {d.get('intervalMinutes'):g} min ({d.get('mode')}), until "
+                     f"{d.get('deadlineAt')}" if d.get("state") in ("running", "starting") and d.get("pid") else "")
+                  + (", release at end" if d.get("releaseAtEnd") else "") + (", drive token" if d.get("driveToken")
+                                                                             else ""))
+        else:
+            print(kv([(k, v) for k, v in d.items() if k != "profile"]))
+
+    out.result({"profile": profile.name, **status}, human)
 
 
 def register():
