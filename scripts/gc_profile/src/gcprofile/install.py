@@ -99,8 +99,10 @@ def install(destination: Path, *, sync: bool, out: Output) -> dict:
                           hint="Install uv, or pass --no-sync (the first call of the installed command syncs).",
                           exit_code=2)
         out.info(f"Building the installed copy's environment from uv.lock ({copy})...")
+        from .fsutil import no_window
+
         run = subprocess.run([uv, "sync", "--frozen", "--no-dev", "--quiet", "--project", str(copy)],
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, creationflags=no_window())
         if run.returncode != 0:
             raise GcError("install_failed", f"uv sync failed in the installed copy: {run.stderr.strip()[-400:]}",
                           hint="The copy is in place; its first call syncs again.")

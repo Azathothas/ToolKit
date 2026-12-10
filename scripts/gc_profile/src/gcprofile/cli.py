@@ -143,7 +143,7 @@ def build_parser() -> Parser:
     runtimes.add_commands(add)
 
     # utilities
-    p = add("ledger", "show the record of everything gc_profile created")
+    p = add("ledger", "show the record of everything gc_profile created (this host's; -p NAME: that profile's alone)")
     p.add_argument("--open", action="store_true", help="only items not yet released")
     p.add_argument("--tail", type=int, default=30)
     p = add("doctor", "check the host, dependencies, profiles, grants and leftovers")
@@ -898,6 +898,12 @@ def cmd_ledger(args, out: Output):
     from . import ledger
 
     rows = ledger.open_items() if args.open else ledger.entries()
+    # -p NAME (or GC_PROFILE) narrows it to that profile's records; without either the whole host's ledger,
+    # as before. A record of no profile (a host-wide event) is kept only in the whole view.
+    chosen = getattr(args, "profile", None) or os.environ.get("GC_PROFILE")
+    profile = Config.load().resolve(chosen).name if chosen else None
+    if profile is not None:
+        rows = [r for r in rows if r.get("profile") == profile]
     if not args.open and args.tail > 0:
         rows = rows[-args.tail:]
 
@@ -910,7 +916,7 @@ def cmd_ledger(args, out: Output):
             print(f"{e['at']}  {e['event']:<22} " + " ".join(f"{k}={v}" for k, v in rest.items()))
 
     out.result({"path": str(__import__("gcprofile.config", fromlist=["ledger_path"]).ledger_path()),
-                "open": args.open, "entries": rows}, human)
+                "open": args.open, "profile": profile, "entries": rows}, human)
 
 
 @command("colab")

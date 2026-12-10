@@ -2669,8 +2669,9 @@ def cmd_put(args, out: Output):
     seconds = time.monotonic() - started
     out.result({"profile": profile.name, "name": name, "local": str(local), "remote": "/" + remote, "bytes": size,
                 **extra, "seconds": round(seconds, 2), "mbPerSecond": round(size / seconds / 1e6, 2) if seconds else None},
-               lambda d: print(f"uploaded {d['local']} -> {d['remote']} ({d['bytes']} bytes, {d['seconds']} s"
-                               + (f", {d['streams']} streams" if d.get("streams", 1) > 1 else "") + ")"))
+               lambda d: print(f"uploaded {d['local']} -> {d['remote']} ({d['bytes']} bytes, {d['seconds']} s, "
+                               f"{d['mbPerSecond']} MB/s" + (f", {d['streams']} streams" if d.get("streams", 1) > 1 else "")
+                               + ")"))
 
 
 def _local_name(name: str) -> str:
@@ -2808,6 +2809,12 @@ def cmd_get(args, out: Output):
         raise UsageError("--streams takes 1 to 32.")
     remote = _remote(args.remote)
     local = Path(args.local) if args.local else Path(_local_name(PurePosixPath(remote).name))
+    if args.local and args.local.endswith(("/", "\\")) and not local.is_dir():
+        # A trailing separator names a directory, as put's REMOTE does: made, never taken for a file name.
+        try:
+            local.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise GcError("local_write_failed", f"Cannot make {local}: {error}", exit_code=2) from None
     if local.is_dir():
         local = local / _local_name(PurePosixPath(remote).name)
     started = time.monotonic()
@@ -2825,7 +2832,8 @@ def cmd_get(args, out: Output):
     out.result({"profile": profile.name, "name": name, "remote": "/" + remote, "local": str(local), "bytes": size,
                 "streams": streams, "seconds": round(seconds, 2),
                 "mbPerSecond": round(size / seconds / 1e6, 2) if seconds else None},
-               lambda d: print(f"downloaded {d['remote']} -> {d['local']} ({d['bytes']} bytes, {d['seconds']} s)"))
+               lambda d: print(f"downloaded {d['remote']} -> {d['local']} ({d['bytes']} bytes, {d['seconds']} s, "
+                               f"{d['mbPerSecond']} MB/s)"))
 
 
 def _fetch_code(url: str, remote: str, sha256: str | None, timeout: float) -> str:

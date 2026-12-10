@@ -507,3 +507,22 @@ def test_a_tarball_url_override_is_used_only_with_its_checksum(monkeypatch):
     assert release["sha256"]["amd64"] == "ab" * 32 and tailscale.tarball_url(release, "arm64").endswith(
         "/tailscale_1.106.4.2-ws_arm64.tgz")
     assert url in tailscale.guest_install_code(release) or "urls" in tailscale.guest_install_code(release)
+
+
+# ---- dogfood round 1 (2026-12-10) ------------------------------------------------------------------------------------
+
+def test_ledger_takes_p_as_a_filter_and_keeps_the_host_view_without_it(colab, run_cli):
+    created("m-s-1", who="alpha", name="a1")
+    created("m-s-2", who="beta", name="b1")
+    _, _, _, every = run_cli("ledger", "--open", json_out=True)
+    _, _, _, mine = run_cli("-p", "beta", "ledger", "--open", json_out=True)
+    assert {e["endpoint"] for e in every["entries"]} == {"m-s-1", "m-s-2"} and every["profile"] is None
+    assert [e["endpoint"] for e in mine["entries"]] == ["m-s-2"] and mine["profile"] == "beta"
+
+
+def test_get_into_a_new_directory_with_a_trailing_slash_makes_it(colab, run_cli, monkeypatch, tmp_path):
+    session("dev", "m-s-1")
+    monkeypatch.setattr(runtimes, "_download", lambda p, n, remote, local: local.write_bytes(b"abc") or 3)
+    monkeypatch.chdir(tmp_path)
+    code, _, _, data = run_cli("get", "dev", "/content/f5.bin", "sub/", json_out=True)
+    assert code == 0 and (tmp_path / "sub").is_dir() and (tmp_path / "sub" / "f5.bin").read_bytes() == b"abc"
