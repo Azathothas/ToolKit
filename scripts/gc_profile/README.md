@@ -434,15 +434,17 @@ downlink, about 260 ms from the runtime.
 - `drive mount` is Colab's own mount, and it asks for consent per runtime: the approval belongs to
   the URL it printed, so approve the URL the waiting command printed, not an older one. Mounted
   26.6 s after the click; a remount on the same runtime took 16.4 s with no click.
-- **Into a runtime over its tailnet node is slow, and that cannot be fixed on the runtime.**
-  tailscaled logs `failed to force-set UDP read buffer size to 7340032: operation not
-  permitted`: the runtime has no `CAP_NET_ADMIN` (nor `CAP_SYS_NICE`), its `net.core` sysctls are
-  hidden, and the WireGuard socket stays at 416 KiB and drops bursts (660 receive-buffer drops in
-  one 32 MiB transfer). Measured 1.4 to 3.0 MB/s, one stream or four, and the same with static-pkgs'
-  patched `tailscale-ws-1.106.4.2` (1.6 to 2.5 MB/s): none of its patches changes the UDP receive.
-  [PodUtils/static-pkgs#43](https://github.com/PodUtils/static-pkgs/issues/43) asks for one that does. Move bulk data with `put`
-  (8 streams reached 4.9 to 6.0 MB/s, this PC's uplink; one stream 0.75 to 1.7 MB/s), `fetch`
-  (82.6 MB/s from the internet), or Drive with a token.
+- **Into a runtime over its tailnet node is slow: about 2 MB/s, and no tailscale build raises it.**
+  Colab holds inbound UDP to the VM at about 16 to 17 Mbit/s for every flow together. From a fleet
+  host (880 Mbit/s uplink, direct path, RTT 62 ms) 128 MiB arrived at 2.0 MB/s with no drop at the
+  socket or in netstack; two flows from two nodes at once got 0.80 + 0.90 MB/s. tailscaled also logs
+  `failed to force-set UDP read buffer size`: the runtime has no `CAP_NET_ADMIN`, its socket stays at
+  416 KiB, and a sender on a shorter or faster path loses bursts there (660 drops in one 32 MiB
+  transfer from this PC). The receive-path patches for that socket are
+  [PodUtils/static-pkgs#45](https://github.com/PodUtils/static-pkgs/pull/45) (from
+  [#43](https://github.com/PodUtils/static-pkgs/issues/43)): on Colab they equal upstream, as the cap
+  is the network's. Move bulk data with `put` (8 streams reached 4.9 to 6.0 MB/s, this PC's uplink;
+  one stream 0.75 to 1.7 MB/s), `fetch` (82.6 MB/s from the internet), or Drive with a token.
 - Colab's front end forwards only Jupyter's routes: another port, or the node server's own
   `/_proxy/PORT/` route, answers 404 from outside.
 

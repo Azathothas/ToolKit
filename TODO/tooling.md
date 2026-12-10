@@ -3872,7 +3872,16 @@ eight streams and 19.6 s with one, SHA-256 equal on both ends. `fetch` pulled 41
 - `up --drive-token` failed after the assign, because the token cell printed its answer without
   the result marker. The failure still named the runtime as assigned, as designed.
 
-⚠ **The tailnet's inbound limit stays.** Static-pkgs' patched `tailscale-ws-1.106.4.2` measured the
-same, 1.6 to 2.5 MB/s with 299 receive-buffer drops, because none of its patches changes the UDP
-receive. The request for one is
-[PodUtils/static-pkgs#43](https://github.com/PodUtils/static-pkgs/issues/43).
+⚠ **The tailnet's inbound limit is the network's.** Colab holds inbound UDP to a VM at about 16 to 17
+Mbit/s for all flows together (from a fleet host: 2.0 MB/s with no drop at the socket or in netstack;
+two flows from two nodes: 0.80 + 0.90). Receive-path patches for a capped socket are
+[PodUtils/static-pkgs#45](https://github.com/PodUtils/static-pkgs/pull/45), from the request
+[#43](https://github.com/PodUtils/static-pkgs/issues/43). In a lab with that socket they take one
+stream from 4.6 to 24.7 MB/s; on Colab they equal upstream, so bulk data takes `put`, `fetch` or Drive.
+
+Two blind dogfood sessions, one on each account, drove the installed copy from `--help` and the
+README alone. They sent 23 distinct reports: 21 fixed and re-tested by them, one documented (cmd.exe's
+own Ctrl-C prompt), and two left as they are (an `Assigning` line before a local refusal, and `doctor`,
+which cannot tell offline whether a runtime still runs). The medium ones were an empty
+`up ""` name that assigned, `down NAME` saying `session_not_found` while an assign of NAME was in doubt,
+and a failed `tailscale up` leaving its daemon running.
