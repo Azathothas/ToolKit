@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 288  open 10  blocked 0  done 278
+total 289  open 10  blocked 0  done 279
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 4 | 0 | 135 | 139 |
+| P2 | 4 | 0 | 136 | 140 |
 | P3 | 6 | 0 | 39 | 45 |
-| **all** | **10** | **0** | **278** | **288** |
+| **all** | **10** | **0** | **279** | **289** |
 
 ---
 
@@ -75,6 +75,7 @@ total 288  open 10  blocked 0  done 278
 | HOST-17 | P2 | S | done | Host keys and account keys are not post-quantum | [`host.md`](host.md) |
 | HOST-18 | P3 | S | done | A host for someone else cannot be converged before its owner has a key | [`host.md`](host.md) |
 | HOST-19 | P2 | S | done | Dropping --incus fails unit firewall on its own route rule | [`host.md`](host.md) |
+| HOST-20 | P2 | M | done | A host cannot run the patched Tailscale, nor roll back from it in one run | [`host.md`](host.md) |
 | TOOL-01 | P1 | M | done | A record checker, so the counts cannot disagree with the rows | [`tooling.md`](tooling.md) |
 | TOOL-02 | P1 | S | done | One command that runs the whole local gate | [`tooling.md`](tooling.md) |
 | TOOL-03 | P0 | S | done | `git-sync.ps1` bound a gate string to the author identity | [`tooling.md`](tooling.md) |

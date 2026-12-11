@@ -21,6 +21,15 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-11
+
+### 2026-12-11T09:08:13Z: `host.sh --tailscale-build ws` runs the patched Tailscale, and `stock` rolls it back in one run
+
+**Record:** `HOST-20` in [`TODO/host.md`](TODO/host.md): tailscale-ws over the held stock package
+(drop-ins, CPUWeight 200, auto-update off), a version gate, "behind upstream stable" as drift, and
+`--artifact-file` for a local rebuild.
+**Deployed:** no deploy, and no tag. The operator's fleet pins it by commit.
+
 ## 2026-12-10
 
 ### 2026-12-10T16:48:01Z: `scripts/gc_profile/` drives Google Colab runtimes, and reaches Drive with no click
