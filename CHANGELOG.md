@@ -23,6 +23,12 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-11
 
+### 2026-12-11T09:50:22Z: `gc_profile up` assigns GPU and TPU runtimes, and a capacity refusal no longer blocks the account
+
+**Record:** `TOOL-44` in [`TODO/tooling.md`](TODO/tooling.md), issues #48, #49 and #50.
+**Deployed:** no deploy, and no tag. vps-setup runs the installed copy, which is re-installed with
+`gc_profile install` once this is on `main`.
+
 ### 2026-12-11T09:08:13Z: `host.sh --tailscale-build ws` runs the patched Tailscale, and `stock` rolls it back in one run
 
 **Record:** `HOST-20` in [`TODO/host.md`](TODO/host.md): tailscale-ws over the held stock package
