@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-10T15:40:00Z; it ends on TOOL-43, gc_profile, for the operator
-baseline        6564033, the gate not run whole (the operator: focused checks, then push)
-head            this commit: scripts/gc_profile/ with its history, TOOL-43 done
-entries         total 288  open 10  blocked 0  done 278
-this session    one ask: move gc_profile here, fix what the fleet found, add what is worth adding
+session started 2026-12-11T08:50:00Z; it ends on TOOL-44, gc_profile, for the operator
+baseline        e185030, the gate not run whole (focused checks and the gc_profile suite, then push)
+head            this commit on branch ra-gc-accel: GPU and TPU runtimes in gc_profile, TOOL-44 done
+entries         total 289  open 10  blocked 0  done 279
+this session    one ask: GPU and TPU runtimes in gc_profile up, issues #48, #49 and #50
 ```
 
 ## Baseline
@@ -48,20 +48,18 @@ Measured on this host unless a row says read.
 
 ## This session
 
-- ⭐ **`scripts/gc_profile/`**: Google Colab runtimes from the command line, moved here with its
-  47 commits. Its profiles and grants stay in the account's home; nothing was copied.
-- ⭐ **No click for Drive**: `token` and `drive token` mint a one-hour `drive.file` token from the
-  existing sign-in; `drive setup` made a quota project on each account, with the operator's leave.
-- **`drive mount`** answers `drive_consent_required` with the URL, or waits for the click.
-- **A failed `tailscale up` names the runtime that bills**, and `--release-on-failure` releases it.
-- **Transfers**: parallel `put`, `fetch` on the runtime itself; the tailnet's limit is measured and
-  cannot be fixed on a runtime. `keepalive --release-at-end`, `cost`, `shapes` and `install` are new;
-  the operator's PC runs the installed copy in `~/bin`.
-- **The secrets rule** passes RFC 2606 example addresses and the digests in `uv.lock`.
+- ⭐ **`up --gpu LIST | --tpu LIST`**: GPU and TPU runtimes with the CPU runtime's JSON, keep-alive,
+  Drive token, labels, failover and ledger; a list is tried in order, then the next profile (#50).
+- ⭐ **A capacity refusal is not a throttle**: a 503 on an accelerator is `accelerator_unavailable`,
+  backs that accelerator off for 5 minutes and leaves the account's cooldown alone (#48).
+- **A slow allocation is reconciled**: a 600 s POST, never repeated, and an assign in doubt for 30
+  minutes; a pass-through `colab new` that timed out is found in the listing by `ps` (#49).
+- **`cuPerHour`** measured on the meter at the assign; `ps`, `cost` and `shapes` carry it.
+- Driven on both accounts; every runtime released and verified gone.
 
 ## In progress
 
-None. `TOOL-42` is closed. The open entries wait on the order below.
+None. `TOOL-44` is closed; the branch `ra-gc-accel` waits to be merged. The open entries wait on the order below.
 
 ## The work order, set by the operator on 2026-12-01
 
@@ -83,6 +81,8 @@ later one.
     skill, installed on the operator's PC.
 11. **gc_profile, asked on 2026-12-10**: `TOOL-43`. **Closed:** moved with its history, its fixes
     and features driven on runtimes of both accounts, every runtime released.
+12. **GPU and TPU runtimes, asked on 2026-12-11**: `TOOL-44`. **Closed:** `up --gpu/--tpu`, the
+    capacity rule and the reconciliation, driven on runtimes of both accounts.
 
 ## Open questions for the operator
 

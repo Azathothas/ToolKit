@@ -3885,3 +3885,74 @@ own Ctrl-C prompt), and two left as they are (an `Assigning` line before a local
 which cannot tell offline whether a runtime still runs). The medium ones were an empty
 `up ""` name that assigned, `down NAME` saying `session_not_found` while an assign of NAME was in doubt,
 and a failed `tailscale up` leaving its daemon running.
+
+## TOOL-44. A GPU or TPU on Colab costs the account its CPU assigns, and a slow one bills unrecorded
+
+**Source** the operator, through the vps-setup remote-access programme: issues #48, #49 and #50
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+`gc_profile up` asks only for CPU runtimes. The way to a GPU or TPU was `gc_profile colab -- new
+--gpu T4`, with no JSON answer, no keep-alive, no label and no rate. Through that route a capacity
+refusal (HTTP 503 for one accelerator) started the account's assign cooldown, 30 minutes and then 60,
+so the account could not assign a CPU runtime either. A TPU allocation that outlasted the official
+CLI's 120 s read timeout landed minutes later, with no name and no ledger record, billing 3.43 CU/h.
+
+## Premise
+
+Measured on 2026-12-11 on two Pro accounts, in vps-setup's `research/colab-gpu-tpu.md`: a T4 was
+assigned in 12 s one minute before an L4 on the same account got a 503. The tunnel's assign takes
+`variant` and `accelerator`, and its preflight GET with the same `nbh` and the same pair answers a
+runtime that landed. The meter lists `eligibleGpus`, `ineligibleGpus` and `eligibleTpus`.
+
+## Approach
+
+`up NAME --gpu LIST | --tpu LIST` goes through `assign_tracked` like a CPU runtime. The intent records
+the variant and accelerator, and every re-read asks with them. A list is tried in order in each
+profile, then in the next one of `--profiles`. A 503 on an accelerator POST is `accelerator_unavailable`:
+it counts against the budget, starts no account cooldown, and backs that accelerator off for 5 minutes
+in the profile (`accelerators.json`). An accelerator the meter lists as not eligible is refused before
+any POST. An accelerator POST waits 600 s and is never repeated; a lost reply stays an assign in doubt
+for 30 minutes, reconciled by nbh. A pass-through `colab new --gpu/--tpu` gets the same 503 rule and
+the 600 s timeout, and one that ends timed out or 502/504 records an intent that `ps` settles from the
+listing. `cuPerHour` is measured on the meter at the assign (`runtime.rate`), and `ps`, `cost` and
+`shapes` carry it.
+
+## Consumers
+
+`vps-setup` runs the installed copy. Every JSON field it reads is unchanged. `up` adds `variant`,
+`accelerator`, `cuPerHourSource` and `acceleratorAttempts`; `ps` rows add `cuPerHour`; `shapes` adds
+`accelerators`. Not breaking.
+
+## Prove
+
+```bash
+cd scripts/gc_profile && uv run --frozen --no-sync pytest -q -p no:cacheprovider
+```
+
+Exit 0, and no failed case.
+
+---
+
+## Closing
+
+**Closed in the change that adds it.** The suite passes on this host, with 15 new cases in
+`tests/test_round29.py`, and the gate passes.
+
+Driven on runtimes of both accounts from this branch, each released and verified gone:
+
+- `up --gpu T4 --wait --drive-token --keepalive 20 --max-hours 0.5 --release-at-end`: assigned in
+  4.1 s, the kernel answered, the token written, the keep-alive running; `cuPerHour` 1.32 from the
+  meter (the account's rate went from 0 to 1.32). `ps` and `cost` said the same.
+- `up --gpu A100,T4`: A100 refused with 503 (`accelerator_unavailable`, backed off 300 s), T4 assigned
+  45 s after the start. `cooldownUntil` stayed null, and a CPU `up` on the same account was assigned
+  in 4.1 s.
+- `up --tpu V5E1` with its POST cut to 20 s (`GC_PROFILE_ACCELERATOR_TIMEOUT=20`): `assign_in_doubt`,
+  `retryAfterSeconds` 1777, the intent open with its variant and accelerator. `ps` asked Colab about
+  it every 90 s for 30 minutes; nothing landed, the meter's rate stayed 0, and `ps` closed it as
+  `abandoned` at the end of the grace. A slow TPU that lands is recorded under its name by the
+  same path; that half is proven by the suite's cases, because this one did not land.
+- 0.04 CU in all, against a budget of 10.

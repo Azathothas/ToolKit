@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from . import accelerators
 from .config import Config
 from .errors import UsageError
 from .output import Output, rows_error, table
@@ -37,7 +38,8 @@ def add_commands(add) -> None:
     p.add_argument("--open", action="store_true", help="only runtimes still open (billing now, as far as the ledger "
                                                        "knows)")
 
-    p = add("shapes", "the CPU shapes up offers (measured size and rate) and each account's live meter")
+    p = add("shapes", "the CPU shapes and GPU/TPU accelerators up offers (measured size and rate) and each account's "
+                      "live meter (which accelerators it may assign)")
     p.add_argument("--all", action="store_true", help="every signed-in profile (default: the selected one)")
 
 
@@ -75,6 +77,7 @@ def runtime_costs(records: list[dict], *, now: datetime | None = None) -> list[d
                     started = None  # first seen relisted or reconciled: its real start is not known here
                 runs[key] = {"profile": item.get("profile"), "name": item.get("name"), "endpoint": endpoint,
                              "shape": item.get("shape") or "standard", "labels": item.get("labels") or {},
+                             "accelerator": item.get("accelerator") or "NONE", "rate": item.get("cuPerHour"),
                              "purpose": item.get("purpose"), "start": started, "end": None, "how": None}
             else:
                 # A reopen (relisted, an adopt): the runtime never stopped billing.
@@ -83,21 +86,27 @@ def runtime_costs(records: list[dict], *, now: datetime | None = None) -> list[d
                     run["labels"] = item["labels"]
                 if item.get("name"):
                     run["name"] = item["name"]
+        elif event == "runtime.rate" and key in runs and isinstance(item.get("cuPerHour"), (int, float)):
+            runs[key]["rate"] = item["cuPerHour"]  # measured on the meter at assign (a GPU/TPU)
         elif event in ("runtime.release", "runtime.gone") and key in runs:
             runs[key]["end"] = _at(item.get("at"))
             runs[key]["how"] = "released" if event == "runtime.release" else "gone"
     rows = []
     for run in runs.values():
-        rate = SHAPES.get(run["shape"], SHAPES["standard"])["cuPerHour"]
+        rate = run["rate"]
+        if not isinstance(rate, (int, float)):
+            rate = (accelerators.rate(run["accelerator"]) if run["accelerator"] != "NONE"
+                    else SHAPES.get(run["shape"], SHAPES["standard"])["cuPerHour"])
         start, end = run["start"], run["end"] or now
         hours = max(0.0, (end - start).total_seconds() / 3600) if start else None
         rows.append({
             "profile": run["profile"], "name": run["name"], "endpoint": run["endpoint"], "shape": run["shape"],
-            "labels": run["labels"], "assignedAt": start.strftime("%Y-%m-%dT%H:%M:%SZ") if start else None,
+            "accelerator": run["accelerator"], "labels": run["labels"], "assignedAt": start.strftime("%Y-%m-%dT%H:%M:%SZ") if start else None,
             "endedAt": run["end"].strftime("%Y-%m-%dT%H:%M:%SZ") if run["end"] else None,
             "end": run["how"] or "open", "endEstimated": run["how"] == "gone",
             "hours": round(hours, 3) if hours is not None else None, "cuPerHour": rate,
-            "cu": round(hours * rate, 4) if hours is not None else None})
+            # None for a GPU/TPU whose rate is not known (neither measured at its assign nor in the table).
+            "cu": round(hours * rate, 4) if hours is not None and rate is not None else None})
     rows.sort(key=lambda r: r["assignedAt"] or "")
     return rows
 
@@ -133,7 +142,8 @@ def cmd_cost(args, out: Output):
     data = {"profile": profile, "since": since.strftime("%Y-%m-%dT%H:%M:%SZ") if since else None,
             "runtimes": rows, "totals": list(totals.values()),
             "cu": round(sum(r["cu"] or 0 for r in rows), 4), "unknownStart": sum(1 for r in rows if r["hours"] is None),
-            "rates": {k: v["cuPerHour"] for k, v in SHAPES.items()}}
+            "rates": {**{k: v["cuPerHour"] for k, v in SHAPES.items()},
+                      **{k: v for k, v in accelerators.RATES.items()}}}
 
     def human(d):
         print(table([[r["profile"], r["name"] or r["endpoint"], r["shape"], r["assignedAt"] or "?", r["end"],
@@ -165,6 +175,9 @@ def cmd_shapes(args, out: Output):
     def human(d):
         print(table([[s["shape"], s["vcpu"], s["memoryGiB"], s["cuPerHour"], ", ".join(s["cpus"])] for s in d["shapes"]],
                     ["SHAPE", "VCPU", "GIB", "CU/H", "CPUS SEEN"]))
+        print(table([[a["accelerator"], a["variant"], "yes" if a["highMemOnly"] else "no",
+                      a["cuPerHour"] if a["cuPerHour"] is not None else "not measured"] for a in d["accelerators"]],
+                    ["ACCELERATOR", "KIND", "HIGH-MEM ONLY", "CU/H"]))
         for a in d["accounts"]:
             if a.get("ok"):
                 eligible = a.get("eligible") or {}
@@ -179,7 +192,8 @@ def cmd_shapes(args, out: Output):
             else:
                 print(f"{a['profile']}: {a['error']['reason']}")
 
-    out.result({"shapes": shapes, "accounts": accounts, "skippedProfiles": skipped}, human,
+    out.result({"shapes": shapes, "accelerators": accelerators.catalogue(), "accounts": accounts,
+                "skippedProfiles": skipped}, human,
                error=rows_error([a for a in accounts if not a.get("ok")], total=len(accounts), what="profiles"))
 
 

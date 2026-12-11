@@ -954,15 +954,22 @@ def cmd_colab(args, out: Output):
     if command in ("new", "run") and options.get("session"):
         refuse_taken_name(profile, options["session"])  # it would get a runtime under another name
     if command == "new":
-        return _colab_new(profile, tail)
+        return _colab_new(profile, tail, options)
     return upstream.exec_passthrough(profile, tail)
 
 
 # What the official CLI prints when Colab throttles an allocation (503; a 429 surfaces as "Too Many Requests").
 _THROTTLED_RE = r"Backend returned HTTP 503|Too Many Requests|\b429\b"
+# For an accelerator a 503 is a capacity refusal, not the account's throttle (accelerators.py); a 429 still is.
+_CAPACITY_RE = r"Backend returned HTTP 503"
+_RATE_LIMITED_RE = r"Too Many Requests|\b429\b"
+# An allocation whose outcome is unknown: the official CLI's read timeout, a 502/504, a lost connection. Colab may
+# still complete it (a TPU v5e-1 landed minutes after its `new` timed out).
+_IN_DOUBT_RE = (r"timed out|Timeout|HTTP 50[24]\b|Bad Gateway|Gateway Time-?out|Connection(Error| aborted| reset)"
+                r"|RemoteDisconnected")
 
 
-def _colab_new(profile, tail: list[str]) -> int:
+def _colab_new(profile, tail: list[str], options: dict | None = None) -> int:
     """`colab new`, held to the same rules as `up`.
 
     Under the profile's assign lock (so it cannot burst with a parallel up):
@@ -972,29 +979,64 @@ def _colab_new(profile, tail: list[str]) -> int:
     counts against the budget and, when the CLI reports a throttle, starts
     the cooldown. A `new` killed mid-assign is found only through the session
     the official CLI writes, if it gets that far: it uses its own nbh.
-    """
-    import re
 
-    from . import ledger, throttle, upstream
+    With --gpu/--tpu (accelerators.py): an accelerator backing off after a capacity refusal is refused
+    locally; the official CLI waits COLAB_CLI_REQUEST_TIMEOUT=600 s unless the caller set it (a TPU
+    allocation outlasts its 120 s); a 503 is `accelerator_unavailable` (that accelerator backs off, the
+    account does not cool down); and a timeout, a 502/504 or a lost reply leaves an assign in doubt
+    (`runtime.assigning`, `passthrough: true`, the -s name): ps, down --all and up reconcile it by the
+    listing (runtimes._passthrough_landed) until it lands or ACCELERATOR_GRACE ends.
+    """
+    import os
+    import re
+    import uuid
+
+    from . import accelerators, ledger, throttle, upstream
     from .colab import api_for
     from .runtimes import _check_cap
 
+    options = options or {}
+    accelerator = str(options.get("tpu") or options.get("gpu") or "").upper() or None
+    env = {"COLAB_CLI_ASSIGN_RETRIES": "0"}
+    if accelerator and not os.environ.get("COLAB_CLI_REQUEST_TIMEOUT"):
+        env["COLAB_CLI_REQUEST_TIMEOUT"] = str(int(accelerators.ACCELERATOR_READ_TIMEOUT))
     with throttle.assign_lock(profile):
         throttle.check(profile)
+        if accelerator:
+            accelerators.check(profile, accelerator)
         with api_for(profile) as api:
             _check_cap(api, profile)  # as `up` does: a POST refused at the cap still feeds the throttle
         with upstream.SessionsGuard(profile, tail) as guard:
-            code, stderr = upstream.run_teeing_stderr(profile, tail, env={"COLAB_CLI_ASSIGN_RETRIES": "0"},
-                                                      guard=guard)
+            code, stderr = upstream.run_teeing_stderr(profile, tail, env=env, guard=guard)
         if guard.created:
             throttle.note_success(profile)
         elif code != 0:
-            throttled = re.search(_THROTTLED_RE, stderr) is not None
-            if throttled:
-                throttle.note_throttled(profile)
-            ledger.record("runtime.create_failed", profile=profile.name, purpose="colab",
-                          backend=upstream.PASSTHROUGH_BACKEND,
-                          reason="throttled" if throttled else "colab_new_failed", exitCode=code)
+            if accelerator and re.search(_CAPACITY_RE, stderr) and not re.search(_RATE_LIMITED_RE, stderr):
+                seconds = accelerators.note_unavailable(profile, accelerator)
+                ledger.record("runtime.create_failed", profile=profile.name, purpose="colab",
+                              backend=upstream.PASSTHROUGH_BACKEND, reason="accelerator_unavailable",
+                              accelerator=accelerator, retryAfterSeconds=seconds, exitCode=code)
+                print(f"gc_profile: {accelerator} has no capacity in Colab right now ('{profile.name}'); it backs "
+                      f"off for {seconds // 60} min here. The account is not throttled: CPU runtimes and other "
+                      "accelerators can still be assigned.", file=sys.stderr)
+            elif accelerator and re.search(_IN_DOUBT_RE, stderr):
+                name = options.get("session")
+                ledger.record("runtime.assigning", profile=profile.name, name=name, shape="standard",
+                              nbh=f"passthrough-{uuid.uuid4().hex}", backend=upstream.PASSTHROUGH_BACKEND,
+                              purpose="passthrough", passthrough=True, variant=accelerators.variant(accelerator),
+                              accelerator=accelerator, exitCode=code,
+                              note="the official CLI's allocation ended with its outcome unknown")
+                print(f"gc_profile: the {accelerator} allocation's outcome is unknown; Colab may still complete it "
+                      f"and bill. gc_profile -p {profile.name} ps finds it if it lands"
+                      + (f" and names it '{name}'" if name else "") + " (watched for "
+                      f"{int(accelerators.ACCELERATOR_GRACE.total_seconds() // 60)} min).", file=sys.stderr)
+            else:
+                throttled = re.search(_THROTTLED_RE, stderr) is not None
+                if throttled:
+                    throttle.note_throttled(profile)
+                ledger.record("runtime.create_failed", profile=profile.name, purpose="colab",
+                              backend=upstream.PASSTHROUGH_BACKEND, accelerator=accelerator,
+                              reason="throttled" if throttled else "colab_new_failed", exitCode=code)
     return code
 
 

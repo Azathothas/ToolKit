@@ -91,7 +91,11 @@ class ColabApiError(GcError):
             # 503 and Google's generic HTML page, for 10-30 minutes.
             if context == "assign" and status == 503:
                 reason = "throttled"
-        if context == "assign" and status == 429:
+            # Measured: an accelerator assign Colab has no capacity for answers 503 while the account can
+            # still assign (a T4 in 12 s a minute earlier); not the account's throttle (accelerators.py).
+            if context == "assign_accelerator" and status == 503:
+                reason = "accelerator_unavailable"
+        if context in ("assign", "assign_accelerator") and status == 429:
             # Should Google move the throttle to 429, the cooldown must follow it.
             reason = "throttled"
         if 300 <= status < 400:
@@ -112,6 +116,8 @@ class ColabApiError(GcError):
             "throttled": "This account is throttled for new runtimes (observed: 10-30 min after a burst of 6-10 "
                          "assigns). Use another profile (gc_profile up --profiles a,b) or wait.",
             "unavailable": "Colab was unavailable or had no capacity; retry in a minute.",
+            "accelerator_unavailable": "Colab has no capacity for this accelerator right now; try another "
+                                       "accelerator or profile, or retry later. The account is not throttled.",
             "rate_limited": "Colab is rate limiting this account; wait before retrying.",
             "redirected": "Colab redirected an API call: the route may have moved. Run gc_profile doctor.",
             "auth_redirect": "Colab sent the call to a sign-in page: sign in again (gc_profile login).",
@@ -172,6 +178,23 @@ def _strip(text: str) -> str:
 def _short(body: str, limit: int = 600) -> str:
     body = _strip(body).strip()
     return body if len(body) <= limit else body[:limit] + "..."
+
+
+def _assign_params(nbh: str, shape: str, variant: str | None, accelerator: str | None) -> dict:
+    params = {"nbh": nbh}
+    if variant:
+        params["variant"] = variant
+    if accelerator:
+        params["accelerator"] = accelerator
+    if SHAPES.get(shape):
+        params["shape"] = SHAPES[shape]
+    return params
+
+
+def _accelerator_timeout() -> float:
+    from .accelerators import read_timeout
+
+    return read_timeout()
 
 
 def notebook_hash(value: uuid.UUID | None = None) -> str:
@@ -405,22 +428,23 @@ class ColabApi:
 
         Returns (response, nbh). Deliberately gentle with a throttled account:
         a throttled POST is not repeated (every attempt extends the window);
-        it only re-reads the same nbh once, in case it landed anyway.
+        it only re-reads the same nbh once, in case it landed anyway. An
+        accelerator (GPU/TPU) POST waits up to accelerators.ACCELERATOR_READ_TIMEOUT
+        and is never repeated: a 5xx or a lost reply leaves its outcome unknown
+        (the caller's intent stays open and is reconciled by nbh), and a 503 is
+        `accelerator_unavailable`, not the account's throttle.
         """
         self.assign_posted = self.assign_refused = False
         if shape not in SHAPES:
             raise GcError("bad_shape", f"Unknown shape '{shape}'. Use: {', '.join(SHAPES)}.")
         nbh = nbh or notebook_hash()
-        params = {"nbh": nbh}
-        if variant:
-            params["variant"] = variant
-        if accelerator:
-            params["accelerator"] = accelerator
-        if SHAPES[shape]:
-            params["shape"] = SHAPES[shape]
+        params = _assign_params(nbh, shape, variant, accelerator)
+        accelerated = bool(accelerator) and accelerator != "NONE"
+        context = "assign_accelerator" if accelerated else "assign"
+        timeout = (TIMEOUT[0], _accelerator_timeout()) if accelerated else TIMEOUT
         url = f"{COLAB}/tun/m/assign"
         last: GcError | None = None
-        for attempt in range(2):
+        for attempt in range(1 if accelerated else 2):
             probe = self._request("GET", url, params=params, retry=True) or {}
             if not isinstance(probe, dict):
                 raise GcError("schema_changed", "Colab's assign preflight is not an object.")
@@ -433,18 +457,18 @@ class ColabApi:
             try:
                 self.assign_posted = True
                 result = self._request("POST", url, params=params, headers={"X-Goog-Colab-Token": xsrf},
-                                       retry=False, context="assign") or {}
+                                       retry=False, context=context, timeout=timeout) or {}
                 if not result.get("endpoint"):
                     # A 2xx without an endpoint: check whether it landed before giving up.
-                    landed = self._find_quietly(nbh, shape)
+                    landed = self._find_quietly(nbh, shape, variant, accelerator)
                     if landed:
                         return landed, nbh
                     raise GcError("assign_unexpected", "Colab's assign reply had no endpoint.",
                                   details={"keys": sorted(result)})
                 return result, nbh
             except ColabApiError as error:
-                if error.reason == "throttled":
-                    landed = self._find_quietly(nbh, shape)
+                if error.reason in ("throttled", "accelerator_unavailable"):
+                    landed = self._find_quietly(nbh, shape, variant, accelerator)
                     if landed:
                         return landed, nbh
                     self.assign_refused = last is None
@@ -457,24 +481,26 @@ class ColabApi:
                 if error.reason != "network":
                     raise
                 last = error
-            landed = self._find_quietly(nbh, shape)
+            landed = self._find_quietly(nbh, shape, variant, accelerator)
             if landed:
                 return landed, nbh
-            time.sleep(10 * (attempt + 1))
+            if not accelerated:
+                time.sleep(10 * (attempt + 1))
         assert last is not None
         raise last
 
-    def _find_quietly(self, nbh: str, shape: str) -> dict | None:
+    def _find_quietly(self, nbh: str, shape: str, variant: str | None = "DEFAULT",
+                      accelerator: str | None = "NONE") -> dict | None:
         try:
-            return self.find(nbh, shape=shape)
+            return self.find(nbh, shape=shape, variant=variant, accelerator=accelerator)
         except GcError:
             return None
 
-    def find(self, nbh: str, *, shape: str = "standard") -> dict | None:
-        """Reconcile: the assignment bound to `nbh`, if an earlier POST landed."""
-        params = {"nbh": nbh, "variant": "DEFAULT", "accelerator": "NONE"}
-        if SHAPES.get(shape):
-            params["shape"] = SHAPES[shape]
+    def find(self, nbh: str, *, shape: str = "standard", variant: str | None = "DEFAULT",
+             accelerator: str | None = "NONE") -> dict | None:
+        """Reconcile: the assignment bound to `nbh`, if an earlier POST landed. Asked with the variant and
+        accelerator the assign was made with: the preflight is the same request."""
+        params = _assign_params(nbh, shape, variant or "DEFAULT", accelerator or "NONE")
         probe = self._request("GET", f"{COLAB}/tun/m/assign", params=params) or {}
         return probe if isinstance(probe, dict) and probe.get("endpoint") else None
 
@@ -667,7 +693,10 @@ class PublicApi(ColabApi):
             raise GcError("bad_shape", f"Unknown shape '{shape}'. Use: {', '.join(PUBLIC_SHAPES)}.")
         nbh = nbh or notebook_hash()
         runtime_id = runtime_id_for(nbh)
-        body = {"runtimeSpec": {"variant": "VARIANT_CPU", "accelerator": "NONE", "shape": PUBLIC_SHAPES[shape]}}
+        public_variant = {"GPU": "VARIANT_GPU", "TPU": "VARIANT_TPU"}.get((variant or "").upper(), "VARIANT_CPU")
+        body = {"runtimeSpec": {"variant": public_variant,
+                                "accelerator": accelerator if public_variant != "VARIANT_CPU" and accelerator
+                                else "NONE", "shape": PUBLIC_SHAPES[shape]}}
         self.assign_posted = True
         try:
             operation = self._request("POST", f"{PUBLIC_API}/runtimes",
@@ -709,7 +738,8 @@ class PublicApi(ColabApi):
             raise GcError("assign_unexpected", "The public API's create operation returned no runtime.")
         return found.response(), nbh
 
-    def find(self, nbh: str, *, shape: str = "standard") -> dict | None:
+    def find(self, nbh: str, *, shape: str = "standard", variant: str | None = None,
+             accelerator: str | None = None) -> dict | None:
         found = self.get_runtime(runtime_id_for(nbh))
         return found.response() if found else None
 
