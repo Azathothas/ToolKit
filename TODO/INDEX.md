@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 288  open 10  blocked 0  done 278
+total 289  open 11  blocked 0  done 278
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 4 | 0 | 135 | 139 |
+| P2 | 5 | 0 | 135 | 140 |
 | P3 | 6 | 0 | 39 | 45 |
-| **all** | **10** | **0** | **278** | **288** |
+| **all** | **11** | **0** | **278** | **289** |
 
 ---
 
@@ -118,6 +118,7 @@ total 288  open 10  blocked 0  done 278
 | TOOL-41 | P2 | S | done | One connection reset in herdr's build fails a whole release | [`tooling.md`](tooling.md) |
 | TOOL-42 | P2 | M | done | Defender holds several cores for days, and nothing names the loop behind it | [`tooling.md`](tooling.md) |
 | TOOL-43 | P2 | L | done | Colab runtimes are driven from a tool that lives outside this tree, and four of its gaps cost the fleet | [`tooling.md`](tooling.md) |
+| TOOL-44 | P2 | L | open | gc_profile gives a GPU or TPU runtime none of what a CPU runtime gets, and two refusals cost the account | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

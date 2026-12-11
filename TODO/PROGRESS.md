@@ -13,7 +13,7 @@ standing rules and the rulings in force, and history is in git, the entries and
 session started 2026-12-10T15:40:00Z; it ends on TOOL-43, gc_profile, for the operator
 baseline        6564033, the gate not run whole (the operator: focused checks, then push)
 head            this commit: scripts/gc_profile/ with its history, TOOL-43 done
-entries         total 288  open 10  blocked 0  done 278
+entries         total 289  open 11  blocked 0  done 278
 this session    one ask: move gc_profile here, fix what the fleet found, add what is worth adding
 ```
 
@@ -83,6 +83,8 @@ later one.
     skill, installed on the operator's PC.
 11. **gc_profile, asked on 2026-12-10**: `TOOL-43`. **Closed:** moved with its history, its fixes
     and features driven on runtimes of both accounts, every runtime released.
+12. **gc_profile on GPU and TPU runtimes, recorded on 2026-12-11**: `TOOL-44`, from issues
+    48, 49 and 50.
 
 ## Open questions for the operator
 
