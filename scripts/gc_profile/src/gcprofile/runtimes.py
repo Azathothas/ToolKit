@@ -78,12 +78,18 @@ LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,63}\Z")
 
 
 def add_commands(add) -> None:
-    p = add("up", "assign a CPU runtime (idempotent per name, across --profiles too)", ("start", "new"))
+    p = add("up", "assign a runtime: CPU, or a GPU/TPU with --gpu/--tpu (idempotent per name, across --profiles "
+                  "too)", ("start", "new"))
     p.add_argument("name_pos", nargs="?", metavar="NAME", help="session name (same as --name)")
     p.add_argument("--name", help="session name (default: random 6 hex)")
     p.add_argument("--shape", help="standard | highmem (default standard); an existing NAME of another "
                                    "shape is refused")
     p.add_argument("--high-mem", action="store_true", help="same as --shape highmem")
+    p.add_argument("--gpu", metavar="LIST",
+                   help="a GPU runtime: T4, L4, A100, G4 or H100; a comma list (L4,T4) is tried in order, then the "
+                        "next profile of --profiles. One Colab has no capacity for is accelerator_unavailable and backs "
+                        "off for 5 min in that profile; the account is not throttled")
+    p.add_argument("--tpu", metavar="LIST", help="a TPU runtime: V5E1 or V6E1 (a comma list as --gpu)")
     p.add_argument("--keepalive", type=float, nargs="?", const=20.0, metavar="MIN",
                    help=f"start a keep-alive supervisor (default every 20 min, at most {MAX_INTERVAL:g}; exec mode): "
                         "Colab reclaims a runtime whose kernel ran nothing for about 3 h")
@@ -490,6 +496,25 @@ def _pick(profile: Profile, target: str | None, *, assignments=None):
                   hint="See: gc_profile ps")
 
 
+def _runtime_rate(created: dict | None, accelerator: str | None, shape: str | None) -> float | None:
+    """A runtime's CU/h: what its runtime.create recorded (measured on the meter at assign), else the tables."""
+    from .accelerators import rate
+
+    recorded = (created or {}).get("cuPerHour")
+    if isinstance(recorded, (int, float)):
+        return recorded
+    endpoint = (created or {}).get("endpoint")
+    if endpoint:
+        from . import ledger
+
+        for item in reversed(ledger.entries()):
+            if item.get("event") == "runtime.rate" and item.get("endpoint") == endpoint:
+                if isinstance(item.get("cuPerHour"), (int, float)):
+                    return item["cuPerHour"]
+                break
+    return rate((created or {}).get("accelerator") or accelerator, shape)
+
+
 def _shape_rate(shape: str | None) -> float | None:
     from .accounting import SHAPES
 
@@ -658,6 +683,12 @@ def _labels(words: list[str] | None) -> dict | None:
     return labels or None
 
 
+def _accelerator_variant(accelerator) -> str:
+    from .accelerators import variant
+
+    return variant(str(accelerator or "NONE"))
+
+
 def _write_session(profile: Profile, name: str, response: dict, shape: str):
     from .compat import session_state
 
@@ -667,7 +698,8 @@ def _write_session(profile: Profile, name: str, response: dict, shape: str):
         expires = datetime.now(timezone.utc) + timedelta(seconds=int(proxy["tokenExpiresInSeconds"]))
     state = session_state(
         name=name, token=proxy.get("token", ""), url=proxy.get("url", ""), endpoint=response["endpoint"],
-        token_expires_at=expires, variant="DEFAULT", accelerator=str(response.get("accelerator") or "NONE"),
+        token_expires_at=expires, variant=_accelerator_variant(response.get("accelerator")),
+        accelerator=str(response.get("accelerator") or "NONE"),
         machine_shape=UPSTREAM_SHAPE[shape],
     )
     _store(profile).add(state)
@@ -721,7 +753,8 @@ def _check_cap(api, profile: Profile) -> None:
 
 
 def assign_tracked(api, profile: Profile, *, shape: str, name: str | None, purpose: str,
-                   run: str | None = None, force: bool = False, labels: dict | None = None) -> tuple[dict, str, float]:
+                   run: str | None = None, force: bool = False, labels: dict | None = None,
+                   accelerator: str | None = None) -> tuple[dict, str, float]:
     """Assign a runtime and put it in the ledger before anything else can fail.
 
     Per profile and under one lock: refuse locally while the account is
@@ -734,30 +767,37 @@ def assign_tracked(api, profile: Profile, *, shape: str, name: str | None, purpo
     or Colab refused it and nothing is there); otherwise - a network error, a
     5xx, an interruption - it stays open for `reconcile_intents`, since Colab
     may still complete the assign. Returns (response, nbh, seconds).
+
+    `accelerator` (T4, L4, V5E1, ...): a GPU or TPU runtime. Its capacity
+    refusal is `accelerator_unavailable`, which backs that accelerator off in
+    this profile and starts no account cooldown (accelerators.py).
     """
-    from . import ledger, throttle
+    from . import accelerators, ledger, throttle
     from .colab import notebook_hash
 
+    extra = accelerators.assign_kwargs(accelerator)
     with throttle.assign_lock(profile):
         if not force:
             throttle.check(profile)
+            if extra:
+                accelerators.check(profile, extra["accelerator"])
             _check_cap(api, profile)
         nbh = notebook_hash()
         intent = {"profile": profile.name, "name": name, "shape": shape, "nbh": nbh, "backend": api.backend,
-                  "purpose": purpose, "run": run, "labels": labels}
+                  "purpose": purpose, "run": run, "labels": labels, **extra}
         # Written before the POST: if this process is killed outright, ps and
         # down --all find the runtime by this nbh.
         ledger.record("runtime.assigning", **intent)
         started = datetime.now(timezone.utc)
         try:
-            response, nbh = api.assign(shape=shape, nbh=nbh)
+            response, nbh = api.assign(shape=shape, nbh=nbh, **extra)
         except BaseException as error:
             # Nothing can have landed (or fed the throttle) unless the allocating request went out.
             posted = getattr(api, "assign_posted", True)
             landed, checked = None, False
             if posted:
                 try:
-                    landed = api.find(nbh, shape=shape)
+                    landed = api.find(nbh, shape=shape, **extra)
                     checked = True
                 except BaseException:  # best effort; the original error is what matters
                     pass
@@ -778,6 +818,10 @@ def assign_tracked(api, profile: Profile, *, shape: str, name: str | None, purpo
             if failure and reason == "throttled":
                 cooldown = throttle.note_throttled(profile)
                 failure.details = {**failure.details, "retryAfterSeconds": cooldown["seconds"], "perAccount": True}
+            elif failure and reason == "accelerator_unavailable" and extra:
+                seconds = accelerators.note_unavailable(profile, extra["accelerator"])
+                failure.details = {**failure.details, "retryAfterSeconds": seconds, "perAccount": False,
+                                   "accelerator": extra["accelerator"]}
             refused = _assign_refused(api, failure, checked)
             if landed:
                 pass  # its runtime.create closed the intent
@@ -831,7 +875,7 @@ def reconcile_intents(api, profile: Profile, out: Output, *, name: str | None = 
     """
     from contextlib import ExitStack
 
-    from . import ledger
+    from . import accelerators, ledger
 
     found = []
     now = datetime.now(timezone.utc)
@@ -848,7 +892,11 @@ def reconcile_intents(api, profile: Profile, out: Output, *, name: str | None = 
             try:
                 if backend not in apis:
                     apis[backend] = stack.enter_context(_api(profile, backend=backend))
-                landed = apis[backend].find(item["nbh"], shape=item.get("shape") or "standard")
+                if item.get("passthrough"):
+                    landed = _passthrough_landed(apis[backend], profile, item, out)
+                else:
+                    landed = apis[backend].find(item["nbh"], shape=item.get("shape") or "standard",
+                                                **accelerators.assign_kwargs(item.get("accelerator")))
             except GcError as error:
                 refuses = (error.details or {}).get("status") in (400, 403, 404)
                 if age is None or age >= INTENT_MAX or refuses and age >= ASSIGN_GRACE:
@@ -861,18 +909,65 @@ def reconcile_intents(api, profile: Profile, out: Output, *, name: str | None = 
                     out.warn(f"could not reconcile an interrupted assign ({item['nbh']}): {error.reason}")
                 continue
             if landed:
-                fields = {k: item.get(k) for k in ("profile", "name", "shape", "nbh", "purpose", "run", "labels")}
+                fields = {k: item.get(k) for k in ("profile", "name", "shape", "nbh", "purpose", "run", "labels",
+                                                   "variant", "accelerator")}
+                if item.get("passthrough"):
+                    fields["name"] = landed.get("name")
                 ledger.record("runtime.create", **fields, email=profile.email, endpoint=landed["endpoint"],
                               key=landed["endpoint"], runtimeId=landed.get("runtimeId"), backend=backend,
-                              note="reconciled: the assigning process died before recording it")
-                out.warn(f"found {landed['endpoint']} from an interrupted assign ({item.get('name') or 'unnamed'}); "
+                              recovered=True, cuPerHour=accelerators.rate(item.get("accelerator"), item.get("shape")),
+                              note="reconciled: the assign's reply was lost (a timeout, a 5xx, or the assigning "
+                                   "process died) and it landed")
+                out.warn(f"found {landed['endpoint']} from an interrupted assign ({fields.get('name') or 'unnamed'}); "
                          "it is in the ledger now")
                 found.append(landed["endpoint"])
-            elif age is None or age >= ASSIGN_GRACE:
+            elif age is None or age >= _intent_grace(item):
                 ledger.record("runtime.create_failed", profile=profile.name, name=item.get("name"),
                               shape=item.get("shape"), nbh=item["nbh"], reason="abandoned", backend=backend,
                               run=item.get("run"))
     return found
+
+
+def _intent_grace(item: dict) -> timedelta:
+    """How long an assign of unknown outcome is waited for: longer for a GPU/TPU (accelerators.ACCELERATOR_GRACE),
+    whose allocation was measured landing minutes after its request timed out."""
+    from .accelerators import ACCELERATOR_GRACE
+
+    accelerator = item.get("accelerator")
+    return max(ASSIGN_GRACE, ACCELERATOR_GRACE) if accelerator and accelerator != "NONE" else ASSIGN_GRACE
+
+
+def _passthrough_landed(api, profile: Profile, item: dict, out: Output) -> dict | None:
+    """The runtime a pass-through `colab new --gpu/--tpu` whose reply was lost got, if it landed since.
+
+    The official CLI chose that assign's nbh, so it cannot be asked by nbh: the listing is read instead. A
+    listed runtime of the requested accelerator that no session and no ledger record accounts for is taken
+    as it when it is the only one; its session is written under the name the request gave (when that name is
+    free). Two or more such runtimes are left to `adopt` (with a warning): which one is which is not known.
+    """
+    from . import ledger
+
+    accelerator = item.get("accelerator")
+    sessions = _local_sessions(profile)
+    accounted = ({state.endpoint for state in sessions.values()} | ledger.released_endpoints()
+                 | {i.get("endpoint") for i in ledger.open_items() if i.get("event") == "runtime.create"})
+    candidates = [a for a in api.assignments() if a.endpoint and a.endpoint not in accounted
+                  and a.accelerator.upper() == (accelerator or "").upper()]
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        out.warn(f"{len(candidates)} unnamed {accelerator} runtimes are listed in '{profile.name}' after a "
+                 f"pass-through assign of '{item.get('name') or 'unnamed'}' was lost; name one: gc_profile -p "
+                 f"{profile.name} adopt ENDPOINT --name NAME")
+        return None
+    landed = candidates[0]
+    name = item.get("name")
+    if name and name.casefold() not in {n.casefold() for n in sessions} and landed.url and landed.token:
+        _write_session(profile, name, landed.response(), landed.shape if landed.shape in UPSTREAM_SHAPE
+                       else "standard")
+    else:
+        name = None
+    return {**landed.response(), "name": name}
 
 
 def _intent_age(item: dict, now: datetime) -> timedelta | None:
@@ -883,10 +978,11 @@ def _intent_age(item: dict, now: datetime) -> timedelta | None:
 
 
 def _intent_in_progress(item: dict, age: timedelta | None) -> bool:
-    """An intent of a live process on this host, younger than STALE_INTENT: its assign is still running."""
+    """An intent of a live process on this host, younger than STALE_INTENT: its assign is still running. A
+    pass-through's intent is written once its assign has ended (its outcome unknown): never in progress."""
     from .keepalive import same_process
 
-    return (age is not None and age < STALE_INTENT and item.get("host") == socket.gethostname()
+    return (not item.get("passthrough") and age is not None and age < STALE_INTENT and item.get("host") == socket.gethostname()
             and same_process(item.get("pid"), item.get("pidStarted")))
 
 
@@ -1074,11 +1170,16 @@ def cmd_up(args, out: Output):
     from .config import profile_dir
     from .fsutil import locked
 
+    from . import accelerators
+
     config = Config.load()
     wanted = "highmem" if args.high_mem else (SHAPE_ALIASES.get(args.shape.lower()) if args.shape else None)
     if args.shape and wanted is None:
         raise UsageError(f"Unknown shape '{args.shape}'. Use standard or highmem.")
     shape = wanted or "standard"
+    args.accelerators = accelerators.parse(getattr(args, "gpu", None), getattr(args, "tpu", None))
+    if args.accelerators and getattr(args, "cpu", None):
+        raise UsageError("--cpu re-rolls CPU runtimes; it does not go with --gpu or --tpu.")
     if args.name == "" or args.name_pos == "":
         # An empty $NAME in a script must not assign a billing runtime under a random name.
         raise UsageError("The runtime name is empty.", hint="Give a name (letters, digits, - and _), or none at all "
@@ -1149,6 +1250,10 @@ def cmd_up(args, out: Output):
     def human(d):
         rows = [("profile", d["profile"]), ("name", name), ("endpoint", d.get("endpoint")), ("shape", d.get("shape")),
                 ("state", "assigned" if d["changed"] else "already running")]
+        if d.get("accelerator") not in (None, "NONE"):
+            rows.append(("accelerator", d["accelerator"]))
+        if d.get("cuPerHour") is not None:
+            rows.append(("runtime rate", f"{d['cuPerHour']} CU/h"))
         if d.get("secondsToAssign") is not None:
             rows.append(("assigned in", f"{d['secondsToAssign']}s"))
         if d.get("createdAt"):
@@ -1240,8 +1345,18 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
                     if tailnet is not None:
                         tailnet.append({"name": name, "endpoint": existing.endpoint, "tailnetWarning": warning})
                 continue
-        details = {"profile": profile.name, "name": name, "endpoint": live.endpoint, "shape": live.shape}
-        if shape and live.shape != shape:
+        details = {"profile": profile.name, "name": name, "endpoint": live.endpoint, "shape": live.shape,
+                   "accelerator": live.accelerator}
+        wanted_accelerators = getattr(args, "accelerators", None) or []
+        if wanted_accelerators and live.accelerator.upper() not in wanted_accelerators:
+            raise GcError("session_exists_different_accelerator",
+                          f"'{name}' is already up in '{profile.name}' with accelerator {live.accelerator}, not "
+                          f"{' or '.join(wanted_accelerators)}.",
+                          hint=f"Use another name, or release it first: gc_profile -p {profile.name} down {name}",
+                          details=details)
+        from .accelerators import HIGH_MEM_ONLY
+
+        if shape and live.shape != shape and live.accelerator.upper() not in HIGH_MEM_ONLY:
             raise GcError("session_exists_different_shape",
                           f"'{name}' is already up in '{profile.name}' as {live.shape}, not {shape}.",
                           hint=f"Use another name, or release it first: gc_profile -p {profile.name} down {name}",
@@ -1249,7 +1364,7 @@ def _up_existing(candidates: list[Profile], name: str, shape: str | None, args, 
         data = {"profile": profile.name, "name": name, "changed": False, **live.public(),
                 **_runtime_timing(profile, live.endpoint)}
         data["recovered"] = bool(recovered)
-        data["cuPerHour"] = _shape_rate(live.shape)
+        data["cuPerHour"] = _runtime_rate(_created(live.endpoint), live.accelerator, live.shape)
         # As on a fresh assign: the account's meter, so a repeated `up NAME` answers the same shape.
         data["account"] = {"balance": meter.get("currentBalance"), "ratePerHour": meter.get("consumptionRateHourly")}
         pattern = _cpu_pattern(args)
@@ -1335,8 +1450,9 @@ def _pending_assigns(profile_name: str, *, name: str | None = None, labels: dict
             continue
         age = _intent_age(item, now)
         left = 0.0
+        grace = _intent_grace(item)
         if age is not None:
-            left = (ASSIGN_GRACE - age if age < ASSIGN_GRACE else INTENT_MAX - age).total_seconds()
+            left = (grace - age if age < grace else INTENT_MAX - age).total_seconds()
         rows.append({"profile": profile_name, "name": item.get("name"), "nbh": item.get("nbh"), "at": item.get("at"),
                      "age": _age(item.get("at")), "inProgress": _intent_in_progress(item, age),
                      "settlesInSeconds": max(int(left), 0)})
@@ -1370,7 +1486,13 @@ FAILOVER = ("throttled", "assign_budget_exhausted", "too_many_assignments", "una
 BUDGET = ("throttled", "assign_budget_exhausted")
 
 
+ACCELERATOR_REFUSALS = ("accelerator_unavailable", "accelerator_ineligible")
+
+
 def _up_failover(candidates: list[Profile], name: str, shape: str, args, out: Output, skipped: list[dict]) -> dict:
+    wanted = getattr(args, "accelerators", None) or []
+    if wanted:
+        return _up_accelerated(candidates, name, shape, wanted, args, out, skipped)
     for index, profile in enumerate(candidates):
         try:
             data = _up_one(profile, name, shape, args, out)
@@ -1399,18 +1521,92 @@ def _up_failover(candidates: list[Profile], name: str, shape: str, args, out: Ou
     raise AssertionError("unreachable: candidates is never empty")
 
 
-def _up_one(profile: Profile, name: str, shape: str, args, out: Output) -> dict:
+def _up_accelerated(candidates: list[Profile], name: str, shape: str, wanted: list[str], args, out: Output,
+                    skipped: list[dict]) -> dict:
+    """`up --gpu A,B` / `--tpu A`: each accelerator in order in the first profile, then in the next one.
+
+    An accelerator Colab has no capacity for (or that the account may not assign) moves on to the next one
+    with no account cooldown; an account-wide refusal (throttled, over budget, at its cap, signed out) moves on
+    to the next profile, as a CPU `up` does; an assign of unknown outcome stops everything (assign_in_doubt):
+    it may still land. When nothing could be had, the answer is the last refusal, with every try in
+    `acceleratorAttempts` and the soonest `retryAfterSeconds`.
+    """
+    tried: list[dict] = []
+    last: GcError | None = None
+    for index, profile in enumerate(candidates):
+        for accelerator in wanted:
+            try:
+                data = _up_one(profile, name, shape, args, out, accelerator=accelerator)
+            except GcError as error:
+                tried.append({"profile": profile.name, "accelerator": accelerator, "reason": error.reason,
+                              "retryAfterSeconds": error.details.get("retryAfterSeconds")})
+                if error.details.get("assignOutcome") == "unknown":
+                    pending = _pending_assigns(profile.name, name=name) or [
+                        {"profile": profile.name, "name": name, "nbh": error.details.get("nbh"), "at": None,
+                         "age": None, "inProgress": False,
+                         "settlesInSeconds": int(_intent_grace({"accelerator": accelerator}).total_seconds())}]
+                    doubt = _assign_in_doubt(profile, name, pending)
+                    doubt.details = {**doubt.details, "assignError": error.as_dict(), "acceleratorAttempts": tried,
+                                     **({"skippedProfiles": skipped} if skipped else {})}
+                    raise doubt from None
+                last = error
+                if error.reason in ACCELERATOR_REFUSALS:
+                    out.warn(f"{profile.name}: {accelerator} {error.reason}"
+                             + (f"; trying {wanted[wanted.index(accelerator) + 1]}."
+                                if accelerator != wanted[-1] else "."))
+                    continue
+                if error.reason not in FAILOVER or "attempts" in error.details:
+                    error.details = {**error.details, "acceleratorAttempts": tried,
+                                     **({"skippedProfiles": skipped} if skipped else {})}
+                    raise
+                break  # the account refused: the next profile
+            if skipped:
+                data["skippedProfiles"] = skipped
+            data["acceleratorAttempts"] = tried
+            return data
+        skipped.append({"profile": profile.name, "reason": last.reason if last else "accelerator_unavailable"})
+        if index < len(candidates) - 1:
+            out.warn(f"{profile.name}: no {'/'.join(wanted)} assigned; trying {candidates[index + 1].name}.")
+    assert last is not None
+    waits = [t["retryAfterSeconds"] for t in tried if isinstance(t.get("retryAfterSeconds"), int)]
+    last.details = {**last.details, "acceleratorAttempts": tried, "skippedProfiles": skipped,
+                    **({"retryAfterSeconds": min(waits)} if waits else {})}
+    raise last
+
+
+def _up_one(profile: Profile, name: str, shape: str, args, out: Output, accelerator: str | None = None) -> dict:
+    from . import accelerators
+
+    shape = accelerators.shape_for(accelerator, shape)
+    before = None
     with _api(profile) as api:
-        response, seconds, attempts = _assign_matching(api, profile, name, shape, args, out)
+        if accelerator:
+            before = _safe_meter(api)
+            if accelerators.eligibility(before, accelerator) is False and not getattr(args, "force", False):
+                raise accelerators.ineligible(profile, accelerator, before)
+        response, seconds, attempts = _assign_matching(api, profile, name, shape, args, out, accelerator=accelerator)
         meter = _safe_meter(api) or {}
+    rate = accelerators.measured_rate(before, meter) if accelerator else None
+    source = "meter" if rate is not None else "table"
+    if rate is None:
+        rate = accelerators.rate(accelerator, shape)
+        source = "table" if rate is not None else None
+    if accelerator:
+        from . import ledger
+
+        # Kept with the runtime, so ps, cost and a repeated up answer the rate measured now.
+        ledger.record("runtime.rate", profile=profile.name, name=name, endpoint=response["endpoint"],
+                      accelerator=accelerator, cuPerHour=rate, source=source)
     data = {"profile": profile.name, "name": name, "changed": True, "endpoint": response["endpoint"],
-            "shape": shape, **_timing(_assigned_at(_created(response["endpoint"]))), "secondsToAssign": seconds,
+            "shape": shape, "variant": accelerators.variant(accelerator).lower() if accelerator else "cpu",
+            "accelerator": accelerator or "NONE", "cuPerHourSource": source,
+            **_timing(_assigned_at(_created(response["endpoint"]))), "secondsToAssign": seconds,
             "backend": api.backend,
             "url": (response.get("runtimeProxyInfo") or {}).get("url"), "labels": _labels(getattr(args, "label", None)),
             "ratePerHour": meter.get("consumptionRateHourly"), "balance": meter.get("currentBalance"),
             # This runtime's own rate (its shape's, measured), beside the account's meter: ratePerHour above is the
             # account's whole burn rate, every runtime it holds.
-            "cuPerHour": _shape_rate(shape), "recovered": False,
+            "cuPerHour": rate, "recovered": False,
             "account": {"balance": meter.get("currentBalance"), "ratePerHour": meter.get("consumptionRateHourly")}}
     if attempts:
         data["cpuAttempts"] = attempts
@@ -1431,7 +1627,7 @@ def _cpu_model(profile: Profile, name: str) -> str:
     return "unknown"
 
 
-def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Output):
+def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Output, accelerator: str | None = None):
     """Assign; with --cpu, keep re-rolling (release + assign) until the CPU model matches.
 
     A rejected runtime's session is removed only after its release is
@@ -1460,11 +1656,12 @@ def _assign_matching(api, profile: Profile, name: str, shape: str, args, out: Ou
     attempts: list[dict] = []
     for attempt in range(1, tries + 1):
         # Said before the account's local checks (budget, cap), which may still refuse with nothing sent.
-        out.info(f"Assigning a {shape} CPU runtime for '{profile.name}' as '{name}'"
+        out.info(f"Assigning a {accelerator + ' ' if accelerator else ''}{shape} "
+                 f"{'GPU/TPU' if accelerator else 'CPU'} runtime for '{profile.name}' as '{name}'"
                  + (f" (try {attempt}/{tries}, want CPU /{args.cpu}/)" if pattern else "") + "...")
         try:
             response, _nbh, seconds = assign_tracked(api, profile, shape=shape, name=name, purpose="up",
-                                                     force=force, labels=labels)
+                                                     force=force, labels=labels, accelerator=accelerator)
         except GcError as error:
             if not attempts:
                 raise
@@ -1875,6 +2072,7 @@ def _ps_rows(profile: Profile, out: Output, *, repair: bool = False, prune: bool
         gave_up = keepalive.gave_up(ka)
         rows.append({"profile": profile.name, "name": name, **item.public(), **_runtime_timing(profile, item.endpoint, created),
                      "age": _age(_assigned_at(created)), "managed": bool(created), "labels": created.get("labels"),
+                     "cuPerHour": _runtime_rate(created, item.accelerator, item.shape),
                      # listed, but its local name is lost (or unknown: sessions.json does not parse)
                      "sessionMissing": item.endpoint in lost or (not readable and bool(created)),
                      "keepalive": ka, "keepaliveDead": (ka or {}).get("state") == "dead",

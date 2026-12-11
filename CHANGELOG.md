@@ -21,6 +21,14 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-11
+
+### 2026-12-11T09:50:22Z: `gc_profile up` assigns GPU and TPU runtimes, and a capacity refusal no longer blocks the account
+
+**Record:** `TOOL-44` in [`TODO/tooling.md`](TODO/tooling.md), issues #48, #49 and #50.
+**Deployed:** no deploy, and no tag. vps-setup runs the installed copy, which is re-installed with
+`gc_profile install` once this is on `main`.
+
 ## 2026-12-10
 
 ### 2026-12-10T16:48:01Z: `scripts/gc_profile/` drives Google Colab runtimes, and reaches Drive with no click

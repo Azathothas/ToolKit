@@ -34,6 +34,7 @@ EVENTS = {
     "runtime.create_failed": "an assignment attempt failed",
     "runtime.release": "a runtime was unassigned by gc_profile",
     "runtime.gone": "a runtime disappeared without gc_profile releasing it",
+    "runtime.rate": "what a GPU/TPU runtime costs (CU/h), measured on the account meter at its assign",
     "runtime.stop_requested": "the official CLI's stop unassigned a runtime Colab still listed (its end is a release)",
     "keepalive.start": "a keep-alive supervisor started",
     "keepalive.stop": "a keep-alive supervisor stopped",

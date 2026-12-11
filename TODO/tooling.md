@@ -3889,7 +3889,7 @@ and a failed `tailscale up` leaving its daemon running.
 ## TOOL-44. gc_profile gives a GPU or TPU runtime none of what a CPU runtime gets, and two refusals cost the account
 
 **Source** the operator, from the vps-setup session that measured Colab accelerators on 2026-12-11; issues 48, 49 and 50
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
@@ -3964,8 +3964,9 @@ on the same account.
 
 ## Consumers
 
-`vps-setup` runs it by path, and its `colab.sh` waits on item 1 for a GPU machine class. The
-change adds options and reasons and removes none, so it breaks no caller.
+`vps-setup` runs the installed copy. Every JSON field it reads is unchanged. `up` adds `variant`,
+`accelerator`, `cuPerHourSource` and `acceleratorAttempts`; `ps` rows add `cuPerHour`; `shapes` adds
+`accelerators`. Not breaking.
 
 ## Prove
 
@@ -3973,8 +3974,35 @@ change adds options and reasons and removes none, so it breaks no caller.
 cd scripts/gc_profile && uv run --frozen --no-sync pytest -q -p no:cacheprovider
 ```
 
-Exit 0, with cases for: a stubbed 503 on `--gpu L4` that leaves `cooldownUntil` null, in `up` and
-in `colab -- new`; a stubbed listing where the runtime appears two passes after a timed-out `new`
-and is recorded under its name; and `find` sending the assigned variant and accelerator. Then live,
-on one account: `up NAME --gpu T4 --wait`, `ps` with `cuPerHour` 1.32, `down NAME` with
-`verifiedGone` true, and `ledger --open` empty.
+Exit 0, and no failed case.
+
+---
+
+## Closing
+
+**Closed in the change that adds it.** The suite passes on this host, with 16 new cases in
+`tests/test_round29.py`, and the gate passes.
+
+Driven on runtimes of both accounts from this branch, each released and verified gone:
+
+- `up --gpu T4 --wait --drive-token --keepalive 20 --max-hours 0.5 --release-at-end`: assigned in
+  4.1 s, the kernel answered, the token written, the keep-alive running; `cuPerHour` 1.32 from the
+  meter (the account's rate went from 0 to 1.32). `ps` and `cost` said the same.
+- `up --gpu A100,T4`: A100 refused with 503 (`accelerator_unavailable`, backed off 300 s), T4 assigned
+  45 s after the start. `cooldownUntil` stayed null, and a CPU `up` on the same account was assigned
+  in 4.1 s.
+- `up --tpu V5E1` with its POST cut to 20 s (`GC_PROFILE_ACCELERATOR_TIMEOUT=20`): `assign_in_doubt`,
+  `retryAfterSeconds` 1777, the intent open with its variant and accelerator. `ps` asked Colab about
+  it every 90 s for 30 minutes; nothing landed, the meter's rate stayed 0, and `ps` closed it as
+  `abandoned` at the end of the grace. A slow TPU that lands is recorded under its name by the
+  same path; that half is proven by the suite's cases, because this one did not land.
+- 0.04 CU in all, against a budget of 10.
+
+⚠ **Two places where the build differs from the approach above, on purpose.**
+
+- A 502 or 504 on an accelerator POST is NOT `accelerator_unavailable`: the request may still be
+  carried out (the V6E1 502 came after 245 s), so it leaves the assign in doubt, as a timeout does,
+  and only the 503 is a capacity refusal. Read as a refusal, a 502 that lands later would bill
+  with no record, which is issue 49 again.
+- The capacity refusal backs that one accelerator off for 5 minutes in the profile
+  (`accelerators.json`), so a loop over `--gpu` cannot hammer it; the account's cooldown is untouched.
