@@ -2484,7 +2484,7 @@ ts_pref() { tailscale debug prefs 2>/dev/null | jq -r "$1" 2>/dev/null || true; 
 # in with --artifact-file tailscale-ws=FILE. The stock apt package stays: its
 # unit, the tailscale user and /var/lib/tailscale are what the patched daemon
 # runs with, so a rollback is the drop-in removed and one restart.
-TSWS_VERSION=1.106.4.4
+TAILSCALE_WS_VERSION=1.106.4.4
 TSWS_PINNED_SHA256_AMD64=7c2d26a69846bc181b4ad59372988898059561244917ad4060cfd9c307b9b5a5
 TSWS_PINNED_SHA256_ARM64=38490333d1eb34af7cb44714930a8d4c8a95e30bc302ad24219b22b238065a7e
 TSWS_RELEASES=https://github.com/PodUtils/static-pkgs/releases/download
@@ -2521,7 +2521,7 @@ ts_restart() {
 # ws: the pinned build installed, the drop-ins, the CLI link and the apt hold,
 # then tailscaled restarted on it when anything it runs with changed.
 ts_build_ws() {
-  tw_ver=$TSWS_VERSION
+  tw_ver=$TAILSCALE_WS_VERSION
   case $ARCH in
     amd64|x86_64) tw_arch=amd64; tw_sum=$TSWS_PINNED_SHA256_AMD64 ;;
     arm64|aarch64) tw_arch=arm64; tw_sum=$TSWS_PINNED_SHA256_ARM64 ;;
