@@ -81,7 +81,7 @@ later one.
     skill, installed on the operator's PC.
 11. **gc_profile, asked on 2026-12-10**: `TOOL-43`. **Closed:** moved with its history, its fixes
     and features driven on runtimes of both accounts, every runtime released.
-12. **GPU and TPU runtimes, asked on 2026-12-11**: `TOOL-44`. **Closed:** `up --gpu/--tpu`, the
+12. **gc_profile on GPU and TPU runtimes, from issues 48, 49 and 50, recorded on 2026-12-11**: `TOOL-44`. **Closed:** `up --gpu/--tpu`, the
     capacity rule and the reconciliation, driven on runtimes of both accounts.
 
 ## Open questions for the operator

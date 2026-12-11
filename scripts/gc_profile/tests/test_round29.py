@@ -276,3 +276,8 @@ def test_two_unknown_runtimes_of_the_accelerator_are_left_to_adopt(accel, monkey
     code, _, err, ps = run_cli("ps", json_out=True)
     assert all(r["name"] is None for r in ps["runtimes"])
     assert [i for i in ledger.open_items() if i.get("event") == "runtime.assigning"]
+
+
+def test_a_t4_with_high_mem_has_its_own_table_rate():
+    assert accelerators.rate("T4", "highmem") == 2.17 and accelerators.rate("T4", "standard") == 1.32
+    assert accelerators.rate("L4", "highmem") == 2.73

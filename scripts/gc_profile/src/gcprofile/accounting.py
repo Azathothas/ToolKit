@@ -95,7 +95,7 @@ def runtime_costs(records: list[dict], *, now: datetime | None = None) -> list[d
     for run in runs.values():
         rate = run["rate"]
         if not isinstance(rate, (int, float)):
-            rate = (accelerators.rate(run["accelerator"]) if run["accelerator"] != "NONE"
+            rate = (accelerators.rate(run["accelerator"], run["shape"]) if run["accelerator"] != "NONE"
                     else SHAPES.get(run["shape"], SHAPES["standard"])["cuPerHour"])
         start, end = run["start"], run["end"] or now
         hours = max(0.0, (end - start).total_seconds() / 3600) if start else None

@@ -264,8 +264,8 @@ answer, `--wait`, `--label`, `--keepalive`, `--max-hours`, `--release-at-end`,
 - **What it costs**: `cuPerHour` in `up`, `ps` and `cost` is the runtime's own
   rate, measured as the account meter's burn rate after the assign less before
   (`cuPerHourSource: "meter"`, kept in the ledger as `runtime.rate`), else the
-  table in `shapes` (`"table"`: T4 1.32, L4 2.73, V5E1 3.43 CU/h, measured
-  for `TOOL-44`), else null.
+  table in `shapes` (`"table"`: T4 1.32, T4 `--high-mem` 2.17, L4 2.73, V5E1
+  3.43 CU/h, measured for `TOOL-44`), else null.
 - `--high-mem` is ignored for L4, V5E1 and V6E1, which have one shape (the
   answer's `shape` says `standard`); `--cpu` does not go with an accelerator.
 - An accelerator runtime has no `/dev/net/tun` either: `tailscale up` is

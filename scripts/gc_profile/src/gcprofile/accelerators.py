@@ -33,6 +33,8 @@ HIGH_MEM_ONLY = frozenset({"L4", "V5E1", "V6E1"})
 # CU/h, the account meter's burn rate with only that runtime up (2026-12-11; research/colab-gpu-tpu.md in
 # vps-setup). Missing: not measured yet; `up` measures every runtime it assigns.
 RATES = {"T4": 1.32, "L4": 2.73, "V5E1": 3.43}
+# The same with --high-mem, for the accelerators that offer it.
+HIGH_MEM_RATES = {"T4": 2.17}
 CAPACITY_BACKOFF = timedelta(minutes=5)
 # Seconds an accelerator POST may take: a TPU took more than 127 s, a v6e-1 more than 245 s before its 502.
 ACCELERATOR_READ_TIMEOUT = 600.0
@@ -91,6 +93,8 @@ def shape_for(accelerator: str | None, shape: str) -> str:
 def rate(accelerator: str | None, shape: str | None = None) -> float | None:
     """A runtime's CU/h from the tables: the accelerator's (None when not measured), else the CPU shape's."""
     if accelerator and accelerator.upper() != "NONE":
+        if shape == "highmem" and accelerator.upper() in HIGH_MEM_RATES:
+            return HIGH_MEM_RATES[accelerator.upper()]
         return RATES.get(accelerator.upper())
     from .accounting import SHAPES
 
@@ -190,4 +194,4 @@ def unavailable(profile: Profile, accelerator: str, seconds: int, *, local: bool
 def catalogue() -> list[dict]:
     """Every accelerator `up` can ask for, with its variant, shape rule and measured CU/h (None: not yet)."""
     return [{"accelerator": name, "variant": VARIANT[name].lower(), "highMemOnly": name in HIGH_MEM_ONLY,
-             "cuPerHour": RATES.get(name)} for name in (*GPUS, *TPUS)]
+             "cuPerHour": RATES.get(name), "cuPerHourHighMem": HIGH_MEM_RATES.get(name)} for name in (*GPUS, *TPUS)]
