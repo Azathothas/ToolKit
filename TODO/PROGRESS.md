@@ -13,7 +13,7 @@ standing rules and the rulings in force, and history is in git, the entries and
 session started 2026-12-11T08:50:00Z; it ends on TOOL-44, gc_profile, for the operator
 baseline        e185030, the gate not run whole (focused checks and the gc_profile suite, then push)
 head            this commit on branch ra-gc-accel: GPU and TPU runtimes in gc_profile, TOOL-44 done
-entries         total 289  open 10  blocked 0  done 279
+entries         total 290  open 10  blocked 0  done 280 (with HOST-20, merged from ra-tailscale-ws)
 this session    one ask: GPU and TPU runtimes in gc_profile up, issues #48, #49 and #50
 ```
 

@@ -123,6 +123,39 @@ usage: sh host.sh [options]
   --tailscale-ssh MODE     yes | no. Serve Tailscale SSH on the tailnet's port
                            22. Default yes. OpenSSH on --ssh-port works either
                            way, so `no` loses no access.
+  --tailscale-build MODE   stock | ws. ws runs tailscaled and the CLI of
+                           tailscale-ws (PodUtils/static-pkgs: Tailscale with
+                           its DERP-over-WebSocket and receive-path patch
+                           queue) over the stock package, which stays
+                           installed and held: its unit, user and state are
+                           kept, a drop-in swaps the binary, another gives
+                           tailscaled CPUWeight=200, auto-update is off.
+                           Refused while the apt package is newer than the
+                           build's base. stock (default) removes all of it:
+                           one run rolls a host back, same node and key, and
+                           is refused when the package is older than the ws
+                           build it would replace (it upgrades it first). A
+                           swap that does not come back Running within 60 s
+                           is rolled back by itself and fails the unit.
+                           ⚠ A change restarts tailscaled, which ends every
+                           Tailscale SSH session on the host (OpenSSH stays).
+  --tailscale-ws VER=SHA256
+                           the tailscale-ws release VER and the SHA-256 of its
+                           tarball for this host's architecture. Default: the
+                           pin in this file.
+  --tailscale-ws-queue ID  the build's patch queue (its `other commit`): --check
+                           and run compare the running daemon's version with it.
+  --tailscale-ws-downgrade allow --tailscale-ws to name a build older than the
+                           one running (refused otherwise).
+  --tailscale-ws-knob KEY=VALUE
+                           a knob of tailscale-ws in tailscaled's environment
+                           (its README lists them), e.g.
+                           TS_DERP_WS_REGIONS=901. Repeat for several.
+  --artifact-file NAME=PATH
+                           take artefact NAME from PATH (- for stdin) instead
+                           of its release URL, still checked against its
+                           pinned SHA-256: a local build with no release.
+                           NAME: tailscale-ws. Not saved for --saved.
   --user-keypair           give the account its own ed25519 key, for reaching
                            the other hosts of a fleet.
   --peer-keys FILE         authorize these public keys for the account, from
@@ -178,6 +211,13 @@ OPT_TS_KEY=''
 OPT_TS_TAGS=''
 OPT_EXIT_NODE=1
 OPT_TS_SSH=yes
+OPT_TS_BUILD=stock
+OPT_TS_WS=''
+OPT_TS_WS_KNOBS=''
+OPT_TS_WS_QUEUE=''
+OPT_TS_WS_DOWNGRADE=0
+TS_BUILD_FAIL=''
+OPT_ARTIFACTS=''
 OPT_INCUS=0
 OPT_INCUS_SUBNET=10.77.0.1/24
 OPT_INCUS_POOL=auto
@@ -218,7 +258,7 @@ ka_skip=0
 for ka in "$@"; do
   if [ "$ka_skip" = 1 ]; then ka_skip=0; continue; fi
   case $ka in
-    --only|--skip|--tailscale-key) ka_skip=1 ;;
+    --only|--skip|--tailscale-key|--artifact-file) ka_skip=1 ;;
     --check|--dry-run|--json|--facts|--saved|--confirm-firewall) ;;
     *) KEEP_ARGS="$KEEP_ARGS $ka" ;;
   esac
@@ -253,6 +293,12 @@ while [ $# -gt 0 ]; do
     --tailscale-tags) need_arg "$1" $#; OPT_TS_TAGS=$2; shift ;;
     --no-exit-node) OPT_EXIT_NODE=0 ;;
     --tailscale-ssh) need_arg "$1" $#; OPT_TS_SSH=$2; shift ;;
+    --tailscale-build) need_arg "$1" $#; OPT_TS_BUILD=$2; shift ;;
+    --tailscale-ws) need_arg "$1" $#; OPT_TS_WS=$2; shift ;;
+    --tailscale-ws-knob) need_arg "$1" $#; OPT_TS_WS_KNOBS="$OPT_TS_WS_KNOBS $2"; shift ;;
+    --tailscale-ws-queue) need_arg "$1" $#; OPT_TS_WS_QUEUE=$2; shift ;;
+    --tailscale-ws-downgrade) OPT_TS_WS_DOWNGRADE=1 ;;
+    --artifact-file) need_arg "$1" $#; OPT_ARTIFACTS="$OPT_ARTIFACTS $2"; shift ;;
     --incus) OPT_INCUS=1 ;;
     --incus-subnet) need_arg "$1" $#; OPT_INCUS_SUBNET=$2; shift ;;
     --incus-pool) need_arg "$1" $#; OPT_INCUS_POOL=$2; shift ;;
@@ -296,6 +342,35 @@ for m in $(printf '%s' "$OPT_MITIGATIONS_OFF" | tr ',' ' '); do
 done
 case $OPT_IPV6 in auto|keep|disable|enable) ;; *) die "--ipv6: auto | keep | disable | enable" ;; esac
 case $OPT_TS_SSH in yes|no) ;; *) die "--tailscale-ssh: yes | no" ;; esac
+case $OPT_TS_BUILD in stock|ws) ;; *) die "--tailscale-build: stock | ws" ;; esac
+if [ -n "$OPT_TS_WS" ]; then
+  case ${OPT_TS_WS%%=*} in ''|*[!0-9.]*|.*|*.) die "--tailscale-ws: VER=SHA256, VER like 1.106.4.4" ;; esac
+  case ${OPT_TS_WS#*=} in
+    ????????????????????????????????????????????????????????????????) ;;
+    *) die "--tailscale-ws: VER=SHA256, SHA256 64 hex digits" ;;
+  esac
+  case ${OPT_TS_WS#*=} in *[!0-9a-f]*) die "--tailscale-ws: SHA256 in lowercase hex" ;; esac
+fi
+for kv in $OPT_TS_WS_KNOBS; do
+  case ${kv%%=*} in
+    TS_DERP_WS_REGIONS|TS_DERP_WRITE_QUEUE_DEPTH|TS_PREFER_DERP_REGION|TS_DEBUG_UDP_RECV_RING_MB|\
+    TS_DEBUG_UDP_RX_STATS|TS_DEBUG_NETSTACK_TCP_RX_BUF_MB|TS_DEBUG_NETSTACK_TCP_RX_BUF_MAX_MB|\
+    TS_DEBUG_UDP_SPREAD_SOCKETS|TS_DEBUG_UDP_SPREAD_REORDER_US|TS_DEBUG_UDP_SPREAD_REORDER_PKTS|\
+    TS_DEBUG_NETSTACK_TCP_STATS|TS_DERP_WS_FALLBACK|TS_DERP_WS_FALLBACK_WINDOW|\
+    TS_DERP_WS_FALLBACK_RTT_FACTOR|TS_DERP_WS_FALLBACK_RTT_MS|TS_DERP_WS_FALLBACK_BAD) ;;
+    *) die "--tailscale-ws-knob: not a knob of tailscale-ws: ${kv%%=*}" ;;
+  esac
+  case $kv in *=) die "--tailscale-ws-knob: $kv has no value" ;; esac
+  case ${kv#*=} in *[!A-Za-z0-9.,]*) die "--tailscale-ws-knob: $kv: letters, digits, dots and commas only" ;; esac
+done
+case $OPT_TS_WS_QUEUE in ''|????????????????????????????????????????) ;; *) die "--tailscale-ws-queue: the 40-hex patch queue id" ;; esac
+case $OPT_TS_WS_QUEUE in *[!0-9a-f]*) die "--tailscale-ws-queue: lowercase hex" ;; esac
+af_stdin=0
+for kv in $OPT_ARTIFACTS; do
+  case ${kv%%=*} in tailscale-ws) ;; *) die "--artifact-file: unknown artefact ${kv%%=*} (tailscale-ws)" ;; esac
+  case $kv in *=) die "--artifact-file: $kv names no file" ;; *=-) af_stdin=$((af_stdin + 1)) ;; esac
+done
+[ "$af_stdin" -le 1 ] || die "--artifact-file: only one artefact can come from stdin"
 case $OPT_INCUS_SUBNET in [0-9]*.[0-9]*.[0-9]*.[0-9]*/[0-9]*) ;; *) die "--incus-subnet: an address with its prefix, e.g. 10.77.1.1/24" ;; esac
 case $OPT_INCUS_POOL in auto|[0-9]*GiB) ;; *) die "--incus-pool: auto or a size in GiB, e.g. 40GiB" ;; esac
 case $OPT_INCUS_CHANNEL in stable|lts-7.0|lts-6.0) ;; *) die "--incus-channel: stable | lts-7.0 | lts-6.0" ;; esac
@@ -416,6 +491,20 @@ REBOOT_FILE=$RUN_DIR/reboot
 : > "$RESULTS_FILE"
 : > "$REBOOT_FILE"
 trap 'rm -rf "$RUN_DIR"' EXIT
+
+# An artefact given as `--artifact-file NAME=-` is read from stdin now, once,
+# into the run directory; the unit that uses it checks its SHA-256 there.
+for kv in $OPT_ARTIFACTS; do
+  case $kv in *=-) umask 077; cat > "$RUN_DIR/artifact.${kv%%=*}"; umask 022 ;; esac
+done
+# artifact_file NAME: the file given for NAME, or nothing.
+artifact_file() {
+  for af_kv in $OPT_ARTIFACTS; do
+    [ "${af_kv%%=*}" = "$1" ] || continue
+    if [ "${af_kv#*=}" = - ]; then printf '%s' "$RUN_DIR/artifact.$1"; else printf '%s' "${af_kv#*=}"; fi
+    return 0
+  done
+}
 
 export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none
 export NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 UCF_FORCE_CONFFOLD=1
@@ -2402,6 +2491,318 @@ EOF
 
 ts_pref() { tailscale debug prefs 2>/dev/null | jq -r "$1" 2>/dev/null || true; }
 
+# tailscale-ws: Tailscale with PodUtils/static-pkgs' patch queue (DERP over
+# WebSocket, the receive path), one static tarball per architecture from the
+# release, checked against the SHA-256 pinned here, never a script piped from
+# the network. A deployment's own pin (vps-setup's tailscale-ws.pin) passes
+# --tailscale-ws VER=SHA256 instead, and a local rebuild with no release comes
+# in with --artifact-file tailscale-ws=FILE. The stock apt package stays: its
+# unit, the tailscale user and /var/lib/tailscale are what the patched daemon
+# runs with, so a rollback is the drop-in removed and one restart.
+TAILSCALE_WS_VERSION=1.106.4.4
+TSWS_PINNED_SHA256_AMD64=7c2d26a69846bc181b4ad59372988898059561244917ad4060cfd9c307b9b5a5
+TSWS_PINNED_SHA256_ARM64=38490333d1eb34af7cb44714930a8d4c8a95e30bc302ad24219b22b238065a7e
+TSWS_RELEASES=https://github.com/PodUtils/static-pkgs/releases/download
+TSWS_LIB=/usr/local/lib/tailscale-ws
+TSWS_DROPIN=/etc/systemd/system/tailscaled.service.d
+TSWS_STABLE_URL='https://pkgs.tailscale.com/stable/?mode=json'
+
+# The running tailscaled's executable, or nothing.
+ts_daemon_exe() {
+  tde_pid=$(systemctl show -p MainPID --value tailscaled.service 2>/dev/null || true)
+  case $tde_pid in ''|0) return 0 ;; esac
+  readlink "/proc/$tde_pid/exe" 2>/dev/null || true
+}
+
+ts_backend() { tailscale status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null || true; }
+
+# ts_restart [STATE]: restart tailscaled and wait until it is back in the state
+# it had (or STATE; Running: on the tailnet again), at most 60 s. 0 when it is, 1 when the
+# restart failed or it did not come back. Called from an if, so errexit is off
+# in here and every step is checked by hand.
+ts_restart() {
+  tr_was=${1:-$(ts_backend)}
+  case $tr_was in ''|NoState|Starting) tr_was=Running ;; esac
+  if [ "$MODE" != apply ]; then
+    step "would run: systemctl daemon-reload; systemctl restart tailscaled.service"
+    return 0
+  fi
+  # Tailscale SSH sessions live in tailscaled's cgroup: the restart ends them.
+  tr_sess=$(pgrep -c -f 'tailscaled be-child ssh --login' 2>/dev/null) || tr_sess=0
+  [ "$tr_sess" = 0 ] || note "the restart ended $tr_sess Tailscale SSH session(s)"
+  systemctl daemon-reload >&2 || return 1
+  step "+ systemctl restart tailscaled.service"
+  systemctl restart tailscaled.service >&2 || return 1
+  tr_i=0
+  while [ "$tr_i" -lt 60 ]; do
+    [ "$(ts_backend)" = "$tr_was" ] && return 0
+    tr_i=$((tr_i + 1))
+    sleep 1
+  done
+  return 1
+}
+
+# ts_snapshot / ts_restore: what tailscaled runs with (the two drop-ins and the
+# CLI link), kept in the run directory before a swap and put back when the
+# swap does not come up.
+ts_snapshot() {
+  mkdir -p "$RUN_DIR/ts-prev"
+  for tsn_f in 50-tailscale-ws.conf 51-cpuweight.conf; do
+    rm -f "${RUN_DIR:?}/ts-prev/${tsn_f:?}" "${RUN_DIR:?}/ts-prev/${tsn_f:?}.absent"
+    if [ -f "$TSWS_DROPIN/$tsn_f" ]; then cp -p "$TSWS_DROPIN/$tsn_f" "$RUN_DIR/ts-prev/$tsn_f"
+    else : > "$RUN_DIR/ts-prev/$tsn_f.absent"; fi
+  done
+  readlink /usr/local/bin/tailscale > "$RUN_DIR/ts-prev/link" 2>/dev/null || : > "$RUN_DIR/ts-prev/link"
+  ts_daemon_exe > "$RUN_DIR/ts-prev/exe"
+  ts_backend > "$RUN_DIR/ts-prev/state"
+}
+ts_restore() {
+  for tsn_f in 50-tailscale-ws.conf 51-cpuweight.conf; do
+    if [ -f "$RUN_DIR/ts-prev/$tsn_f.absent" ]; then rm -f "${TSWS_DROPIN:?}/${tsn_f:?}"
+    else mkdir -p "$TSWS_DROPIN"; cp -p "$RUN_DIR/ts-prev/$tsn_f" "$TSWS_DROPIN/$tsn_f"; fi
+  done
+  tsn_l=$(cat "$RUN_DIR/ts-prev/link")
+  if [ -n "$tsn_l" ]; then ln -sfn "$tsn_l" /usr/local/bin/tailscale; else rm -f /usr/local/bin/tailscale; fi
+}
+
+# ts_swap WHAT: after a restart that did not come back: put the previous
+# drop-ins and link back, restart again, and fail the unit, so nothing after it
+# (never `tailscale up`) runs against a daemon that is down.
+ts_swap() {
+  warn "tailscale: $1 did not come up within 60 s; rolling back to $(cat "$RUN_DIR/ts-prev/exe")"
+  # Stop the failing daemon first (it may be in Restart=on-failure's loop), and
+  # clear systemd's start limit, or the restart below is refused.
+  systemctl stop tailscaled.service >/dev/null 2>&1 || true
+  systemctl reset-failed tailscaled.service >/dev/null 2>&1 || true
+  ts_restore
+  if ts_restart "$(cat "$RUN_DIR/ts-prev/state")"; then
+    fail_unit "$1 did not come up: rolled back to $(cat "$RUN_DIR/ts-prev/exe"), tailscaled is $(ts_backend)"
+  fi
+  fail_unit "$1 did not come up, and the rollback to $(cat "$RUN_DIR/ts-prev/exe") did not either: tailscaled is $(ts_backend) (journalctl -u tailscaled)"
+}
+
+# The three members' SHA-256, one line, as kept in .members.sha256.
+ts_members() {
+  for tm_b in tailscaled tailscale derper; do
+    printf '%s ' "$(sha256sum < "$1/bin/$tm_b" 2>/dev/null | cut -d' ' -f1)"
+  done
+}
+
+# The version of the tailscale-ws build tailscaled runs now, or nothing.
+ts_running_ws() {
+  trw=$(ts_daemon_exe)
+  case $trw in
+    "$TSWS_LIB"/*/bin/tailscaled*) trw=${trw#"$TSWS_LIB"/}; printf '%s' "${trw%%/*}" ;;
+  esac
+}
+
+# ws: the pinned build installed, the drop-ins, the CLI link and the apt hold,
+# then tailscaled restarted on it when anything it runs with changed; rolled
+# back by itself when it does not come up.
+ts_build_ws() {
+  tw_ver=$TAILSCALE_WS_VERSION
+  case $ARCH in
+    amd64|x86_64) tw_arch=amd64; tw_sum=$TSWS_PINNED_SHA256_AMD64 ;;
+    arm64|aarch64) tw_arch=arm64; tw_sum=$TSWS_PINNED_SHA256_ARM64 ;;
+    *) fail_unit "no tailscale-ws pin for $ARCH; use --tailscale-build stock" ;;
+  esac
+  if [ -n "$OPT_TS_WS" ]; then tw_ver=${OPT_TS_WS%%=*}; tw_sum=${OPT_TS_WS#*=}; fi
+  tw_base=$(printf '%s' "$tw_ver" | cut -d. -f1-3)
+  tw_dir=$TSWS_LIB/$tw_ver
+  # The version gate: a newer daemon's state is never run by an older one, and
+  # the CLI of the package would not match the daemon. The host stays as it is,
+  # the rest of the unit still runs, and the unit fails at its end.
+  tw_apt=$(dpkg-query -W -f='${Version}' tailscale 2>/dev/null || true)
+  if [ -n "$tw_apt" ] && dpkg --compare-versions "$tw_apt" gt "$tw_base"; then
+    changed "apt tailscale $tw_apt is newer than tailscale-ws $tw_ver (base $tw_base): not swapped; rebuild tailscale-ws on $tw_apt, or --tailscale-build stock"
+    [ "$MODE" != apply ] || TS_BUILD_FAIL="apt tailscale $tw_apt is newer than tailscale-ws $tw_ver: not swapped"
+    return 0
+  fi
+  # No silent downgrade: a pin moved back to an older build than the one that
+  # runs needs --tailscale-ws-downgrade.
+  tw_run=$(ts_running_ws)
+  if [ -n "$tw_run" ] && [ "$tw_run" != "$tw_ver" ] && dpkg --compare-versions "$tw_run" gt "$tw_ver" \
+     && [ "$OPT_TS_WS_DOWNGRADE" != 1 ]; then
+    changed "tailscale-ws $tw_run runs, and $tw_ver is older: not swapped (--tailscale-ws-downgrade to mean it)"
+    [ "$MODE" != apply ] || TS_BUILD_FAIL="tailscale-ws $tw_ver is older than the running $tw_run: not swapped"
+    return 0
+  fi
+  tw_new=0
+  if [ ! -x "$tw_dir/bin/tailscaled" ] || [ "$(cat "$tw_dir/.tarball.sha256" 2>/dev/null || true)" != "$tw_sum" ] \
+     || [ "$(ts_members "$tw_dir")" != "$(cat "$tw_dir/.members.sha256" 2>/dev/null || true)" ]; then
+    tw_new=1
+    changed "install tailscale-ws $tw_ver"
+    if [ "$MODE" = apply ]; then
+      tw_src=$(artifact_file tailscale-ws)
+      if [ -n "$tw_src" ]; then
+        [ -r "$tw_src" ] || fail_unit "cannot read --artifact-file tailscale-ws=$tw_src"
+        cp "$tw_src" "$RUN_DIR/tailscale-ws.tar.gz"
+      else
+        curl -fsSL --retry 3 -o "$RUN_DIR/tailscale-ws.tar.gz" \
+          "$TSWS_RELEASES/tailscale-ws-$tw_ver/tailscale-ws-$tw_ver-linux-$tw_arch.tar.gz" \
+          || fail_unit "download of tailscale-ws $tw_ver failed"
+      fi
+      [ "$(sha256sum < "$RUN_DIR/tailscale-ws.tar.gz" | cut -d' ' -f1)" = "$tw_sum" ] \
+        || fail_unit "tailscale-ws $tw_ver does not match its pinned SHA-256; not installed"
+      rm -rf "${tw_dir:?}.new"
+      mkdir -p "$tw_dir.new"
+      # Root's binaries: owned by root, whatever the archive says.
+      tar -xzf "$RUN_DIR/tailscale-ws.tar.gz" -C "$tw_dir.new" --no-same-owner --no-same-permissions \
+        ./bin/tailscaled ./bin/tailscale ./bin/derper \
+        || { rm -rf "${tw_dir:?}.new"; fail_unit "the tailscale-ws tarball lacks bin/tailscaled, bin/tailscale or bin/derper"; }
+      chown -R root:root "$tw_dir.new"
+      chmod 755 "$tw_dir.new" "$tw_dir.new/bin" "$tw_dir.new/bin/tailscaled" "$tw_dir.new/bin/tailscale" "$tw_dir.new/bin/derper"
+      "$tw_dir.new/bin/tailscaled" --version 2>/dev/null | head -n 1 | grep -qx "$tw_base" \
+        || { rm -rf "${tw_dir:?}.new"; fail_unit "the tailscale-ws tarball's tailscaled is not version $tw_base"; }
+      printf '%s\n' "$tw_sum" > "$tw_dir.new/.tarball.sha256"
+      ts_members "$tw_dir.new" > "$tw_dir.new/.members.sha256"
+    fi
+  fi
+  if [ "$MODE" = apply ]; then
+    ts_snapshot
+    # A reinstall over the directory tailscaled runs from keeps the old one
+    # beside it until the swap is confirmed.
+    if [ -d "$tw_dir.new" ]; then
+      rm -rf "${tw_dir:?}.prev"
+      if [ -d "$tw_dir" ]; then mv "$tw_dir" "$tw_dir.prev"; fi
+      mv "$tw_dir.new" "$tw_dir"
+    fi
+  fi
+  {
+    printf '# Written by host.sh (unit tailscale, --tailscale-build ws): tailscale-ws %s of\n' "$tw_ver"
+    printf '# PodUtils/static-pkgs over the stock package, whose unit, user and state stay.\n'
+    printf '[Service]\n'
+    for tw_kv in $OPT_TS_WS_KNOBS; do printf 'Environment=%s\n' "$tw_kv"; done
+    # shellcheck disable=SC2016 # ${PORT} and $FLAGS are systemd's, from /etc/default/tailscaled
+    printf 'ExecStart=\nExecStart=%s/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=${PORT} $FLAGS\n' "$tw_dir"
+    printf 'ExecStopPost=\nExecStopPost=%s/bin/tailscaled --cleanup\n' "$tw_dir"
+  } > "$RUN_DIR/50-tailscale-ws.conf"
+  put_file "$TSWS_DROPIN/50-tailscale-ws.conf" 644 < "$RUN_DIR/50-tailscale-ws.conf"
+  tw_restart=$PUT_CHANGED
+  put_file "$TSWS_DROPIN/51-cpuweight.conf" 644 <<'EOF'
+# Written by host.sh (unit tailscale, --tailscale-build ws): tailscaled ahead of
+# the sessions (CPUWeight 100) on a busy host, so the tailnet does not take their jitter.
+[Service]
+CPUWeight=200
+EOF
+  [ "$PUT_CHANGED" = 0 ] || tw_restart=1
+  if [ "$(readlink /usr/local/bin/tailscale 2>/dev/null || true)" != "$tw_dir/bin/tailscale" ]; then
+    changed "link /usr/local/bin/tailscale"
+    run ln -sfn "$tw_dir/bin/tailscale" /usr/local/bin/tailscale
+  fi
+  if ! apt-mark showhold 2>/dev/null | grep -qx tailscale; then
+    changed "hold the apt package tailscale"
+    run apt-mark hold tailscale >/dev/null
+  fi
+  tw_exe=$(ts_daemon_exe)
+  if [ "$tw_restart" = 1 ] || [ "$tw_new" = 1 ] || [ "$tw_exe" != "$tw_dir/bin/tailscaled" ]; then
+    [ "$tw_exe" = "$tw_dir/bin/tailscaled" ] || changed "tailscaled runs ${tw_exe:-nothing}, not tailscale-ws $tw_ver"
+    changed "restart tailscaled"
+    if ! ts_restart; then
+      # The previous build directory comes back with the previous drop-ins;
+      # a build that was new here and never ran goes.
+      if [ -d "$tw_dir.prev" ]; then rm -rf "${tw_dir:?}"; mv "$tw_dir.prev" "$tw_dir"
+      elif [ "$tw_new" = 1 ]; then
+        case $(cat "$RUN_DIR/ts-prev/exe") in "$tw_dir"/*) ;; *) rm -rf "${tw_dir:?}" ;; esac
+      fi
+      ts_swap "tailscale-ws $tw_ver"
+    fi
+  fi
+  # The running daemon is this build: its long version names the pinned queue.
+  if [ -n "$OPT_TS_WS_QUEUE" ] && command -v tailscale >/dev/null 2>&1 && [ "$(ts_daemon_exe)" = "$tw_dir/bin/tailscaled" ]; then
+    tw_long=$(tailscale version --daemon --json 2>/dev/null | jq -r '.daemonLong // empty' 2>/dev/null || true)
+    case $tw_long in
+      *-g"$(printf '%.9s' "$OPT_TS_WS_QUEUE")") ;;
+      *) changed "the daemon reports ${tw_long:-nothing}, not the pinned queue $OPT_TS_WS_QUEUE"
+         [ "$MODE" != apply ] || TS_BUILD_FAIL="the daemon reports ${tw_long:-nothing}, not the pinned queue $OPT_TS_WS_QUEUE" ;;
+    esac
+  fi
+  if [ "$MODE" = apply ]; then
+    # Only after the swap is confirmed: the build it came from stays (one step
+    # back by hand), older ones go.
+    tw_from=$(cat "$RUN_DIR/ts-prev/exe" 2>/dev/null || true)
+    rm -rf "${tw_dir:?}.prev"
+    for tw_old in "$TSWS_LIB"/*; do
+      [ -d "$tw_old" ] || continue
+      [ "$tw_old" = "$tw_dir" ] && continue
+      case $tw_from in "$tw_old"/*) continue ;; esac
+      rm -rf "${tw_old:?}"
+    done
+  fi
+  # Behind upstream stable is drift: the 3-day rule for security releases.
+  tw_stable=$(curl -fsS --max-time 10 "$TSWS_STABLE_URL" 2>/dev/null | jq -r '.TarballsVersion // empty' 2>/dev/null || true)
+  if [ -z "$tw_stable" ]; then
+    note "upstream stable not read ($TSWS_STABLE_URL)"
+  elif dpkg --compare-versions "$tw_base" lt "$tw_stable"; then
+    if [ "$MODE" = apply ]; then
+      note "tailscale-ws $tw_ver is behind upstream stable $tw_stable"
+    else
+      changed "tailscale-ws $tw_ver is behind upstream stable $tw_stable"
+    fi
+  fi
+  note "tailscale-ws $tw_ver"
+}
+
+# stock: everything ws put in place goes, and tailscaled runs the package's
+# binary, never one older than the ws build it leaves (whose state may be
+# newer); a restart that does not come up puts ws back.
+ts_build_stock() {
+  ts_mine=0
+  ts_restart_needed=0
+  if [ -e "$TSWS_DROPIN/50-tailscale-ws.conf" ] || [ -e "$TSWS_DROPIN/51-cpuweight.conf" ]; then
+    ts_mine=1
+    ts_restart_needed=1
+  fi
+  if [ -d "$TSWS_LIB" ]; then ts_mine=1; fi
+  ts_left=$(ts_running_ws)
+  if [ -n "$ts_left" ]; then
+    ts_left_base=$(printf '%s' "$ts_left" | cut -d. -f1-3)
+    ts_apt=$(dpkg-query -W -f='${Version}' tailscale 2>/dev/null || true)
+    if [ -z "$ts_apt" ] || dpkg --compare-versions "$ts_apt" lt "$ts_left_base"; then
+      changed "the apt package tailscale ${ts_apt:-none} is older than the tailscale-ws $ts_left it would replace: upgrade it first"
+      if [ "$MODE" = apply ]; then
+        run apt-mark unhold tailscale >/dev/null
+        apt_update force
+        apt_get install --only-upgrade tailscale || true
+        ts_apt=$(dpkg-query -W -f='${Version}' tailscale 2>/dev/null || true)
+      fi
+      if [ -z "$ts_apt" ] || dpkg --compare-versions "$ts_apt" lt "$ts_left_base"; then
+        if [ "$MODE" = apply ]; then
+          run apt-mark hold tailscale >/dev/null
+          fail_unit "stock ${ts_apt:-none} is older than the running tailscale-ws $ts_left (base $ts_left_base): not rolled back onto newer state; wait for apt, or stay on ws"
+        fi
+        return 0
+      fi
+    fi
+  fi
+  if [ "$MODE" = apply ]; then ts_snapshot; fi
+  remove_file "$TSWS_DROPIN/50-tailscale-ws.conf"
+  remove_file "$TSWS_DROPIN/51-cpuweight.conf"
+  case $(readlink /usr/local/bin/tailscale 2>/dev/null || true) in
+    "$TSWS_LIB"/*) remove_file /usr/local/bin/tailscale ;;
+  esac
+  if [ "$ts_mine" = 1 ] && apt-mark showhold 2>/dev/null | grep -qx tailscale; then
+    changed "release the hold on the apt package tailscale"
+    run apt-mark unhold tailscale >/dev/null
+  fi
+  ts_exe=$(ts_daemon_exe)
+  case $ts_exe in
+    "$TSWS_LIB"/*) changed "tailscaled runs $ts_exe, not the package's"; ts_restart_needed=1 ;;
+  esac
+  if [ "$ts_restart_needed" = 1 ]; then
+    changed "restart tailscaled on the package's binary"
+    if ! ts_restart; then
+      [ -z "$ts_left" ] || run apt-mark hold tailscale >/dev/null
+      ts_swap "the stock tailscaled"
+    fi
+  fi
+  if [ -d "$TSWS_LIB" ]; then
+    changed "remove $TSWS_LIB"
+    [ "$MODE" != apply ] || rm -rf "${TSWS_LIB:?}"
+  fi
+  if [ "$MODE" = apply ]; then rmdir "$TSWS_DROPIN" 2>/dev/null || true; fi
+}
+
 unit_tailscale() {
   if [ -z "$OPT_TS_KEY" ] && ! command -v tailscale >/dev/null 2>&1; then
     skip_unit "no --tailscale-key and tailscale is not installed"
@@ -2423,6 +2824,12 @@ unit_tailscale() {
   apt_install tailscale tailscale-archive-keyring
   svc_enable_now tailscaled
   if [ "$MODE" != apply ] && ! command -v tailscale >/dev/null 2>&1; then finish_unit; return 0; fi
+  # The build before the settings, so the join and `tailscale set` talk to the
+  # daemon that stays. (A case, not an if: errexit holds inside the function.)
+  case $OPT_TS_BUILD in
+    ws) ts_build_ws ;;
+    *) ts_build_stock ;;
+  esac
   ts_name=${OPT_HOSTNAME:-$(hostname)}
   ts_state=$(tailscale status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null || true)
   ts_want_ssh=true
@@ -2452,9 +2859,13 @@ unit_tailscale() {
       note "advertised tags are '$ts_tags', not '$OPT_TS_TAGS': change them through the tailnet API"
     fi
   fi
-  if [ "$(ts_pref .AutoUpdate.Apply)" != true ]; then
-    changed "auto-update on"
-    run tailscale set --auto-update=true
+  # Tailscale's own updater would replace the package under the patched daemon:
+  # off with ws (the package is held too), on with stock.
+  ts_want_au=true
+  [ "$OPT_TS_BUILD" = stock ] || ts_want_au=false
+  if [ "$(ts_pref .AutoUpdate.Apply)" != "$ts_want_au" ]; then
+    changed "auto-update $ts_want_au"
+    run tailscale set --auto-update="$ts_want_au"
   fi
   if [ "$OPT_EXIT_NODE" = 1 ]; then
     # Tailscale's Linux exit-node advice (kb/1320); tailscaled warns but does not
@@ -2480,6 +2891,12 @@ EOF
   fi
   if [ "$MODE" = apply ]; then
     note "$(tailscale ip -4 2>/dev/null | head -n 1) as $(ts_pref .Hostname)"
+  fi
+  # A build refused above (the version gate, a downgrade, a queue mismatch)
+  # left the host as it was; the rest of the unit ran, and the unit fails.
+  if [ -n "$TS_BUILD_FAIL" ]; then
+    fail_unit "$TS_BUILD_FAIL"
+    return 1
   fi
   finish_unit
 }

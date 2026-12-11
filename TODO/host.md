@@ -1154,3 +1154,112 @@ new exit=0
 firewall    ok
 check-without-incus exit=0
 ```
+
+## HOST-20. A host cannot run the patched Tailscale, nor roll back from it in one run
+
+**Source** the operator's remote-access programme (vps-setup spec v1.0 section 10.1), 2026-12-11
+**Category** host, **Priority** P2, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+The fleet is to run `tailscale-ws` (PodUtils/static-pkgs: Tailscale 1.106.4
+with a patch queue for DERP over WebSocket and the UDP receive path) on every
+host, and to come back to the stock package in one step if it misbehaves. Unit
+tailscale knew only the stock apt package, and turned its auto-update on, which
+would replace any binary put beside it.
+
+## Premise
+
+The stock package's unit (`/lib/systemd/system/tailscaled.service`) runs
+`/usr/sbin/tailscaled --state=/var/lib/tailscale/tailscaled.state
+--socket=/run/tailscale/tailscaled.sock --port=${PORT} $FLAGS`; a drop-in that
+clears and sets `ExecStart=` (and `ExecStopPost=`) runs another binary with the
+same state, node key and address. The release's tarball holds `./bin/tailscaled`,
+`./bin/tailscale` and `./bin/derper`; `tailscaled --version` prints the upstream
+version on its first line and the patch queue as `other commit`.
+
+## Approach
+
+`--tailscale-build stock|ws` (default stock: what the unit did before).
+
+- ws: the tarball of `--tailscale-ws VER=SHA256` (default: the pin in the file,
+  `TSWS_VERSION` and a SHA-256 per architecture) from the release, or from
+  `--artifact-file tailscale-ws=FILE` (`-` for stdin) for a local rebuild that
+  has no release, checked against the SHA-256 before it is unpacked into
+  `/usr/local/lib/tailscale-ws/VER/`. Drop-ins `50-tailscale-ws.conf` (the
+  binary, and each `--tailscale-ws-knob KEY=VALUE` as `Environment=`) and
+  `51-cpuweight.conf` (`CPUWeight=200`), `/usr/local/bin/tailscale` linked to
+  the patched CLI, the apt package held, auto-update off, and tailscaled
+  restarted when what it runs changed; the restart waits for the state it had.
+- A version gate: an apt package newer than the build's base (`VER`'s first
+  three fields) is never run under the older daemon: `run` fails the unit,
+  `--check` reports it.
+- `--check` also compares the base with Tailscale's stable version
+  (`pkgs.tailscale.com/stable/?mode=json`) and reports drift when it is behind.
+- stock removes the drop-ins, the link, the hold and the directory, and
+  restarts tailscaled on the package's binary: one run rolls a host back.
+- `--artifact-file` is not kept for `--saved`; the other two are.
+
+## Consumers
+
+vps-setup, which pins host.sh by commit and passes `--tailscale-ws` from its own
+`tailscale-ws.pin`. Not a break: with no new option a host runs exactly as
+before.
+
+## Prove
+
+```bash
+sh host.sh --only tailscale --tailscale-build ws
+sh host.sh --check --only tailscale --tailscale-build ws
+sh host.sh --only tailscale
+sh host.sh --check --only tailscale
+sh host.sh --only tailscale --tailscale-build ws --artifact-file tailscale-ws=- < tarball
+```
+
+---
+
+## Closing
+
+**Closed 2026-12-11.** Built as above and driven in a privileged `debian:trixie`
+container with systemd and the stock `tailscale` 1.106.4 from pkgs.tailscale.com
+(not logged in, so every run ends on the unit's existing "not logged in" line,
+after the build step). Each line below is the unit's report, trimmed:
+
+```text
+check, ws, from stock : install tailscale-ws 1.106.4.4; write .../50-tailscale-ws.conf;
+                        write .../51-cpuweight.conf; link /usr/local/bin/tailscale; hold the
+                        apt package tailscale; tailscaled runs /usr/sbin/tailscaled, not
+                        tailscale-ws 1.106.4.4; restart tailscaled
+gate, pin 1.104.0.1   : apt tailscale 1.106.4 is newer than tailscale-ws 1.104.0.1 (base
+                        1.104.0): not run
+apply ws              : the same lines; then exe /usr/local/lib/tailscale-ws/1.106.4.4/bin/tailscaled,
+                        other commit 174833832bbf..., CPUWeight=200, hold tailscale
+check, ws, after      : no drift line from the build
+apply stock           : remove both drop-ins; remove /usr/local/bin/tailscale; release the hold;
+                        tailscaled runs .../tailscale-ws/..., not the package's; restart
+                        tailscaled on the package's binary; remove /usr/local/lib/tailscale-ws
+                        -> exe /usr/sbin/tailscaled, other commit 0d21e28d... (stock)
+check, stock, after   : no drift line from the build
+--artifact-file -, SHA-256 0... : does not match its pinned SHA-256; not installed
+--artifact-file -, github.com blackholed : installed from stdin, tailscaled on tailscale-ws
+```
+
+The logged-in path (the restart waiting for `Running`, `tailscale set
+--auto-update=false`) runs on the remote-access test bed through vps-setup.
+
+**Amended 2026-12-11 (review 1 of the remote-access programme).** A swap that does not come back is now rolled
+back by the unit itself: the drop-ins, the CLI link and the build directory are snapshotted before the restart;
+when tailscaled fails to start or is not back in its previous state within 60 s, the daemon is stopped, systemd's
+start limit cleared, the previous files restored, tailscaled restarted, and the unit fails, so no `tailscale up`
+follows. The previous build directory is removed only after a confirmed swap. `--tailscale-build stock` refuses
+to restart onto an apt package older than the ws build it leaves (it upgrades the package first) and a pin moved
+to an older build needs `--tailscale-ws-downgrade`. `--tailscale-ws-queue ID` compares the running daemon's long
+version with the pinned patch queue; all three members are hashed (`.members.sha256`); the archive is unpacked
+with `--no-same-owner --no-same-permissions` and owned by root; the version gate no longer stops the rest of the
+unit (it fails the unit at its end); a restart notes how many Tailscale SSH sessions it ended. Proved in a
+debian:trixie systemd container (12 cases, among them a build whose tailscaled exits 1: rolled back, the previous
+build running again) and on a logged-in Ubuntu 22.04 node: ws, `--check` exit 0, an idempotent re-apply with the
+same pid, stock in one run with the node, addresses and tags unchanged, `--check` exit 0, ws again. The
+evidence is in vps-setup `experiments/results/ts-ws-host-sh-container.txt` and `ts-ws-host-sh-bed.txt`.
