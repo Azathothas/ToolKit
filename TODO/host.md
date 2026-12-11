@@ -1157,7 +1157,7 @@ check-without-incus exit=0
 
 ## HOST-20. A host cannot run the patched Tailscale, nor roll back from it in one run
 
-**Source** the operator's remote-access programme (vps-setup spec v1.0 §10.1), 2026-12-11
+**Source** the operator's remote-access programme (vps-setup spec v1.0 section 10.1), 2026-12-11
 **Category** host, **Priority** P2, **Effort** M, **Status** done
 
 ---
@@ -1248,3 +1248,18 @@ check, stock, after   : no drift line from the build
 
 The logged-in path (the restart waiting for `Running`, `tailscale set
 --auto-update=false`) runs on the remote-access test bed through vps-setup.
+
+**Amended 2026-12-11 (review 1 of the remote-access programme).** A swap that does not come back is now rolled
+back by the unit itself: the drop-ins, the CLI link and the build directory are snapshotted before the restart;
+when tailscaled fails to start or is not back in its previous state within 60 s, the daemon is stopped, systemd's
+start limit cleared, the previous files restored, tailscaled restarted, and the unit fails, so no `tailscale up`
+follows. The previous build directory is removed only after a confirmed swap. `--tailscale-build stock` refuses
+to restart onto an apt package older than the ws build it leaves (it upgrades the package first) and a pin moved
+to an older build needs `--tailscale-ws-downgrade`. `--tailscale-ws-queue ID` compares the running daemon's long
+version with the pinned patch queue; all three members are hashed (`.members.sha256`); the archive is unpacked
+with `--no-same-owner --no-same-permissions` and owned by root; the version gate no longer stops the rest of the
+unit (it fails the unit at its end); a restart notes how many Tailscale SSH sessions it ended. Proved in a
+debian:trixie systemd container (12 cases, among them a build whose tailscaled exits 1: rolled back, the previous
+build running again) and on a logged-in Ubuntu 22.04 node: ws, `--check` exit 0, an idempotent re-apply with the
+same pid, stock in one run with the node, addresses and tags unchanged, `--check` exit 0, ws again. The
+evidence is in vps-setup `experiments/results/ts-ws-host-sh-container.txt` and `ts-ws-host-sh-bed.txt`.
