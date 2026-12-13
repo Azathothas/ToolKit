@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Real-time WebSocket push client for ChatGPT Dots (/celsius/ws/user).
 
 Speaks the verified Celsius pubsub batch command wire protocol:
@@ -32,11 +33,12 @@ from typing import Any
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect as ws_connect
 
-from .backend import DotsBackendClient, dot_display_label
+from .backend import CHATGPT_ORIGIN, DotsBackendClient, dot_display_label
 from .errors import BackendError, BridgeError, ValidationError, redact_text
 from .messages import is_from_dot, normalize_message
 
 TOPIC_MESSAGING = "calpico-chatgpt-messaging"
+DEFAULT_MIN_POLL_INTERVAL = 1.5
 ALLOWED_WS_HOST_SUFFIXES = (".chatgpt.com", ".openai.com")
 ALLOWED_WS_EXACT_HOSTS = frozenset({"chatgpt.com", "openai.com"})
 
@@ -277,6 +279,7 @@ class DotsWsClient:
             "Authorization": f"Bearer {creds.access_token}",
             "ChatGPT-Account-Id": creds.account_id,
             "User-Agent": self.backend.user_agent,
+            "Origin": CHATGPT_ORIGIN,
         }
         deadline = (time.monotonic() + timeout_seconds) if timeout_seconds is not None else None
         stop_live = threading.Event()
@@ -316,6 +319,7 @@ def wait_for_dot_reply(
     room_id: str,
     after: str,
     wait_seconds: float,
+    reply_root_message_id: str | None = None,
     names: dict[str, str] | None = None,
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[str, dict[str, Any]], None] | None = None,
@@ -324,6 +328,7 @@ def wait_for_dot_reply(
     max_ws_reconnects: int = 1,
     initial_poll_interval: float = 2.0,
     max_poll_interval: float = 8.0,
+    min_poll_interval: float = DEFAULT_MIN_POLL_INTERVAL,
     sleep_fn: Callable[[float], None] | None = None,
     telemetry_out: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -341,8 +346,24 @@ def wait_for_dot_reply(
         if server_notice:
             telemetry_out["server_notice"] = server_notice
 
+    def _matches_reply(m: dict[str, Any]) -> bool:
+        target = m.get("reply_to")
+        root = m.get("reply_root_message_id")
+        if isinstance(target, dict):
+            root = root or target.get("reply_root_message_id") or target.get("root_message_id")
+            target = target.get("message_id") or target.get("id")
+        parent = m.get("reply_to_message_id") or target
+        if reply_root_message_id is not None:
+            return (root or parent) == reply_root_message_id
+        # Legacy callers may have sent a message inside an existing thread.
+        return not (root or parent) or root == after or parent == after
+
     def _check_messages() -> tuple[bool, list[dict[str, Any]]]:
-        raw_items = backend.read_all_after(room_id, after)
+        if reply_root_message_id is None:
+            raw_items = backend.read_all_after(room_id, after)
+        else:
+            raw_items = backend.read_all_after(room_id, after, reply_root_message_id=reply_root_message_id)
+        raw_items = [m for m in raw_items if _matches_reply(m)]
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
         normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
         for nm in normalized:
@@ -403,7 +424,8 @@ def wait_for_dot_reply(
                     on_progress("WebSocket unavailable; falling back to polling", {"fallback": "polling"})
                 break
 
-    poll_interval = max(0.2, initial_poll_interval)
+    floor = max(0.05, float(min_poll_interval))
+    poll_interval = max(floor, initial_poll_interval)
     step = 0
     while time.monotonic() < deadline:
         if cancel_event is not None and cancel_event.is_set():

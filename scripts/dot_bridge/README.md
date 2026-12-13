@@ -8,18 +8,20 @@ It runs inside a frozen `uv` environment with a managed CPython interpreter. Eve
 
 ## Architecture
 
-`dot_bridge` speaks two backend planes and exposes five interfaces from one package.
+`dot_bridge` speaks three planes and exposes six interfaces from one package.
 
 | Plane | Backend protocol | Purpose |
 | --- | --- | --- |
 | Plane 1 | `https://chatgpt.com/backend-api` and `/celsius/ws/user` | Persistent Dot rooms, memory, files, reactions, read receipts, elicitations, computers, automations, quota endpoints, and runtime controls |
 | Plane 2 | `https://codex-cloud-backend.chatgpt.com/grpc` (`aeon_child`) | Parallel isolated subagent turns, multi-project persistent threads, NDJSON streaming, and `dynamicTools` callbacks |
+| Plane 3 | Local loopback `codex exec-server` WebSocket | Passive command and filesystem audit recorder plus optional read-only and command-deny guardrails |
 
 | Interface | Command | Purpose |
 | --- | --- | --- |
 | Stdio MCP server | `dot_bridge mcp` | Primary integration for local Codex and ChatGPT desktop sessions |
-| Operator CLI | `dot_bridge list`, `send`, `read`, `delegate`, `project`, `analytics`, `quota`, `doctor` | Direct terminal operation and automation scripts |
+| Operator CLI | `dot_bridge list`, `send`, `read`, `delegate`, `project`, `exec`, `analytics`, `quota`, `doctor` | Direct terminal operation and automation scripts |
 | Local event relay | `dot_bridge watch` | Zero-port WebSocket watcher with optional local thread routing |
+| Local executor wrapper | `dot_bridge exec`, `dot_executor` | Stock `codex exec-server` loopback proxy, recorder, activity inspector, and process killer |
 | HTTP gateway | `dot_bridge serve` | Opt-in Streamable-HTTP `/mcp` plus OpenAI-compatible `/v1/chat/completions` and `/v1/responses` |
 | ACP stdio adapter | `dot_bridge acp` | Agent Client Protocol JSON-RPC adapter backed directly by Plane 1 or Plane 2 |
 
@@ -39,7 +41,7 @@ cd scripts/dot_bridge
 ./dot_bridge version
 ```
 
-To place launcher shims inside `~/bin` without editing `PATH`, run the `install` subcommand.
+To place `dot_bridge` and `dot_executor` launcher shims inside `~/bin` without editing `PATH`, run `install`.
 
 ```powershell
 .\dot_bridge.ps1 install
@@ -68,11 +70,13 @@ Resolution order follows four strict steps.
 
 ⛔ **Cross-profile access stays locked off by default.** An MCP server or HTTP gateway bound to one profile refuses other profiles unless `--allow-cross-profile` is set.
 
-Credentials load fresh from `$CODEX_HOME/auth.json` on every request so external token rotations take effect immediately.
+Credentials load fresh from `$CODEX_HOME/auth.json` on every request so external token rotations take effect immediately. Proactive refresh triggers 300 seconds before token expiry.
 
 On expiry or HTTP 401, `dot_bridge` coordinates refreshes with `dot_bridge_refresh.lock` and prefers `codex app-server` (`account/read`). Direct OAuth refresh behind `auth.lock` runs only when `--allow-direct-refresh` is set.
 
-Run `doctor` to inspect profile resolution, JWT claims, MCP configuration, and optional live reachability without printing any secrets.
+HTTP clients negotiate HTTP/2 when `h2` is available. Clients also detect local CLI versions, Windows Desktop versions, and IANA time zones dynamically.
+
+Run `doctor` to inspect profile resolution, JWT claims, `plan_active_until`, runtime diagnostics, MCP configuration, and safety advisories without printing secrets.
 
 ```powershell
 .\dot_bridge.ps1 doctor --json
@@ -132,10 +136,29 @@ Quota failover stays fail-closed by default. Callers can opt into `--fallback-pl
 
 `models` merges `DiscoveryService/ListModels` capabilities with `/wham/models` context limits so every model reports both its default window and its extended ceiling.
 
-- Default context windows are `500,000` tokens on `gpt-6.2-sol`, `gpt-6.1-terra`, and `gpt-6.1-sol`, and `272,000` tokens on `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, and `gpt-5.6-luna`.
-- To request the highest offered context length on `project run`, `delegate`, `acp`, or MCP/HTTP project calls, pass `--context-window 872000` (or `context_window: 872000` in JSON).
+- Plane 2 turns default to each model's highest offered `max_context_window` dynamically (for example `872,000` tokens) and default `effort="medium"`.
+- To opt out to a model's standard window, pass `--context-window default` (or set `DOT_BRIDGE_CONTEXT_WINDOW=default`).
+- Standard windows are `500,000` tokens on `gpt-6.2-sol`, `gpt-6.1-terra`, and `gpt-6.1-sol`. They are `272,000` tokens on `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, and `gpt-5.6-luna`.
 - The server enforces a 95% effective ceiling on the requested window: `828,400` tokens for `872,000`, `475,000` for `500,000`, and `258,400` for `272,000`.
 - Supported reasoning efforts span `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`, with `persistent` also offered on `gpt-6.3-astra`. Pass `--service-tier priority` (or `fast`) when supported.
+
+### Local Executor Recorder and Guardrails (Plane 3)
+
+```powershell
+.\dot_bridge.ps1 exec wrap --print-wiring
+.\dot_bridge.ps1 exec proxy --listen-port 18427 --upstream ws://127.0.0.1:18428 --read-only-fs
+.\dot_bridge.ps1 exec watch
+.\dot_bridge.ps1 exec agents --json
+.\dot_bridge.ps1 exec activity --limit 50 --json
+.\dot_bridge.ps1 exec output CMD_ID --json
+.\dot_bridge.ps1 exec kill --dry-run
+```
+
+`dot_bridge exec` (alias `exec-recorder`) interposes a loopback WebSocket recorder between stock `codex exec-server forward` and `codex exec-server --listen`. It adds zero custom OpenAI network traffic and logs redacted events into `$CODEX_HOME/.dot_bridge/exec-events-*.jsonl`.
+
+- `dot_executor` (installed in `~/bin`) wraps `dot_bridge exec wrap --` for Desktop integration through `CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH`.
+- `exec proxy` binds to loopback only, rejects browser `Origin` headers with HTTP 403, and checks JSON-RPC batch arrays and binary frames.
+- `--read-only-fs` enforces an explicit read-only `fs/*` allowlist, and `--deny-cmd-regex` blocks matching shell commands before execution.
 
 ### Quota Architecture and Zero-PII Analytics
 
@@ -167,9 +190,9 @@ No separate `/tbo/usage` or `/tbo/quota` endpoint exists in the backend. Plane 1
 
 The HTTP gateway binds strictly to `127.0.0.1:18426` by default and refuses to start without bearer tokens. Tokens compare as SHA-256 digests in constant time, and `PROFILE=TOKEN` pins a token to one profile.
 
-On `serve`, file tools and destructive MCP tools (`dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`) stay off by default unless `--allowed-file-root` or `--enable-destructive-tools` is passed.
+On `serve`, file tools and destructive MCP tools stay off by default unless `--allowed-file-root` or `--enable-destructive-tools` is passed. Destructive gated tools are `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, and `dot_exec_kill`.
 
-The server enforces a `Host` allowlist, rejects browser `Origin` and `Transfer-Encoding` headers, caps request bodies at 1 MiB, bounds concurrency, and rate-limits requests.
+The server enforces a `Host` allowlist, rejects browser `Origin` and `Transfer-Encoding` headers, caps request bodies at 1 MiB, bounds concurrency, and rate-limits requests. Errors return redacted `{"error": {"message", "type", "code"}}` objects with `X-Request-Id` and `X-Should-Retry: false` on terminal refusals. SSE routes emit `: keep-alive` comments and cancel turns on client disconnect.
 
 | Route | Behavior |
 | --- | --- |
@@ -197,7 +220,7 @@ The ACP stdio server handles `initialize`, `session/new`, `session/prompt`, and 
 
 ## MCP Tool Surface
 
-`dot_bridge mcp` exposes 33 annotated tools returning both `text` and `structuredContent`.
+`dot_bridge mcp` exposes 38 core annotated tools returning both `text` and `structuredContent`.
 
 | Group | Tools |
 | --- | --- |
@@ -205,13 +228,16 @@ The ACP stdio server handles `initialize`, `session/new`, `session/prompt`, and 
 | Elicitations | `dot_elicitation_get`, `dot_elicitation_respond` |
 | Orchestration | `dot_threads`, `dot_start_thread`, `dot_computers`, `dot_computer_action`, `dot_environment_status`, `dot_environment_action`, `dot_runtime_action`, `dot_automations`, `dot_automation_action`, `dot_activity`, `dot_plugins`, `dot_usage`, `dot_models`, `dot_quota`, `dot_analytics` |
 | Projects | `dot_project_run`, `dot_project_fanout`, `dot_project_list`, `dot_project_status`, `dot_project_reset`, `dot_project_archive` |
-| Delegation | `dot_delegate`, `dot_delegate_status`, `dot_delegate_cancel` |
+| Delegation | `dot_delegate`, `dot_delegate_status`, `dot_delegate_wait_any`, `dot_delegate_cancel` |
+| Local Executor | `dot_exec_agents`, `dot_exec_activity`, `dot_exec_command_output`, `dot_exec_kill` |
+
+One more stdio-only `dot_supervise` tool activates only when `DOT_BRIDGE_WORKSPACE_ROOT` points to an existing absolute workspace directory. Sandboxed workspace commands inside Podman containers opt in via `DOT_BRIDGE_PODMAN=1`.
 
 ---
 
 ## Testing
 
-The offline test suite blocks all non-loopback sockets and DNS lookups so accidental network calls fail immediately.
+The offline test suite (417 tests, with POSIX-only symlink/FIFO/chmod cases skipped on Windows) blocks all non-loopback sockets and DNS lookups.
 
 ```powershell
 cd scripts/dot_bridge

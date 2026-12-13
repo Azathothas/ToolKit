@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 293  open 10  blocked 0  done 283
+total 297  open 13  blocked 0  done 284
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 4 | 0 | 140 | 144 |
-| P3 | 6 | 0 | 39 | 45 |
-| **all** | **10** | **0** | **283** | **293** |
+| P2 | 6 | 0 | 141 | 147 |
+| P3 | 7 | 0 | 39 | 46 |
+| **all** | **13** | **0** | **284** | **297** |
 
 ---
 
@@ -123,6 +123,10 @@ total 293  open 10  blocked 0  done 283
 | TOOL-45 | P2 | M | done | The ChatGPT/Codex desktop app runs one account per user, and `--user-data-dir` alone still shares `~/.codex` and `%APPDATA%\Codex` | [`tooling.md`](tooling.md) |
 | TOOL-46 | P2 | L | done | `cg_profile default` splits Owl userData from Start Menu, and local sessions have no multi-profile bridge to ChatGPT Dots or `aeon_child` subagents | [`tooling.md`](tooling.md) |
 | TOOL-47 | P2 | L | done | `dot_bridge` lacks isolated multi-project sessions, model context windows, quota-aware failover, and zero-PII usage analytics | [`tooling.md`](tooling.md) |
+| TOOL-48 | P2 | L | done | `dot_bridge` and `cg_profile` need Plane 3 local executor recording/guardrails, dynamic max-context/effort defaults, HTTP/2 hardening, and plan-expiry/collision diagnostics | [`tooling.md`](tooling.md) |
+| TOOL-49 | P2 | M | open | `dot_bridge` has no mutation plants in `tools/repo/mutations.json` and no scrubbed SHA-256 contract fixtures (`dot_bridge doctor --contract`) | [`tooling.md`](tooling.md) |
+| TOOL-50 | P2 | M | open | `dot_bridge` lacks persistent cross-profile rest-window broker state, retry-budget damping, and `/v1/messages` plus `/healthz?deep=1` parity on `serve` | [`tooling.md`](tooling.md) |
+| TOOL-51 | P3 | S | open | `tools/check/internal/checks/secrets.go` lacks expanded credential-shape sync and a dated pin-expiry check | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

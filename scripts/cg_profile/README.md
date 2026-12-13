@@ -222,7 +222,9 @@ Clean `default` launches activate the discovered MSIX AppUserModelID through `IA
 3. Fresh files were written inside the profile's `CodexHomeDir` (unless `default` or `shareCodexHome`).
 4. A separate read-only child probe confirms the running PID has no attached console (`State = none`).
 
-**Account detection.** `show` and `doctor` decode only the non-secret `email` and `chatgpt_plan_type` claims from the JWT payload in `<codexHomeDir>/auth.json` to detect which account is signed in and warn on mismatches. Tokens and secrets are never returned, printed, or logged.
+**Account detection.** `show` and `doctor` decode non-secret `email`, `chatgpt_plan_type`, `chatgpt_subscription_active_until`, `chatgpt_account_id`, and `chatgpt_user_id` claims from `<codexHomeDir>/auth.json`.
+Both commands report `plan_active_until` and warn when a subscription expires within 7 days.
+In `doctor`, email mismatches and duplicate `chatgpt_account_id` bindings across isolated profiles trigger warnings without printing raw UUIDs or tokens.
 
 **Process tree cleanup.** `Get-ChatGptInstances` walks descendants of each main `ChatGPT.exe` PID, tracking Chromium utilities, `codex.exe` servers, `codex-code-mode-host.exe`, and `codex-computer-use-swift.exe`.
 `stop NAME -Force` stops only that profile's tree without touching other profiles or `CodexSandboxService.OpenAI.Codex`.
@@ -264,7 +266,7 @@ Read exit codes unpiped from the process.
 pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1
 ```
 
-Offline cases run `cg_profile.ps1` in isolated subprocesses against temporary configurations under `.tmp/cg_profile-tests`, never touching `~/.cg_profiles.json`.
+Offline cases (68 offline, 73 total with `-Live`) run `cg_profile.ps1` in isolated subprocesses against temporary configurations under `.tmp/cg_profile-tests`, never touching `~/.cg_profiles.json`.
 Unit cases dot-source the script in a child process and stub native app discovery/launch helpers so every guard runs offline.
 
 ```powershell

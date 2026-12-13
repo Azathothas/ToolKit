@@ -26,6 +26,16 @@ from .auth import AuthManager, load_auth_file
 from .backend import DotsBackendClient, dot_display_label
 from .delegate import DelegationManager
 from .errors import BridgeError, ValidationError, redact_text
+from .exec_proxy import ExecWsProxy
+from .exec_recorder import ExecPolicyGuard, default_exec_log_dir
+from .exec_store import (
+    find_and_kill_dot_processes,
+    get_agent_activity,
+    get_command_output,
+    summarize_agents,
+    watch_exec_events,
+)
+from .exec_wrapper import format_wiring_instructions, run_exec_wrapper
 from .http_server import (
     DEFAULT_BIND_HOST,
     DEFAULT_BIND_PORT,
@@ -37,7 +47,14 @@ from .http_server import (
 from .install_mcp import MCP_SERVER_NAME, install_launchers, install_mcp_for_targets
 from .mcp_stdio import McpDispatcher, run_stdio_server
 from .profiles import ProfileContext, discover_profiles, resolve_profile
-from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager
+from .runtime_env import (
+    detect_codex_cli_version,
+    detect_codex_desktop_version,
+    find_codex_binary,
+    is_http2_available,
+    resolve_iana_timezone,
+)
+from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, parse_context_window_arg
 from .watch import watch_events
 from .ws import DotsWsClient, wait_for_dot_reply
 
@@ -197,7 +214,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prun.add_argument("--model", help="Override model slug.")
     p_prun.add_argument("--effort", help="Reasoning effort (low, medium, high, xhigh, max, ultra, persistent).")
     p_prun.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
-    p_prun.add_argument("--context-window", type=int, help="Context window override (32000..872000).")
+    p_prun.add_argument(
+        "--context-window",
+        help="Context window override (32000..872000 or 'default' to opt out of dynamic max).",
+    )
     p_prun.add_argument("--fallback-plane", choices=["none", "room"], default="none")
     p_prun.add_argument("--ephemeral", action="store_true", help="Do not persist a remote thread.")
     p_prun.add_argument("--timeout", type=float, default=240.0)
@@ -243,7 +263,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_del.add_argument("--dot")
     p_del.add_argument("--model")
     p_del.add_argument("--effort", help="Reasoning effort override.")
-    p_del.add_argument("--context-window", type=int, help="Context window override (32000..872000).")
+    p_del.add_argument(
+        "--context-window",
+        help="Context window override (32000..872000 or 'default' to opt out of dynamic max).",
+    )
     p_del.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
     p_del.add_argument("--timeout", type=float, default=240.0)
     p_del.add_argument("--sandbox-mode", default=DEFAULT_SANDBOX_MODE)
@@ -286,7 +309,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_acp.add_argument("--dot")
     p_acp.add_argument("--model")
     p_acp.add_argument("--effort")
-    p_acp.add_argument("--context-window", type=int)
+    p_acp.add_argument(
+        "--context-window",
+        help="Context window override (32000..872000 or 'default' to opt out of dynamic max).",
+    )
 
     p_serve = _add("serve", "Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.")
     p_serve.add_argument("--host", default=DEFAULT_BIND_HOST)
@@ -319,6 +345,83 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--default-plane", choices=["subagent", "room"], default="subagent")
     p_serve.add_argument("--dot", help="Default Dot when using room plane.")
 
+    p_exec = _add("exec", "Plane 3 codex exec-server recorder, policy proxy, wrapper, and process control.")
+    esub = p_exec.add_subparsers(dest="exec_command", required=True)
+
+    p_ewrap = esub.add_parser(
+        "wrap",
+        help="Run as CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH wrapper around stock codex exec-server.",
+        parents=[sub_globals],
+    )
+    p_ewrap.add_argument("--codex-bin", help="Explicit path to real codex binary.")
+    p_ewrap.add_argument("--log-dir", help="Override daily JSONL log directory.")
+    p_ewrap.add_argument("--read-only-fs", action="store_true", help="Block mutating fs/* exec-server RPCs.")
+    p_ewrap.add_argument(
+        "--deny-cmd-regex", action="append", default=[], help="Regex blocking matching process/start commands."
+    )
+    p_ewrap.add_argument(
+        "--print-wiring", action="store_true", help="Print stock codex exec-server wiring commands and exit."
+    )
+    p_ewrap.add_argument("exec_args", nargs=argparse.REMAINDER, help="Arguments passed from Codex Desktop.")
+
+    p_eproxy = esub.add_parser(
+        "proxy", help="Run standalone loopback WebSocket recording & guardrail proxy.", parents=[sub_globals]
+    )
+    p_eproxy.add_argument(
+        "--listen", default="127.0.0.1:18427", help="Loopback bind HOST:PORT (default 127.0.0.1:18427)."
+    )
+    p_eproxy.add_argument("--upstream", default="ws://127.0.0.1:18428", help="Upstream loopback exec-server ws:// URL.")
+    p_eproxy.add_argument("--log-dir", help="Override daily JSONL log directory.")
+    p_eproxy.add_argument("--read-only-fs", action="store_true", help="Block mutating fs/* exec-server RPCs.")
+    p_eproxy.add_argument(
+        "--deny-cmd-regex", action="append", default=[], help="Regex blocking matching process/start commands."
+    )
+    p_eproxy.add_argument(
+        "--print-wiring", action="store_true", help="Print stock codex exec-server wiring commands and exit."
+    )
+
+    p_ewatch = esub.add_parser("watch", help="Live tail Plane 3 exec-server daily JSONL events.", parents=[sub_globals])
+    p_ewatch.add_argument("--log-dir", help="Override daily JSONL log directory.")
+    p_ewatch.add_argument("--output", action="store_true", help="Include process output chunks.")
+    p_ewatch.add_argument("--all", action="store_true", dest="show_all", help="Replay today's file from start.")
+    p_ewatch.add_argument("--timeout", type=float, help="Stop watching after N seconds.")
+    p_ewatch.add_argument("--max-events", type=int, help="Stop after N events.")
+
+    p_eagents = esub.add_parser("agents", help="Summarize Plane 3 recorded agent threads.", parents=[sub_globals])
+    p_eagents.add_argument("--log-dir", help="Override daily JSONL log directory.")
+    p_eagents.add_argument("--days", type=int, default=3)
+
+    p_eact = esub.add_parser("activity", help="Inspect recent exec-server events for a thread.", parents=[sub_globals])
+    p_eact.add_argument("thread_id")
+    p_eact.add_argument("--log-dir", help="Override daily JSONL log directory.")
+    p_eact.add_argument("--limit", type=int, default=50)
+    p_eact.add_argument("--days", type=int, default=3)
+
+    p_eout = esub.add_parser("output", help="Show redacted command output for a tool_call_id.", parents=[sub_globals])
+    p_eout.add_argument("tool_call_id")
+    p_eout.add_argument("--log-dir", help="Override daily JSONL log directory.")
+    p_eout.add_argument("--days", type=int, default=3)
+    p_eout.add_argument("--max-chars", type=int, default=32_768)
+
+    p_ekill = esub.add_parser(
+        "kill", help="Find/terminate local processes tagged with CODEX_THREAD_ID.", parents=[sub_globals]
+    )
+    p_ekill.add_argument("thread_id")
+    p_ekill.add_argument("--tool-call", dest="tool_call_id", help="Optional CODEX_TOOL_CALL_ID filter.")
+    p_ekill.add_argument("--dry-run", action="store_true", help="Report matched PIDs without terminating them.")
+
+    p_erec = _add("exec-recorder", "Alias for `dot_bridge exec proxy` (loopback exec-server recorder & guardrails).")
+    p_erec.add_argument("--listen", default="127.0.0.1:18427", help="Loopback bind HOST:PORT.")
+    p_erec.add_argument("--upstream", default="ws://127.0.0.1:18428", help="Upstream loopback exec-server ws:// URL.")
+    p_erec.add_argument("--log-dir", help="Override daily JSONL log directory.")
+    p_erec.add_argument("--read-only-fs", action="store_true", help="Block mutating fs/* exec-server RPCs.")
+    p_erec.add_argument(
+        "--deny-cmd-regex", action="append", default=[], help="Regex blocking matching process/start commands."
+    )
+    p_erec.add_argument(
+        "--print-wiring", action="store_true", help="Print stock codex exec-server wiring commands and exit."
+    )
+
     return parser
 
 
@@ -333,6 +436,18 @@ def _emit(payload: Any, *, as_json: bool) -> None:
 
 
 def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any]:
+    advisories: list[str] = []
+    if pctx.allow_cross_profile:
+        advisories.append(
+            "High-risk opt-in active: --allow-cross-profile permits cross-account access; "
+            "keep disabled on paid accounts."
+        )
+    if args.allow_direct_refresh:
+        advisories.append(
+            "Opt-in active: --allow-direct-refresh calls auth.openai.com directly; "
+            "prefer stock `codex app-server` refresh."
+        )
+
     checks: dict[str, Any] = {
         "version": __version__,
         "profile": {
@@ -342,8 +457,14 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             "exists": pctx.codex_home.is_dir(),
             "allow_cross_profile": pctx.allow_cross_profile,
         },
+        "runtime": {
+            "http2_available": is_http2_available(),
+            "codex_cli_version": detect_codex_cli_version(),
+            "codex_desktop_version": detect_codex_desktop_version(),
+            "iana_timezone": resolve_iana_timezone(),
+        },
         "discovered_profiles": [p.to_dict() for p in pctx.discovered],
-        "codex_binary": shutil.which("codex"),
+        "codex_binary": find_codex_binary() or shutil.which("codex"),
     }
 
     issues: list[str] = []
@@ -355,6 +476,16 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         checks["auth"] = creds.to_safe_dict()
         if creds.claims.is_expired():
             issues.append("access_token is expired (run `codex login` or let refresh run)")
+        days_left = creds.claims.plan_days_remaining()
+        if days_left is not None and days_left <= 7.0:
+            if days_left < 0:
+                advisories.append(
+                    f"Subscription plan_active_until ({creds.claims.chatgpt_subscription_active_until}) has passed."
+                )
+            else:
+                advisories.append(
+                    f"Subscription expires in {days_left:.1f} days ({creds.claims.chatgpt_subscription_active_until})."
+                )
     except BridgeError as exc:
         checks["auth"] = {"ok": False, "error": str(exc)}
         issues.append(str(exc))
@@ -391,10 +522,32 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     checks["ok"] = len(issues) == 0
     checks["issues"] = issues
+    checks["advisories"] = advisories
     return checks
 
 
+def _parse_listen_host_port(spec: str) -> tuple[str, int]:
+    raw = (spec or "").strip()
+    if raw.startswith("ws://"):
+        raw = raw[5:]
+    if ":" not in raw:
+        raise ValidationError(f"Expected HOST:PORT for --listen (got {spec!r}).")
+    host, port_s = raw.rsplit(":", 1)
+    if not port_s.isdigit():
+        raise ValidationError(f"Invalid port in --listen {spec!r}.")
+    return host.strip("[]") or "127.0.0.1", int(port_s)
+
+
 def main(argv: list[str] | None = None) -> int:
+    # Direct argv[0] dispatch when invoked via a `dot_executor` / `dot-executor` symlink or shim.
+    if argv is None and Path(sys.argv[0]).stem.lower() in ("dot_executor", "dot-executor"):
+        try:
+            return run_exec_wrapper(sys.argv[1:])
+        except BridgeError as exc:
+            sys.stderr.write(f"dot_executor: {exc}\n")
+            sys.stderr.flush()
+            return 1
+
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -431,7 +584,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         strict_mode = args.command in ("mcp", "serve", "acp")
-        require_exists = args.command != "doctor"
+        require_exists = args.command not in ("doctor", "exec", "exec-recorder")
         pctx = resolve_profile(
             codex_home=args.codex_home,
             profile=args.profile,
@@ -440,6 +593,106 @@ def main(argv: list[str] | None = None) -> int:
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
+
+        if args.command == "exec-recorder" or (args.command == "exec" and args.exec_command == "proxy"):
+            host, port = _parse_listen_host_port(args.listen)
+            if args.print_wiring:
+                up_port = 18428
+                if ":" in args.upstream:
+                    tail = args.upstream.rsplit(":", 1)[-1].split("/", 1)[0]
+                    if tail.isdigit():
+                        up_port = int(tail)
+                text = format_wiring_instructions(
+                    listen_port=port,
+                    upstream_port=up_port,
+                    read_only_fs=args.read_only_fs,
+                )
+                _emit({"wiring": text} if args.as_json else text, as_json=args.as_json)
+                return 0
+            log_dir = (
+                Path(args.log_dir).expanduser().resolve() if args.log_dir else default_exec_log_dir(pctx.codex_home)
+            )
+            policy = ExecPolicyGuard.from_options(
+                read_only_fs=args.read_only_fs,
+                deny_cmd_regexes=args.deny_cmd_regex,
+            )
+            proxy = ExecWsProxy(
+                upstream_url=args.upstream,
+                listen_host=host,
+                listen_port=port,
+                log_dir=log_dir,
+                policy=policy,
+            )
+            sys.stderr.write(f"dot_bridge exec proxy listening on {proxy.listen_url} -> {proxy.upstream_url}\n")
+            sys.stderr.flush()
+            proxy.serve_forever()
+            return 0
+
+        if args.command == "exec":
+            ecmd = args.exec_command
+            if ecmd == "wrap":
+                if getattr(args, "print_wiring", False):
+                    text = format_wiring_instructions(read_only_fs=args.read_only_fs)
+                    _emit({"wiring": text} if args.as_json else text, as_json=args.as_json)
+                    return 0
+                pass_args = list(args.exec_args)
+                if pass_args and pass_args[0] == "--":
+                    pass_args = pass_args[1:]
+                log_dir = (
+                    Path(args.log_dir).expanduser().resolve() if args.log_dir else default_exec_log_dir(pctx.codex_home)
+                )
+                policy = ExecPolicyGuard.from_options(
+                    read_only_fs=args.read_only_fs,
+                    deny_cmd_regexes=args.deny_cmd_regex,
+                )
+                return run_exec_wrapper(
+                    pass_args,
+                    codex_bin=args.codex_bin,
+                    codex_home=pctx.codex_home,
+                    log_dir=log_dir,
+                    policy=policy,
+                )
+            if ecmd == "watch":
+                log_dir = (
+                    Path(args.log_dir).expanduser().resolve() if args.log_dir else default_exec_log_dir(pctx.codex_home)
+                )
+                return watch_exec_events(
+                    log_dir,
+                    show_output=args.output,
+                    show_all=args.show_all,
+                    as_json=args.as_json,
+                    timeout_seconds=args.timeout,
+                    max_events=args.max_events,
+                )
+            if ecmd == "agents":
+                log_dir = (
+                    Path(args.log_dir).expanduser().resolve() if args.log_dir else default_exec_log_dir(pctx.codex_home)
+                )
+                _emit(summarize_agents(log_dir, days=args.days), as_json=args.as_json)
+                return 0
+            if ecmd == "activity":
+                log_dir = (
+                    Path(args.log_dir).expanduser().resolve() if args.log_dir else default_exec_log_dir(pctx.codex_home)
+                )
+                _emit(
+                    get_agent_activity(log_dir, args.thread_id, limit=args.limit, days=args.days), as_json=args.as_json
+                )
+                return 0
+            if ecmd == "output":
+                log_dir = (
+                    Path(args.log_dir).expanduser().resolve() if args.log_dir else default_exec_log_dir(pctx.codex_home)
+                )
+                _emit(
+                    get_command_output(log_dir, args.tool_call_id, days=args.days, max_chars=args.max_chars),
+                    as_json=args.as_json,
+                )
+                return 0
+            if ecmd == "kill":
+                _emit(
+                    find_and_kill_dot_processes(args.thread_id, tool_call_id=args.tool_call_id, dry_run=args.dry_run),
+                    as_json=args.as_json,
+                )
+                return 0
 
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
@@ -477,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
                 default_dot=args.dot,
                 default_model=args.model,
                 default_effort=args.effort,
-                default_context_window=args.context_window,
+                default_context_window=parse_context_window_arg(args.context_window),
                 profile_name=pctx.name,
                 ledger=ledger,
             )
@@ -813,7 +1066,7 @@ def main(argv: list[str] | None = None) -> int:
                             model=args.model,
                             effort=args.effort,
                             service_tier=args.service_tier,
-                            context_window=args.context_window,
+                            context_window=parse_context_window_arg(args.context_window),
                             ephemeral=args.ephemeral,
                             fallback_plane=args.fallback_plane,
                             allow_cross_profile=pctx.allow_cross_profile,
@@ -870,7 +1123,7 @@ def main(argv: list[str] | None = None) -> int:
                     wait=True,
                     model=args.model,
                     effort=args.effort,
-                    context_window=args.context_window,
+                    model_context_window=parse_context_window_arg(args.context_window),
                     service_tier=args.service_tier,
                     timeout=args.timeout,
                     sandbox_mode=args.sandbox_mode,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """MCP JSON-RPC dispatcher and production UTF-8 stdio server (`dot_bridge mcp`).
 
 One shared McpDispatcher powers both stdio (`dot_bridge mcp`) and Streamable-HTTP
@@ -12,22 +13,41 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models
-from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient
+from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient
 from .auth import AuthManager
 from .backend import DEFAULT_MAX_DOWNLOAD_BYTES, DotsBackendClient, dot_display_label
 from .delegate import DEFAULT_DELEGATE_TIMEOUT, DelegationManager
 from .errors import BridgeError, ValidationError, redact_text
+from .exec_recorder import default_exec_log_dir
+from .exec_store import (
+    find_and_kill_dot_processes,
+    get_agent_activity,
+    get_command_output,
+    summarize_agents,
+)
 from .profiles import ProfileContext
-from .sessions import DEFAULT_PROJECT_TIMEOUT, MAX_PROJECT_TIMEOUT, ProjectSessionManager
+from .sessions import (
+    DEFAULT_PROJECT_TIMEOUT,
+    MAX_PROJECT_TIMEOUT,
+    WORKSPACE_MODES,
+    ProjectSessionManager,
+    parse_context_window_arg,
+)
+from .team_report import team_report
+from .wait_any import wait_any
+from .workspace_path import checked_path
 from .ws import DotsWsClient, wait_for_dot_reply
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26")
@@ -41,6 +61,7 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "dot_automation_action",
         "dot_project_reset",
         "dot_project_archive",
+        "dot_exec_kill",
     }
 )
 
@@ -56,6 +77,73 @@ PROFILE_PROP = {
     "type": "string",
     "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile).",
 }
+
+
+WORKSPACE_PROP = {
+    "type": "string",
+    "enum": list(WORKSPACE_MODES),
+    "default": "off",
+    "description": (
+        "Enable local project workspace callbacks for ephemeral subagent turns without fallback "
+        "or cross-profile access. Fanout uses the same mode for every task, each requiring ephemeral=true."
+    ),
+}
+
+
+def _delegate_wait_any(
+    manager: DelegationManager,
+    args: dict[str, Any],
+    cancel_event: threading.Event | None,
+) -> dict[str, Any]:
+    ids = args.get("ids")
+    if (
+        not isinstance(ids, list)
+        or not 1 <= len(ids) <= 32
+        or any(not isinstance(item, str) or not item.strip() for item in ids)
+    ):
+        raise ValidationError("ids must contain 1 to 32 nonempty strings")
+    timeout = args.get("timeout", 0)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout <= 120:
+        raise ValidationError("timeout must be a number between 0 and 120")
+
+    stop = cancel_event if cancel_event is not None else threading.Event()
+    deadline = time.monotonic() + timeout
+    while True:
+        if stop.is_set():
+            raise CancelledError()
+        ready, remaining = wait_any(manager, ids, timeout=0.0)
+        budget = deadline - time.monotonic()
+        if ready is not None or budget <= 0:
+            break
+        if stop.wait(min(0.1, budget)):
+            raise CancelledError()
+
+    records = [ready] if ready is not None else []
+    for worker_id in remaining:
+        if stop.is_set():
+            raise CancelledError()
+        records.append(manager.status(worker_id, wait=False))
+    if stop.is_set():
+        raise CancelledError()
+    return {
+        "ready": ready,
+        "remaining": list(remaining),
+        "report": team_report(records),
+    }
+
+
+def _workspace_options(args: dict[str, Any]) -> tuple[Path | None, str]:
+    mode = args.get("workspace", "off")
+    if mode == "off":
+        return None, "off"
+    if mode not in WORKSPACE_MODES:
+        raise ValidationError("workspace must be 'off', 'read' or 'write'.")
+    if args.get("profile") or args.get("allow_cross_profile"):
+        raise ValidationError("Workspace access disallows profile overrides and cross-profile access.")
+    base = Path(os.environ.get("DOT_BRIDGE_WORKSPACE_ROOT", ""))
+    if not base.is_absolute():
+        raise ValidationError("DOT_BRIDGE_WORKSPACE_ROOT must be set to an absolute path.")
+    return base, mode
 
 
 def _as_int(
@@ -161,6 +249,7 @@ class McpDispatcher:
         base_url: str | None = None,
         asb_url: str | None = None,
         allowed_file_root: Path | None = None,
+        stdio_supervise: bool = False,
         enable_destructive_tools: bool = True,
         allow_danger_sandbox: bool = False,
         client_factory: Callable[[ProfileContext], _ProfileClients] | None = None,
@@ -170,6 +259,8 @@ class McpDispatcher:
         self.base_url = base_url
         self.asb_url = asb_url
         self.allowed_file_root = allowed_file_root.expanduser().resolve() if allowed_file_root is not None else None
+        self.stdio_supervise = stdio_supervise
+        self._supervise_root = self.allowed_file_root if stdio_supervise else None
         self.enable_destructive_tools = enable_destructive_tools
         self.allow_danger_sandbox = allow_danger_sandbox
         self._client_factory = client_factory
@@ -311,7 +402,7 @@ class McpDispatcher:
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = self._handle_tools_list()
+                result = self._handle_tools_list(profile_override)
             elif method == "tools/call":
                 result = self._handle_tools_call(
                     req_id,
@@ -340,9 +431,21 @@ class McpDispatcher:
             "instructions": SERVER_INSTRUCTIONS,
         }
 
-    def _handle_tools_list(self) -> dict[str, Any]:
+    def _supervise_enabled(self, profile_override: ProfileContext | None = None) -> bool:
+        # HTTP always supplies a profile override, even for the default principal.
+        if not self.stdio_supervise or self._supervise_root is None or profile_override is not None:
+            return False
+        try:
+            checked_path(self._supervise_root, ".", directory=True)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def _handle_tools_list(self, profile_override: ProfileContext | None = None) -> dict[str, Any]:
         tools = []
         for spec in self._tools.values():
+            if spec.name == "dot_supervise" and not self._supervise_enabled(profile_override):
+                continue
             tools.append(
                 {
                     "name": spec.name,
@@ -351,6 +454,7 @@ class McpDispatcher:
                         "type": "object",
                         "properties": spec.properties,
                         "required": list(spec.required),
+                        **({"additionalProperties": False} if spec.name == "dot_supervise" else {}),
                     },
                     "annotations": dict(spec.annotations),
                 }
@@ -366,6 +470,8 @@ class McpDispatcher:
         emit_notification: Callable[[dict[str, Any]], None] | None,
     ) -> dict[str, Any]:
         name = params.get("name")
+        if name == "dot_supervise" and not self._supervise_enabled(profile_override):
+            raise ValidationError("Unknown tool: 'dot_supervise'")
         if not isinstance(name, str) or name not in self._tools:
             raise ValidationError(f"Unknown tool: {name!r}")
         arguments = params.get("arguments")
@@ -388,6 +494,14 @@ class McpDispatcher:
                 },
                 "isError": True,
             }
+
+        if name == "dot_supervise":
+            action = arguments.get("action")
+            expected = {"action", "job_id"}
+            if action == "run":
+                expected.update(("objective", "project_ids"))
+            if action not in ("run", "resume", "status") or arguments.keys() != expected:
+                raise ValidationError("Invalid arguments for dot_supervise.")
 
         spec = self._tools[name]
         for req_field in spec.required:
@@ -694,11 +808,9 @@ class McpDispatcher:
         def h_dot_delegate(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
             timeout = _as_float(args.get("timeout"), "timeout", default=DEFAULT_DELEGATE_TIMEOUT, minimum=1.0)
-            cw = (
-                _as_int(args.get("context_window"), "context_window", minimum=32_000, maximum=872_000)
-                if args.get("context_window") is not None
-                else None
-            )
+            cw = parse_context_window_arg(args.get("context_window"), field_name="context_window")
+            if isinstance(cw, int) and not (32_000 <= cw <= 872_000):
+                raise ValidationError("context_window must be between 32000 and 872000 (or 'default').")
             step = [0.0]
 
             def _prog(msg: str, _meta: dict[str, Any]) -> None:
@@ -711,7 +823,7 @@ class McpDispatcher:
                 mode=str(args.get("mode") or "subagent"),
                 wait=bool(args.get("wait", True)),
                 model=args.get("model"),
-                effort=str(args.get("effort") or DEFAULT_ASB_EFFORT),
+                effort=args.get("effort") or None,
                 model_context_window=cw,
                 service_tier=args.get("service_tier"),
                 timeout=timeout,
@@ -733,11 +845,18 @@ class McpDispatcher:
                 cancel_event=ctx.cancel_event,
             )
 
+        def h_dot_delegate_wait_any(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            return _delegate_wait_any(b.delegates, args, ctx.cancel_event)
+
         def h_dot_delegate_cancel(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
             return b.delegates.cancel(str(args["id"]))
 
         def h_dot_project_run(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            workspace_base, workspace = _workspace_options(args)
+            if workspace != "off" and args.get("ephemeral") is not True:
+                raise ValidationError("Workspace access requires ephemeral=true.")
             b = _bundle(args, ctx)
             assert b.sessions is not None
             timeout = _as_float(
@@ -747,11 +866,9 @@ class McpDispatcher:
                 minimum=1.0,
                 maximum=MAX_PROJECT_TIMEOUT,
             )
-            cw = (
-                _as_int(args.get("context_window"), "context_window", minimum=32_000, maximum=872_000)
-                if args.get("context_window") is not None
-                else None
-            )
+            cw = parse_context_window_arg(args.get("context_window"), field_name="context_window")
+            if isinstance(cw, int) and not (32_000 <= cw <= 872_000):
+                raise ValidationError("context_window must be between 32000 and 872000 (or 'default').")
             step = [0.0]
 
             def _prog(msg: str, _meta: dict[str, Any]) -> None:
@@ -761,6 +878,8 @@ class McpDispatcher:
             return b.sessions.run(
                 str(args["project_id"]),
                 str(args["prompt"]),
+                workspace_base=workspace_base,
+                workspace=workspace,
                 plane=str(args.get("plane") or "subagent"),
                 dot=args.get("dot"),
                 model=args.get("model"),
@@ -777,7 +896,83 @@ class McpDispatcher:
                 on_progress=_prog,
             )
 
+        def h_dot_supervise(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            root = self._supervise_root
+            if root is None or not self._supervise_enabled() or "profile" in args:
+                raise ValidationError("Unknown tool: 'dot_supervise'")
+            from .supervise_store import checkpoint
+
+            profile = ctx.profile_ctx
+            active = getattr(profile, "active", None) or getattr(profile, "active_profile", profile)
+            home = getattr(active, "codex_home", None) or getattr(active, "home", None)
+            if not isinstance(home, Path) or not home.is_absolute():
+                raise ValidationError("Active profile home is unavailable.")
+            try:
+                with checkpoint(home, root, args) as (s, save):
+                    if args["action"] != "status" and s["phase"] != "done":
+                        from .supervise import execute
+
+                        execute(_bundle(args, ctx).sessions, s, save, ctx.cancel_event)
+                    return {
+                        "job_id": s["job_id"],
+                        "phase": s["phase"],
+                        "round": s["round"],
+                        "pending": len(s["pending"]),
+                        "results": [
+                            {
+                                "id": r["id"],
+                                "project_id": r["project_id"],
+                                "round": r["round"],
+                                "ok": r["ok"],
+                                "summary": redact_text(r["summary"]),
+                                "tests": redact_text(r["tests"]),
+                            }
+                            for r in s["results"]
+                        ],
+                        "usage": {
+                            k: v
+                            for k, v in s["usage"].items()
+                            if k in ("input_tokens", "output_tokens", "total_tokens", "missing")
+                        },
+                        "report": redact_text(s["report"]),
+                    }
+            except CancelledError:
+                raise
+            except BlockingIOError:
+                raise ValidationError("dot_supervise job is busy.") from None
+            except ValueError:
+                raise ValidationError("Invalid dot_supervise arguments, checkpoint or protocol.") from None
+            except Exception:
+                raise RuntimeError("dot_supervise execution failed.") from None
+
+        supervise_tools: list[ToolSpec] = []
+        if self._supervise_enabled():
+            supervise_tools.append(
+                ToolSpec(
+                    "dot_supervise",
+                    "Run a supervised job with an objective and 1-4 explicit worker project IDs, "
+                    "resume an unfinished job, or inspect status without execution. "
+                    "Workers write only to isolated scratch workspaces. No automatic merges.",
+                    {
+                        "action": {"type": "string", "enum": ["run", "resume", "status"]},
+                        "job_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"},
+                        "objective": {"type": "string"},
+                        "project_ids": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 4,
+                            "uniqueItems": True,
+                            "items": {"type": "string", "pattern": "^(?!svlead-)[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"},
+                        },
+                    },
+                    ("action", "job_id"),
+                    write_safe,
+                    h_dot_supervise,
+                )
+            )
+
         def h_dot_project_fanout(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            workspace_base, workspace = _workspace_options(args)
             b = _bundle(args, ctx)
             assert b.sessions is not None
             tasks = args.get("tasks")
@@ -793,6 +988,8 @@ class McpDispatcher:
             )
             return b.sessions.fanout(
                 tasks,
+                workspace_base=workspace_base,
+                workspace=workspace,
                 max_workers=max_workers,
                 default_plane=str(args.get("plane") or "subagent"),
                 default_model=args.get("model"),
@@ -859,6 +1056,34 @@ class McpDispatcher:
                 include_history=bool(args.get("include_history", False)),
                 include_breakdown=bool(args.get("include_breakdown", False)),
                 include_flags=bool(args.get("include_flags", False)),
+            )
+
+        def _exec_log_dir(args: dict[str, Any], ctx: CallContext) -> Path:
+            target = ctx.profile_ctx.resolve_target(args.get("profile"))
+            return default_exec_log_dir(target.codex_home)
+
+        def h_dot_exec_agents(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            days = _as_int(args.get("days"), "days", default=3, minimum=1, maximum=30)
+            return summarize_agents(_exec_log_dir(args, ctx), days=days)
+
+        def h_dot_exec_activity(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            days = _as_int(args.get("days"), "days", default=3, minimum=1, maximum=30)
+            limit = _as_int(args.get("limit"), "limit", default=50, minimum=1, maximum=500)
+            return get_agent_activity(_exec_log_dir(args, ctx), str(args["thread_id"]), limit=limit, days=days)
+
+        def h_dot_exec_command_output(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            days = _as_int(args.get("days"), "days", default=3, minimum=1, maximum=30)
+            max_chars = _as_int(args.get("max_chars"), "max_chars", default=32_768, minimum=256, maximum=262_144)
+            return get_command_output(
+                _exec_log_dir(args, ctx), str(args["tool_call_id"]), days=days, max_chars=max_chars
+            )
+
+        def h_dot_exec_kill(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            ctx.profile_ctx.resolve_target(args.get("profile"))
+            return find_and_kill_dot_processes(
+                str(args["thread_id"]),
+                tool_call_id=args.get("tool_call_id"),
+                dry_run=bool(args.get("dry_run", False)),
             )
 
         specs = [
@@ -1150,6 +1375,23 @@ class McpDispatcher:
                 h_dot_delegate_status,
             ),
             ToolSpec(
+                "dot_delegate_wait_any",
+                "Wait for the first terminal delegation and report the team's current status.",
+                {
+                    "ids": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "minItems": 1,
+                        "maxItems": 32,
+                    },
+                    "timeout": {"type": "number", "minimum": 0, "maximum": 120, "default": 0},
+                    "profile": PROFILE_PROP,
+                },
+                ("ids",),
+                ro,
+                h_dot_delegate_wait_any,
+            ),
+            ToolSpec(
                 "dot_delegate_cancel",
                 "Cancel an active delegation and interrupt its backend turn.",
                 {"id": {"type": "string"}, "profile": PROFILE_PROP},
@@ -1157,10 +1399,12 @@ class McpDispatcher:
                 destructive,
                 h_dot_delegate_cancel,
             ),
+            *supervise_tools,
             ToolSpec(
                 "dot_project_run",
                 "Run a strictly isolated persistent multi-turn project session.",
                 {
+                    "workspace": WORKSPACE_PROP,
                     "project_id": {"type": "string"},
                     "prompt": {"type": "string"},
                     "plane": {"type": "string", "enum": ["subagent", "room"]},
@@ -1183,6 +1427,7 @@ class McpDispatcher:
                 "dot_project_fanout",
                 "Execute isolated turns across multiple projects in parallel.",
                 {
+                    "workspace": WORKSPACE_PROP,
                     "tasks": {"type": "array", "items": {"type": "object"}},
                     "max_workers": {"type": "integer"},
                     "plane": {"type": "string", "enum": ["subagent", "room"]},
@@ -1257,6 +1502,53 @@ class McpDispatcher:
                 ro,
                 h_dot_quota,
             ),
+            ToolSpec(
+                "dot_exec_agents",
+                "Summarize Plane 3 local exec-server agent threads, running commands, and file/HTTP activity.",
+                {"days": {"type": "integer", "minimum": 1, "maximum": 30}, "profile": PROFILE_PROP},
+                (),
+                ro,
+                h_dot_exec_agents,
+            ),
+            ToolSpec(
+                "dot_exec_activity",
+                "Inspect recent Plane 3 exec-server commands, file operations, and exits for one thread_id.",
+                {
+                    "thread_id": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+                    "days": {"type": "integer", "minimum": 1, "maximum": 30},
+                    "profile": PROFILE_PROP,
+                },
+                ("thread_id",),
+                ro,
+                h_dot_exec_activity,
+            ),
+            ToolSpec(
+                "dot_exec_command_output",
+                "Read bounded redacted stdout/stderr and exit code for one Plane 3 exec-server tool_call_id.",
+                {
+                    "tool_call_id": {"type": "string"},
+                    "days": {"type": "integer", "minimum": 1, "maximum": 30},
+                    "max_chars": {"type": "integer", "minimum": 256, "maximum": 262144},
+                    "profile": PROFILE_PROP,
+                },
+                ("tool_call_id",),
+                ro,
+                h_dot_exec_command_output,
+            ),
+            ToolSpec(
+                "dot_exec_kill",
+                "Find and optionally tree-terminate local exec-server child processes tagged with CODEX_THREAD_ID.",
+                {
+                    "thread_id": {"type": "string"},
+                    "tool_call_id": {"type": "string"},
+                    "dry_run": {"type": "boolean"},
+                    "profile": PROFILE_PROP,
+                },
+                ("thread_id",),
+                destructive,
+                h_dot_exec_kill,
+            ),
         ]
         return {spec.name: spec for spec in specs}
 
@@ -1302,7 +1594,20 @@ def run_stdio_server(
         if reply is not None:
             _send(reply)
 
+    # Only the stdio transport opts in. HTTP shares the dispatcher implementation.
+    from os import environ
+
+    previous_supervise = dispatcher.stdio_supervise
+    previous_supervise_root = dispatcher._supervise_root
+    previous_tools = dispatcher._tools
     try:
+        root = Path(environ.get("DOT_BRIDGE_WORKSPACE_ROOT", "").strip())
+        try:
+            dispatcher._supervise_root = root.resolve() if root.is_absolute() and root.is_dir() else None
+        except (OSError, RuntimeError, ValueError):
+            dispatcher._supervise_root = None
+        dispatcher.stdio_supervise = dispatcher._supervise_root is not None
+        dispatcher._tools = dispatcher._build_tools()
         for raw_line in in_stream:
             stripped = raw_line.strip()
             if not stripped:
@@ -1336,5 +1641,8 @@ def run_stdio_server(
             dispatcher.cancel_all_inflight()
             for worker in workers:
                 worker.join(timeout=2.0)
+        dispatcher.stdio_supervise = previous_supervise
+        dispatcher._supervise_root = previous_supervise_root
+        dispatcher._tools = previous_tools
         dispatcher.close()
     return 0

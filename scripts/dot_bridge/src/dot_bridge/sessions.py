@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Per-profile zero-PII multi-project isolated session registry and parallel fanout.
 
 Persists project session metadata at `<codex_home>/.dot_bridge/sessions.json` behind
@@ -13,6 +14,7 @@ import concurrent.futures
 import datetime as dt
 import json
 import os
+import random
 import re
 import tempfile
 import threading
@@ -23,11 +25,16 @@ from typing import Any
 
 from filelock import FileLock
 
-from .analytics import STATE_DIR_NAME, AnalyticsLedger, QuotaInspector, _ensure_private_dir, estimate_tokens
+from .analytics import (
+    STATE_DIR_NAME,
+    AnalyticsLedger,
+    ModelCapabilityResolver,
+    QuotaInspector,
+    _ensure_private_dir,
+    estimate_tokens,
+)
 from .asb import (
     DEFAULT_APPROVAL_POLICY,
-    DEFAULT_ASB_EFFORT,
-    DEFAULT_ASB_MODEL,
     DEFAULT_SANDBOX_MODE,
     AsbClient,
 )
@@ -50,6 +57,38 @@ MIN_PROJECT_TIMEOUT = 1.0
 MAX_PROJECT_TIMEOUT = 600.0
 DEFAULT_FANOUT_WORKERS = 6
 MAX_FANOUT_TASKS = 32
+DEFAULT_FANOUT_JITTER_MS = 200
+WORKSPACE_MODES = ("off", "read", "write")
+
+
+def _validated_workspace_base(
+    base: Path | None, mode: str, plane: str, fallback_plane: str, allow_cross_profile: bool
+) -> Path | None:
+    if mode == "off":
+        return None
+    if mode not in WORKSPACE_MODES:
+        raise ValidationError("workspace must be 'off', 'read' or 'write'.")
+    if not isinstance(base, Path) or not base.is_absolute():
+        raise ValidationError("Workspace access requires an absolute workspace_base.")
+    if plane != "subagent" or fallback_plane != "none" or allow_cross_profile:
+        raise ValidationError("Workspace access requires subagent without fallback or cross-profile access.")
+    return base
+
+
+MAX_FANOUT_JITTER_MS = 5000
+
+
+def _resolve_fanout_jitter_ms(override_ms: int | None = None) -> int:
+    if override_ms is not None:
+        return max(0, min(int(override_ms), MAX_FANOUT_JITTER_MS))
+    raw = (os.environ.get("DOT_BRIDGE_FANOUT_JITTER_MS") or "").strip()
+    if raw:
+        try:
+            return max(0, min(int(raw), MAX_FANOUT_JITTER_MS))
+        except ValueError:
+            pass
+    return DEFAULT_FANOUT_JITTER_MS
+
 
 ALLOWED_SESSION_FIELDS = frozenset(
     {
@@ -115,6 +154,15 @@ def parse_optional_int(value: Any, *, field_name: str) -> int | None:
     if isinstance(value, str) and value.strip().lstrip("-").isdigit():
         return int(value.strip())
     raise ValidationError(f"Invalid {field_name} {value!r}; expected an integer.")
+
+
+def parse_context_window_arg(value: Any, *, field_name: str = "context_window") -> int | str | None:
+    """Parse an optional context_window accepting None, 'default' (opt-out), or integer."""
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip().lower() == "default":
+        return "default"
+    return parse_optional_int(value, field_name=field_name)
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -237,6 +285,7 @@ class ProjectSessionManager:
         ledger: AnalyticsLedger | None = None,
         quota: QuotaInspector | None = None,
         registry: ProjectSessionRegistry | None = None,
+        model_resolver: ModelCapabilityResolver | None = None,
         alternate_profile_finder: Callable[[], list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]]]
         | None = None,
     ) -> None:
@@ -247,6 +296,10 @@ class ProjectSessionManager:
         self.ledger = ledger or AnalyticsLedger(backend.auth.codex_home)
         self.quota = quota or QuotaInspector(backend, asb, self.ledger)
         self.registry = registry or ProjectSessionRegistry(backend.auth.codex_home)
+        existing_resolver = getattr(self.asb, "model_resolver", None)
+        self.model_resolver = model_resolver or existing_resolver or ModelCapabilityResolver(backend, asb)
+        if existing_resolver is None:
+            self.asb.model_resolver = self.model_resolver
         self._alt_finder = alternate_profile_finder
         self._locks_guard = threading.Lock()
         self._project_locks: dict[str, threading.Lock] = {}
@@ -375,7 +428,7 @@ class ProjectSessionManager:
         model: str,
         effort: str,
         service_tier: str | None,
-        context_window: int | None,
+        context_window: int | str | None,
         timeout: float,
         sandbox_mode: str,
         approval_policy: str,
@@ -467,8 +520,10 @@ class ProjectSessionManager:
         model: str | None = None,
         effort: str | None = None,
         service_tier: str | None = None,
-        context_window: int | None = None,
+        context_window: int | str | None = None,
         ephemeral: bool = False,
+        workspace_base: Path | None = None,
+        workspace: str = "off",
         fallback_plane: str = "none",
         allow_cross_profile: bool = False,
         timeout: float = DEFAULT_PROJECT_TIMEOUT,
@@ -489,17 +544,44 @@ class ProjectSessionManager:
         if fallback_plane not in ("none", "room"):
             raise ValidationError(f"Unsupported fallback_plane {fallback_plane!r}; expected 'none' or 'room'.")
         clamped_timeout = clamp_timeout(timeout)
-        parsed_cw = parse_optional_int(context_window, field_name="context_window")
+        parsed_cw = parse_context_window_arg(context_window, field_name="context_window")
+
+        workspace_base = _validated_workspace_base(
+            workspace_base, workspace, plane, fallback_plane, allow_cross_profile
+        )
+        run_turn = None
+        workspace_kwargs: dict[str, Any] = {}
+        if workspace_base is not None:
+            if ephemeral is not True:
+                raise ValidationError("Workspace access requires ephemeral=True.")
+            from functools import partial
+
+            from .workspace import workspace_tools
+            from .workspace_turn import run_workspace_turn
+
+            run_turn = partial(run_workspace_turn, self.asb)
+            from .workspace_path import checked_path
+
+            try:
+                project_dir = checked_path(workspace_base, pid, directory=True)
+            except Exception as exc:
+                raise ValidationError("Workspace requires an existing, valid project subdirectory.") from exc
+            dynamic_tools, tool_handler = workspace_tools(project_dir, workspace == "write")
+            workspace_kwargs = {"dynamic_tools": dynamic_tools, "tool_handler": tool_handler}
 
         proj_lock = self._get_project_lock(pid)
         with proj_lock:
             existing = self.registry.get(pid)
-            effective_model = model or (existing.get("model") if existing else None) or DEFAULT_ASB_MODEL
-            effective_effort = effort or (existing.get("effort") if existing else None) or DEFAULT_ASB_EFFORT
+            req_model = model or (existing.get("model") if existing else None)
+            req_effort = effort or (existing.get("effort") if existing else None)
             effective_tier = service_tier or (existing.get("service_tier") if existing else None)
-            effective_cw = (
-                parsed_cw if parsed_cw is not None else (existing.get("context_window") if existing else None)
+            req_cw = parsed_cw if parsed_cw is not None else (existing.get("context_window") if existing else None)
+            effective_model, effective_effort, effective_cw = self.model_resolver.resolve(
+                model=req_model,
+                effort=req_effort,
+                context_window=req_cw,
             )
+            asb_cw: int | str = "default" if effective_cw is None else effective_cw
 
             if plane == "room":
                 return self._run_room_turn(
@@ -523,7 +605,7 @@ class ProjectSessionManager:
                             model=effective_model,
                             effort=effective_effort,
                             service_tier=effective_tier,
-                            context_window=effective_cw,
+                            context_window=asb_cw,
                             timeout=clamped_timeout,
                             sandbox_mode=sandbox_mode,
                             approval_policy=approval_policy,
@@ -563,12 +645,12 @@ class ProjectSessionManager:
 
             try:
                 try:
-                    turn = self.asb.run_turn(
+                    turn = (run_turn or self.asb.run_turn)(
                         prompt,
                         thread_id=existing_tid,
                         model=effective_model,
                         effort=effective_effort,
-                        model_context_window=effective_cw,
+                        model_context_window=asb_cw,
                         ephemeral=ephemeral,
                         archive_after=bool(ephemeral),
                         service_tier=effective_tier,
@@ -580,18 +662,19 @@ class ProjectSessionManager:
                         on_delta=on_delta,
                         on_thread_ready=on_thread_ready,
                         on_progress=on_progress,
+                        **workspace_kwargs,
                     )
                 except ThreadNotFoundError:
                     if not existing_tid:
                         raise
                     # Stale/archived remote thread: recreate cleanly for this project.
                     recreated = True
-                    turn = self.asb.run_turn(
+                    turn = (run_turn or self.asb.run_turn)(
                         prompt,
                         thread_id=None,
                         model=effective_model,
                         effort=effective_effort,
-                        model_context_window=effective_cw,
+                        model_context_window=asb_cw,
                         ephemeral=ephemeral,
                         archive_after=bool(ephemeral),
                         service_tier=effective_tier,
@@ -603,6 +686,7 @@ class ProjectSessionManager:
                         on_delta=on_delta,
                         on_thread_ready=on_thread_ready,
                         on_progress=on_progress,
+                        **workspace_kwargs,
                     )
             except UsageLimitExceededError as exc:
                 self.quota.invalidate()
@@ -727,12 +811,15 @@ class ProjectSessionManager:
         default_model: str | None = None,
         default_effort: str | None = None,
         default_fallback_plane: str = "none",
+        workspace_base: Path | None = None,
+        workspace: str = "off",
         allow_cross_profile: bool = False,
         timeout: float = DEFAULT_PROJECT_TIMEOUT,
         allow_danger_sandbox: bool = False,
         cancel_event: threading.Event | None = None,
+        stagger_jitter_ms: int | None = None,
     ) -> dict[str, Any]:
-        """Run a batch of isolated project turns in parallel with bounded concurrency."""
+        """Run a batch of isolated project turns in parallel with bounded concurrency and stagger jitter."""
         if not isinstance(tasks, list) or not tasks:
             raise ValidationError("tasks must be a non-empty list of {project_id, prompt, ...} objects.")
         if len(tasks) > MAX_FANOUT_TASKS:
@@ -741,6 +828,10 @@ class ProjectSessionManager:
         if parsed_workers is None or parsed_workers < 1:
             raise ValidationError("max_workers must be a positive integer.")
         base_timeout = clamp_timeout(timeout)
+        jitter_ms = _resolve_fanout_jitter_ms(stagger_jitter_ms)
+        workspace_base = _validated_workspace_base(
+            workspace_base, workspace, default_plane, default_fallback_plane, allow_cross_profile
+        )
 
         validated_tasks: list[tuple[dict[str, Any], float, int | None]] = []
         for item in tasks:
@@ -748,7 +839,7 @@ class ProjectSessionManager:
                 raise ValidationError("Each fanout task must include project_id and prompt.")
             validate_project_id(str(item["project_id"]))
             item_timeout = clamp_timeout(item.get("timeout"), default=base_timeout)
-            item_cw = parse_optional_int(
+            item_cw = parse_context_window_arg(
                 item.get("context_window") if "context_window" in item else item.get("model_context_window"),
                 field_name="context_window",
             )
@@ -761,6 +852,14 @@ class ProjectSessionManager:
         def _exec(idx: int, item: dict[str, Any], item_timeout: float, item_cw: int | None) -> None:
             pid = str(item["project_id"])
             try:
+                if jitter_ms > 0 and idx > 0:
+                    delay_s = random.uniform(0.0, (jitter_ms / 1000.0) * min(idx, 4))
+                    if cancel_event is not None:
+                        if cancel_event.wait(timeout=delay_s):
+                            results[idx] = {"project_id": pid, "status": "cancelled"}
+                            return
+                    else:
+                        time.sleep(delay_s)
                 res = self.run(
                     pid,
                     str(item["prompt"]),
@@ -770,7 +869,11 @@ class ProjectSessionManager:
                     effort=item.get("effort") or default_effort,
                     service_tier=item.get("service_tier"),
                     context_window=item_cw,
-                    ephemeral=bool(item.get("ephemeral", False)),
+                    ephemeral=(
+                        bool(item.get("ephemeral", False)) if workspace == "off" else item.get("ephemeral") is True
+                    ),
+                    workspace_base=workspace_base,
+                    workspace=workspace,
                     fallback_plane=str(item.get("fallback_plane") or default_fallback_plane),
                     allow_cross_profile=allow_cross_profile,
                     timeout=item_timeout,
@@ -778,6 +881,8 @@ class ProjectSessionManager:
                     cancel_event=cancel_event,
                 )
                 results[idx] = res
+            except concurrent.futures.CancelledError:
+                results[idx] = {"project_id": pid, "status": "cancelled"}
             except Exception as exc:
                 results[idx] = {
                     "project_id": pid,

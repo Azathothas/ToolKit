@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Opt-in local/tunnel HTTP gateway (`dot_bridge serve`).
 
 Defaults strictly to 127.0.0.1:18426. Enforces:
@@ -41,10 +42,18 @@ from typing import Any
 
 from .analytics import discover_unified_models
 from .backend import dot_display_label
-from .errors import BridgeError, ValidationError, redact_text
+from .errors import (
+    AuthError,
+    BridgeError,
+    ProfileIsolationError,
+    ThreadNotFoundError,
+    UsageLimitExceededError,
+    ValidationError,
+    redact_text,
+)
 from .mcp_stdio import McpDispatcher
 from .profiles import ProfileContext
-from .sessions import clamp_timeout, parse_optional_int, validate_project_id
+from .sessions import clamp_timeout, parse_context_window_arg, parse_optional_int, validate_project_id
 
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 18426
@@ -53,9 +62,30 @@ DEFAULT_RATE_LIMIT_PER_MIN = 120
 DEFAULT_MAX_CONCURRENT = 32
 DEFAULT_SOCKET_TIMEOUT = 15.0
 SSE_SOCKET_TIMEOUT = 300.0
+DEFAULT_SSE_KEEPALIVE_SECONDS = 10.0
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_TERMINAL_HTTP_STATUSES = frozenset({400, 401, 403, 404, 405, 411, 413, 422})
+
+
+class _GenerationCancelled(BridgeError):
+    code = "cancelled"
+
+
+class _GenerationTimeout(BridgeError):
+    code = "timeout_error"
+
+
+def _require_completed(status: Any, error: Any = None) -> None:
+    if status == "completed":
+        return
+    if status == "timeout":
+        raise _GenerationTimeout("Generation timed out")
+    if status == "cancelled":
+        raise _GenerationCancelled("Generation cancelled")
+    raise BridgeError(str(error or f"Generation failed with status {status!r}"))
 
 
 def hash_token(raw_token: str) -> str:
@@ -80,6 +110,7 @@ class HttpGatewayConfig:
     rate_limit_per_min: int = DEFAULT_RATE_LIMIT_PER_MIN
     max_concurrent: int = DEFAULT_MAX_CONCURRENT
     socket_timeout: float = DEFAULT_SOCKET_TIMEOUT
+    sse_keepalive_seconds: float = DEFAULT_SSE_KEEPALIVE_SECONDS
     default_plane: str = "subagent"  # subagent | room
     default_dot: str | None = None
     allow_unauthenticated_loopback: bool = False
@@ -257,10 +288,22 @@ def create_http_server(
 
         def setup(self) -> None:
             self.request.settimeout(state.config.socket_timeout)
+            self._sse_write_lock = threading.Lock()
+            self._req_id_cached: str | None = None
             super().setup()
 
         def log_message(self, format: str, *args: Any) -> None:
             pass
+
+        def _request_id(self) -> str:
+            if self._req_id_cached is not None:
+                return self._req_id_cached
+            inbound = (self.headers.get("X-Request-Id") or "").strip() if getattr(self, "headers", None) else ""
+            if inbound and _REQUEST_ID_RE.match(inbound):
+                self._req_id_cached = inbound
+            else:
+                self._req_id_cached = f"req_{secrets.token_hex(12)}"
+            return self._req_id_cached
 
         def _send_json(
             self,
@@ -276,6 +319,7 @@ def create_http_server(
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Request-Id", self._request_id())
             if close or status >= 400:
                 self.close_connection = True
                 self.send_header("Connection", "close")
@@ -285,10 +329,109 @@ def create_http_server(
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_error(
+            self,
+            status: int,
+            message: str,
+            *,
+            err_type: str = "invalid_request_error",
+            err_code: str | None = None,
+            extra_headers: dict[str, str] | None = None,
+            retryable: bool | None = None,
+        ) -> None:
+            hdrs = dict(extra_headers or {})
+            is_terminal = (not retryable) if retryable is not None else (status in _TERMINAL_HTTP_STATUSES)
+            if is_terminal and "X-Should-Retry" not in hdrs and "x-should-retry" not in hdrs:
+                hdrs["X-Should-Retry"] = "false"
+            err_obj: dict[str, Any] = {
+                "message": redact_text(message),
+                "type": err_type,
+                "code": err_code or err_type,
+            }
+            self._send_json(status, {"error": err_obj}, hdrs or None)
+
+        def _send_bridge_error(self, exc: BridgeError) -> None:
+            extra: dict[str, str] = {}
+            retry_after = getattr(exc, "retry_after", None)
+            if isinstance(retry_after, (int, float)) and retry_after > 0:
+                extra["Retry-After"] = str(max(1, int(retry_after)))
+
+            if isinstance(exc, _GenerationCancelled):
+                self._send_error(499, str(exc), err_type="cancelled", err_code=exc.code, retryable=False)
+                return
+            if isinstance(exc, ValidationError):
+                status = 404 if "Unknown project_id" in str(exc) else 400
+                self._send_error(
+                    status,
+                    str(exc),
+                    err_type="not_found_error" if status == 404 else "invalid_request_error",
+                    err_code=exc.code,
+                    retryable=False,
+                )
+                return
+            if isinstance(exc, AuthError):
+                self._send_error(
+                    401,
+                    str(exc),
+                    err_type="authentication_error",
+                    err_code=exc.code,
+                    extra_headers={"WWW-Authenticate": "Bearer"},
+                    retryable=False,
+                )
+                return
+            if isinstance(exc, ProfileIsolationError):
+                self._send_error(
+                    403,
+                    str(exc),
+                    err_type="permission_error",
+                    err_code=exc.code,
+                    retryable=False,
+                )
+                return
+            if isinstance(exc, ThreadNotFoundError):
+                self._send_error(
+                    404,
+                    str(exc),
+                    err_type="not_found_error",
+                    err_code=exc.code,
+                    retryable=False,
+                )
+                return
+            if isinstance(exc, UsageLimitExceededError):
+                self._send_error(
+                    429,
+                    str(exc),
+                    err_type="rate_limit_error",
+                    err_code=exc.code,
+                    extra_headers=extra or None,
+                    retryable=False,
+                )
+                return
+            exc_status = getattr(exc, "status_code", None)
+            if exc_status == 504 or "timed out" in str(exc).lower():
+                self._send_error(
+                    504,
+                    str(exc),
+                    err_type="timeout_error",
+                    err_code=exc.code,
+                    extra_headers=extra or None,
+                    retryable=True,
+                )
+                return
+            self._send_error(
+                502,
+                str(exc),
+                err_type="api_error",
+                err_code=exc.code,
+                extra_headers=extra or None,
+                retryable=True,
+            )
+
         def _send_empty(self, status: int) -> None:
             self.send_response(status)
             self.send_header("Content-Length", "0")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Request-Id", self._request_id())
             self.end_headers()
 
         def _start_sse(self) -> None:
@@ -299,6 +442,7 @@ def create_http_server(
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Request-Id", self._request_id())
             self.end_headers()
 
         def _write_sse(self, data: str, *, event: str | None = None) -> None:
@@ -308,26 +452,74 @@ def create_http_server(
             for line in data.splitlines() or [""]:
                 chunks.append(f"data: {line}\n")
             chunks.append("\n")
-            self.wfile.write("".join(chunks).encode("utf-8"))
-            self.wfile.flush()
+            raw = "".join(chunks).encode("utf-8")
+            with self._sse_write_lock:
+                self.wfile.write(raw)
+                self.wfile.flush()
+
+        def _write_sse_comment(self, comment: str = "keep-alive") -> None:
+            raw = f": {comment}\n\n".encode()
+            with self._sse_write_lock:
+                self.wfile.write(raw)
+                self.wfile.flush()
+
+        def _start_sse_keepalive(
+            self,
+            *,
+            first_delta_ev: threading.Event,
+            done_ev: threading.Event,
+            cancel_ev: threading.Event,
+        ) -> threading.Thread | None:
+            interval = float(state.config.sse_keepalive_seconds)
+            if interval <= 0:
+                return None
+
+            def _ka_loop() -> None:
+                while not done_ev.is_set() and not first_delta_ev.is_set() and not cancel_ev.is_set():
+                    if done_ev.wait(timeout=interval):
+                        return
+                    if first_delta_ev.is_set() or cancel_ev.is_set():
+                        return
+                    try:
+                        self._write_sse_comment("keep-alive")
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        cancel_ev.set()
+                        return
+
+            t = threading.Thread(target=_ka_loop, name="dot-bridge-sse-ka", daemon=True)
+            t.start()
+            return t
 
         def _check_security_headers(self) -> bool:
+            self._req_id_cached = None  # Fresh request id for each request on keep-alive connections.
             client_ip = str(self.client_address[0]) if self.client_address else "unknown"
             ip_ok, ip_retry = state.preauth_limiter.allow(f"ip:{client_ip}")
             if not ip_ok:
-                self._send_json(429, {"error": "Rate limit exceeded"}, {"Retry-After": str(ip_retry)})
+                self._send_error(
+                    429,
+                    "Rate limit exceeded",
+                    err_type="rate_limit_error",
+                    err_code="rate_limit_exceeded",
+                    extra_headers={"Retry-After": str(ip_retry)},
+                    retryable=True,
+                )
                 return False
 
             host_hdr = self.headers.get("Host")
             if not host_hdr:
-                self._send_json(400, {"error": "Missing Host header"})
+                self._send_error(400, "Missing Host header", err_code="missing_host")
                 return False
             hostname = _strip_host_port(host_hdr)
             if hostname not in state.allowed_host_set:
-                self._send_json(403, {"error": "Forbidden Host header"})
+                self._send_error(403, "Forbidden Host header", err_type="permission_error", err_code="forbidden_host")
                 return False
             if self.headers.get("Origin"):
-                self._send_json(403, {"error": "Browser Origin requests are rejected"})
+                self._send_error(
+                    403,
+                    "Browser Origin requests are rejected",
+                    err_type="permission_error",
+                    err_code="forbidden_origin",
+                )
                 return False
             return True
 
@@ -336,17 +528,36 @@ def create_http_server(
                 principal = TokenPrincipal(principal_id="loopback-anon", token_sha256="", profile=None)
                 allowed, retry_after = state.limiter.allow(principal.principal_id)
                 if not allowed:
-                    self._send_json(429, {"error": "Rate limit exceeded"}, {"Retry-After": str(retry_after)})
+                    self._send_error(
+                        429,
+                        "Rate limit exceeded",
+                        err_type="rate_limit_error",
+                        err_code="rate_limit_exceeded",
+                        extra_headers={"Retry-After": str(retry_after)},
+                        retryable=True,
+                    )
                     return None
                 return principal
 
             auth_hdr = self.headers.get("Authorization") or ""
             if not auth_hdr.startswith("Bearer "):
-                self._send_json(401, {"error": "Missing or invalid Bearer token"}, {"WWW-Authenticate": "Bearer"})
+                self._send_error(
+                    401,
+                    "Missing or invalid Bearer token",
+                    err_type="authentication_error",
+                    err_code="missing_bearer_token",
+                    extra_headers={"WWW-Authenticate": "Bearer"},
+                )
                 return None
             raw_token = auth_hdr[7:].strip()
             if not raw_token:
-                self._send_json(401, {"error": "Empty Bearer token"}, {"WWW-Authenticate": "Bearer"})
+                self._send_error(
+                    401,
+                    "Empty Bearer token",
+                    err_type="authentication_error",
+                    err_code="empty_bearer_token",
+                    extra_headers={"WWW-Authenticate": "Bearer"},
+                )
                 return None
             candidate_digest = hash_token(raw_token)
             # Constant-time scan over every configured principal (no early break).
@@ -355,11 +566,24 @@ def create_http_server(
                 if hmac.compare_digest(candidate_digest, principal.token_sha256):
                     matched = principal
             if matched is None:
-                self._send_json(401, {"error": "Unauthorized"}, {"WWW-Authenticate": "Bearer"})
+                self._send_error(
+                    401,
+                    "Unauthorized",
+                    err_type="authentication_error",
+                    err_code="invalid_bearer_token",
+                    extra_headers={"WWW-Authenticate": "Bearer"},
+                )
                 return None
             allowed, retry_after = state.limiter.allow(matched.principal_id)
             if not allowed:
-                self._send_json(429, {"error": "Rate limit exceeded"}, {"Retry-After": str(retry_after)})
+                self._send_error(
+                    429,
+                    "Rate limit exceeded",
+                    err_type="rate_limit_error",
+                    err_code="rate_limit_exceeded",
+                    extra_headers={"Retry-After": str(retry_after)},
+                    retryable=True,
+                )
                 return None
             return matched
 
@@ -393,33 +617,58 @@ def create_http_server(
 
         def _read_json_body(self) -> tuple[bool, Any]:
             if self.headers.get("Transfer-Encoding") is not None:
-                self._send_json(400, {"error": "Transfer-Encoding is not supported; send Content-Length"})
+                self._send_error(
+                    400,
+                    "Transfer-Encoding is not supported; send Content-Length",
+                    err_code="unsupported_transfer_encoding",
+                )
                 return False, None
             raw_len = self.headers.get("Content-Length")
             if raw_len is None or not raw_len.strip().isdigit():
-                self._send_json(411, {"error": "Valid Content-Length header is required"})
+                self._send_error(411, "Valid Content-Length header is required", err_code="length_required")
                 return False, None
             length = int(raw_len.strip())
             if length > state.config.max_body_bytes:
-                self._send_json(413, {"error": f"Request body exceeds {state.config.max_body_bytes} bytes"})
+                self._send_error(
+                    413,
+                    f"Request body exceeds {state.config.max_body_bytes} bytes",
+                    err_code="payload_too_large",
+                )
                 return False, None
             try:
                 raw = self.rfile.read(length) if length > 0 else b""
             except TimeoutError:
-                self._send_json(408, {"error": "Timed out reading request body"})
+                self._send_error(
+                    408,
+                    "Timed out reading request body",
+                    err_type="timeout_error",
+                    err_code="request_timeout",
+                    retryable=True,
+                )
                 return False, None
             if len(raw) > state.config.max_body_bytes:
-                self._send_json(413, {"error": f"Request body exceeds {state.config.max_body_bytes} bytes"})
+                self._send_error(
+                    413,
+                    f"Request body exceeds {state.config.max_body_bytes} bytes",
+                    err_code="payload_too_large",
+                )
                 return False, None
             try:
                 return True, json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
-                self._send_json(400, {"error": f"Invalid JSON body: {exc}"})
+                self._send_error(400, f"Invalid JSON body: {exc}", err_code="invalid_json")
                 return False, None
 
         def _with_concurrency_guard(self, fn: Any) -> None:
             if not state.concurrency_sem.acquire(blocking=False):
-                self._send_json(503, {"error": "Server busy: too many concurrent requests"}, {"Retry-After": "1"})
+                self._send_error(
+                    503,
+                    "Server busy: too many concurrent requests",
+                    err_type="server_overloaded",
+                    err_code="server_busy",
+                    extra_headers={"Retry-After": "1"},
+                    retryable=True,
+                )
                 return
             try:
                 fn()
@@ -466,7 +715,7 @@ def create_http_server(
                 if pid and "/" not in pid:
                     self._handle_v1_project_status(principal, pid)
                     return
-            self._send_json(404, {"error": f"Unknown route: {path}"})
+            self._send_error(404, f"Unknown route: {path}", err_type="not_found_error", err_code="route_not_found")
 
         def do_POST(self) -> None:
             self._with_concurrency_guard(self._do_post_inner)
@@ -496,7 +745,7 @@ def create_http_server(
                 if pid and "/" not in pid:
                     self._handle_v1_project_turn(principal, pid)
                     return
-            self._send_json(404, {"error": f"Unknown route: {path}"})
+            self._send_error(404, f"Unknown route: {path}", err_type="not_found_error", err_code="route_not_found")
 
         def _handle_mcp(self, principal: TokenPrincipal) -> None:
             ok, body = self._read_json_body()
@@ -562,7 +811,7 @@ def create_http_server(
                     pass
                 self._send_json(200, {"object": "list", "data": models_out})
             except BridgeError as exc:
-                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                self._send_bridge_error(exc)
 
         def _handle_v1_analytics(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
             try:
@@ -588,10 +837,8 @@ def create_http_server(
                     except BridgeError as exc:
                         res["server_daily_token_breakdown_error"] = str(exc)
                 self._send_json(200, res)
-            except ValidationError as exc:
-                self._send_json(400, {"error": {"message": str(exc), "type": exc.code}})
             except BridgeError as exc:
-                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                self._send_bridge_error(exc)
 
         def _handle_v1_quota(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
             try:
@@ -604,7 +851,7 @@ def create_http_server(
                 )
                 self._send_json(200, snap)
             except BridgeError as exc:
-                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                self._send_bridge_error(exc)
 
         def _handle_v1_projects_list(self, principal: TokenPrincipal) -> None:
             try:
@@ -613,7 +860,7 @@ def create_http_server(
                 projects = bundle.sessions.list_projects()
                 self._send_json(200, {"projects": projects, "count": len(projects)})
             except BridgeError as exc:
-                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                self._send_bridge_error(exc)
 
         def _handle_v1_project_status(self, principal: TokenPrincipal, project_id: str) -> None:
             try:
@@ -621,24 +868,22 @@ def create_http_server(
                 pctx = self._resolve_principal_profile(principal)
                 bundle = state.dispatcher._get_clients(pctx)
                 self._send_json(200, bundle.sessions.status(pid))
-            except ValidationError as exc:
-                self._send_json(404 if "Unknown project_id" in str(exc) else 400, {"error": {"message": str(exc)}})
             except BridgeError as exc:
-                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                self._send_bridge_error(exc)
 
         def _handle_v1_project_turn(self, principal: TokenPrincipal, project_id: str) -> None:
             ok, body = self._read_json_body()
             if not ok:
                 return
             if not isinstance(body, dict) or not str(body.get("prompt") or "").strip():
-                self._send_json(400, {"error": {"message": "prompt is required", "type": "invalid_request_error"}})
+                self._send_error(400, "prompt is required", err_code="invalid_request_error")
                 return
             try:
                 pid = validate_project_id(project_id)
                 pctx = self._resolve_principal_profile(principal)
                 bundle = state.dispatcher._get_clients(pctx)
                 cw_raw = body.get("context_window") if "context_window" in body else body.get("model_context_window")
-                cw_val = parse_optional_int(cw_raw, field_name="context_window")
+                cw_val = parse_context_window_arg(cw_raw, field_name="context_window")
                 timeout_val = clamp_timeout(body.get("timeout"))
                 res = bundle.sessions.run(
                     pid,
@@ -656,17 +901,15 @@ def create_http_server(
                     allow_danger_sandbox=state.dispatcher.allow_danger_sandbox,
                 )
                 self._send_json(200, res)
-            except ValidationError as exc:
-                self._send_json(400, {"error": {"message": str(exc), "type": exc.code}})
             except BridgeError as exc:
-                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                self._send_bridge_error(exc)
 
         def _handle_v1_projects_fanout(self, principal: TokenPrincipal) -> None:
             ok, body = self._read_json_body()
             if not ok:
                 return
             if not isinstance(body, dict) or not isinstance(body.get("tasks"), list):
-                self._send_json(400, {"error": {"message": "tasks list is required", "type": "invalid_request_error"}})
+                self._send_error(400, "tasks list is required", err_code="invalid_request_error")
                 return
             try:
                 pctx = self._resolve_principal_profile(principal)
@@ -688,10 +931,8 @@ def create_http_server(
                     allow_danger_sandbox=state.dispatcher.allow_danger_sandbox,
                 )
                 self._send_json(200, res)
-            except ValidationError as exc:
-                self._send_json(400, {"error": {"message": str(exc), "type": exc.code}})
             except BridgeError as exc:
-                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                self._send_bridge_error(exc)
 
         def _execute_generation(
             self,
@@ -700,7 +941,7 @@ def create_http_server(
             model: str | None,
             *,
             effort: str | None = None,
-            context_window: int | None = None,
+            context_window: int | str | None = None,
             service_tier: str | None = None,
             project_id: str | None = None,
             on_delta: Any = None,
@@ -733,6 +974,7 @@ def create_http_server(
                     on_delta=on_delta,
                     allow_danger_sandbox=state.dispatcher.allow_danger_sandbox,
                 )
+                _require_completed(res.get("status"), res.get("error"))
                 text = str(res.get("text") or "")
                 used = str(res.get("model") or model or ("dot:primary" if use_room else "aeon-child"))
                 return text, used, dict(res.get("usage") or {})
@@ -745,8 +987,7 @@ def create_http_server(
                     wait=True,
                     cancel_event=cancel_event,
                 )
-                if res.get("status") != "completed":
-                    raise BridgeError(res.get("error") or f"Dot room delegation ended with status {res.get('status')}")
+                _require_completed(res.get("status"), res.get("error"))
                 text = str(res.get("text") or "")
                 if on_delta and text:
                     on_delta(text)
@@ -791,6 +1032,7 @@ def create_http_server(
                 usage=turn.usage,
                 estimated_tokens=False,
             )
+            _require_completed(turn.status, getattr(turn, "error", None))
             return turn.text, effective_model or turn.model or "aeon-child", turn.usage
 
         def _handle_chat_completions(self, principal: TokenPrincipal) -> None:
@@ -822,9 +1064,9 @@ def create_http_server(
             )
             cw_raw = body.get("model_context_window") if "model_context_window" in body else body.get("context_window")
             try:
-                context_window = parse_optional_int(cw_raw, field_name="context_window")
+                context_window = parse_context_window_arg(cw_raw, field_name="context_window")
             except ValidationError as exc:
-                self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
+                self._send_bridge_error(exc)
                 return
             service_tier = str(body.get("service_tier") or "") or None
             project_id = str(body.get("project_id") or "") or None
@@ -843,11 +1085,8 @@ def create_http_server(
                         service_tier=service_tier,
                         project_id=project_id,
                     )
-                except ValidationError as exc:
-                    self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
-                    return
                 except BridgeError as exc:
-                    self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                    self._send_bridge_error(exc)
                     return
                 prompt_tok = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
                 comp_tok = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
@@ -878,10 +1117,18 @@ def create_http_server(
             self._start_sse()
             used_model_box = [model or "aeon-child"]
             cancel_ev = threading.Event()
+            first_delta_ev = threading.Event()
+            done_ev = threading.Event()
+            ka_thread = self._start_sse_keepalive(
+                first_delta_ev=first_delta_ev,
+                done_ev=done_ev,
+                cancel_ev=cancel_ev,
+            )
 
             def _emit_delta(delta: str) -> None:
                 if cancel_ev.is_set():
                     return
+                first_delta_ev.set()
                 chunk = {
                     "id": comp_id,
                     "object": "chat.completion.chunk",
@@ -922,10 +1169,15 @@ def create_http_server(
                 cancel_ev.set()
             except BridgeError as exc:
                 try:
-                    self._write_sse(json.dumps({"error": {"message": redact_text(str(exc)), "type": exc.code}}))
-                    self._write_sse("[DONE]")
+                    self._write_sse(
+                        json.dumps({"error": {"message": redact_text(str(exc)), "type": exc.code, "code": exc.code}})
+                    )
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
+            finally:
+                done_ev.set()
+                if ka_thread is not None:
+                    ka_thread.join(timeout=1.0)
 
         def _handle_responses(self, principal: TokenPrincipal) -> None:
             ok, body = self._read_json_body()
@@ -951,9 +1203,9 @@ def create_http_server(
             )
             cw_raw = body.get("model_context_window") if "model_context_window" in body else body.get("context_window")
             try:
-                context_window = parse_optional_int(cw_raw, field_name="context_window")
+                context_window = parse_context_window_arg(cw_raw, field_name="context_window")
             except ValidationError as exc:
-                self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
+                self._send_bridge_error(exc)
                 return
             service_tier = str(body.get("service_tier") or "") or None
             project_id = str(body.get("project_id") or "") or None
@@ -973,11 +1225,8 @@ def create_http_server(
                         service_tier=service_tier,
                         project_id=project_id,
                     )
-                except ValidationError as exc:
-                    self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
-                    return
                 except BridgeError as exc:
-                    self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+                    self._send_bridge_error(exc)
                     return
                 self._send_json(
                     200,
@@ -1047,10 +1296,18 @@ def create_http_server(
                 return
 
             accumulated: list[str] = []
+            first_delta_ev = threading.Event()
+            done_ev = threading.Event()
+            ka_thread = self._start_sse_keepalive(
+                first_delta_ev=first_delta_ev,
+                done_ev=done_ev,
+                cancel_ev=cancel_ev,
+            )
 
             def _emit_delta(delta: str) -> None:
                 if cancel_ev.is_set():
                     return
+                first_delta_ev.set()
                 accumulated.append(delta)
                 try:
                     self._write_sse(
@@ -1151,6 +1408,10 @@ def create_http_server(
                     )
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
+            finally:
+                done_ev.set()
+                if ka_thread is not None:
+                    ka_thread.join(timeout=1.0)
 
     server = ThreadingHTTPServer((config.host, config.port), GatewayHandler)
     server.daemon_threads = True

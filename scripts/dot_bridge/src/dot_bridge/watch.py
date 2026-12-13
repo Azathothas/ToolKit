@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Local WebSocket watcher and relay (`dot_bridge watch`).
 
 Zero open ports: subscribes to `calpico-chatgpt-messaging` (and optional room live
@@ -31,6 +32,7 @@ from websockets.exceptions import WebSocketException
 from .backend import DotsBackendClient
 from .errors import BridgeError, redact_text
 from .messages import is_message_error, normalize_message
+from .runtime_env import run_subprocess_tree_safe
 from .ws import DotsWsClient, PushEvent
 
 _THREAD_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -89,7 +91,18 @@ def route_message_to_codex_thread(
 
     env = dict(os.environ)
     env["CODEX_HOME"] = str(codex_home)
-    run_fn = runner or subprocess.run
+
+    def _default_runner(
+        cmd: list[str],
+        *,
+        input: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout: float = 20.0,
+        **_kwargs: Any,
+    ) -> subprocess.CompletedProcess[str]:
+        return run_subprocess_tree_safe(cmd, input_text=input, env=env, timeout=timeout)
+
+    run_fn = runner or _default_runner
 
     # Primary path: `codex app-server` JSON-RPC `turn/steer` over stdin (safe even on Windows).
     payload = (

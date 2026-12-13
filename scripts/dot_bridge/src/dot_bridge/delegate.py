@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Subagent delegation engine supporting Plane 2 (aeon_child) and Plane 1 (Dot rooms).
 
 Guardrails:
@@ -23,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .analytics import AnalyticsLedger, estimate_tokens
+from .analytics import AnalyticsLedger, ModelCapabilityResolver, estimate_tokens
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient
 from .backend import DotsBackendClient, dot_display_label
 from .errors import DelegationError, ValidationError, redact_text
@@ -105,6 +106,7 @@ class DelegationManager:
         *,
         ws_client: DotsWsClient | None = None,
         ledger: AnalyticsLedger | None = None,
+        model_resolver: ModelCapabilityResolver | None = None,
         profile_name: str = "default",
         max_depth: int = MAX_DEPTH,
         max_active: int | None = None,
@@ -117,6 +119,9 @@ class DelegationManager:
         self.asb = asb
         self.ws_client = ws_client
         self.ledger = ledger or AnalyticsLedger(backend.auth.codex_home)
+        self.model_resolver = model_resolver or ModelCapabilityResolver(backend, asb)
+        if getattr(self.asb, "model_resolver", None) is None:
+            self.asb.model_resolver = self.model_resolver
         self.profile_name = profile_name
         self.max_depth = max_depth
         self.max_active = default_max_active() if max_active is None else max(1, int(max_active))
@@ -232,8 +237,8 @@ class DelegationManager:
         mode: str = "subagent",
         wait: bool = True,
         model: str | None = None,
-        effort: str = DEFAULT_ASB_EFFORT,
-        model_context_window: int | None = None,
+        effort: str | None = None,
+        model_context_window: int | str | None = None,
         service_tier: str | None = None,
         ephemeral: bool = True,
         tools: list[dict[str, Any]] | None = None,
@@ -271,13 +276,18 @@ class DelegationManager:
         if not wait and queue_timeout is None:
             effective_q_timeout = 0.0
 
+        effective_model, effective_effort, effective_cw = (
+            self.model_resolver.resolve(model=model, effort=effort, context_window=model_context_window)
+            if mode == "subagent"
+            else (model, effort or DEFAULT_ASB_EFFORT, None)
+        )
         rec = DelegationRecord(
             id=delegation_id,
             mode=mode,
             task=task.strip(),
             dot=dot_display_label(resolved_room_target[0]) if resolved_room_target else dot,
-            model=model,
-            effort=effort,
+            model=effective_model,
+            effort=effective_effort,
             status="queued",
             room_id=resolved_room_target[1] if resolved_room_target else None,
             request_id=request_id,
@@ -318,15 +328,15 @@ class DelegationManager:
                     return
 
         def _worker() -> None:
+            outcome = "failed"
             try:
                 if rec.cancel_event.is_set():
-                    with self._lock:
-                        rec.status = "cancelled"
                     return
                 if mode == "subagent":
-                    self._run_subagent(
+                    asb_cw: int | str = "default" if effective_cw is None else effective_cw
+                    outcome = self._run_subagent(
                         rec,
-                        model_context_window=model_context_window,
+                        model_context_window=asb_cw,
                         service_tier=service_tier,
                         tools=tools,
                         tool_handler=tool_handler,
@@ -338,7 +348,7 @@ class DelegationManager:
                     )
                 else:
                     assert resolved_room_target is not None
-                    self._run_room(
+                    outcome = self._run_room(
                         rec,
                         dot_obj=resolved_room_target[0],
                         room_id=resolved_room_target[1],
@@ -347,10 +357,7 @@ class DelegationManager:
                     )
             except Exception as exc:
                 with self._lock:
-                    if rec.cancel_event.is_set():
-                        rec.status = "cancelled"
-                    else:
-                        rec.status = "failed"
+                    if not rec.cancel_event.is_set():
                         rec.error = redact_text(str(exc))
                     tid_for_cleanup = rec.thread_id
                 if mode == "subagent" and tid_for_cleanup and rec.ephemeral:
@@ -361,8 +368,9 @@ class DelegationManager:
             finally:
                 with self._lock:
                     if rec.finished_at is None:
+                        rec.status = "cancelled" if rec.cancel_event.is_set() else outcome
                         rec.finished_at = time.time()
-                rec.done_event.set()
+                    rec.done_event.set()
                 self._release_slot()
 
         worker = threading.Thread(target=_worker, name=f"dot-bridge-{delegation_id}", daemon=True)
@@ -386,11 +394,18 @@ class DelegationManager:
         with self._lock:
             return rec.to_dict()
 
+    def _record_turn(self, **fields: Any) -> None:
+        try:
+            self.ledger.record_turn(**fields)
+        except Exception:
+            # Analytics must never change a task's outcome.
+            pass
+
     def _run_subagent(
         self,
         rec: DelegationRecord,
         *,
-        model_context_window: int | None,
+        model_context_window: int | str | None,
         service_tier: str | None,
         tools: list[dict[str, Any]] | None,
         tool_handler: Callable[[str, dict[str, Any]], Any] | None,
@@ -399,10 +414,11 @@ class DelegationManager:
         approval_policy: str,
         allow_danger_sandbox: bool,
         on_progress: Callable[[str, dict[str, Any]], None] | None,
-    ) -> None:
+    ) -> str:
         def _record_thread(tid: str) -> None:
             with self._lock:
-                rec.thread_id = tid
+                if not rec.done_event.is_set():
+                    rec.thread_id = tid
 
         started = time.monotonic()
         try:
@@ -425,7 +441,7 @@ class DelegationManager:
                 archive_after=rec.ephemeral,
             )
         except Exception as exc:
-            self.ledger.record_turn(
+            self._record_turn(
                 profile=self.profile_name,
                 plane="subagent",
                 thread_id=rec.thread_id,
@@ -438,7 +454,7 @@ class DelegationManager:
             )
             raise
 
-        self.ledger.record_turn(
+        self._record_turn(
             profile=self.profile_name,
             plane="subagent",
             thread_id=result.thread_id,
@@ -453,11 +469,12 @@ class DelegationManager:
             estimated_tokens=False,
         )
         with self._lock:
+            if rec.done_event.is_set():
+                return rec.status
             rec.thread_id = result.thread_id
             rec.result_text = result.text
             rec.usage = result.usage
-            if rec.status == "running":
-                rec.status = result.status
+        return result.status
 
     def _run_room(
         self,
@@ -467,7 +484,7 @@ class DelegationManager:
         room_id: str,
         timeout: float,
         on_progress: Callable[[str, dict[str, Any]], None] | None,
-    ) -> None:
+    ) -> str:
         dot_display = dot_display_label(dot_obj)
         room_lock = self._get_room_lock(room_id)
         deadline = time.monotonic() + max(1.0, timeout)
@@ -476,24 +493,19 @@ class DelegationManager:
         acquired = False
         while time.monotonic() < deadline:
             if rec.cancel_event.is_set():
-                with self._lock:
-                    rec.status = "cancelled"
-                return
+                return "cancelled"
             if room_lock.acquire(timeout=0.2):
                 acquired = True
                 break
         if not acquired:
             with self._lock:
-                rec.status = "timeout"
                 rec.error = f"Timed out waiting for exclusive room lock on {dot_display!r}."
-            return
+            return "timeout"
 
         telemetry_meta: dict[str, Any] = {}
         try:
             if rec.cancel_event.is_set():
-                with self._lock:
-                    rec.status = "cancelled"
-                return
+                return "cancelled"
             sent = self.backend.send_message(rec.task, dot_name=dot_display)
             sent_id = str(sent.get("message_id") or "")
             with self._lock:
@@ -522,19 +534,20 @@ class DelegationManager:
             wall_ms = int((time.monotonic() - started) * 1000)
 
             with self._lock:
+                if rec.done_event.is_set():
+                    return rec.status
                 rec.messages = replies
                 rec.usage = usage_est
                 if rec.cancel_event.is_set():
-                    rec.status = "cancelled"
+                    final_status = "cancelled"
                 elif dot_replies:
                     rec.result_text = reply_text
-                    rec.status = "completed"
+                    final_status = "completed"
                 else:
-                    rec.status = "timeout"
+                    final_status = "timeout"
                     rec.error = f"No reply received from Dot {dot_display!r} within timeout."
-                final_status = rec.status
 
-            self.ledger.record_turn(
+            self._record_turn(
                 profile=self.profile_name,
                 plane="room",
                 turn_id=sent_id or None,
@@ -547,6 +560,7 @@ class DelegationManager:
                 usage=usage_est,
                 estimated_tokens=True,
             )
+            return final_status
         finally:
             room_lock.release()
 

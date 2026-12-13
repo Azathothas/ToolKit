@@ -1120,7 +1120,8 @@ function ConvertTo-ProfileName([string]$EmailAddress, $Cfg) {
     throw "Could not derive a free profile name from '$EmailAddress'; pass one explicitly."
 }
 
-# Decodes ONLY the non-secret JWT payload claims (email and chatgpt_plan_type) from
+# Decodes ONLY the non-secret JWT payload claims (email, chatgpt_plan_type,
+# chatgpt_subscription_active_until, chatgpt_account_id and chatgpt_user_id) from
 # $CODEX_HOME/auth.json so show and doctor can report which account is signed in.
 # Never returns, prints or logs any token or API key.
 function ConvertFrom-Base64Url([string]$Segment) {
@@ -1130,6 +1131,26 @@ function ConvertFrom-Base64Url([string]$Segment) {
     return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))
 }
 
+function Get-PlanExpiryWarning([string]$PlanActiveUntil) {
+    if ([string]::IsNullOrWhiteSpace($PlanActiveUntil)) { return $null }
+    $dto = [datetimeoffset]::MinValue
+    $ok = [datetimeoffset]::TryParse(
+        $PlanActiveUntil.Trim(),
+        [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal,
+        [ref]$dto
+    )
+    if (-not $ok) { return $null }
+    $remaining = $dto.UtcDateTime - [DateTime]::UtcNow
+    $dateStr = $dto.UtcDateTime.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    if ($remaining.TotalSeconds -le 0) { return "subscription expired on $dateStr ($PlanActiveUntil)" }
+    if ($remaining.TotalDays -le 7) {
+        $daysLeft = [int][Math]::Ceiling($remaining.TotalDays)
+        return "subscription expires in $daysLeft day(s) ($dateStr)"
+    }
+    return $null
+}
+
 function Get-DetectedAccount($View) {
     $file = [IO.Path]::Combine($View.EffectiveCodexDir, 'auth.json')
     try {
@@ -1137,22 +1158,43 @@ function Get-DetectedAccount($View) {
         $j = ConvertFrom-JsonText (ConvertFrom-ConfigBytes (Read-SharedBytes $file)) $file
         if ($j -isnot [Collections.IDictionary]) { return $null }
         $mode = if ($j['auth_mode'] -is [string] -and $j['auth_mode']) { $j['auth_mode'] } else { $null }
-        $email = $null; $plan = $null
-        if ($j['tokens'] -is [Collections.IDictionary] -and $j['tokens']['id_token'] -is [string]) {
-            $parts = $j['tokens']['id_token'].Split('.')
-            if ($parts.Count -ge 2 -and $parts[1]) {
-                $payload = ConvertFrom-JsonText (ConvertFrom-Base64Url $parts[1]) "$file (id_token payload)"
-                if ($payload -is [Collections.IDictionary]) {
-                    if ($payload['email'] -is [string] -and $payload['email']) { $email = $payload['email'] }
-                    $authClaim = $payload['https://api.openai.com/auth']
-                    if ($authClaim -is [Collections.IDictionary] -and $authClaim['chatgpt_plan_type'] -is [string]) {
+        $email = $null; $plan = $null; $planActiveUntil = $null; $accountId = $null; $userId = $null
+        if ($j['tokens'] -is [Collections.IDictionary]) {
+            foreach ($tokKey in @('id_token', 'access_token')) {
+                $tok = $j['tokens'][$tokKey]
+                if ($tok -isnot [string] -or -not $tok) { continue }
+                $parts = $tok.Split('.')
+                if ($parts.Count -lt 2 -or -not $parts[1]) { continue }
+                try { $payload = ConvertFrom-JsonText (ConvertFrom-Base64Url $parts[1]) "$file ($tokKey payload)" }
+                catch { continue }
+                if ($payload -isnot [Collections.IDictionary]) { continue }
+                if (-not $email -and $payload['email'] -is [string] -and $payload['email']) { $email = $payload['email'] }
+                $authClaim = $payload['https://api.openai.com/auth']
+                if ($authClaim -is [Collections.IDictionary]) {
+                    if (-not $plan -and $authClaim['chatgpt_plan_type'] -is [string] -and $authClaim['chatgpt_plan_type']) {
                         $plan = $authClaim['chatgpt_plan_type']
+                    }
+                    if (-not $planActiveUntil -and $authClaim['chatgpt_subscription_active_until'] -is [string] -and $authClaim['chatgpt_subscription_active_until'].Trim()) {
+                        $planActiveUntil = $authClaim['chatgpt_subscription_active_until'].Trim()
+                    }
+                    if (-not $accountId -and $authClaim['chatgpt_account_id'] -is [string] -and $authClaim['chatgpt_account_id'].Trim()) {
+                        $accountId = $authClaim['chatgpt_account_id'].Trim()
+                    }
+                    if (-not $userId -and $authClaim['chatgpt_user_id'] -is [string] -and $authClaim['chatgpt_user_id'].Trim()) {
+                        $userId = $authClaim['chatgpt_user_id'].Trim()
                     }
                 }
             }
         }
-        if (-not $email -and -not $mode) { return $null }
-        return [pscustomobject]@{ Email = $email; Plan = $plan; AuthMode = $mode }
+        if (-not $email -and -not $mode -and -not $accountId) { return $null }
+        return [pscustomobject]@{
+            Email           = $email
+            Plan            = $plan
+            PlanActiveUntil = $planActiveUntil
+            AccountId       = $accountId
+            UserId          = $userId
+            AuthMode        = $mode
+        }
     }
     catch { Write-Trace "Could not read account metadata from ${file}: $($_.Exception.Message)" }
     return $null
@@ -2382,21 +2424,22 @@ function Invoke-Show($Cfg) {
     $envShown = [ordered]@{}
     foreach ($k in @($v.Env.Keys | Sort-Object)) { $envShown[$k] = if ($null -eq $v.Env[$k]) { '(removed)' } else { Format-Secret $k $v.Env[$k] } }
     $info = [ordered]@{
-        name            = $v.Name
-        email           = $v.Email
-        aliases         = @($v.Aliases)
-        signedInAs      = if ($acc) { $acc.Email } else { $null }
-        plan            = if ($acc) { $acc.Plan } else { $null }
-        userDataDir     = if ($v.IsDefault) { '(app default)' } else { $v.UserDataDir }
-        codexHomeDir    = $v.EffectiveCodexDir
-        sharesCodexHome = $v.SharesCodexHome
-        env             = $envShown
-        args            = @($v.Args)
-        notes           = $v.Notes
-        running         = @($pids)
-        codexServerPids = @($codexPids)
-        lastLaunched    = if ($st -is [Collections.IDictionary]) { Format-When $st['lastLaunched'] } else { '' }
-        lastAppVersion  = if ($st -is [Collections.IDictionary]) { $st['lastAppVersion'] } else { $null }
+        name              = $v.Name
+        email             = $v.Email
+        aliases           = @($v.Aliases)
+        signedInAs        = if ($acc) { $acc.Email } else { $null }
+        plan              = if ($acc) { $acc.Plan } else { $null }
+        plan_active_until = if ($acc) { $acc.PlanActiveUntil } else { $null }
+        userDataDir       = if ($v.IsDefault) { '(app default)' } else { $v.UserDataDir }
+        codexHomeDir      = $v.EffectiveCodexDir
+        sharesCodexHome   = $v.SharesCodexHome
+        env               = $envShown
+        args              = @($v.Args)
+        notes             = $v.Notes
+        running           = @($pids)
+        codexServerPids   = @($codexPids)
+        lastLaunched      = if ($st -is [Collections.IDictionary]) { Format-When $st['lastLaunched'] } else { '' }
+        lastAppVersion    = if ($st -is [Collections.IDictionary]) { $st['lastAppVersion'] } else { $null }
     }
     if ($Json) { $info | ConvertTo-Json -Depth 5; return }
     foreach ($k in $info.Keys) {
@@ -2407,6 +2450,10 @@ function Invoke-Show($Cfg) {
     }
     if ($v.Email -and $info.signedInAs -and $v.Email -ine $info.signedInAs) {
         Write-Warn "Configured for $($v.Email), but Codex in this profile is signed in as $($info.signedInAs)."
+    }
+    if ($acc -and $acc.PlanActiveUntil) {
+        $expWarn = Get-PlanExpiryWarning $acc.PlanActiveUntil
+        if ($expWarn) { Write-Warn "Codex $expWarn." }
     }
 }
 
@@ -3142,6 +3189,7 @@ function Invoke-Doctor($Cfg, $ReadResult) {
     $views = @(Get-AllProfileViews $Cfg)
     $instances = @(Get-ChatGptInstances)
     $states = Get-ConsoleAttachment @($instances | ForEach-Object { $_.Pid })
+    $accountOwners = @{}
     foreach ($v in $views) {
         $tag = "profile '$($v.Name)'"
         $run = @($instances | Where-Object { Test-InstanceMatch $_ $v })
@@ -3167,9 +3215,31 @@ function Invoke-Doctor($Cfg, $ReadResult) {
         elseif ($run.Count) { Write-Ok "${tag}: running (pid $($run[0].Pid))." }
         $acc = Get-DetectedAccount $v
         $det = if ($acc) { $acc.Email } else { $null }
-        $planText = if ($acc -and $acc.Plan) { " ($($acc.Plan))" } else { '' }
+        $planParts = [Collections.Generic.List[string]]::new()
+        if ($acc -and $acc.Plan) { $planParts.Add($acc.Plan) }
+        if ($acc -and $acc.PlanActiveUntil) { $planParts.Add("plan_active_until $($acc.PlanActiveUntil)") }
+        $planText = if ($planParts.Count) { " ($($planParts -join ', '))" } else { '' }
+        $sharedNonDefault = $v.SharesCodexHome -and -not $v.IsDefault
         if ($v.Email -and $det -and $v.Email -ine $det) { Write-Warn "${tag}: configured for $($v.Email), but Codex there is signed in as $det$planText." }
-        elseif ($det -and -not ($v.SharesCodexHome -and -not $v.IsDefault)) { Write-Ok "${tag}: Codex signed in as $det$planText." }
+        elseif ($det -and -not $sharedNonDefault) { Write-Ok "${tag}: Codex signed in as $det$planText." }
+        if ($acc -and $acc.PlanActiveUntil -and -not $sharedNonDefault) {
+            $expWarn = Get-PlanExpiryWarning $acc.PlanActiveUntil
+            if ($expWarn) { Write-Warn "${tag}: Codex $expWarn." }
+        }
+        if ($acc -and $acc.AccountId -and -not $sharedNonDefault) {
+            $aidKey = $acc.AccountId.ToLowerInvariant()
+            if (-not $accountOwners.ContainsKey($aidKey)) { $accountOwners[$aidKey] = [Collections.Generic.List[object]]::new() }
+            $accountOwners[$aidKey].Add([pscustomobject]@{ Name = $v.Name; UserId = $acc.UserId })
+        }
+    }
+    foreach ($aid in @($accountOwners.Keys | Sort-Object)) {
+        $owners = @($accountOwners[$aid])
+        if ($owners.Count -gt 1) {
+            $names = ($owners | ForEach-Object { "'$($_.Name)'" }) -join ', '
+            $distinctUsers = @($owners | Where-Object { $_.UserId } | ForEach-Object { $_.UserId.ToLowerInvariant() } | Select-Object -Unique)
+            $kind = if ($distinctUsers.Count -gt 1) { ' (shared workspace, different users)' } else { ' (identity collision: same account signed into multiple profiles)' }
+            Write-Warn "profiles $names decode to the same chatgpt_account_id$kind."
+        }
     }
     foreach ($i in $instances) {
         if (-not @($views | Where-Object { Test-InstanceMatch $i $_ }).Count) {

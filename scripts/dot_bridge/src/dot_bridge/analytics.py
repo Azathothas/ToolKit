@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Zero-PII local token/quota analytics ledger, unified model discovery, and quota preflight.
 
 Stores append-only turn telemetry at `<codex_home>/.dot_bridge/analytics.jsonl` behind a
@@ -21,7 +22,13 @@ from typing import Any
 
 from filelock import FileLock
 
-from .asb import AsbClient, extract_models_from_response
+from .asb import (
+    DEFAULT_ASB_EFFORT,
+    DEFAULT_ASB_MODEL,
+    MAX_MODEL_CONTEXT_WINDOW,
+    AsbClient,
+    extract_models_from_response,
+)
 from .backend import DotsBackendClient
 from .errors import BridgeError, ValidationError, redact_text
 
@@ -431,6 +438,12 @@ def merge_models(asb_res: dict[str, Any] | None, wham_res: dict[str, Any] | None
             entry["display_name"] = str(m["displayName"])
         if m.get("defaultReasoningEffort"):
             entry["default_effort"] = str(m["defaultReasoningEffort"]).lower()
+        asb_cw = m.get("contextWindow") if "contextWindow" in m else m.get("context_window")
+        asb_mcw = m.get("maxContextWindow") if "maxContextWindow" in m else m.get("max_context_window")
+        if isinstance(asb_cw, (int, float)) and not isinstance(asb_cw, bool) and asb_cw > 0:
+            entry["context_window"] = int(asb_cw)
+        if isinstance(asb_mcw, (int, float)) and not isinstance(asb_mcw, bool) and asb_mcw > 0:
+            entry["max_context_window"] = int(asb_mcw)
 
         eff_raw = m.get("supportedReasoningEfforts")
         eff_vals = eff_raw.get("values") if isinstance(eff_raw, dict) else eff_raw
@@ -501,6 +514,124 @@ def merge_models(asb_res: dict[str, Any] | None, wham_res: dict[str, Any] | None
     return [by_id[mid] for mid in order]
 
 
+DEFAULT_MODEL_CACHE_TTL = 300.0
+
+
+class ModelCapabilityResolver:
+    """Cached dynamic model-capability resolver (ZERO SPOF, offline-safe).
+
+    Resolves:
+    - Default model: explicit > DOT_BRIDGE_MODEL > first discovered visible model > offline fallback.
+    - Default context window: explicit > DOT_BRIDGE_CONTEXT_WINDOW ('default' opts out) >
+      highest offered max_context_window (or context_window) for the target model.
+    - Default effort: explicit > 'medium', degrading gracefully if unsupported by the model.
+    """
+
+    def __init__(
+        self,
+        backend: DotsBackendClient | None,
+        asb: AsbClient | None,
+        *,
+        cache_ttl: float = DEFAULT_MODEL_CACHE_TTL,
+    ) -> None:
+        self.backend = backend
+        self.asb = asb
+        self.cache_ttl = max(1.0, float(cache_ttl))
+        self.empty_cache_ttl = min(5.0, self.cache_ttl)
+        self._lock = threading.Lock()
+        self._cached_at: float = 0.0
+        self._models: list[dict[str, Any]] | None = None
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._cached_at = 0.0
+            self._models = None
+
+    def get_catalog(self, *, use_cache: bool = True) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        if use_cache:
+            with self._lock:
+                if self._models is not None:
+                    ttl = self.cache_ttl if self._models else self.empty_cache_ttl
+                    if (now - self._cached_at) < ttl:
+                        return list(self._models)
+
+        asb_res: dict[str, Any] | None = None
+        wham_res: dict[str, Any] | None = None
+        if self.asb is not None:
+            try:
+                asb_res = self.asb.list_models()
+            except Exception:
+                asb_res = None
+        if self.backend is not None:
+            try:
+                wham_res = self.backend.get_wham_models()
+            except Exception:
+                wham_res = None
+        merged = merge_models(asb_res, wham_res)
+        with self._lock:
+            self._cached_at = now
+            self._models = list(merged)
+        return merged
+
+    def resolve(
+        self,
+        *,
+        model: str | None = None,
+        effort: str | None = None,
+        context_window: int | str | None = None,
+    ) -> tuple[str, str, int | None]:
+        """Return (effective_model, effective_effort, effective_context_window)."""
+        catalog = self.get_catalog(use_cache=True)
+        by_id = {str(m["id"]): m for m in catalog if m.get("id")}
+        visible = [m for m in catalog if m.get("visibility") != "hide" and m.get("id")]
+
+        env_model = (os.environ.get("DOT_BRIDGE_MODEL") or "").strip() or None
+        effective_model = (model or "").strip() or env_model
+        if not effective_model:
+            if DEFAULT_ASB_MODEL in by_id:
+                effective_model = DEFAULT_ASB_MODEL
+            elif visible:
+                effective_model = str(visible[0]["id"])
+            else:
+                effective_model = DEFAULT_ASB_MODEL
+
+        entry = by_id.get(effective_model)
+
+        # Effort resolution: explicit > 'medium', degrading gracefully if model omits 'medium'.
+        effective_effort = (effort or "").strip().lower()
+        if not effective_effort:
+            supported = [str(e).lower() for e in (entry.get("supported_efforts") or [])] if entry else []
+            if not supported or DEFAULT_ASB_EFFORT in supported:
+                effective_effort = DEFAULT_ASB_EFFORT
+            else:
+                fallback_eff = str(entry.get("default_effort") or "").lower() if entry else ""
+                effective_effort = fallback_eff if fallback_eff in supported else supported[0]
+
+        # Context window resolution: explicit int > 'default' opt-out > env > highest offered for model.
+        effective_cw: int | None
+        if isinstance(context_window, str) and context_window.strip().lower() == "default":
+            effective_cw = None
+        elif isinstance(context_window, int) and not isinstance(context_window, bool):
+            effective_cw = context_window
+        else:
+            env_cw = (os.environ.get("DOT_BRIDGE_CONTEXT_WINDOW") or "").strip().lower()
+            if env_cw == "default":
+                effective_cw = None
+            elif env_cw.isdigit():
+                effective_cw = max(32_000, min(int(env_cw), MAX_MODEL_CONTEXT_WINDOW))
+            elif entry is not None:
+                raw_max = entry.get("max_context_window") or entry.get("context_window")
+                if isinstance(raw_max, (int, float)) and int(raw_max) >= 32_000:
+                    effective_cw = min(int(raw_max), MAX_MODEL_CONTEXT_WINDOW)
+                else:
+                    effective_cw = None
+            else:
+                effective_cw = None
+
+        return effective_model, effective_effort, effective_cw
+
+
 def discover_unified_models(
     backend: DotsBackendClient,
     asb: AsbClient,
@@ -526,6 +657,133 @@ def discover_unified_models(
     out: dict[str, Any] = {"models": merged, "count": len(merged)}
     if warnings:
         out["warnings"] = warnings
+    return out
+
+
+FIVE_HOUR_WINDOW_MAX_SECONDS = 21600  # 6 hours (<= 360 min) -> 5h slot; > 6 hours -> weekly slot
+FIVE_HOUR_WINDOW_MAX_MINUTES = 360
+
+
+def _clamp_pct(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float, str)):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if f != f:  # NaN
+        return None
+    return round(max(0.0, min(100.0, f)), 2)
+
+
+def _compute_reset_iso(
+    reset_at: Any = None, reset_after_seconds: Any = None, *, now: float | None = None
+) -> str | None:
+    cur = time.time() if now is None else now
+    if isinstance(reset_at, str) and reset_at.strip():
+        raw = reset_at.strip()
+        if raw.isdigit():
+            try:
+                return dt.datetime.fromtimestamp(int(raw), tz=dt.UTC).isoformat().replace("+00:00", "Z")
+            except (OSError, ValueError):
+                return None
+        return raw
+    if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool) and reset_at > 0:
+        try:
+            return dt.datetime.fromtimestamp(float(reset_at), tz=dt.UTC).isoformat().replace("+00:00", "Z")
+        except (OSError, ValueError):
+            return None
+    if isinstance(reset_after_seconds, (int, float, str)) and not isinstance(reset_after_seconds, bool):
+        try:
+            delta = float(reset_after_seconds)
+            if delta == delta and delta >= 0:
+                return dt.datetime.fromtimestamp(cur + delta, tz=dt.UTC).isoformat().replace("+00:00", "Z")
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def _parse_window_entry(
+    win: dict[str, Any],
+    *,
+    now: float | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Classify one rate-limit window by duration (<=21600s -> five_hour, else weekly)."""
+    if not isinstance(win, dict) or not win:
+        return None
+    pct = _clamp_pct(win.get("used_percent") if "used_percent" in win else win.get("usedPercent"))
+    dur_s_raw = win.get("limit_window_seconds")
+    if dur_s_raw is None:
+        dur_s_raw = win.get("limitWindowSeconds")
+    if dur_s_raw is None:
+        mins_raw = win.get("window_minutes") if "window_minutes" in win else win.get("windowDurationMins")
+        if isinstance(mins_raw, (int, float)) and not isinstance(mins_raw, bool):
+            dur_s_raw = int(mins_raw) * 60
+    dur_s = (
+        int(dur_s_raw)
+        if isinstance(dur_s_raw, (int, float)) and not isinstance(dur_s_raw, bool) and dur_s_raw > 0
+        else None
+    )
+    reset_iso = _compute_reset_iso(
+        win.get("reset_at") if "reset_at" in win else win.get("resetsAt"),
+        win.get("reset_after_seconds") if "reset_after_seconds" in win else win.get("resetAfterSeconds"),
+        now=now,
+    )
+    if pct is None and dur_s is None and reset_iso is None:
+        return None
+    slot = "five_hour" if (dur_s is not None and dur_s <= FIVE_HOUR_WINDOW_MAX_SECONDS) else "weekly"
+    return slot, {
+        "used_percent": pct,
+        "window_seconds": dur_s,
+        "reset_at": reset_iso,
+    }
+
+
+def parse_codex_rate_limit_headers(
+    headers: dict[str, str],
+    *,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """Parse inline `x-codex-*` rate-limit headers into duration-classified slots (ignoring imagegen*)."""
+    if not headers:
+        return None
+    low = {k.lower(): v for k, v in headers.items()}
+    active_limit = (low.get("x-codex-active-limit") or "").strip().lower()
+    if active_limit.startswith("imagegen"):
+        return None
+
+    slots: dict[str, dict[str, Any]] = {}
+    for prefix in ("primary", "secondary"):
+        pct = _clamp_pct(low.get(f"x-codex-{prefix}-used-percent"))
+        mins_raw = low.get(f"x-codex-{prefix}-window-minutes")
+        mins: int | None = None
+        if mins_raw and mins_raw.strip().isdigit():
+            mins = int(mins_raw.strip())
+        reset_iso = _compute_reset_iso(
+            low.get(f"x-codex-{prefix}-reset-at"),
+            low.get(f"x-codex-{prefix}-reset-after-seconds"),
+            now=now,
+        )
+        if pct is None and mins is None and reset_iso is None:
+            continue
+        slot = (
+            "five_hour"
+            if (mins is not None and mins <= FIVE_HOUR_WINDOW_MAX_MINUTES)
+            else ("five_hour" if (mins is None and prefix == "primary") else "weekly")
+        )
+        slots[slot] = {
+            "used_percent": pct,
+            "window_seconds": mins * 60 if mins is not None else None,
+            "reset_at": reset_iso,
+        }
+
+    if not slots:
+        return None
+    out: dict[str, Any] = {"slots": slots}
+    if active_limit:
+        out["active_limit"] = active_limit
+    if "x-codex-credits-has-credits" in low:
+        out["has_credits"] = low["x-codex-credits-has-credits"].strip().lower() == "true"
     return out
 
 
@@ -565,9 +823,32 @@ class QuotaInspector:
         limit_reached: bool | None = None
         primary_used_pct: float | None = None
         secondary_used_pct: float | None = None
+        five_hour_window: dict[str, Any] | None = None
+        weekly_window: dict[str, Any] | None = None
         plan_type: str | None = None
         rate_limit_type: str | None = None
         source = "none"
+
+        def _ingest_windows(raw_windows: list[tuple[str, dict[str, Any]]]) -> None:
+            nonlocal five_hour_window, weekly_window, primary_used_pct, secondary_used_pct
+            for fallback_name, win in raw_windows:
+                if not isinstance(win, dict) or not win:
+                    continue
+                pct_val = _clamp_pct(win.get("used_percent") if "used_percent" in win else win.get("usedPercent"))
+                if fallback_name == "primary" and pct_val is not None:
+                    primary_used_pct = pct_val
+                elif fallback_name == "secondary" and pct_val is not None:
+                    secondary_used_pct = pct_val
+                parsed = _parse_window_entry(win)
+                if parsed is not None:
+                    slot, info = parsed
+                    if info["window_seconds"] is None:
+                        # Fall back to positional hint only when duration is absent.
+                        slot = "five_hour" if fallback_name == "primary" else "weekly"
+                    if slot == "five_hour":
+                        five_hour_window = info
+                    else:
+                        weekly_window = info
 
         try:
             wham = self.backend.get_usage()
@@ -580,10 +861,7 @@ class QuotaInspector:
                 limit_reached = bool(rl["limit_reached"])
             pw = rl.get("primary_window") if isinstance(rl.get("primary_window"), dict) else {}
             sw = rl.get("secondary_window") if isinstance(rl.get("secondary_window"), dict) else {}
-            if isinstance(pw.get("used_percent"), (int, float)):
-                primary_used_pct = float(pw["used_percent"])
-            if isinstance(sw.get("used_percent"), (int, float)):
-                secondary_used_pct = float(sw["used_percent"])
+            _ingest_windows([("primary", pw), ("secondary", sw)])
             rate_limit_type = wham.get("rate_limit_reached_type")
         except BridgeError:
             try:
@@ -592,24 +870,53 @@ class QuotaInspector:
                 rl = asb_rl.get("rateLimits") if isinstance(asb_rl.get("rateLimits"), dict) else asb_rl
                 pw = rl.get("primary") if isinstance(rl.get("primary"), dict) else {}
                 sw = rl.get("secondary") if isinstance(rl.get("secondary"), dict) else {}
-                if isinstance(pw.get("usedPercent"), (int, float)):
-                    primary_used_pct = float(pw["usedPercent"])
+                _ingest_windows([("primary", pw), ("secondary", sw)])
+                if primary_used_pct is not None:
                     allowed = primary_used_pct < 100.0
                     limit_reached = primary_used_pct >= 100.0
-                if isinstance(sw.get("usedPercent"), (int, float)):
-                    secondary_used_pct = float(sw["usedPercent"])
             except BridgeError:
                 pass
 
-        snap = {
+        # Enrich passively from inline x-codex-* headers captured on recent backend responses (zero extra calls).
+        inline_parsed: dict[str, Any] | None = None
+        get_hdrs = getattr(self.backend, "get_last_codex_rate_limit_headers", None)
+        if callable(get_hdrs):
+            hdrs, hdr_ts = get_hdrs()
+            if hdrs and (now - hdr_ts) <= max(self.cache_ttl * 3.0, 60.0):
+                inline_parsed = parse_codex_rate_limit_headers(hdrs)
+                if inline_parsed:
+                    slots = inline_parsed["slots"]
+                    if five_hour_window is None and "five_hour" in slots:
+                        five_hour_window = slots["five_hour"]
+                    if weekly_window is None and "weekly" in slots:
+                        weekly_window = slots["weekly"]
+                    if (
+                        primary_used_pct is None
+                        and five_hour_window
+                        and five_hour_window.get("used_percent") is not None
+                    ):
+                        primary_used_pct = five_hour_window["used_percent"]
+                    if secondary_used_pct is None and weekly_window and weekly_window.get("used_percent") is not None:
+                        secondary_used_pct = weekly_window["used_percent"]
+                    if source == "none":
+                        source = "x_codex_headers"
+                        if primary_used_pct is not None:
+                            allowed = primary_used_pct < 100.0
+                            limit_reached = primary_used_pct >= 100.0
+
+        snap: dict[str, Any] = {
             "source": source,
             "plan_type": plan_type,
             "allowed": True if allowed is None else allowed,
             "limit_reached": False if limit_reached is None else limit_reached,
             "primary_used_percent": primary_used_pct,
             "secondary_used_percent": secondary_used_pct,
+            "five_hour_window": five_hour_window,
+            "weekly_window": weekly_window,
             "rate_limit_reached_type": rate_limit_type,
         }
+        if inline_parsed:
+            snap["inline_headers"] = inline_parsed
         with self._lock:
             self._cached_at = now
             self._cached_preflight = dict(snap)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Opt-in Agent Client Protocol (ACP) stdio adapter (`dot_bridge acp`).
 
 Implements ACP JSON-RPC (`initialize`, `session/new`, `session/prompt`, `session/cancel`)
@@ -19,11 +20,11 @@ from typing import Any
 
 from . import __version__
 from .analytics import AnalyticsLedger
-from .asb import DEFAULT_ASB_EFFORT, AsbClient
+from .asb import AsbClient
 from .backend import DotsBackendClient
 from .delegate import DelegationManager
-from .errors import BridgeError, redact_text
-from .sessions import ProjectSessionManager
+from .errors import BridgeError, ValidationError, redact_text
+from .sessions import ProjectSessionManager, parse_context_window_arg
 from .ws import DotsWsClient
 
 ACP_PROTOCOL_VERSION = 1
@@ -35,8 +36,8 @@ class AcpSession:
     mode: str = "subagent"  # subagent | room
     dot: str | None = None
     model: str | None = None
-    effort: str = DEFAULT_ASB_EFFORT
-    context_window: int | None = None
+    effort: str | None = None
+    context_window: int | str | None = None
     project_id: str | None = None
     thread_id: str | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
@@ -58,8 +59,8 @@ class AcpAdapter:
         default_mode: str = "subagent",
         default_dot: str | None = None,
         default_model: str | None = None,
-        default_effort: str = DEFAULT_ASB_EFFORT,
-        default_context_window: int | None = None,
+        default_effort: str | None = None,
+        default_context_window: int | str | None = None,
     ) -> None:
         self.backend = backend
         self.asb = asb
@@ -84,8 +85,10 @@ class AcpAdapter:
         self.default_model = default_model
         self.default_effort = default_effort
         self.default_context_window = default_context_window
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
         self._sessions: dict[str, AcpSession] = {}
+        self._active: dict[str, str | None] = {}
+        self._interrupts: dict[str, str | None] = {}
 
     def cancel_all_sessions(self) -> None:
         with self._lock:
@@ -139,15 +142,24 @@ class AcpAdapter:
             mode = str(params.get("mode") or self.default_mode)
             if mode not in ("subagent", "room"):
                 return _acp_error(req_id, -32602, f"Unsupported mode {mode!r}; expected 'subagent' or 'room'.")
+            raw_eff = params.get("effort")
+            eff_val = (str(raw_eff).strip() or None) if raw_eff is not None else self.default_effort
+            raw_cw = (
+                params.get("contextWindow")
+                if "contextWindow" in params
+                else params.get("context_window", self.default_context_window)
+            )
+            try:
+                cw_val = parse_context_window_arg(raw_cw, field_name="contextWindow")
+            except ValidationError as exc:
+                return _acp_error(req_id, -32602, str(exc))
             sess = AcpSession(
                 session_id=sid,
                 mode=mode,
                 dot=params.get("dot") or self.default_dot,
                 model=params.get("model") or self.default_model,
-                effort=str(params.get("effort") or self.default_effort),
-                context_window=params.get("contextWindow")
-                or params.get("context_window")
-                or self.default_context_window,
+                effort=eff_val,
+                context_window=cw_val,
                 project_id=params.get("projectId") or params.get("project_id"),
             )
             with self._lock:
@@ -166,7 +178,11 @@ class AcpAdapter:
 
             # Serialize turns per session so concurrent prompts never race cancel_event or thread_id.
             with sess.prompt_lock:
-                sess.cancel_event.clear()
+                with self._lock:
+                    self._lock.wait_for(lambda: session_id not in self._interrupts)
+                    sess.cancel_event = threading.Event()
+                    turn_event = sess.cancel_event
+                    self._active[session_id] = None
 
                 def _emit_chunk(text: str) -> None:
                     if emit_notification and text:
@@ -186,6 +202,22 @@ class AcpAdapter:
 
                 def _record_thread(tid: str) -> None:
                     with self._lock:
+
+                        def _current() -> bool:
+                            return (
+                                sess.cancel_event is turn_event
+                                and session_id in self._active
+                                and not turn_event.is_set()
+                            )
+
+                        # A cancelled or superseded callback cannot claim another turn's thread.
+                        self._lock.wait_for(lambda: not _current() or tid not in self._interrupts.values())
+                        if not _current():
+                            return
+                        for sid, owned in self._active.items():
+                            if owned == tid:
+                                self._active[sid] = None
+                        self._active[session_id] = tid
                         sess.thread_id = tid
 
                 try:
@@ -205,10 +237,10 @@ class AcpAdapter:
                         if proj_res.get("thread_id"):
                             with self._lock:
                                 sess.thread_id = str(proj_res["thread_id"])
-                        st = str(proj_res.get("status") or "completed")
-                        stop_reason = (
-                            "cancelled" if st == "cancelled" else ("timeout" if st == "timeout" else "end_turn")
-                        )
+                        st = proj_res.get("status")
+                        if st not in ("completed", "cancelled", "timeout"):
+                            return _acp_error(req_id, -32000, str(proj_res.get("error") or "Project turn failed"))
+                        stop_reason = "end_turn" if st == "completed" else st
                         return {
                             "jsonrpc": "2.0",
                             "id": req_id,
@@ -268,8 +300,10 @@ class AcpAdapter:
                         stop_reason = "cancelled"
                     elif turn.status == "timeout":
                         stop_reason = "timeout"
-                    else:
+                    elif turn.status == "completed":
                         stop_reason = "end_turn"
+                    else:
+                        return _acp_error(req_id, -32000, str(getattr(turn, "error", None) or "Subagent turn failed"))
                     return {
                         "jsonrpc": "2.0",
                         "id": req_id,
@@ -277,22 +311,32 @@ class AcpAdapter:
                     }
                 except BridgeError as exc:
                     return _acp_error(req_id, -32000, str(exc))
+                finally:
+                    with self._lock:
+                        self._active.pop(session_id, None)
 
         return _acp_error(req_id, -32601, f"Method not found: {method}")
 
     def _cancel_session(self, session_id: str) -> None:
         with self._lock:
             sess = self._sessions.get(session_id)
-            active_thread_id = sess.thread_id if sess is not None else None
-        if sess is None:
-            return
-        sess.cancel_event.set()
-        self.delegates.cancel_by_request(session_id)
-        if active_thread_id:
-            try:
-                self.asb.interrupt_turn(active_thread_id)
-            except Exception:
-                pass
+            if sess is None or session_id not in self._active or sess.cancel_event.is_set():
+                return
+            sess.cancel_event.set()
+            tid = self._active[session_id]
+            self._interrupts[session_id] = tid
+        try:
+            if sess.mode == "room" and not sess.project_id:
+                self.delegates.cancel_by_request(session_id)
+            if tid:
+                try:
+                    self.asb.interrupt_turn(tid)
+                except Exception:
+                    pass
+        finally:
+            with self._lock:
+                self._interrupts.pop(session_id, None)
+                self._lock.notify_all()
 
 
 def _extract_acp_prompt(prompt: Any) -> str:

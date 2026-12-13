@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Plane 2 Codex Cloud ASB gRPC/NDJSON client (https://codex-cloud-backend.chatgpt.com/grpc).
 
 Speaks the verified `/oaiproto.codex_app_server_backend.*` protobuf-JSON wire protocol:
@@ -37,13 +38,17 @@ from .errors import (
     ValidationError,
     redact_text,
 )
+from .result_recovery import _extract_text_from_turn_items, _message_text
+from .runtime_env import codex_desktop_user_agent, make_httpx_client
 
 DEFAULT_ASB_URL = "https://codex-cloud-backend.chatgpt.com/grpc"
-DEFAULT_ASB_USER_AGENT = "Codex Desktop/26.1201.41126 (Windows; x86_64)"
+DEFAULT_ASB_USER_AGENT = "Codex Desktop/26.1209.2770.0 (Windows; x86_64)"
 DEFAULT_ASB_ORIGINATOR = "Codex Desktop"
 DEFAULT_ASB_MODEL = "gpt-6.2-sol"
 DEFAULT_ASB_EFFORT = "medium"
 MAX_MODEL_CONTEXT_WINDOW = 872_000
+MAX_RETRY_AFTER_SECONDS = 86400.0
+RETRYABLE_ASB_STATUS: frozenset[int] = frozenset({408, 425, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530})
 DEFAULT_SANDBOX_MODE = "SANDBOX_MODE_READ_ONLY"
 DEFAULT_APPROVAL_POLICY = "ASK_FOR_APPROVAL_STRING_ON_REQUEST"
 DANGER_SANDBOX_MODE = "SANDBOX_MODE_DANGER_FULL_ACCESS"
@@ -229,10 +234,25 @@ def _is_usage_limit_error(status_code: int | None, codex_error_info: str | None,
     )
 
 
+def _parse_asb_retry_after(header_val: str | None) -> float | None:
+    if not header_val:
+        return None
+    raw = header_val.strip()
+    try:
+        secs = float(raw)
+        if secs != secs:
+            return None
+        return min(max(0.0, secs), MAX_RETRY_AFTER_SECONDS)
+    except ValueError:
+        return None
+
+
 def _unwrap_asb_error(
     method: str,
     status_code: int | None,
     raw_body: str | dict[str, Any],
+    *,
+    retry_after: float | None = None,
 ) -> AsbRpcError:
     """Extract readable RPC error message & code, returning typed subclasses when applicable."""
     parsed: dict[str, Any] | None = raw_body if isinstance(raw_body, dict) else None
@@ -280,6 +300,7 @@ def _unwrap_asb_error(
             rpc_code=rpc_code,
             status_code=status_code,
             codex_error_info=codex_error_info,
+            retry_after=retry_after,
         )
     if _is_thread_not_found(status_code, rpc_code, clean_msg):
         return ThreadNotFoundError(
@@ -288,6 +309,7 @@ def _unwrap_asb_error(
             rpc_code=rpc_code,
             status_code=status_code,
             codex_error_info=codex_error_info,
+            retry_after=retry_after,
         )
     return AsbRpcError(
         full_msg,
@@ -295,6 +317,7 @@ def _unwrap_asb_error(
         rpc_code=rpc_code,
         status_code=status_code,
         codex_error_info=codex_error_info,
+        retry_after=retry_after,
     )
 
 
@@ -361,19 +384,21 @@ class AsbClient:
         auth: AuthManager,
         *,
         asb_url: str | None = None,
-        user_agent: str = DEFAULT_ASB_USER_AGENT,
+        user_agent: str | None = None,
         originator: str = DEFAULT_ASB_ORIGINATOR,
         timeout: float = 60.0,
         http_client: httpx.Client | None = None,
+        model_resolver: Any = None,
     ) -> None:
         self.auth = auth
         env_url = os.environ.get("DOT_BRIDGE_ASB_URL")
         self.asb_url = (asb_url or env_url or DEFAULT_ASB_URL).rstrip("/")
-        self.user_agent = user_agent
+        self.user_agent = user_agent or codex_desktop_user_agent()
         self.originator = originator
         self.timeout = timeout
+        self.model_resolver = model_resolver
         self._owns_client = http_client is None
-        self._client = http_client or httpx.Client(timeout=timeout, follow_redirects=False)
+        self._client = http_client or make_httpx_client(timeout=timeout, follow_redirects=False)
 
     def close(self) -> None:
         if self._owns_client:
@@ -410,6 +435,8 @@ class AsbClient:
         full_method = normalize_rpc_method(method)
         payload = {"method": full_method, "request": request or {}}
         refreshed = False
+        attempt = 0
+        max_retries = 2
         while True:
             headers, used_token = self._headers(accept="application/json")
             try:
@@ -419,6 +446,12 @@ class AsbClient:
                     headers=headers,
                     timeout=timeout or self.timeout,
                 )
+            except httpx.TimeoutException as exc:
+                raise AsbRpcError(
+                    f"ASB {full_method} timed out: {exc}",
+                    method=full_method,
+                    status_code=504,
+                ) from exc
             except httpx.HTTPError as exc:
                 raise AsbRpcError(f"ASB {full_method} transport error: {exc}", method=full_method) from exc
 
@@ -428,8 +461,17 @@ class AsbClient:
                 continue
             if resp.status_code == 401:
                 raise AuthError("ChatGPT login expired or rejected by ASB (HTTP 401).")
+            retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"))
+            if (
+                resp.status_code in RETRYABLE_ASB_STATUS
+                and attempt < max_retries
+                and (retry_after is None or retry_after <= 10.0)
+            ):
+                time.sleep(min(retry_after if retry_after is not None else (0.5 * (attempt + 1)), 5.0))
+                attempt += 1
+                continue
             if resp.status_code >= 400:
-                raise _unwrap_asb_error(full_method, resp.status_code, resp.text)
+                raise _unwrap_asb_error(full_method, resp.status_code, resp.text, retry_after=retry_after)
 
             try:
                 data = resp.json()
@@ -620,7 +662,16 @@ class AsbClient:
                     raise AuthError("ChatGPT login expired or rejected on ThreadService/Attach (HTTP 401).")
                 if resp.status_code >= 400:
                     body_text = resp.read().decode("utf-8", errors="replace")
-                    raise _unwrap_asb_error(full_method, resp.status_code, body_text)
+                    retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"))
+                    raise _unwrap_asb_error(full_method, resp.status_code, body_text, retry_after=retry_after)
+                ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                # Accept missing/empty Content-Type or streaming types; reject explicit HTML error pages.
+                if ctype in ("text/html", "application/xhtml+xml"):
+                    raise AsbRpcError(
+                        f"ASB ThreadService/Attach returned unexpected Content-Type: {ctype!r}",
+                        method=full_method,
+                        status_code=resp.status_code,
+                    )
                 if on_connected is not None:
                     on_connected()
                 for line in resp.iter_lines():
@@ -677,8 +728,8 @@ class AsbClient:
         *,
         thread_id: str | None = None,
         model: str | None = None,
-        effort: str = DEFAULT_ASB_EFFORT,
-        model_context_window: int | None = None,
+        effort: str | None = None,
+        model_context_window: int | str | None = None,
         ephemeral: bool = True,
         dynamic_tools: list[dict[str, Any]] | None = None,
         tool_handler: Callable[[str, dict[str, Any]], Any] | None = None,
@@ -699,9 +750,27 @@ class AsbClient:
         if not prompt.strip():
             raise ValidationError("prompt is required.")
         _validate_policy(sandbox_mode, approval_policy, allow_danger_sandbox=allow_danger_sandbox)
-        effective_model = model or DEFAULT_ASB_MODEL
-        effective_effort = _validate_effort(effort)
-        ctx_win = _validate_context_window(model_context_window)
+        resolver = getattr(self, "model_resolver", None)
+        if resolver is not None:
+            effective_model, resolved_effort, resolved_cw = resolver.resolve(
+                model=model,
+                effort=effort,
+                context_window=model_context_window,
+            )
+        else:
+            effective_model = (
+                (model or "").strip() or (os.environ.get("DOT_BRIDGE_MODEL") or "").strip() or DEFAULT_ASB_MODEL
+            )
+            resolved_effort = effort or DEFAULT_ASB_EFFORT
+            if isinstance(model_context_window, str) and model_context_window.strip().lower() == "default":
+                resolved_cw = None
+            elif isinstance(model_context_window, int) and not isinstance(model_context_window, bool):
+                resolved_cw = model_context_window
+            else:
+                env_cw = (os.environ.get("DOT_BRIDGE_CONTEXT_WINDOW") or "").strip().lower()
+                resolved_cw = int(env_cw) if env_cw.isdigit() else None
+        effective_effort = _validate_effort(resolved_effort)
+        ctx_win = _validate_context_window(resolved_cw)
         started_mono = time.monotonic()
 
         if thread_id:
@@ -775,6 +844,28 @@ class AsbClient:
         expected_turn_id: str | None = None
         pre_existing_turn_ids: set[str] = set()
         chunks: list[str] = []
+
+        snapshot_end = 0
+
+        def accept_snapshot(text: str | None, *, terminal: bool = False) -> None:
+            nonlocal snapshot_end
+            if not text or not text.strip():
+                if terminal and snapshot_end:
+                    # Match recover_result when a later message has only deltas.
+                    pending = "".join(chunks[snapshot_end:])
+                    if pending.strip():
+                        del chunks[:snapshot_end]
+                    else:
+                        del chunks[snapshot_end:]
+                return
+            previous = "".join(chunks)
+            if snapshot_end and len(chunks) > snapshot_end and not text.startswith(previous):
+                previous = "".join(chunks[snapshot_end:])
+            chunks[:] = [text]
+            snapshot_end = len(chunks)
+            if on_delta and text.startswith(previous) and len(text) > len(previous):
+                on_delta(text[len(previous) :])
+
         prior_text_before_reattach: str = ""
         reattach_stream_accum: str = ""
         usage: dict[str, Any] = {}
@@ -865,6 +956,11 @@ class AsbClient:
                 except queue.Empty:
                     continue
 
+                # Cancellation or expiry can win while get() blocks. Reuse the loop's
+                # cancellation-first interrupt path before accepting a late event.
+                if ephemeral and ((cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline):
+                    continue
+
                 if kind == "error":
                     raise payload
                 if kind == "eof":
@@ -876,20 +972,7 @@ class AsbClient:
                             if rec_status == "failed":
                                 raise _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, rec_err or {})
                             status = rec_status
-                            if rec_text:
-                                existing_joined = "".join(chunks)
-                                if not existing_joined:
-                                    chunks.append(rec_text)
-                                    if on_delta:
-                                        on_delta(rec_text)
-                                elif rec_text.startswith(existing_joined):
-                                    suffix = rec_text[len(existing_joined) :]
-                                    if suffix:
-                                        chunks.append(suffix)
-                                        if on_delta:
-                                            on_delta(suffix)
-                                elif len(rec_text) > len(existing_joined):
-                                    chunks = [rec_text]
+                            accept_snapshot(rec_text, terminal=status == "completed")
                             if rec_dur is not None:
                                 server_duration_ms = rec_dur
                             break
@@ -955,19 +1038,12 @@ class AsbClient:
                             if on_delta:
                                 on_delta(delta)
                 elif ev_type in ("itemCompleted", "agentMessage", "item/completed", "assistantMessage"):
-                    msg_text = _extract_completed_message_text(ev_body)
-                    if msg_text:
-                        existing_joined = "".join(chunks)
-                        if not existing_joined:
-                            chunks.append(msg_text)
-                            if on_delta:
-                                on_delta(msg_text)
-                        elif reattached and msg_text.startswith(existing_joined):
-                            suffix = msg_text[len(existing_joined) :]
-                            if suffix:
-                                chunks.append(suffix)
-                                if on_delta:
-                                    on_delta(suffix)
+                    accept_snapshot(
+                        _message_text(
+                            ev_body.get("item", ev_body),
+                            direct=ev_type in ("agentMessage", "assistantMessage"),
+                        )
+                    )
                 elif ev_type in ("threadTokenUsageUpdated", "tokenUsage", "thread/tokenUsage/updated"):
                     usage = _extract_usage(ev_body)
                 elif ev_type in ("itemToolCall", "serverRequest", "dynamicToolCall") or "dynamicToolCall" in ev_body:
@@ -1022,6 +1098,8 @@ class AsbClient:
                         status = "completed"
                     else:
                         status = raw_status
+                    if status == "completed":
+                        accept_snapshot(_extract_text_from_turn_items(turn_meta), terminal=True)
                     if isinstance(ev_body.get("usage"), dict):
                         usage = _extract_usage(ev_body["usage"])
                     break
@@ -1217,36 +1295,3 @@ def _extract_usage(body: dict[str, Any]) -> dict[str, Any]:
         result["model_context_window"] = mcw
         result["context_utilization_pct"] = round((inp / mcw) * 100.0, 2)
     return result
-
-
-def _extract_completed_message_text(body: dict[str, Any]) -> str:
-    if isinstance(body.get("text"), str):
-        return body["text"]
-    item = body.get("item") if isinstance(body.get("item"), dict) else body
-    if isinstance(item.get("agentMessage"), dict) and isinstance(item["agentMessage"].get("text"), str):
-        return item["agentMessage"]["text"]
-    if isinstance(item.get("text"), str):
-        return item["text"]
-    content = item.get("content")
-    if isinstance(content, list):
-        parts: list[str] = []
-        for entry in content:
-            if isinstance(entry, dict) and isinstance(entry.get("text"), str):
-                parts.append(entry["text"])
-        return "".join(parts)
-    return ""
-
-
-def _extract_text_from_turn_items(turn: dict[str, Any]) -> str:
-    items = turn.get("items")
-    if isinstance(items, dict) and isinstance(items.get("values"), list):
-        items = items["values"]
-    if not isinstance(items, list):
-        return ""
-    texts: list[str] = []
-    for item in items:
-        if isinstance(item, dict):
-            t = _extract_completed_message_text(item)
-            if t:
-                texts.append(t)
-    return "\n\n".join(texts)

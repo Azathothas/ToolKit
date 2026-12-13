@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Offline Phase 3 tests: P0 isolation/WS/lifecycle, P1 sessions/FIFO, P2 quota/failover, P3 analytics."""
 
 from __future__ import annotations

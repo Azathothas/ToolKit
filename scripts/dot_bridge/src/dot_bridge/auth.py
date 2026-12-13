@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """ChatGPT/Codex auth.json reader, JWT inspector, and safe single-flight token refresh.
 
 Reads $CODEX_HOME/auth.json fresh on every call so external rotations by Codex CLI
@@ -11,6 +12,7 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import os
 import shutil
@@ -24,11 +26,57 @@ from typing import Any
 import httpx
 from filelock import FileLock
 
-from .errors import AuthError
+from .errors import AuthError, BackendError
+from .runtime_env import codex_cli_user_agent, make_httpx_client, run_subprocess_tree_safe
 
 OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
-EXPIRY_SKEW_SECONDS = 60.0
+EXPIRY_SKEW_SECONDS = 300.0
+MAX_OAUTH_ERROR_BODY_BYTES = 32 * 1024
+
+TERMINAL_OAUTH_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "refresh_token_reused",
+        "refresh_token_expired",
+        "refresh_token_invalidated",
+        "token_revoked",
+        "token_invalidated",
+        "invalid_grant",
+    }
+)
+
+
+def _extract_oauth_error_code(resp: httpx.Response) -> str | None:
+    """Parse bounded (<=32 KiB) OAuth JSON error code without exposing body text."""
+    try:
+        raw = resp.content[:MAX_OAUTH_ERROR_BODY_BYTES]
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    err = data.get("error")
+    if isinstance(err, dict):
+        code = err.get("code") or err.get("type")
+        if isinstance(code, str) and code.strip():
+            return code.strip().lower()
+    if isinstance(err, str) and err.strip():
+        return err.strip().lower()
+    code = data.get("code")
+    return code.strip().lower() if isinstance(code, str) and code.strip() else None
+
+
+def _compute_days_until(iso_ts: str | None, *, now: float | None = None) -> float | None:
+    if not iso_ts:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.UTC)
+        cur = dt.datetime.fromtimestamp(time.time() if now is None else now, tz=dt.UTC)
+        return round((parsed - cur).total_seconds() / 86400.0, 2)
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -39,6 +87,8 @@ class JwtClaims:
     chatgpt_plan_type: str | None
     chatgpt_account_is_fedramp: bool
     exp: int | None
+    chatgpt_subscription_active_until: str | None = None
+    chatgpt_residency_requirement: str | None = None
 
     def is_expired(self, *, now: float | None = None, skew_seconds: float = EXPIRY_SKEW_SECONDS) -> bool:
         if self.exp is None:
@@ -46,8 +96,12 @@ class JwtClaims:
         current = time.time() if now is None else now
         return current >= (float(self.exp) - skew_seconds)
 
+    def plan_days_remaining(self, *, now: float | None = None) -> float | None:
+        return _compute_days_until(self.chatgpt_subscription_active_until, now=now)
+
     def to_safe_dict(self) -> dict[str, Any]:
-        return {
+        days_left = self.plan_days_remaining()
+        out: dict[str, Any] = {
             "email": self.email,
             "chatgpt_account_id": self.chatgpt_account_id,
             "chatgpt_user_id": self.chatgpt_user_id,
@@ -56,6 +110,12 @@ class JwtClaims:
             "exp": self.exp,
             "expired": self.is_expired(),
         }
+        if self.chatgpt_subscription_active_until:
+            out["plan_active_until"] = self.chatgpt_subscription_active_until
+            out["plan_days_remaining"] = days_left
+        if self.chatgpt_residency_requirement:
+            out["chatgpt_residency_requirement"] = self.chatgpt_residency_requirement
+        return out
 
 
 @dataclass(frozen=True)
@@ -95,27 +155,29 @@ def extract_claims(access_token: str, id_token: str | None = None) -> JwtClaims:
     payload = decode_jwt_payload(access_token)
     id_payload = decode_jwt_payload(id_token) if id_token else {}
 
-    auth_ns = payload.get("https://api.openai.com/auth")
-    if not isinstance(auth_ns, dict):
-        auth_ns = (
-            id_payload.get("https://api.openai.com/auth")
-            if isinstance(id_payload.get("https://api.openai.com/auth"), dict)
-            else {}
-        )
+    id_auth_ns = id_payload.get("https://api.openai.com/auth")
+    access_auth_ns = payload.get("https://api.openai.com/auth")
+    auth_ns: dict[str, Any] = {}
+    if isinstance(id_auth_ns, dict):
+        auth_ns.update({k: v for k, v in id_auth_ns.items() if v is not None})
+    if isinstance(access_auth_ns, dict):
+        auth_ns.update({k: v for k, v in access_auth_ns.items() if v is not None})
 
-    profile_ns = payload.get("https://api.openai.com/profile")
-    if not isinstance(profile_ns, dict):
-        profile_ns = (
-            id_payload.get("https://api.openai.com/profile")
-            if isinstance(id_payload.get("https://api.openai.com/profile"), dict)
-            else {}
-        )
+    id_profile_ns = id_payload.get("https://api.openai.com/profile")
+    access_profile_ns = payload.get("https://api.openai.com/profile")
+    profile_ns: dict[str, Any] = {}
+    if isinstance(id_profile_ns, dict):
+        profile_ns.update({k: v for k, v in id_profile_ns.items() if v is not None})
+    if isinstance(access_profile_ns, dict):
+        profile_ns.update({k: v for k, v in access_profile_ns.items() if v is not None})
 
     email = profile_ns.get("email") or payload.get("email") or id_payload.get("email")
     account_id = auth_ns.get("chatgpt_account_id")
     user_id = auth_ns.get("chatgpt_user_id")
     plan_type = auth_ns.get("chatgpt_plan_type")
     is_fedramp = bool(auth_ns.get("chatgpt_account_is_fedramp", False))
+    active_until = auth_ns.get("chatgpt_subscription_active_until")
+    residency = auth_ns.get("chatgpt_residency_requirement")
 
     exp_raw = payload.get("exp")
     exp = int(exp_raw) if isinstance(exp_raw, (int, float)) else None
@@ -127,6 +189,8 @@ def extract_claims(access_token: str, id_token: str | None = None) -> JwtClaims:
         chatgpt_plan_type=str(plan_type) if isinstance(plan_type, str) and plan_type else None,
         chatgpt_account_is_fedramp=is_fedramp,
         exp=exp,
+        chatgpt_subscription_active_until=str(active_until) if isinstance(active_until, str) and active_until else None,
+        chatgpt_residency_requirement=str(residency) if isinstance(residency, str) and residency else None,
     )
 
 
@@ -224,10 +288,15 @@ class AuthManager:
     def read(self, *, refresh_if_expired: bool = True) -> AuthCredentials:
         creds = load_auth_file(self.codex_home)
         if refresh_if_expired and creds.claims.is_expired():
-            return self.refresh(previous_access_token=creds.access_token)
+            return self.refresh(previous_access_token=creds.access_token, refresh_reason="proactive_expiry")
         return creds
 
-    def refresh(self, *, previous_access_token: str | None = None) -> AuthCredentials:
+    def refresh(
+        self,
+        *,
+        previous_access_token: str | None = None,
+        refresh_reason: str = "unauthorized_recovery",
+    ) -> AuthCredentials:
         """Single-flight refresh.
 
         Uses dot_bridge_refresh.lock around Strategy 1 (`codex app-server`) so the child
@@ -278,7 +347,7 @@ class AuthManager:
                     and not latest.claims.is_expired()
                 ):
                     return latest
-                return self._refresh_direct_oauth(latest)
+                return self._refresh_direct_oauth(latest, refresh_reason=refresh_reason)
 
     def _find_codex_binary(self) -> str | None:
         if self.codex_bin is not None:
@@ -314,16 +383,11 @@ class AuthManager:
             + "\n"
         )
         try:
-            proc = subprocess.run(
+            proc = run_subprocess_tree_safe(
                 [codex_exe, "app-server"],
-                input=requests_payload,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                capture_output=True,
+                input_text=requests_payload,
                 env=env,
-                timeout=20,
-                check=False,
+                timeout=20.0,
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -336,50 +400,89 @@ class AuthManager:
             return None
         return updated
 
-    def _refresh_direct_oauth(self, current: AuthCredentials) -> AuthCredentials:
+    def _refresh_direct_oauth(
+        self,
+        current: AuthCredentials,
+        *,
+        refresh_reason: str = "unauthorized_recovery",
+    ) -> AuthCredentials:
         if not current.refresh_token:
             raise AuthError(
-                f"Cannot refresh token for {current.auth_path}: no refresh_token present. Run `codex login`."
+                f"Cannot refresh token for {current.auth_path}: no refresh_token present. Run `codex login`.",
+                code="reauth_required",
             )
+        reason = (
+            refresh_reason if refresh_reason in ("proactive_expiry", "unauthorized_recovery", "forced") else "forced"
+        )
         body = {
             "client_id": OAUTH_CLIENT_ID,
             "grant_type": "refresh_token",
+            "refresh_reason": reason,
             "refresh_token": current.refresh_token,
-            "scope": "openid profile email offline_access",
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": codex_cli_user_agent(),
+            "originator": "codex_cli_rs",
         }
         client = self._http_client
         own_client = client is None
         if client is None:
-            client = httpx.Client(timeout=20.0)
+            client = make_httpx_client(timeout=20.0)
         try:
             resp = client.post(
                 self.oauth_url,
                 json=body,
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                headers=headers,
             )
         except httpx.HTTPError as exc:
-            raise AuthError(f"OAuth token refresh request failed: {exc}") from exc
+            raise BackendError(
+                f"Transient network error during OAuth token refresh (retry later): {exc}",
+                status_code=503,
+            ) from exc
         finally:
             if own_client:
                 client.close()
 
         if resp.status_code != 200:
+            err_code = _extract_oauth_error_code(resp)
+            if resp.status_code in (400, 401, 403) and err_code in TERMINAL_OAUTH_ERROR_CODES:
+                raise AuthError(
+                    f"OAuth token refresh rejected ({err_code}; HTTP {resp.status_code}). "
+                    "Run `codex login` for this profile.",
+                    code="reauth_required",
+                )
+            if resp.status_code == 429 or resp.status_code >= 500:
+                retry_hdr = resp.headers.get("Retry-After")
+                retry_secs: float | None = None
+                if retry_hdr and retry_hdr.strip().isdigit():
+                    retry_secs = min(float(int(retry_hdr.strip())), 86400.0)
+                raise BackendError(
+                    f"Transient OAuth token refresh failure (HTTP {resp.status_code}); retry later.",
+                    status_code=resp.status_code,
+                    retry_after=retry_secs,
+                )
             raise AuthError(
-                f"OAuth token refresh returned HTTP {resp.status_code}. Run `codex login` for this profile."
+                f"OAuth token refresh returned HTTP {resp.status_code}"
+                + (f" ({err_code})" if err_code else "")
+                + ". Run `codex login` for this profile.",
+                code="reauth_required" if resp.status_code in (400, 401, 403) else "auth_error",
             )
         try:
             token_data = resp.json()
         except ValueError as exc:
-            raise AuthError("OAuth token refresh returned non-JSON payload.") from exc
+            raise BackendError("OAuth token refresh returned non-JSON payload.", status_code=502) from exc
 
         new_access = token_data.get("access_token")
         if not isinstance(new_access, str) or not new_access.strip():
-            raise AuthError("OAuth token refresh response did not contain access_token.")
+            raise BackendError("OAuth token refresh response did not contain access_token.", status_code=502)
 
         auth_path = self.codex_home / "auth.json"
         raw = json.loads(auth_path.read_text(encoding="utf-8-sig"))
         target_dict = raw.get("tokens") if isinstance(raw.get("tokens"), dict) else raw
         target_dict["access_token"] = new_access.strip()
+        # Preserve existing refresh_token if the OAuth response omits a rotated one.
         if isinstance(token_data.get("refresh_token"), str) and token_data["refresh_token"].strip():
             target_dict["refresh_token"] = token_data["refresh_token"].strip()
         if isinstance(token_data.get("id_token"), str) and token_data["id_token"].strip():

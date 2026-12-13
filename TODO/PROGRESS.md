@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-13T12:52:11Z; it ends on TOOL-47, dot_bridge Phase 3 multi-project sessions, failover and analytics, for the operator
-baseline        99d9b1c, full gate 24/24 ok (84 s, zero skips)
-head            this commit on main: scripts/dot_bridge/ multi-project sessions, quota failover, and zero-PII analytics, TOOL-47 done
-entries         total 293  open 10  blocked 0  done 283
-this session    one ask: add isolated multi-project sessions, model context windows, quota failover, and zero-PII usage analytics to dot_bridge
+session started 2026-12-13T20:59:53Z; it ends on TOOL-48, dot_bridge Plane 3 + hardening and cg_profile expiry/collision checks, for the operator
+baseline        aaddbf3, full gate 24/24 ok (80 s, zero skips)
+head            this commit on main: Plane 3 exec recorder/guardrails, dynamic defaults, HTTP/2 hardening, and cg_profile expiry/collision diagnostics, TOOL-48 done
+entries         total 297  open 13  blocked 0  done 284
+this session    Phase 4B integration: dot_bridge Plane 3 + dynamic defaults + hardening, cg_profile expiry/collision checks, docs, future TODOs, gate, push, install, and skill update
 ```
 
 ## Baseline
@@ -23,7 +23,7 @@ Measured on this host unless a row says read.
 
 | what | value | read from |
 | --- | --- | --- |
-| the gate | 24 checks, run at once; 84 s on this host at `99d9b1c` | `tools/check/main.go`; prior session |
+| the gate | 24 checks, run at once; 80 s on this host at `aaddbf3` | `tools/check/main.go`; prior session |
 | mutation rows | 2,161 at `2225272` | `tools/repo/mutations.json` |
 | CI | 20 jobs, 3 of them required; a `wsl-toolkit` push 752 to 780 s, its 12 shards at most 736 s | `gh run view` on the last five runs |
 | the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time | `.githooks/pre-push` |
@@ -35,11 +35,11 @@ Measured on this host unless a row says read.
 
 | | what is there, and how to undo it |
 | --- | --- |
-| the tools | `%USERPROFILE%\bin\wsl-toolkit.exe` 9.0.1, `text-tool.exe`, `cc_profile.{ps1,cmd}`, `ag_profile.{ps1,cmd}`, `gc_profile{,.ps1,.cmd}`, `cg_profile.{ps1,cmd}`, and `dot_bridge{,.ps1,.cmd}` |
+| the tools | `%USERPROFILE%\bin\wsl-toolkit.exe` 9.0.1, `text-tool.exe`, `cc_profile.{ps1,cmd}`, `ag_profile.{ps1,cmd}`, `gc_profile{,.ps1,.cmd}`, `cg_profile.{ps1,cmd}`, `dot_bridge{,.ps1,.cmd}`, and `dot_executor{,.ps1,.cmd}` |
 | distributions | `podman-machine-default`, stopped and WSL's default, its engine empty and its disk sparse. `wsl-toolkit-jobs`, the default base, with no grant, no job and no session |
 | WSL's memory | `.wslconfig` caps the VM at `memory=16GB` and `swap=8GB`, with `autoMemoryReclaim=gradual` |
 | the podman connection | `podman-machine-default`, the rootless one, is the default again |
-| the skills | the installed skills match `main`, and so does this host's profile copy of `wsl-toolkit` |
+| the skills | the installed skills match `main` plus the user `dot-bridge` skill linked across default skills folders |
 | herdr in the default base | one workspace, `work`, in the account's home |
 | scratch under `.tmp` | `check.exe`, `repo.exe`, `repo-pre-push.exe` and `consumer-wsl-toolkit.exe`, which the gate and the hooks rebuild; `go-tmp`; `bsd67-driver` |
 | git | `main` alone, and one worktree, this checkout |
@@ -47,14 +47,14 @@ Measured on this host unless a row says read.
 
 ## This session
 
-- ⭐ **`scripts/dot_bridge/` multi-project sessions and strict ASB isolation (`sessions.py`, `asb.py`, `delegate.py`)**: persistent per-profile `<codex_home>/.dot_bridge/sessions.json` with validated project slugs, per-project locks, multi-turn `Resume` + stale-thread auto-recreate, bounded parallel `fanout()` (`MAX_FANOUT_TASKS = 32`), strict `(threadId, turnId)` stream filtering, mid-stream EOF recovery, FIFO wait queue, and `ArchiveThread` cleanup.
-- ⭐ **Model context windows, quota preflight, and opt-in failover (`analytics.py`, `backend.py`, `ws.py`)**: merged `ListModels` + `/wham/models` catalog (exposing `500000`/`272000` context windows and `872000` override), server usage breakdowns (`/wham/usage/plan_limit_history`, daily token breakdown, reset credits, `/accounts/check/v5`), Celsius WS `payload.payload` unwrapping for hidden Dot limits (`orbit_daily_limit`, `is_throttled`), and fail-closed opt-in cross-plane or cross-profile failover.
-- ⭐ **Zero-PII local analytics ledger across all interfaces (`analytics.py`, `mcp_stdio.py`, `http_server.py`, `acp.py`, `cli.py`)**: `0o600` `fsync`-flushed `analytics.jsonl` with bounded streaming tail reads, 33 MCP tools (destructive project reset/archive gated on `serve`), HTTP `/v1/projects*`, `/v1/quota`, and `/v1/analytics` (`ledger_path` stripped), ACP streaming, and CLI subcommands.
-- **Verified offline, reviewed, live-tested, and re-installed**: 51/51 offline pytest + ruff/shellcheck/PSSA/STE clean; Security Review (10/10) and Deep Review (12/12) signed off; 5/5 live end-to-end verification across both signed-in profiles (99.3% turn-2 cache hit, 0% leakage, zero-PII disk audit); re-installed into `~/bin` and smoke-tested from `PATH`.
+- ⭐ **`scripts/dot_bridge/` Plane 3 local executor recorder & guardrails (`exec_*.py`)**: loopback WebSocket recorder between stock `codex exec-server forward` and `codex exec-server --listen` with CSWSH `Origin` 403 rejection, JSON-RPC batch/binary policy filtering, explicit read-only `fs/*` allowlist (`--read-only-fs`), `--deny-cmd-regex`, `dot_bridge exec {wrap,proxy,watch,agents,activity,output,kill}`, `dot_executor` shims, and 4 `dot_exec_*` MCP tools (`dot_exec_kill` destructive-gated).
+- ⭐ **Dynamic defaults, `evo13` merge, and cross-repo hardening**: dynamic highest-available context window default (`--context-window default` opt-out) and `effort="medium"`, HTTP/2 (`h2`), dynamic Desktop (`26.1209.5187.0`)/CLI version and IANA timezone (`Asia/Kathmandu`) detection, `dot_delegate_wait_any` (38 core MCP tools + gated `dot_supervise`), 300 s proactive refresh skew, terminal-vs-transient OAuth handling, PEM/credential redaction, uniform OpenAI error envelopes, and SSE keep-alive cancellation.
+- ⭐ **`scripts/cg_profile/` expiry & collision diagnostics**: `show`/`doctor` report `plan_active_until`, warn on `<= 7d` expiry, detect `chatgpt_account_id` collisions vs shared workspaces without echoing raw UUIDs, and pass 73 cases (68 offline + 5 live).
+- **Verified, filed future TODOs, re-installed, and updated skill**: 417 `dot_bridge` pytest + ruff clean, 73-case `cg_profile` suite, Security/Deep/Live sign-offs, full 24/24 repo gate green, open follow-ups `TOOL-49`/`TOOL-50`/`TOOL-51` recorded, `~/bin` shims refreshed, and `dot-bridge` skill updated.
 
 ## In progress
 
-None. `TOOL-47` is closed on `main`. The open entries wait on the order below.
+None. `TOOL-48` is closed on `main`. Open entries (`TOOL-49`, `TOOL-50`, `TOOL-51`, and `HOST-*`) wait on the order below.
 
 ## The work order, set by the operator on 2026-12-01
 
@@ -89,6 +89,13 @@ later one.
     persistent isolated project sessions (`sessions.py`), merged model context windows, quota
     preflight/failover, zero-PII analytics ledger (`analytics.py`), 33 MCP tools, 51/51 offline
     pytest, 5/5 live verification across both profiles, re-installed into `~/bin`.
+16. **dot_bridge Phase 4B local executor recorder, dynamic defaults, and cg_profile expiry/collision checks, asked on 2026-12-13**: `TOOL-48`. **Closed:**
+    Plane 3 `exec` proxy/recorder + `dot_executor`, dynamic max-context and `effort="medium"`
+    defaults, HTTP/2 + OAuth/HTTP/redaction hardening, 38 core MCP tools + gated `dot_supervise`,
+    417 pytest + 73 `cg_profile` cases, re-installed into `~/bin`, `dot-bridge` skill updated.
+17. **Future dot_bridge and gate hardening follow-ups**: `TOOL-49` (mutation plants and contract
+    fixtures), `TOOL-50` (persistent broker rest windows, retry-budget damping, `/v1/messages`, and
+    `/healthz?deep=1`), and `TOOL-51` (`secrets.go` credential-shape sync and pin-expiry check).
 
 ## Open questions for the operator
 

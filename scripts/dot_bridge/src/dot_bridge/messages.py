@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Message normalization across all three ChatGPT Dots room message shapes.
 
 Handles:

@@ -34,18 +34,22 @@ def make_test_jwt(
     plan_type: str = "plus",
     is_fedramp: bool = False,
     exp: int | None = None,
+    extra_auth: dict[str, Any] | None = None,
 ) -> str:
     """Build a synthetic unsigned JWT string for offline tests."""
     header = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()
+    auth_block: dict[str, Any] = {
+        "chatgpt_account_id": account_id,
+        "chatgpt_user_id": user_id,
+        "chatgpt_plan_type": plan_type,
+        "chatgpt_account_is_fedramp": is_fedramp,
+    }
+    if extra_auth:
+        auth_block.update(extra_auth)
     payload_obj: dict[str, Any] = {
         "exp": int(time.time() + 3600) if exp is None else exp,
         "https://api.openai.com/profile": {"email": email},
-        "https://api.openai.com/auth": {
-            "chatgpt_account_id": account_id,
-            "chatgpt_user_id": user_id,
-            "chatgpt_plan_type": plan_type,
-            "chatgpt_account_is_fedramp": is_fedramp,
-        },
+        "https://api.openai.com/auth": auth_block,
     }
     payload = base64.urlsafe_b64encode(json.dumps(payload_obj).encode()).rstrip(b"=").decode()
     return f"{header}.{payload}.sig_test_placeholder"
@@ -61,9 +65,10 @@ def write_auth_json(
     is_fedramp: bool = False,
     exp: int | None = None,
     refresh_token: str | None = "rt_test_refresh_placeholder_12345",
+    access_token: str | None = None,
 ) -> Path:
     codex_home.mkdir(parents=True, exist_ok=True)
-    token = make_test_jwt(
+    token = access_token or make_test_jwt(
         email=email,
         account_id=account_id,
         user_id=user_id,

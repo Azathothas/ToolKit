@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Plane 1 ChatGPT Dots backend client (https://chatgpt.com/backend-api).
 
 Handles retries with exponential backoff + jitter (429 Retry-After, 408, 5xx),
@@ -28,17 +29,26 @@ from typing import Any
 import httpx
 
 from .auth import AuthManager
-from .errors import AuthError, BackendError, ValidationError, redact_text
+from .errors import AuthError, BackendError, UsageLimitExceededError, ValidationError, redact_text
 from .messages import normalize_message, visible_messages
+from .runtime_env import codex_cli_user_agent, detect_codex_cli_version, make_httpx_client, resolve_iana_timezone
 
 DEFAULT_BASE_URL = "https://chatgpt.com/backend-api"
 DEFAULT_USER_AGENT = "codex_cli_rs/0.177.3"
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_RETRIES = 4
 MAX_BACKOFF_SECONDS = 30.0
+MAX_RETRY_AFTER_SECONDS = 86400.0  # 24h cap on server-supplied Retry-After
+RETRYABLE_STATUS: frozenset[int] = frozenset(
+    {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530}
+)
+CHATGPT_ORIGIN = "https://chatgpt.com"
+CHATGPT_REFERER = "https://chatgpt.com/"
 DEFAULT_CACHE_TTL = 60.0
 DEFAULT_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB
 MAX_PAGE_LIMIT = 50
+_THREAD_START_PREFIX = "/tbo/start_dot_thread/"
+_THREAD_INDETERMINATE = "Thread creation outcome is indeterminate. Check existing threads before retrying."
 
 _SENSITIVE_DIR_NAMES = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".azure"})
 _SENSITIVE_FILE_NAMES = frozenset(
@@ -78,15 +88,7 @@ def _local_timezone_offset_min() -> int:
 
 
 def _local_timezone_name() -> str | None:
-    tz = os.environ.get("TZ")
-    if tz and "/" in tz:
-        return tz
-    now_local = dt.datetime.now().astimezone()
-    tzinfo = now_local.tzinfo
-    key = getattr(tzinfo, "key", None)
-    if isinstance(key, str) and key:
-        return key
-    return None
+    return resolve_iana_timezone()
 
 
 def _parse_retry_after(header_val: str | None) -> float | None:
@@ -95,7 +97,9 @@ def _parse_retry_after(header_val: str | None) -> float | None:
     raw = header_val.strip()
     try:
         secs = float(raw)
-        return max(0.0, secs)
+        if secs != secs:  # NaN
+            return None
+        return min(max(0.0, secs), MAX_RETRY_AFTER_SECONDS)
     except ValueError:
         pass
     try:
@@ -103,9 +107,23 @@ def _parse_retry_after(header_val: str | None) -> float | None:
         if parsed_dt.tzinfo is None:
             parsed_dt = parsed_dt.replace(tzinfo=dt.UTC)
         delta = (parsed_dt - dt.datetime.now(dt.UTC)).total_seconds()
-        return max(0.0, delta)
+        return min(max(0.0, delta), MAX_RETRY_AFTER_SECONDS)
     except (TypeError, ValueError):
         return None
+
+
+def _is_usage_limit_body(text: str) -> bool:
+    low = text.lower()
+    return any(
+        needle in low
+        for needle in (
+            "usage_limit_exceeded",
+            "usage_limit",
+            "credits_depleted",
+            "out of credits",
+            "rate_limit_exceeded",
+        )
+    )
 
 
 def _is_reparse_or_symlink(path: Path) -> bool:
@@ -254,7 +272,7 @@ class DotsBackendClient:
         auth: AuthManager,
         *,
         base_url: str | None = None,
-        user_agent: str = DEFAULT_USER_AGENT,
+        user_agent: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         max_retries: int = DEFAULT_MAX_RETRIES,
         cache_ttl: float = DEFAULT_CACHE_TTL,
@@ -264,13 +282,35 @@ class DotsBackendClient:
         self.auth = auth
         env_base = os.environ.get("DOT_BRIDGE_BASE_URL")
         self.base_url = (base_url or env_base or DEFAULT_BASE_URL).rstrip("/")
-        self.user_agent = user_agent
+        self.user_agent = user_agent or codex_cli_user_agent()
         self.timeout = timeout
         self.max_retries = max(0, max_retries)
         self._sleep = sleep_fn or time.sleep
         self._cache = _TtlCache(ttl_seconds=cache_ttl)
         self._owns_client = http_client is None
-        self._client = http_client or httpx.Client(timeout=timeout, follow_redirects=False)
+        self._client = http_client or make_httpx_client(timeout=timeout, follow_redirects=False)
+        self._rl_lock = threading.Lock()
+        self._last_codex_headers: dict[str, str] = {}
+        self._last_codex_headers_at: float = 0.0
+
+    def get_last_codex_rate_limit_headers(self) -> tuple[dict[str, str], float]:
+        """Return passively captured x-codex-* rate-limit headers and monotonic timestamp."""
+        with self._rl_lock:
+            return dict(self._last_codex_headers), self._last_codex_headers_at
+
+    def _capture_codex_headers(self, headers: httpx.Headers) -> None:
+        found: dict[str, str] = {}
+        for k, v in headers.items():
+            kl = k.lower()
+            if kl.startswith("x-codex-"):
+                found[kl] = v
+        if found:
+            active_limit = found.get("x-codex-active-limit", "").strip().lower()
+            if active_limit.startswith("imagegen"):
+                return
+            with self._rl_lock:
+                self._last_codex_headers = found
+                self._last_codex_headers_at = time.monotonic()
 
     def close(self) -> None:
         if self._owns_client:
@@ -297,6 +337,8 @@ class DotsBackendClient:
             "ChatGPT-Account-Id": creds.account_id,
             "User-Agent": self.user_agent,
             "Accept": "application/json",
+            "Origin": CHATGPT_ORIGIN,
+            "Referer": CHATGPT_REFERER,
         }
         if content_type:
             headers["Content-Type"] = content_type
@@ -321,6 +363,8 @@ class DotsBackendClient:
         url = self.base_url + path
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
         refreshed_after_401 = False
+        # Thread creation has no verified idempotency guarantee.
+        starting_thread = method.upper() == "POST" and path.startswith(_THREAD_START_PREFIX)
         attempt = 0
 
         while True:
@@ -335,19 +379,20 @@ class DotsBackendClient:
                     files=files,
                     headers=headers,
                     timeout=timeout or self.timeout,
+                    **({"follow_redirects": False} if starting_thread else {}),
                 )
-            except httpx.TimeoutException as exc:
-                if attempt < self.max_retries:
-                    self._backoff(attempt)
-                    attempt += 1
-                    continue
-                raise BackendError(f"{method} {path} timed out: {exc}") from exc
             except httpx.HTTPError as exc:
+                if starting_thread:
+                    raise BackendError(_THREAD_INDETERMINATE) from exc
                 if attempt < self.max_retries:
                     self._backoff(attempt)
                     attempt += 1
                     continue
+                if isinstance(exc, httpx.TimeoutException):
+                    raise BackendError(f"{method} {path} timed out: {exc}") from exc
                 raise BackendError(f"Could not reach ChatGPT ({method} {path}): {exc}") from exc
+
+            self._capture_codex_headers(resp.headers)
 
             # Single 401 refresh does not consume transient retry budget.
             if resp.status_code == 401 and not refreshed_after_401:
@@ -358,9 +403,29 @@ class DotsBackendClient:
             if resp.status_code == 401:
                 raise AuthError("ChatGPT login expired or rejected (HTTP 401). Run `codex login`.")
 
-            if resp.status_code in (408, 429, 500, 502, 503, 504):
+            if starting_thread and (
+                300 <= resp.status_code < 400 or resp.status_code == 408 or resp.status_code >= 500
+            ):
+                raise BackendError(
+                    f"{_THREAD_INDETERMINATE} (HTTP {resp.status_code})",
+                    status_code=resp.status_code,
+                    retry_after=_parse_retry_after(resp.headers.get("Retry-After")),
+                )
+
+            if resp.status_code in RETRYABLE_STATUS:
                 retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-                if attempt < self.max_retries:
+                if resp.status_code == 429:
+                    snippet_raw = resp.text[:240]
+                    # Fail fast on account-level spent windows or waits exceeding retry budget.
+                    if (retry_after is not None and retry_after > MAX_BACKOFF_SECONDS) or _is_usage_limit_body(
+                        snippet_raw
+                    ):
+                        raise UsageLimitExceededError(
+                            f"{method} {path} hit usage limit (HTTP 429): {redact_text(snippet_raw)}",
+                            status_code=429,
+                            retry_after=retry_after,
+                        )
+                if not starting_thread and attempt < self.max_retries:
                     self._backoff(attempt, retry_after=retry_after)
                     attempt += 1
                     continue
@@ -600,6 +665,7 @@ class DotsBackendClient:
         *,
         page_limit: int = 20,
         max_pages: int = 10,
+        reply_root_message_id: str | None = None,
     ) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
         cursor: str | None = after
@@ -607,7 +673,15 @@ class DotsBackendClient:
         seen_ids: set[str] = set()
 
         for _ in range(max_pages):
-            page = self.read_messages_raw(room_id, limit=page_limit, after=cursor)
+            if reply_root_message_id is None:
+                page = self.read_messages_raw(room_id, limit=page_limit, after=cursor)
+            else:
+                page = self.read_messages_raw(
+                    room_id,
+                    limit=page_limit,
+                    after=cursor,
+                    reply_root_message_id=reply_root_message_id,
+                )
             raw_items = page.get("items") if isinstance(page.get("items"), list) else []
             for vis in visible_messages(page):
                 mid = vis.get("id")
@@ -856,10 +930,13 @@ class DotsBackendClient:
                         self._backoff(attempt, retry_after=retry_after)
                         attempt += 1
                         continue
-                    if resp.status_code >= 400:
-                        body_err = redact_text(resp.read().decode("utf-8", errors="replace")[:240])
+                    if resp.status_code != 200:
+                        detail = ""
+                        if resp.status_code >= 400:
+                            body_err = redact_text(resp.read().decode("utf-8", errors="replace")[:240])
+                            detail = f": {body_err}"
                         raise BackendError(
-                            f"File download failed with HTTP {resp.status_code}: {body_err}",
+                            f"File download failed with HTTP {resp.status_code}{detail}",
                             status_code=resp.status_code,
                         )
                     content_len = resp.headers.get("Content-Length")
@@ -969,7 +1046,7 @@ class DotsBackendClient:
     ) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        return self.request_json("POST", f"/tbo/start_dot_thread/{dot_id}", json_body=body or {})
+        return self.request_json("POST", _THREAD_START_PREFIX + dot_id, json_body=body or {})
 
     def list_computers(
         self,
@@ -1102,8 +1179,9 @@ class DotsBackendClient:
     def get_usage(self) -> dict[str, Any]:
         return self.request_json("GET", "/wham/usage")
 
-    def get_wham_models(self, *, client_version: str = "0.177.3") -> dict[str, Any]:
-        return self.request_json("GET", "/wham/models", params={"client_version": client_version})
+    def get_wham_models(self, *, client_version: str | None = None) -> dict[str, Any]:
+        ver = (client_version or "").strip() or detect_codex_cli_version()
+        return self.request_json("GET", "/wham/models", params={"client_version": ver})
 
     def get_plan_limit_history(self) -> dict[str, Any]:
         return self.request_json("GET", "/wham/usage/plan_limit_history")
@@ -1170,10 +1248,18 @@ class DotsBackendClient:
         url = f"{self.base_url}/messaging/rooms/{urllib.parse.quote(room_id, safe='')}/live"
         headers, _ = self._headers(content_type="application/json", extra={"Accept": "text/event-stream"})
         with self._client.stream("POST", url, json={}, headers=headers, timeout=timeout) as resp:
+            self._capture_codex_headers(resp.headers)
             if resp.status_code >= 400:
                 snippet = redact_text(resp.read().decode("utf-8", errors="replace")[:200])
                 raise BackendError(
                     f"POST /messaging/rooms/{room_id}/live returned HTTP {resp.status_code}: {snippet}",
+                    status_code=resp.status_code,
+                )
+            ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            # Accept missing/empty Content-Type (chatgpt.com SSE may omit it), reject explicit non-SSE types.
+            if ctype and ctype not in ("text/event-stream", "application/octet-stream"):
+                raise BackendError(
+                    f"POST /messaging/rooms/{room_id}/live returned unexpected Content-Type: {ctype!r}",
                     status_code=resp.status_code,
                 )
             event_name: str | None = None

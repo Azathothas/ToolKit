@@ -54,7 +54,7 @@ def test_auth_codex_app_server_can_acquire_auth_lock_without_deadlock(
             write_auth_json(home, account_id="acct-lock", exp=int(time.time() + 3600))
         return subprocess.CompletedProcess(cmd, 0, stdout='{"id":2,"result":{}}\n', stderr="")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("dot_bridge.auth.run_subprocess_tree_safe", fake_run)
     mgr = AuthManager(home, codex_bin="fake-codex", allow_direct_refresh=False)
     refreshed = mgr.read(refresh_if_expired=True)
     assert child_acquired_auth_lock is True
@@ -689,8 +689,9 @@ def test_install_mcp_preserves_comments_honors_codex_home_and_cli_post_subcomman
     weird_root.mkdir(parents=True)
     out_bin = tmp_path / "bin_unicode"
     inst = install_launchers(dest_dir=out_bin, root=weird_root)
-    assert len(inst["installed"]) == 3
+    assert len(inst["installed"]) == 6
     assert "O''Brien" in (out_bin / "dot_bridge.ps1").read_text(encoding="utf-8-sig")
+    assert "O''Brien" in (out_bin / "dot_executor.ps1").read_text(encoding="utf-8-sig")
 
 
 def test_acp_adapter_cancels_first_turn_with_interrupt(tmp_path: Path) -> None:

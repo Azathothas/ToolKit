@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: 0BSD
 """Atomic MCP config installer (`install-mcp`) and ~/bin launcher installer (`install`).
 
 Wires `[mcp_servers.dot_bridge]` into Codex config.toml files while preserving
@@ -350,6 +351,35 @@ def install_launchers(
     if not dry_run:
         _atomic_write_bytes(ps1_dst, ps1_bytes)
     installed.append(str(ps1_dst))
+
+    # Plane 3 Local Work executor shims (`dot_executor*` -> `dot_bridge exec wrap -- <args>`).
+    ex_sh_shim = f'#!/bin/sh\nexec {shlex.quote(str(sh_src))} exec wrap -- "$@"\n'
+    if cmd_str.isascii():
+        ex_cmd_bytes = f'@"{cmd_str}" exec wrap -- %*\r\n'.encode("ascii")
+    else:
+        ex_cmd_bytes = f'@echo off\r\nchcp 65001 >nul\r\n@"{cmd_str}" exec wrap -- %*\r\n'.encode()
+    ex_ps1_text = f"& '{ps1_escaped}' exec wrap -- @args\r\nexit $LASTEXITCODE\r\n"
+    ex_ps1_bytes = ex_ps1_text.encode("ascii") if ex_ps1_text.isascii() else ex_ps1_text.encode("utf-8-sig")
+
+    ex_sh_dst = target_dir / "dot_executor"
+    if not dry_run:
+        _atomic_write_text(ex_sh_dst, ex_sh_shim)
+        if os.name != "nt":
+            try:
+                os.chmod(ex_sh_dst, 0o755)
+            except OSError:
+                pass
+    installed.append(str(ex_sh_dst))
+
+    ex_cmd_dst = target_dir / "dot_executor.cmd"
+    if not dry_run:
+        _atomic_write_bytes(ex_cmd_dst, ex_cmd_bytes)
+    installed.append(str(ex_cmd_dst))
+
+    ex_ps1_dst = target_dir / "dot_executor.ps1"
+    if not dry_run:
+        _atomic_write_bytes(ex_ps1_dst, ex_ps1_bytes)
+    installed.append(str(ex_ps1_dst))
 
     return {
         "dest_dir": str(target_dir),

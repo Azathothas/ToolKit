@@ -4362,3 +4362,267 @@ live, 99.3% turn-2 prompt cache hit rate, 100% canary recall with 0% cross-proje
 `ArchiveThread` cleanup, zero-PII disk audit on `.dot_bridge/{analytics.jsonl,sessions.json}`,
 33 MCP tools, and HTTP `/v1/models`, `/v1/quota`, `/v1/analytics` (`ledger_path` stripped), and
 `/v1/projects` all returning HTTP 200.
+
+---
+
+## TOOL-48. `dot_bridge` and `cg_profile` need Plane 3 local executor recording/guardrails, dynamic max-context/effort defaults, HTTP/2 hardening, and plan-expiry/collision diagnostics
+
+**Source** the operator, on 2026-12-13: unify the `dot-bridge/evo13` work with Plane 3 local
+`codex exec-server` WebSocket recording and guardrails, dynamic highest-available context window
+and `effort="medium"` defaults, HTTP/2 + dynamic version/timezone detection, account-safety and
+OAuth/HTTP hardening, and `cg_profile` subscription-expiry and account-collision diagnostics.
+Authored and built in the same session on that instruction (ruling 36).
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+1. Local commands and filesystem operations executed by cloud Dots through `codex exec-server`
+   had no passive loopback audit recorder or read-only/deny-regex guardrail layer, and callers
+   lacked MCP tools to inspect active executor commands or stop runaway local processes safely.
+2. `dot_bridge` used hardcoded HTTP/1.1 transport, static CLI/Desktop version strings, missing
+   Windows IANA timezones, and manual `--context-window 872000` opt-in rather than resolving each
+   model's highest offered context window and `effort="medium"` dynamically.
+3. OAuth refresh, HTTP gateway error envelopes, SSE keep-alive/disconnect cancellation, and
+   secret redaction left gaps surfaced during cross-repo hardening review.
+4. `cg_profile show` and `doctor` did not decode `chatgpt_subscription_active_until` or warn on
+   `<= 7d` plan expiry or duplicate `chatgpt_account_id` bindings across isolated profiles.
+
+## Premise
+
+⭐ **Measured on 2026-12-13 / 2026-12-14 on Windows 11 with `OpenAI.Codex` `26.1209.5187.0`:**
+
+- `codex exec-server forward` and `codex exec-server --listen` speak local loopback JSON-RPC
+  over WebSocket (`process/*`, `fs/*`, `environment/*`, `capabilities/*`), enabling a zero-wire-impact
+  loopback recorder/guardrail proxy behind stock `codex.exe`.
+- Dynamic host detection resolved Desktop `26.1209.5187.0`, IANA timezone `Asia/Kathmandu`, and
+  `http2_available: true` with `h2==4.4.1`; live `ModelCapabilityResolver` resolved default
+  `effort: medium` and `872000` context window (server 95% ceiling `828400`), while preserving
+  `--context-window default` opt-out cleanly.
+- `auth.json` `id_token` + `access_token` claim merging exposed `chatgpt_subscription_active_until`
+  (`plan_active_until`) and `chatgpt_account_id` cleanly across both `cg_profile` and `dot_bridge`.
+
+## Approach
+
+1. **`scripts/dot_bridge/` Plane 3, dynamic defaults, and hardening:**
+   - Squash-merge `dot-bridge/evo13` (`supervise*`, `workspace*`, `result_recovery`, `team_report`,
+     `wait_any`, `runtime_env`) and adopt `dot_delegate_wait_any`, keeping `dot_supervise` gated
+     on stdio `DOT_BRIDGE_WORKSPACE_ROOT` and Podman execution gated on `DOT_BRIDGE_PODMAN=1`.
+   - Add `exec_recorder.py`, `exec_proxy.py`, `exec_wrapper.py`, `exec_store.py`, CLI `dot_bridge
+     exec {wrap,proxy,watch,agents,activity,output,kill}` (`exec-recorder` alias), `dot_executor`
+     launcher shims in `install_mcp.py`, and 4 MCP tools (`dot_exec_agents`, `dot_exec_activity`,
+     `dot_exec_command_output`, `dot_exec_kill` gated in `DESTRUCTIVE_GATED_TOOLS`; 38 core MCP
+     tools total). Enforce loopback binding, CSWSH `Origin` 403 rejection, batch and binary frame
+     policy filtering, explicit read-only `fs/*` allowlist (`--read-only-fs`), `--deny-cmd-regex`,
+     Windows `.cmd`/`.bat` shim refusal, safe POSIX `killpg`, and per-profile log isolation.
+   - Add `ModelCapabilityResolver` defaulting to each model's highest `max_context_window` (with
+     `--context-window default` / `DOT_BRIDGE_CONTEXT_WINDOW=default` opt-out) and `effort="medium"`.
+   - Enable HTTP/2 (`h2`), dynamic CLI/Desktop version and IANA timezone detection, 300 s proactive
+     refresh skew, terminal-vs-transient OAuth classification, duration-based quota windows,
+     expanded secret/PEM redaction, uniform OpenAI error envelopes + `X-Request-Id` +
+     `X-Should-Retry: false`, and SSE `: keep-alive` with disconnect cancellation.
+2. **`scripts/cg_profile/` subscription expiry and account collision diagnostics:**
+   - Extend `Get-DetectedAccount`, `Invoke-Show`, and `Invoke-Doctor` in `cg_profile.ps1` to
+     report `plan_active_until`, warn on expired or `<= 7d` plans, preserve email-mismatch
+     warnings, and detect shared-workspace vs same-user `chatgpt_account_id` collisions without
+     echoing raw UUIDs or tokens; add offline test coverage (73 cases total).
+
+## Consumers
+
+None. No row of [`../docs/consumers.md`](../docs/consumers.md) fetches `scripts/dot_bridge/` or
+`scripts/cg_profile/`. Both install locally into `~/bin` via their `install` commands.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -q -p no:cacheprovider
+```
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync ruff check --no-cache src tests
+```
+
+```bash
+pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1
+```
+
+```bash
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+Exit 0 on all four commands: 417 passed on `dot_bridge`, ruff clean, 73-case `cg_profile` suite
+green (68 offline passed, 5 `-Live`-only skipped), and 24/24 repo gate `ok`.
+
+---
+
+## Closing
+
+**Closed 2026-12-13T20:59:53Z.** Independent Security Review (7/7 findings closed), Deep Code
+Review (12/12 findings closed), and Live Verification all signed off cleanly. Live measurements
+confirmed dynamic Desktop `26.1209.5187.0`, timezone `Asia/Kathmandu`, `http2_available: true`,
+default `effort: medium` + `872000 -> 828400`, `plan_active_until` parity across `cg_profile` and
+`dot_bridge`, and `dot_bridge exec wrap --print-wiring` exit 0:
+
+```text
+417 passed, 14 skipped
+All checks passed!
+cases=73 passed=68 failed=0 skipped=5
+VERDICT: the tree agrees with itself.
+```
+
+---
+
+## TOOL-49. `dot_bridge` has no mutation plants in `tools/repo/mutations.json` and no scrubbed SHA-256 contract fixtures (`dot_bridge doctor --contract`)
+
+**Source** Deferred from Phase 4 cross-repo hardening recon on 2026-12-13: `tools/repo/mutations.json`
+covers Go modules and `cg_profile` has `-Mutate`, while `scripts/dot_bridge/` relies solely on
+pytest assertions without guard-mutation proof or pinned wire-contract fixtures.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+1. Removing a security boundary in `scripts/dot_bridge/` (such as constant-time bearer comparison,
+   `Host` allowlist, `Origin`/`Transfer-Encoding` rejection, 1 MiB body cap, destructive-tool
+   gating, profile-isolation refusal, or redaction) is not mechanically verified by the repo
+   mutation harness (`tools/repo/internal/mutate/mutate.go`).
+2. Undocumented Plane 1 (`/tbo`, `/messaging`, `/celsius/ws/user`) and Plane 2 ASB endpoints can
+   drift silently without scrubbed, SHA-256-pinned fixtures exercised by an offline contract mode.
+
+## Premise
+
+Read on 2026-12-13: `tools/repo/mutations.json` contains 0 rows targeting `scripts/dot_bridge/`,
+and `dot_bridge doctor` currently offers `--live` only with no offline `--contract` fixture verifier.
+
+## Approach
+
+1. Extend `tools/repo/internal/mutate/` (or add a dedicated `dot_bridge` mutation runner wired into
+   `mutations.json`) to plant single-line guard removals across `http_server.py`, `mcp_stdio.py`,
+   `exec_proxy.py`, `profiles.py`, `errors.py`, and `workspace_path.py`, asserting each guard turns
+   its target pytest case red (theatre = 0, broken = 0).
+2. Add scrubbed, zero-PII, SHA-256-pinned Plane 1/Plane 2 wire fixtures under
+   `scripts/dot_bridge/tests/fixtures/` with a manifest verifier and `dot_bridge doctor --contract`
+   replaying all fixtures through `messages.py`, `ws.py`, `asb.py`, and `analytics.py`.
+
+⛔ Never capture or commit live refresh tokens, bearer tokens, emails, account UUIDs, or private
+chat payloads into fixtures.
+
+## Consumers
+
+None. Internal test and verification surface for `scripts/dot_bridge/`.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync dot_bridge doctor --contract --json
+```
+
+Exit 0 with all pinned fixture SHA-256 digests verified and all planted `dot_bridge` guard
+mutations proved (`theatre=0 broken=0`).
+
+---
+
+## TOOL-50. `dot_bridge` lacks persistent cross-profile rest-window broker state, retry-budget damping, and `/v1/messages` plus `/healthz?deep=1` parity on `serve`
+
+**Source** Deferred from Phase 4 cross-repo hardening recon on 2026-12-13: when `--allow-cross-profile`
+or `dot_bridge serve` is explicitly opted into, failover currently checks live quota without
+persisting cooldown rest windows or retry-budget damping, and `serve` exposes OpenAI routes only.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+1. Opt-in cross-profile failover (`--allow-cross-profile`) can repeatedly re-probe a rate-limited
+   or token-refused profile across consecutive calls instead of resting that profile until its
+   reset timestamp (or 30 minutes on auth refusal) and ordering rested profiles last.
+2. Large `project fanout` runs lack a retry-budget damper (e.g. `RETRY_BUDGET_RATIO=0.2` with first
+   retry free) to prevent retry amplification during upstream outages.
+3. Opt-in `dot_bridge serve` lacks Anthropic-compatible `POST /v1/messages` (plus token counting)
+   and an authenticated `GET /healthz?deep=1` probe.
+
+## Premise
+
+Read on 2026-12-13 in `scripts/dot_bridge/src/dot_bridge/{sessions.py,backend.py,http_server.py}`:
+neither persistent broker rest windows, retry-budget ratios, `/v1/messages`, nor `/healthz?deep=1`
+exist today.
+
+## Approach
+
+1. Persist zero-PII per-profile rest windows (capability, `rest_until`, reason) in
+   `~/.dot_bridge/broker-state.json` (locked, `0o600`), keeping one profile per turn, ordering
+   rested profiles last rather than dropping them, and keeping `--allow-cross-profile` fail-closed.
+2. Add a sliding-window retry-budget damper in `backend.py`/`asb.py` and propagate `Retry-After`
+   consistently on all `429`/`503` responses in `http_server.py`.
+3. Add `POST /v1/messages` (and `POST /v1/messages/count_tokens`) plus authenticated
+   `GET /healthz?deep=1` on `serve`, preserving existing `Host`, `Origin`, `Transfer-Encoding`,
+   and SHA-256 bearer-token controls.
+
+⛔ Keep `allow_cross_profile=False` and `fallback_plane="none"` strictly fail-closed by default;
+never expose unauthenticated details on `/healthz`.
+
+## Consumers
+
+None. Opt-in local gateway and broker features inside `scripts/dot_bridge/`.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -q -p no:cacheprovider
+```
+
+Exit 0 with new offline regression tests covering persisted rest-window ordering, retry-budget
+damping, `POST /v1/messages`, and authenticated `GET /healthz?deep=1` (with unauthenticated
+`?deep=1` returning 401).
+
+---
+
+## TOOL-51. `tools/check/internal/checks/secrets.go` lacks expanded credential-shape sync and a dated pin-expiry check
+
+**Source** Deferred from Phase 4 cross-repo hardening recon on 2026-12-13: `dot_bridge/errors.py`
+gained expanded credential redaction shapes (including `sk-proj-` / `sk-` length-floored tokens,
+GitHub `gh[pousr]_`/`github_pat_`, and PEM private keys), while the repository-wide Go gate check
+(`tools/check/internal/checks/secrets.go`) has not been synced with those shapes or given a dated
+pin-expiry warning check.
+**Category** tooling, **Priority** P3, **Effort** S, **Status** open
+
+---
+
+## Problem
+
+1. Repo-wide `check secrets` and `dot_bridge` runtime redaction maintain separate credential regex
+   tables, risking drift where a credential shape redacted at runtime could slip past the static
+   pre-commit gate.
+2. Static protocol version fallbacks and pinned client constants across `scripts/` have no
+   automated dated-expiry check warning 14 days before a pin goes stale.
+
+## Premise
+
+Read on 2026-12-13: `tools/check/internal/checks/secrets.go` does not include all newly added
+`errors.py` patterns, and `tools/check/` has no dated pin-expiry check.
+
+## Approach
+
+1. Audit `tools/check/internal/checks/secrets.go` against `scripts/dot_bridge/src/dot_bridge/errors.py`
+   and sync any missing high-signal credential shapes (using safe length floors so normal prose and
+   test placeholders never false-positive), backed by unit tests and `tools/repo/mutations.json`
+   rows.
+2. Add an optional dated pin-expiry check (or metadata comment convention) warning 14 days before
+   pinned version fallbacks expire without failing offline builds unexpectedly.
+
+⛔ Do not add brittle patterns that trigger false positives on existing tracked docs or lockfiles.
+
+## Consumers
+
+None. Internal repository gate checks in `tools/check/`.
+
+## Prove
+
+```bash
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+Exit 0 with `go`, `secrets`, and `mutations` all `ok`, plus new `secrets_test.go` cases proving
+every added credential shape fails the check when planted.

@@ -23,6 +23,11 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-13
 
+### 2026-12-13T20:59:53Z: `dot_bridge` adds Plane 3 local executor recorder/guardrails and dynamic defaults, and `cg_profile` adds plan-expiry and account-collision warnings
+
+**Record:** `TOOL-48` in [`TODO/tooling.md`](TODO/tooling.md): squashed `dot-bridge/evo13` plus `dot_delegate_wait_any`, added Plane 3 loopback `exec-server` proxy/recorder (`dot_bridge exec`, `dot_executor`, `--read-only-fs` allowlist, `--deny-cmd-regex`, CSWSH `Origin` rejection, batch/binary policy checks, 4 `dot_exec_*` MCP tools -> 38 core MCP tools + gated `dot_supervise`), dynamic highest-offered context window (`--context-window default` opt-out) and `effort="medium"` defaults, HTTP/2 + dynamic CLI/Desktop version and IANA timezone detection, OAuth/HTTP/redaction hardening (417 pytest passed), and `cg_profile` `plan_active_until` (`<= 7d` warning) + `chatgpt_account_id` collision checks (73 cases). Filed open follow-ups `TOOL-49`, `TOOL-50`, and `TOOL-51`.
+**Deployed:** no deploy, and no tag. Re-installed `dot_bridge`, `dot_executor`, and `cg_profile` into `~/bin` and updated the `dot-bridge` skill.
+
 ### 2026-12-13T13:15:30Z: `dot_bridge` and `cg_profile` docs document `872,000` context windows, verified quota architecture, and all HTTP routes
 
 **Record:** `TOOL-47` and `TOOL-46` in [`TODO/tooling.md`](TODO/tooling.md): amended [`scripts/dot_bridge/README.md`](scripts/dot_bridge/README.md) (added `GET /healthz`, explicit `--context-window 872000` / `828,400` 95% ceiling and effort guidance, separate Dot/Codex quota architecture confirming no `/tbo/usage` endpoint exists, destructive tool gating list on `serve`), [`scripts/cg_profile/README.md`](scripts/cg_profile/README.md) (`-AllowElevated` `argv[0]` note), and [`README.md`](README.md).

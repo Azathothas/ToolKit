@@ -799,6 +799,79 @@ Add-Case 'show-reads-detected-account-without-leaking-tokens' {
     Assert-That ($h.Out -match 'Configured for .* but Codex in this profile is signed in as') "mismatch warning missing: $(Format-Snip $h.Out)"
 }
 
+Add-Case 'show-and-doctor-report-plan-expiry-and-account-collisions' {
+    $mailA = Get-TestMail 'alpha'
+    $mailB = Get-TestMail 'beta'
+    $mailWrong = Get-TestMail 'wrong'
+    Assert-Exit (Run 'add' 't-a' '-Email' $mailA) 0
+    Assert-Exit (Run 'add' 't-b' '-Email' $mailB) 0
+    $soonIso = [DateTime]::UtcNow.AddDays(3).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    $farIso = [DateTime]::UtcNow.AddDays(30).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    $hdr = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"alg":"none","typ":"JWT"}')).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    $writeJwt = {
+        param([string]$DestDir, [string]$Email, [string]$Plan, [string]$ActiveUntil, [string]$AccountId, [string]$UserId)
+        $payObj = @{
+            email = $Email
+            'https://api.openai.com/auth' = @{
+                chatgpt_plan_type                 = $Plan
+                chatgpt_subscription_active_until = $ActiveUntil
+                chatgpt_account_id                = $AccountId
+                chatgpt_user_id                   = $UserId
+            }
+        }
+        $pay = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($payObj | ConvertTo-Json -Compress))).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        $auth = @{ auth_mode = 'chatgpt'; tokens = @{ id_token = "$hdr.$pay.sig-marker"; access_token = 'tok-acc'; refresh_token = 'tok-ref' } }
+        [IO.File]::WriteAllText((Join-Path $DestDir 'auth.json'), ($auth | ConvertTo-Json -Depth 5))
+    }
+    $sharedAcct = 'acct-00000000-1111-2222-3333-444444444444'
+    & $writeJwt (Join-Path $script:Ctx.Root 't-a\.codex') $mailA 'plus' $soonIso $sharedAcct 'user-same'
+    & $writeJwt (Join-Path $script:Ctx.Root 't-b\.codex') $mailWrong 'plus' $farIso $sharedAcct 'user-same'
+
+    # show reports plan_active_until and warns on <=7d expiry without leaking tokens.
+    $js = Run 'show' 't-a' '-Json'
+    Assert-Exit $js 0
+    $shown = $js.Out | ConvertFrom-Json -AsHashtable -DateKind String
+    Assert-That ($shown['plan_active_until'] -eq $soonIso) "plan_active_until was '$($shown['plan_active_until'])'"
+    Assert-That (-not $js.Out.Contains('tok-acc') -and -not $js.Out.Contains('tok-ref') -and -not $js.Out.Contains('sig-marker')) 'show leaked token material'
+    $humA = Run 'show' 't-a'
+    Assert-Exit $humA 0
+    Assert-That ($humA.Out -match [regex]::Escape("plan_active_until: $soonIso")) "plan_active_until line missing: $(Format-Snip $humA.Out)"
+    Assert-That ($humA.Out -match 'subscription expires in \d+ day\(s\)') "expiry-soon warning missing: $(Format-Snip $humA.Out)"
+    $humB = Run 'show' 't-b'
+    Assert-Exit $humB 0
+    Assert-That ($humB.Out -notmatch 'subscription expires in|subscription expired') "far-future plan should not warn: $(Format-Snip $humB.Out)"
+
+    # doctor reports plan_active_until, <=7d expiry warning, email mismatch, and duplicate chatgpt_account_id.
+    $u = Invoke-Unit {
+        function Find-ChatGptAppCandidates { @([pscustomobject]@{ Exe = 'C:\x\chatgpt-desktop.exe'; Version = '1.0'; Source = 'msix-alias'; InstallDir = $null; LogoDirs = @(); IsElectron = $true }) }
+        function Get-ChatGptInstances { @() }
+        function Get-ConsoleAttachment { @{} }
+        $cfg = (Read-Config).Config
+        $out = (Invoke-Doctor $cfg (Read-Config) 6>&1 | Out-String)
+        "DOC_EXIT=$($script:ExitCode)"
+        $out
+    }
+    Assert-Exit $u 0
+    Assert-That ($u.Out -match 'DOC_EXIT=0') "doctor warnings should not fail exit code: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match [regex]::Escape("plan_active_until $soonIso")) "doctor did not show plan_active_until: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match "profile 't-a': Codex subscription expires in \d+ day\(s\)") "doctor expiry-soon warning missing: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match "profile 't-b': configured for $([regex]::Escape($mailB)), but Codex there is signed in as $([regex]::Escape($mailWrong))") "doctor email mismatch warning missing: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match "profiles 't-a', 't-b' decode to the same chatgpt_account_id \(identity collision") "doctor account_id collision warning missing: $(Format-Snip $u.Out)"
+    Assert-That (-not $u.Out.Contains($sharedAcct)) 'doctor should not echo raw chatgpt_account_id UUID'
+
+    # Distinct chatgpt_account_ids produce no collision warning.
+    & $writeJwt (Join-Path $script:Ctx.Root 't-b\.codex') $mailB 'plus' $farIso 'acct-99999999-1111-2222-3333-444444444444' 'user-other'
+    $u2 = Invoke-Unit {
+        function Find-ChatGptAppCandidates { @([pscustomobject]@{ Exe = 'C:\x\chatgpt-desktop.exe'; Version = '1.0'; Source = 'msix-alias'; InstallDir = $null; LogoDirs = @(); IsElectron = $true }) }
+        function Get-ChatGptInstances { @() }
+        function Get-ConsoleAttachment { @{} }
+        $cfg = (Read-Config).Config
+        (Invoke-Doctor $cfg (Read-Config) 6>&1 | Out-String)
+    }
+    Assert-Exit $u2 0
+    Assert-That ($u2.Out -notmatch 'decode to the same chatgpt_account_id') "distinct account_ids triggered false collision: $(Format-Snip $u2.Out)"
+}
+
 Add-Case 'the-console-probe-tells-attached-from-none' {
     $r = Invoke-Unit {
         $ping = [IO.Path]::Combine([Environment]::SystemDirectory, 'PING.EXE')

@@ -107,12 +107,12 @@ def test_auth_prefers_codex_app_server_refresh_before_direct_oauth(
     def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
         assert kwargs["env"]["CODEX_HOME"] == str(home)
-        assert "account/read" in kwargs["input"]
+        assert "account/read" in kwargs["input_text"]
         # Simulate codex app-server updating auth.json with fresh JWT.
         write_auth_json(home, account_id="acct-exp", exp=int(time.time() + 3600))
         return subprocess.CompletedProcess(cmd, 0, stdout='{"id":2,"result":{}}\n', stderr="")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("dot_bridge.auth.run_subprocess_tree_safe", fake_run)
     mgr = AuthManager(home, codex_bin="fake-codex", allow_direct_refresh=False)
     refreshed = mgr.read(refresh_if_expired=True)
     assert len(calls) == 1
@@ -128,7 +128,7 @@ def test_auth_refuses_direct_oauth_when_codex_present_without_opt_in(
     def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="failed")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("dot_bridge.auth.run_subprocess_tree_safe", fake_run)
     mgr = AuthManager(home, codex_bin="fake-codex", allow_direct_refresh=False)
     with pytest.raises(AuthError, match="allow-direct-refresh"):
         mgr.read(refresh_if_expired=True)
