@@ -20,12 +20,14 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient
+from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models
+from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient
 from .auth import AuthManager
 from .backend import DEFAULT_MAX_DOWNLOAD_BYTES, DotsBackendClient, dot_display_label
 from .delegate import DEFAULT_DELEGATE_TIMEOUT, DelegationManager
 from .errors import BridgeError, ValidationError, redact_text
 from .profiles import ProfileContext
+from .sessions import DEFAULT_PROJECT_TIMEOUT, MAX_PROJECT_TIMEOUT, ProjectSessionManager
 from .ws import DotsWsClient, wait_for_dot_reply
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26")
@@ -37,6 +39,8 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "dot_computer_action",
         "dot_environment_action",
         "dot_automation_action",
+        "dot_project_reset",
+        "dot_project_archive",
     }
 )
 
@@ -70,7 +74,14 @@ def _as_int(
     return value
 
 
-def _as_float(value: Any, name: str, *, default: float | None = None, minimum: float | None = None) -> float:
+def _as_float(
+    value: Any,
+    name: str,
+    *,
+    default: float | None = None,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float:
     if value is None:
         if default is not None:
             return default
@@ -78,8 +89,12 @@ def _as_float(value: Any, name: str, *, default: float | None = None, minimum: f
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValidationError(f"{name} must be a number.")
     fval = float(value)
+    if fval != fval:
+        raise ValidationError(f"{name} must be a finite number.")
     if minimum is not None and fval < minimum:
         raise ValidationError(f"{name} must be >= {minimum}.")
+    if maximum is not None and fval > maximum:
+        raise ValidationError(f"{name} must be <= {maximum}.")
     return fval
 
 
@@ -114,6 +129,25 @@ class _ProfileClients:
     asb: AsbClient
     ws: DotsWsClient
     delegates: DelegationManager
+    profile_name: str = "default"
+    ledger: AnalyticsLedger | None = None
+    quota: QuotaInspector | None = None
+    sessions: ProjectSessionManager | None = None
+
+    def __post_init__(self) -> None:
+        if self.ledger is None:
+            self.ledger = AnalyticsLedger(self.backend.auth.codex_home)
+        if self.quota is None:
+            self.quota = QuotaInspector(self.backend, self.asb, self.ledger)
+        if self.sessions is None:
+            self.sessions = ProjectSessionManager(
+                self.backend,
+                self.asb,
+                profile_name=self.profile_name,
+                ws_client=self.ws,
+                ledger=self.ledger,
+                quota=self.quota,
+            )
 
 
 class McpDispatcher:
@@ -163,9 +197,28 @@ class McpDispatcher:
                 bundle.asb.close()
             self._clients_by_home.clear()
 
+    def _find_alternate_profiles(
+        self,
+        ctx: ProfileContext,
+    ) -> list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]]:
+        if not ctx.allow_cross_profile:
+            return []
+        alts: list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]] = []
+        for prof in ctx.discovered:
+            if prof.name == ctx.name or not prof.codex_home.is_dir():
+                continue
+            try:
+                bundle = self._get_clients(ctx, prof.name)
+                assert bundle.quota is not None
+                alts.append((prof.name, bundle.backend, bundle.asb, bundle.quota))
+            except BridgeError:
+                continue
+        return alts
+
     def _get_clients(self, ctx: ProfileContext, requested_profile: str | None = None) -> _ProfileClients:
         target = ctx.resolve_target(requested_profile)
-        key = str(target.codex_home)
+        # Key by (codex_home, allow_cross_profile) so mixed pinned/unpinned HTTP callers never share or freeze flags.
+        key = f"{target.codex_home}|xprof={int(bool(target.allow_cross_profile))}"
         with self._clients_lock:
             bundle = self._clients_by_home.get(key)
             if bundle is None:
@@ -176,8 +229,34 @@ class McpDispatcher:
                     backend = DotsBackendClient(auth, base_url=self.base_url)
                     asb = AsbClient(auth, asb_url=self.asb_url)
                     ws = DotsWsClient(backend)
-                    delegates = DelegationManager(backend, asb, ws_client=ws)
-                    bundle = _ProfileClients(backend=backend, asb=asb, ws=ws, delegates=delegates)
+                    ledger = AnalyticsLedger(target.codex_home)
+                    quota = QuotaInspector(backend, asb, ledger)
+                    delegates = DelegationManager(
+                        backend,
+                        asb,
+                        ws_client=ws,
+                        ledger=ledger,
+                        profile_name=target.name,
+                    )
+                    sessions = ProjectSessionManager(
+                        backend,
+                        asb,
+                        profile_name=target.name,
+                        ws_client=ws,
+                        ledger=ledger,
+                        quota=quota,
+                        alternate_profile_finder=lambda t=target: self._find_alternate_profiles(t),
+                    )
+                    bundle = _ProfileClients(
+                        backend=backend,
+                        asb=asb,
+                        ws=ws,
+                        delegates=delegates,
+                        profile_name=target.name,
+                        ledger=ledger,
+                        quota=quota,
+                        sessions=sessions,
+                    )
                 self._clients_by_home[key] = bundle
             return bundle
 
@@ -585,17 +664,41 @@ class McpDispatcher:
 
         def h_dot_usage(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
-            return b.backend.get_usage()
+            usage = b.backend.get_usage()
+            out: dict[str, Any] = dict(usage) if isinstance(usage, dict) else {"usage": usage}
+            if bool(args.get("include_credits")):
+                try:
+                    out["reset_credits"] = b.backend.get_rate_limit_reset_credits()
+                except BridgeError as exc:
+                    out["reset_credits_error"] = str(exc)
+            if bool(args.get("include_history")):
+                try:
+                    out["plan_limit_history"] = b.backend.get_plan_limit_history()
+                except BridgeError as exc:
+                    out["plan_limit_history_error"] = str(exc)
+            if bool(args.get("include_breakdown")):
+                try:
+                    out["daily_token_breakdown"] = b.backend.get_daily_workspace_user_token_usage_breakdown()
+                except BridgeError as exc:
+                    out["daily_token_breakdown_error"] = str(exc)
+            return out
 
         def h_dot_models(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
-            return b.asb.list_models()
+            return discover_unified_models(
+                b.backend,
+                b.asb,
+                include_hidden=bool(args.get("include_hidden", False)),
+            )
 
         def h_dot_delegate(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
             timeout = _as_float(args.get("timeout"), "timeout", default=DEFAULT_DELEGATE_TIMEOUT, minimum=1.0)
-            # Sandbox & approval overrides are strictly server-controlled; untrusted MCP callers
-            # cannot raise sandbox permissions or spoof delegation depth.
+            cw = (
+                _as_int(args.get("context_window"), "context_window", minimum=32_000, maximum=872_000)
+                if args.get("context_window") is not None
+                else None
+            )
             step = [0.0]
 
             def _prog(msg: str, _meta: dict[str, Any]) -> None:
@@ -608,6 +711,9 @@ class McpDispatcher:
                 mode=str(args.get("mode") or "subagent"),
                 wait=bool(args.get("wait", True)),
                 model=args.get("model"),
+                effort=str(args.get("effort") or DEFAULT_ASB_EFFORT),
+                model_context_window=cw,
+                service_tier=args.get("service_tier"),
                 timeout=timeout,
                 request_id=ctx.request_id,
                 sandbox_mode=DEFAULT_SANDBOX_MODE,
@@ -630,6 +736,130 @@ class McpDispatcher:
         def h_dot_delegate_cancel(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
             return b.delegates.cancel(str(args["id"]))
+
+        def h_dot_project_run(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            assert b.sessions is not None
+            timeout = _as_float(
+                args.get("timeout"),
+                "timeout",
+                default=DEFAULT_PROJECT_TIMEOUT,
+                minimum=1.0,
+                maximum=MAX_PROJECT_TIMEOUT,
+            )
+            cw = (
+                _as_int(args.get("context_window"), "context_window", minimum=32_000, maximum=872_000)
+                if args.get("context_window") is not None
+                else None
+            )
+            step = [0.0]
+
+            def _prog(msg: str, _meta: dict[str, Any]) -> None:
+                step[0] += 1.0
+                ctx.emit_progress(step[0], None, msg)
+
+            return b.sessions.run(
+                str(args["project_id"]),
+                str(args["prompt"]),
+                plane=str(args.get("plane") or "subagent"),
+                dot=args.get("dot"),
+                model=args.get("model"),
+                effort=args.get("effort"),
+                service_tier=args.get("service_tier"),
+                context_window=cw,
+                ephemeral=bool(args.get("ephemeral", False)),
+                fallback_plane=str(args.get("fallback_plane") or "none"),
+                allow_cross_profile=bool(args.get("allow_cross_profile", False))
+                and ctx.profile_ctx.allow_cross_profile,
+                timeout=timeout,
+                allow_danger_sandbox=self.allow_danger_sandbox,
+                cancel_event=ctx.cancel_event,
+                on_progress=_prog,
+            )
+
+        def h_dot_project_fanout(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            assert b.sessions is not None
+            tasks = args.get("tasks")
+            if not isinstance(tasks, list):
+                raise ValidationError("tasks must be an array of {project_id, prompt} objects.")
+            max_workers = _as_int(args.get("max_workers"), "max_workers", default=6, minimum=1, maximum=8)
+            timeout = _as_float(
+                args.get("timeout"),
+                "timeout",
+                default=DEFAULT_PROJECT_TIMEOUT,
+                minimum=1.0,
+                maximum=MAX_PROJECT_TIMEOUT,
+            )
+            return b.sessions.fanout(
+                tasks,
+                max_workers=max_workers,
+                default_plane=str(args.get("plane") or "subagent"),
+                default_model=args.get("model"),
+                default_effort=args.get("effort"),
+                default_fallback_plane=str(args.get("fallback_plane") or "none"),
+                allow_cross_profile=bool(args.get("allow_cross_profile", False))
+                and ctx.profile_ctx.allow_cross_profile,
+                timeout=timeout,
+                allow_danger_sandbox=self.allow_danger_sandbox,
+                cancel_event=ctx.cancel_event,
+            )
+
+        def h_dot_project_list(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            assert b.sessions is not None
+            items = b.sessions.list_projects()
+            return {"projects": items, "count": len(items)}
+
+        def h_dot_project_status(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            assert b.sessions is not None
+            return b.sessions.status(str(args["project_id"]))
+
+        def h_dot_project_reset(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            assert b.sessions is not None
+            return b.sessions.reset(
+                str(args["project_id"]),
+                archive_remote=bool(args.get("archive_remote", True)),
+            )
+
+        def h_dot_project_archive(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            assert b.sessions is not None
+            return b.sessions.archive(
+                str(args["project_id"]),
+                remove_record=bool(args.get("remove", False)),
+            )
+
+        def h_dot_analytics(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            assert b.ledger is not None
+            out = b.ledger.summarize(
+                since=args.get("since"),
+                project=args.get("project"),
+                group_by=args.get("group_by"),
+            )
+            if bool(args.get("include_history")):
+                try:
+                    out["plan_limit_history"] = b.backend.get_plan_limit_history()
+                except BridgeError as exc:
+                    out["plan_limit_history_error"] = str(exc)
+            if bool(args.get("include_breakdown")):
+                try:
+                    out["daily_token_breakdown"] = b.backend.get_daily_workspace_user_token_usage_breakdown()
+                except BridgeError as exc:
+                    out["daily_token_breakdown_error"] = str(exc)
+            return out
+
+        def h_dot_quota(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            b = _bundle(args, ctx)
+            assert b.quota is not None
+            return b.quota.snapshot(
+                include_history=bool(args.get("include_history", False)),
+                include_breakdown=bool(args.get("include_breakdown", False)),
+                include_flags=bool(args.get("include_flags", False)),
+            )
 
         specs = [
             ToolSpec(
@@ -865,16 +1095,21 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_usage",
-                "Read ChatGPT/Codex usage quota from /wham/usage.",
-                {"profile": PROFILE_PROP},
+                "Read ChatGPT/Codex usage quota from /wham/usage with optional history and breakdowns.",
+                {
+                    "include_credits": {"type": "boolean"},
+                    "include_history": {"type": "boolean"},
+                    "include_breakdown": {"type": "boolean"},
+                    "profile": PROFILE_PROP,
+                },
                 (),
                 ro,
                 h_dot_usage,
             ),
             ToolSpec(
                 "dot_models",
-                "List available Codex Cloud models from ASB DiscoveryService.",
-                {"profile": PROFILE_PROP},
+                "List Codex Cloud models merged with /wham/models context windows and supported efforts.",
+                {"include_hidden": {"type": "boolean"}, "profile": PROFILE_PROP},
                 (),
                 ro,
                 h_dot_models,
@@ -891,6 +1126,9 @@ class McpDispatcher:
                     "mode": {"type": "string", "enum": ["subagent", "room"]},
                     "wait": {"type": "boolean"},
                     "model": {"type": "string"},
+                    "effort": {"type": "string"},
+                    "context_window": {"type": "integer"},
+                    "service_tier": {"type": "string"},
                     "timeout": {"type": "number"},
                     "profile": PROFILE_PROP,
                 },
@@ -918,6 +1156,106 @@ class McpDispatcher:
                 ("id",),
                 destructive,
                 h_dot_delegate_cancel,
+            ),
+            ToolSpec(
+                "dot_project_run",
+                "Run a strictly isolated persistent multi-turn project session.",
+                {
+                    "project_id": {"type": "string"},
+                    "prompt": {"type": "string"},
+                    "plane": {"type": "string", "enum": ["subagent", "room"]},
+                    "dot": DOT_PROP,
+                    "model": {"type": "string"},
+                    "effort": {"type": "string"},
+                    "service_tier": {"type": "string"},
+                    "context_window": {"type": "integer"},
+                    "ephemeral": {"type": "boolean"},
+                    "fallback_plane": {"type": "string", "enum": ["none", "room"]},
+                    "allow_cross_profile": {"type": "boolean"},
+                    "timeout": {"type": "number"},
+                    "profile": PROFILE_PROP,
+                },
+                ("project_id", "prompt"),
+                write_safe,
+                h_dot_project_run,
+            ),
+            ToolSpec(
+                "dot_project_fanout",
+                "Execute isolated turns across multiple projects in parallel.",
+                {
+                    "tasks": {"type": "array", "items": {"type": "object"}},
+                    "max_workers": {"type": "integer"},
+                    "plane": {"type": "string", "enum": ["subagent", "room"]},
+                    "model": {"type": "string"},
+                    "effort": {"type": "string"},
+                    "fallback_plane": {"type": "string", "enum": ["none", "room"]},
+                    "allow_cross_profile": {"type": "boolean"},
+                    "timeout": {"type": "number"},
+                    "profile": PROFILE_PROP,
+                },
+                ("tasks",),
+                write_safe,
+                h_dot_project_fanout,
+            ),
+            ToolSpec(
+                "dot_project_list",
+                "List registered persistent project sessions for the active profile.",
+                {"profile": PROFILE_PROP},
+                (),
+                ro,
+                h_dot_project_list,
+            ),
+            ToolSpec(
+                "dot_project_status",
+                "Inspect one project session and its aggregated local token analytics.",
+                {"project_id": {"type": "string"}, "profile": PROFILE_PROP},
+                ("project_id",),
+                ro,
+                h_dot_project_status,
+            ),
+            ToolSpec(
+                "dot_project_reset",
+                "Reset a project session, optionally archiving its remote cloud thread.",
+                {"project_id": {"type": "string"}, "archive_remote": {"type": "boolean"}, "profile": PROFILE_PROP},
+                ("project_id",),
+                destructive,
+                h_dot_project_reset,
+            ),
+            ToolSpec(
+                "dot_project_archive",
+                "Archive a project session and its remote cloud thread.",
+                {"project_id": {"type": "string"}, "remove": {"type": "boolean"}, "profile": PROFILE_PROP},
+                ("project_id",),
+                destructive,
+                h_dot_project_archive,
+            ),
+            ToolSpec(
+                "dot_analytics",
+                "Summarize zero-PII local token, cache, context, latency, and quota analytics.",
+                {
+                    "since": {"type": "string"},
+                    "project": {"type": "string"},
+                    "group_by": {"type": "string", "enum": ["model", "project", "profile", "plane", "effort", "day"]},
+                    "include_history": {"type": "boolean"},
+                    "include_breakdown": {"type": "boolean"},
+                    "profile": PROFILE_PROP,
+                },
+                (),
+                ro,
+                h_dot_analytics,
+            ),
+            ToolSpec(
+                "dot_quota",
+                "Inspect unified Plane 2 rate limits, credits, and observed Plane 1 hidden Dot quota signals.",
+                {
+                    "include_history": {"type": "boolean"},
+                    "include_breakdown": {"type": "boolean"},
+                    "include_flags": {"type": "boolean"},
+                    "profile": PROFILE_PROP,
+                },
+                (),
+                ro,
+                h_dot_quota,
             ),
         ]
         return {spec.name: spec for spec in specs}

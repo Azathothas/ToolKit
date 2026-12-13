@@ -176,12 +176,16 @@ def test_mcp_stdio_protocol_hygiene_tools_and_annotations(two_profiles_env: dict
     assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
     assert "dot_delegate" in by_id[1]["result"]["instructions"]
 
-    # All 25 tools exposed with annotations.
+    # All 33 tools exposed with annotations.
     tools = by_id[2]["result"]["tools"]
-    assert len(tools) == 25
+    assert len(tools) == 33
     tool_map = {t["name"]: t for t in tools}
     assert tool_map["dot_list"]["annotations"]["readOnlyHint"] is True
     assert tool_map["dot_elicitation_respond"]["annotations"]["destructiveHint"] is True
+    assert tool_map["dot_project_list"]["annotations"]["readOnlyHint"] is True
+    assert tool_map["dot_analytics"]["annotations"]["readOnlyHint"] is True
+    assert tool_map["dot_quota"]["annotations"]["readOnlyHint"] is True
+    assert tool_map["dot_project_reset"]["annotations"]["destructiveHint"] is True
 
     # dot_list returns both text and structuredContent.
     assert by_id[3]["result"]["isError"] is False

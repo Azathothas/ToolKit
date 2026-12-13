@@ -103,12 +103,22 @@ class AsbRpcError(BridgeError):
         method: str | None = None,
         rpc_code: str | int | None = None,
         status_code: int | None = None,
+        codex_error_info: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message, details=details)
         self.method = method
         self.rpc_code = rpc_code
         self.status_code = status_code
+        self.codex_error_info = codex_error_info
+
+
+class ThreadNotFoundError(AsbRpcError):
+    code = "thread_not_found"
+
+
+class UsageLimitExceededError(AsbRpcError):
+    code = "usage_limit_exceeded"
 
 
 class DelegationError(BridgeError):

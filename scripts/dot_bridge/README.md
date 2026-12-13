@@ -12,13 +12,13 @@ It runs inside a frozen `uv` environment with a managed CPython interpreter. Eve
 
 | Plane | Backend protocol | Purpose |
 | --- | --- | --- |
-| Plane 1 | `https://chatgpt.com/backend-api` and `/celsius/ws/user` | Persistent Dot rooms, memory, files, reactions, read receipts, elicitations, computers, automations, and runtime controls |
-| Plane 2 | `https://codex-cloud-backend.chatgpt.com/grpc` (`aeon_child`) | Parallel, isolated subagent turns with NDJSON streaming and `dynamicTools` callbacks |
+| Plane 1 | `https://chatgpt.com/backend-api` and `/celsius/ws/user` | Persistent Dot rooms, memory, files, reactions, read receipts, elicitations, computers, automations, quota endpoints, and runtime controls |
+| Plane 2 | `https://codex-cloud-backend.chatgpt.com/grpc` (`aeon_child`) | Parallel isolated subagent turns, multi-project persistent threads, NDJSON streaming, and `dynamicTools` callbacks |
 
 | Interface | Command | Purpose |
 | --- | --- | --- |
 | Stdio MCP server | `dot_bridge mcp` | Primary integration for local Codex and ChatGPT desktop sessions |
-| Operator CLI | `dot_bridge list`, `send`, `read`, `delegate`, `doctor` | Direct terminal operation and automation scripts |
+| Operator CLI | `dot_bridge list`, `send`, `read`, `delegate`, `project`, `analytics`, `quota`, `doctor` | Direct terminal operation and automation scripts |
 | Local event relay | `dot_bridge watch` | Zero-port WebSocket watcher with optional local thread routing |
 | HTTP gateway | `dot_bridge serve` | Opt-in Streamable-HTTP `/mcp` plus OpenAI-compatible `/v1/chat/completions` and `/v1/responses` |
 | ACP stdio adapter | `dot_bridge acp` | Agent Client Protocol JSON-RPC adapter backed directly by Plane 1 or Plane 2 |
@@ -103,7 +103,37 @@ Run `doctor` to inspect profile resolution, JWT claims, MCP configuration, and o
 
 Subagent mode runs on `aeon_child` with read-only sandbox and on-request approval defaults. Room mode serializes turns per room to prevent shared-thread deadlocks.
 
-Delegation enforces a depth limit of 1, at most 4 active delegations, self-delegation cycle checks, and cascade cancellation on `notifications/cancelled` or `session/cancel`.
+Delegation enforces a depth limit of 1, up to 8 active slots (`DOT_BRIDGE_MAX_CONCURRENT`), bounded FIFO queuing, cycle checks, and cascade cancellation.
+
+### Multi-Project Isolated Sessions
+
+```powershell
+.\dot_bridge.ps1 project run alpha "Audit parser boundaries" --effort high --context-window 500000
+.\dot_bridge.ps1 project fanout --tasks-json '[{"project_id":"alpha","prompt":"Check A"},{"project_id":"beta","prompt":"Check B"}]'
+.\dot_bridge.ps1 project list --json
+.\dot_bridge.ps1 project status alpha --json
+.\dot_bridge.ps1 project reset alpha
+.\dot_bridge.ps1 project archive alpha --remove
+.\dot_bridge.ps1 project gc --max-age-hours 168
+```
+
+Each project binds to its own non-ephemeral Plane 2 thread stored under `$CODEX_HOME/.dot_bridge/sessions.json`. Attach streams filter strictly by `threadId` and `turnId` to prevent cross-project leakage.
+
+Turns on the same project serialize through a per-project lock while distinct projects execute in parallel. Stale or archived remote threads recreate automatically on `ThreadNotFoundError`.
+
+Quota failover stays fail-closed by default. Callers can opt into `--fallback-plane room` or `--allow-cross-profile` when Codex Cloud quota is exhausted.
+
+### Quota Inspection and Zero-PII Analytics
+
+```powershell
+.\dot_bridge.ps1 models --json
+.\dot_bridge.ps1 quota --history --breakdown --flags --json
+.\dot_bridge.ps1 analytics --since 7d --group-by project --json
+```
+
+`models` merges `DiscoveryService/ListModels` reasoning efforts with `/wham/models` context windows up to 872,000 tokens. `quota` combines `/wham/usage`, ASB rate limits, reset credits, and hidden Dot notices.
+
+`analytics` (alias `stats`) summarizes `$CODEX_HOME/.dot_bridge/analytics.jsonl` by tokens, cache hit rate, context utilization, and p95 latency. Neither state file ever stores prompts, replies, emails, or tokens.
 
 ### Local Watcher and Thread Relay
 
@@ -128,7 +158,13 @@ The server enforces a `Host` allowlist, rejects browser `Origin` and `Transfer-E
 | Route | Behavior |
 | --- | --- |
 | `POST /mcp` | Streamable-HTTP MCP JSON-RPC endpoint sharing the stdio dispatcher |
-| `GET /v1/models` | Lists Plane 2 Codex Cloud models and Plane 1 `dot:NAME` targets |
+| `GET /v1/models` | Lists unified Plane 2 models with context windows plus Plane 1 `dot:NAME` targets |
+| `GET /v1/analytics` | Returns zero-PII local analytics rollups and optional server history |
+| `GET /v1/quota` | Returns unified Plane 2 and Plane 1 quota status |
+| `GET /v1/projects` | Lists isolated project sessions for the bound profile |
+| `GET /v1/projects/PROJECT_ID` | Returns session metadata and local analytics for one project |
+| `POST /v1/projects/fanout` | Runs isolated multi-project turns in parallel |
+| `POST /v1/projects/PROJECT_ID/turns` | Runs one persistent isolated turn for a project |
 | `POST /v1/chat/completions` | Chat completions JSON and SSE streaming (`dot:NAME` routes to Plane 1) |
 | `POST /v1/responses` | OpenAI Responses API JSON and full SSE event stream |
 
@@ -144,13 +180,14 @@ The ACP stdio server handles `initialize`, `session/new`, `session/prompt`, and 
 
 ## MCP Tool Surface
 
-`dot_bridge mcp` exposes 25 annotated tools returning both `text` and `structuredContent`.
+`dot_bridge mcp` exposes 33 annotated tools returning both `text` and `structuredContent`.
 
 | Group | Tools |
 | --- | --- |
 | Messaging | `dot_list`, `dot_send`, `dot_read`, `dot_react`, `dot_mark_read`, `dot_upload_file`, `dot_download_file` |
 | Elicitations | `dot_elicitation_get`, `dot_elicitation_respond` |
-| Orchestration | `dot_threads`, `dot_start_thread`, `dot_computers`, `dot_computer_action`, `dot_environment_status`, `dot_environment_action`, `dot_runtime_action`, `dot_automations`, `dot_automation_action`, `dot_activity`, `dot_plugins`, `dot_usage`, `dot_models` |
+| Orchestration | `dot_threads`, `dot_start_thread`, `dot_computers`, `dot_computer_action`, `dot_environment_status`, `dot_environment_action`, `dot_runtime_action`, `dot_automations`, `dot_automation_action`, `dot_activity`, `dot_plugins`, `dot_usage`, `dot_models`, `dot_quota`, `dot_analytics` |
+| Projects | `dot_project_run`, `dot_project_fanout`, `dot_project_list`, `dot_project_status`, `dot_project_reset`, `dot_project_archive` |
 | Delegation | `dot_delegate`, `dot_delegate_status`, `dot_delegate_cancel` |
 
 ---

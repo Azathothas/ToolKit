@@ -20,6 +20,7 @@ from typing import Any
 
 from . import __version__
 from .acp import AcpAdapter, run_acp_stdio
+from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient
 from .auth import AuthManager, load_auth_file
 from .backend import DotsBackendClient, dot_display_label
@@ -36,6 +37,7 @@ from .http_server import (
 from .install_mcp import MCP_SERVER_NAME, install_launchers, install_mcp_for_targets
 from .mcp_stdio import McpDispatcher, run_stdio_server
 from .profiles import ProfileContext, discover_profiles, resolve_profile
+from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager
 from .watch import watch_events
 from .ws import DotsWsClient, wait_for_dot_reply
 
@@ -81,8 +83,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def _add(name: str, help_text: str) -> argparse.ArgumentParser:
-        return sub.add_parser(name, help=help_text, parents=[sub_globals])
+    def _add(name: str, help_text: str, *, aliases: list[str] | None = None) -> argparse.ArgumentParser:
+        return sub.add_parser(name, aliases=aliases or [], help=help_text, parents=[sub_globals])
 
     _add("version", "Print dot_bridge version.")
     _add("profiles", "List discovered cg_profile entries.")
@@ -162,14 +164,87 @@ def _build_parser() -> argparse.ArgumentParser:
     p_plug = _add("plugins", "List installed plugins for a Dot.")
     p_plug.add_argument("--dot")
 
-    _add("usage", "Show /wham/usage account quota.")
-    _add("models", "List Codex Cloud models via ASB DiscoveryService.")
+    p_usage = _add("usage", "Show /wham/usage account quota and optional history/breakdown.")
+    p_usage.add_argument("--history", action="store_true", help="Include /wham/usage/plan_limit_history.")
+    p_usage.add_argument("--breakdown", action="store_true", help="Include daily workspace user token breakdown.")
+    p_usage.add_argument("--credits", action="store_true", help="Include /wham/rate-limit-reset-credits.")
+
+    p_models = _add("models", "List unified Codex Cloud models (ASB + /wham/models context windows).")
+    p_models.add_argument("--include-hidden", action="store_true", help="Include hidden models from /wham/models.")
+
+    p_quota = _add("quota", "Show unified Plane 2 + Plane 1 quota and hidden Dot signals.")
+    p_quota.add_argument("--history", action="store_true", help="Include plan limit history.")
+    p_quota.add_argument("--breakdown", action="store_true", help="Include daily token breakdown.")
+    p_quota.add_argument("--flags", action="store_true", help="Include non-PII account plan flags.")
+
+    p_an = _add("analytics", "Summarize local zero-PII token, latency, and quota telemetry.", aliases=["stats"])
+    p_an.add_argument("--since", help="Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.")
+    p_an.add_argument("--project", help="Filter telemetry to one project_id.")
+    p_an.add_argument("--group-by", choices=["model", "project", "profile", "plane", "effort", "day"])
+    p_an.add_argument("--history", action="store_true", help="Attach server plan_limit_history.")
+    p_an.add_argument("--breakdown", action="store_true", help="Attach server daily token breakdown.")
+
+    p_proj = _add("project", "Manage isolated per-project persistent sessions and parallel fanout.")
+    psub = p_proj.add_subparsers(dest="project_command", required=True)
+
+    p_prun = psub.add_parser(
+        "run", help="Run a turn inside an isolated persistent project session.", parents=[sub_globals]
+    )
+    p_prun.add_argument("project_id", help="Project identifier (1-64 chars matching [A-Za-z0-9._-]).")
+    p_prun.add_argument("prompt", help="Prompt text for this project turn.")
+    p_prun.add_argument("--plane", choices=["subagent", "room"], default="subagent")
+    p_prun.add_argument("--dot", help="Dot display name or id (when plane=room or fallback-plane=room).")
+    p_prun.add_argument("--model", help="Override model slug.")
+    p_prun.add_argument("--effort", help="Reasoning effort (low, medium, high, xhigh, max, ultra, persistent).")
+    p_prun.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
+    p_prun.add_argument("--context-window", type=int, help="Context window override (32000..872000).")
+    p_prun.add_argument("--fallback-plane", choices=["none", "room"], default="none")
+    p_prun.add_argument("--ephemeral", action="store_true", help="Do not persist a remote thread.")
+    p_prun.add_argument("--timeout", type=float, default=240.0)
+    p_prun.add_argument("--sandbox-mode", default=DEFAULT_SANDBOX_MODE)
+    p_prun.add_argument("--approval-policy", default=DEFAULT_APPROVAL_POLICY)
+    p_prun.add_argument("--allow-danger-sandbox", action="store_true")
+
+    p_pfan = psub.add_parser(
+        "fanout", help="Run isolated turns across multiple projects in parallel.", parents=[sub_globals]
+    )
+    p_pfan.add_argument("--tasks-json", help="JSON array of {project_id, prompt, ...} objects.")
+    p_pfan.add_argument("--tasks-file", help="Path to JSON file containing an array of fanout tasks.")
+    p_pfan.add_argument("--max-workers", type=int, default=DEFAULT_FANOUT_WORKERS)
+    p_pfan.add_argument("--plane", choices=["subagent", "room"], default="subagent")
+    p_pfan.add_argument("--model")
+    p_pfan.add_argument("--effort")
+    p_pfan.add_argument("--fallback-plane", choices=["none", "room"], default="none")
+    p_pfan.add_argument("--timeout", type=float, default=240.0)
+    p_pfan.add_argument("--allow-danger-sandbox", action="store_true")
+
+    psub.add_parser("list", help="List isolated project sessions for this profile.", parents=[sub_globals])
+
+    p_pstat = psub.add_parser(
+        "status", help="Show session metadata and analytics for one project.", parents=[sub_globals]
+    )
+    p_pstat.add_argument("project_id")
+
+    p_prst = psub.add_parser("reset", help="Reset a project's remote thread binding.", parents=[sub_globals])
+    p_prst.add_argument("project_id")
+    p_prst.add_argument("--no-archive-remote", action="store_true")
+
+    p_parc = psub.add_parser("archive", help="Archive a project's remote thread.", parents=[sub_globals])
+    p_parc.add_argument("project_id")
+    p_parc.add_argument("--remove", action="store_true", help="Remove project record from sessions.json.")
+
+    p_pgc = psub.add_parser("gc", help="Archive and prune stale project sessions.", parents=[sub_globals])
+    p_pgc.add_argument("--max-age-hours", type=float, default=168.0)
+    p_pgc.add_argument("--no-archive-remote", action="store_true")
 
     p_del = _add("delegate", "Delegate a task to an aeon_child subagent or Dot room.")
     p_del.add_argument("task")
     p_del.add_argument("--mode", choices=["subagent", "room"], default="subagent")
     p_del.add_argument("--dot")
     p_del.add_argument("--model")
+    p_del.add_argument("--effort", help="Reasoning effort override.")
+    p_del.add_argument("--context-window", type=int, help="Context window override (32000..872000).")
+    p_del.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
     p_del.add_argument("--timeout", type=float, default=240.0)
     p_del.add_argument("--sandbox-mode", default=DEFAULT_SANDBOX_MODE)
     p_del.add_argument("--approval-policy", default=DEFAULT_APPROVAL_POLICY)
@@ -210,6 +285,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_acp.add_argument("--mode", choices=["subagent", "room"], default="subagent")
     p_acp.add_argument("--dot")
     p_acp.add_argument("--model")
+    p_acp.add_argument("--effort")
+    p_acp.add_argument("--context-window", type=int)
 
     p_serve = _add("serve", "Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.")
     p_serve.add_argument("--host", default=DEFAULT_BIND_HOST)
@@ -392,12 +469,17 @@ def main(argv: list[str] | None = None) -> int:
             auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
             backend = DotsBackendClient(auth, base_url=args.base_url)
             asb = AsbClient(auth, asb_url=args.asb_url)
+            ledger = AnalyticsLedger(pctx.codex_home)
             adapter = AcpAdapter(
                 backend,
                 asb,
                 default_mode=args.mode,
                 default_dot=args.dot,
                 default_model=args.model,
+                default_effort=args.effort,
+                default_context_window=args.context_window,
+                profile_name=pctx.name,
+                ledger=ledger,
             )
             return run_acp_stdio(adapter)
 
@@ -598,21 +680,198 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "usage":
-                _emit(backend.get_usage(), as_json=args.as_json)
+                res = backend.get_usage()
+                if args.history or args.breakdown or args.credits:
+                    enriched: dict[str, Any] = {"usage": res}
+                    if args.history:
+                        try:
+                            enriched["plan_limit_history"] = backend.get_plan_limit_history()
+                        except BridgeError as exc:
+                            enriched["plan_limit_history_error"] = str(exc)
+                    if args.breakdown:
+                        try:
+                            enriched["daily_token_breakdown"] = backend.get_daily_workspace_user_token_usage_breakdown()
+                        except BridgeError as exc:
+                            enriched["daily_token_breakdown_error"] = str(exc)
+                    if args.credits:
+                        try:
+                            enriched["reset_credits"] = backend.get_rate_limit_reset_credits()
+                        except BridgeError as exc:
+                            enriched["reset_credits_error"] = str(exc)
+                    _emit(enriched, as_json=args.as_json)
+                else:
+                    _emit(res, as_json=args.as_json)
                 return 0
 
             if args.command == "models":
-                _emit(asb.list_models(), as_json=args.as_json)
+                _emit(
+                    discover_unified_models(backend, asb, include_hidden=args.include_hidden),
+                    as_json=args.as_json,
+                )
                 return 0
 
+            if args.command == "quota":
+                ledger = AnalyticsLedger(pctx.codex_home)
+                inspector = QuotaInspector(backend, asb, ledger)
+                snap = inspector.snapshot(
+                    include_history=args.history,
+                    include_breakdown=args.breakdown,
+                    include_flags=args.flags,
+                )
+                _emit(snap, as_json=args.as_json)
+                return 0
+
+            if args.command in ("analytics", "stats"):
+                ledger = AnalyticsLedger(pctx.codex_home)
+                summary = ledger.summarize(
+                    since=args.since,
+                    project=args.project,
+                    group_by=args.group_by,
+                )
+                if args.history:
+                    try:
+                        summary["server_plan_limit_history"] = backend.get_plan_limit_history()
+                    except BridgeError as exc:
+                        summary["server_plan_limit_history_error"] = str(exc)
+                if args.breakdown:
+                    try:
+                        summary["server_daily_token_breakdown"] = (
+                            backend.get_daily_workspace_user_token_usage_breakdown()
+                        )
+                    except BridgeError as exc:
+                        summary["server_daily_token_breakdown_error"] = str(exc)
+                _emit(summary, as_json=args.as_json)
+                return 0
+
+            if args.command == "project":
+                ledger = AnalyticsLedger(pctx.codex_home)
+                quota = QuotaInspector(backend, asb, ledger)
+                alt_closables: list[Any] = []
+
+                def _find_alternates() -> list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]]:
+                    if not pctx.allow_cross_profile:
+                        return []
+                    out_alts: list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]] = []
+                    seen = {str(pctx.codex_home)}
+                    for entry in pctx.discovered:
+                        if str(entry.codex_home) in seen or not entry.codex_home.is_dir():
+                            continue
+                        seen.add(str(entry.codex_home))
+                        try:
+                            alt_auth = AuthManager(entry.codex_home, allow_direct_refresh=args.allow_direct_refresh)
+                            alt_backend = DotsBackendClient(alt_auth, base_url=args.base_url)
+                            alt_asb = AsbClient(alt_auth, asb_url=args.asb_url)
+                            alt_ledger = AnalyticsLedger(entry.codex_home)
+                            alt_quota = QuotaInspector(alt_backend, alt_asb, alt_ledger)
+                            alt_closables.extend([alt_backend, alt_asb])
+                            out_alts.append((entry.name, alt_backend, alt_asb, alt_quota))
+                        except BridgeError:
+                            continue
+                    return out_alts
+
+                smgr = ProjectSessionManager(
+                    backend,
+                    asb,
+                    profile_name=pctx.name,
+                    ledger=ledger,
+                    quota=quota,
+                    alternate_profile_finder=_find_alternates if pctx.allow_cross_profile else None,
+                )
+                try:
+                    pcmd = args.project_command
+                    if pcmd == "list":
+                        items = smgr.list_projects()
+                        _emit({"projects": items, "count": len(items)}, as_json=args.as_json)
+                        return 0
+                    if pcmd == "status":
+                        _emit(smgr.status(args.project_id), as_json=args.as_json)
+                        return 0
+                    if pcmd == "reset":
+                        _emit(
+                            smgr.reset(args.project_id, archive_remote=not args.no_archive_remote),
+                            as_json=args.as_json,
+                        )
+                        return 0
+                    if pcmd == "archive":
+                        _emit(smgr.archive(args.project_id, remove_record=args.remove), as_json=args.as_json)
+                        return 0
+                    if pcmd == "gc":
+                        _emit(
+                            smgr.gc(
+                                max_age_hours=args.max_age_hours,
+                                archive_remote=not args.no_archive_remote,
+                            ),
+                            as_json=args.as_json,
+                        )
+                        return 0
+                    if pcmd == "run":
+                        res = smgr.run(
+                            args.project_id,
+                            args.prompt,
+                            plane=args.plane,
+                            dot=args.dot,
+                            model=args.model,
+                            effort=args.effort,
+                            service_tier=args.service_tier,
+                            context_window=args.context_window,
+                            ephemeral=args.ephemeral,
+                            fallback_plane=args.fallback_plane,
+                            allow_cross_profile=pctx.allow_cross_profile,
+                            timeout=args.timeout,
+                            sandbox_mode=args.sandbox_mode,
+                            approval_policy=args.approval_policy,
+                            allow_danger_sandbox=args.allow_danger_sandbox,
+                        )
+                        _emit(res, as_json=args.as_json)
+                        return 0 if res.get("status") == "completed" else 1
+                    if pcmd == "fanout":
+                        raw_json: str
+                        if args.tasks_file:
+                            raw_json = Path(args.tasks_file).expanduser().read_text(encoding="utf-8-sig")
+                        elif args.tasks_json:
+                            raw_json = args.tasks_json
+                        else:
+                            raise ValidationError("Pass --tasks-json or --tasks-file for project fanout.")
+                        try:
+                            tasks = json.loads(raw_json)
+                        except ValueError as exc:
+                            raise ValidationError(f"Invalid fanout tasks JSON: {exc}") from exc
+                        res = smgr.fanout(
+                            tasks,
+                            max_workers=args.max_workers,
+                            default_plane=args.plane,
+                            default_model=args.model,
+                            default_effort=args.effort,
+                            default_fallback_plane=args.fallback_plane,
+                            allow_cross_profile=pctx.allow_cross_profile,
+                            timeout=args.timeout,
+                            allow_danger_sandbox=args.allow_danger_sandbox,
+                        )
+                        _emit(res, as_json=args.as_json)
+                        return 0 if res.get("failed", 0) == 0 else 1
+                finally:
+                    for obj in alt_closables:
+                        try:
+                            obj.close()
+                        except Exception:
+                            pass
+
             if args.command == "delegate":
-                mgr = DelegationManager(backend, asb)
+                mgr = DelegationManager(
+                    backend,
+                    asb,
+                    ledger=AnalyticsLedger(pctx.codex_home),
+                    profile_name=pctx.name,
+                )
                 res = mgr.delegate(
                     args.task,
                     dot=args.dot,
                     mode=args.mode,
                     wait=True,
                     model=args.model,
+                    effort=args.effort,
+                    context_window=args.context_window,
+                    service_tier=args.service_tier,
                     timeout=args.timeout,
                     sandbox_mode=args.sandbox_mode,
                     approval_policy=args.approval_policy,

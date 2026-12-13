@@ -18,10 +18,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import __version__
-from .asb import AsbClient
+from .analytics import AnalyticsLedger
+from .asb import DEFAULT_ASB_EFFORT, AsbClient
 from .backend import DotsBackendClient
 from .delegate import DelegationManager
 from .errors import BridgeError, redact_text
+from .sessions import ProjectSessionManager
 from .ws import DotsWsClient
 
 ACP_PROTOCOL_VERSION = 1
@@ -33,6 +35,9 @@ class AcpSession:
     mode: str = "subagent"  # subagent | room
     dot: str | None = None
     model: str | None = None
+    effort: str = DEFAULT_ASB_EFFORT
+    context_window: int | None = None
+    project_id: str | None = None
     thread_id: str | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
     prompt_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -47,16 +52,38 @@ class AcpAdapter:
         asb: AsbClient,
         *,
         ws_client: DotsWsClient | None = None,
+        profile_name: str = "default",
+        ledger: AnalyticsLedger | None = None,
+        sessions: ProjectSessionManager | None = None,
         default_mode: str = "subagent",
         default_dot: str | None = None,
         default_model: str | None = None,
+        default_effort: str = DEFAULT_ASB_EFFORT,
+        default_context_window: int | None = None,
     ) -> None:
         self.backend = backend
         self.asb = asb
-        self.delegates = DelegationManager(backend, asb, ws_client=ws_client)
+        self.profile_name = profile_name
+        self.ledger = ledger or AnalyticsLedger(backend.auth.codex_home)
+        self.delegates = DelegationManager(
+            backend,
+            asb,
+            ws_client=ws_client,
+            ledger=self.ledger,
+            profile_name=profile_name,
+        )
+        self.project_sessions = sessions or ProjectSessionManager(
+            backend,
+            asb,
+            profile_name=profile_name,
+            ws_client=ws_client,
+            ledger=self.ledger,
+        )
         self.default_mode = default_mode
         self.default_dot = default_dot
         self.default_model = default_model
+        self.default_effort = default_effort
+        self.default_context_window = default_context_window
         self._lock = threading.Lock()
         self._sessions: dict[str, AcpSession] = {}
 
@@ -117,6 +144,11 @@ class AcpAdapter:
                 mode=mode,
                 dot=params.get("dot") or self.default_dot,
                 model=params.get("model") or self.default_model,
+                effort=str(params.get("effort") or self.default_effort),
+                context_window=params.get("contextWindow")
+                or params.get("context_window")
+                or self.default_context_window,
+                project_id=params.get("projectId") or params.get("project_id"),
             )
             with self._lock:
                 self._sessions[sid] = sess
@@ -157,6 +189,36 @@ class AcpAdapter:
                         sess.thread_id = tid
 
                 try:
+                    if sess.project_id:
+                        proj_res = self.project_sessions.run(
+                            sess.project_id,
+                            prompt_text,
+                            plane=sess.mode,
+                            dot=sess.dot,
+                            model=sess.model,
+                            effort=sess.effort,
+                            context_window=sess.context_window,
+                            cancel_event=sess.cancel_event,
+                            on_delta=_emit_chunk,
+                            on_thread_ready=_record_thread,
+                        )
+                        if proj_res.get("thread_id"):
+                            with self._lock:
+                                sess.thread_id = str(proj_res["thread_id"])
+                        st = str(proj_res.get("status") or "completed")
+                        stop_reason = (
+                            "cancelled" if st == "cancelled" else ("timeout" if st == "timeout" else "end_turn")
+                        )
+                        return {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "stopReason": stop_reason,
+                                "threadId": sess.thread_id,
+                                "projectId": sess.project_id,
+                            },
+                        }
+
                     if sess.mode == "room":
                         res = self.delegates.delegate(
                             prompt_text,
@@ -179,9 +241,26 @@ class AcpAdapter:
                         prompt_text,
                         thread_id=sess.thread_id,
                         model=sess.model,
+                        effort=sess.effort,
+                        model_context_window=sess.context_window,
+                        ephemeral=False,
                         cancel_event=sess.cancel_event,
                         on_thread_ready=_record_thread,
                         on_delta=_emit_chunk,
+                    )
+                    self.ledger.record_turn(
+                        profile=self.profile_name,
+                        plane="subagent",
+                        thread_id=turn.thread_id,
+                        turn_id=turn.turn_id,
+                        model=turn.model,
+                        effort=turn.effort,
+                        service_tier=turn.service_tier,
+                        status=turn.status,
+                        wall_ms=turn.wall_ms,
+                        server_duration_ms=turn.server_duration_ms,
+                        usage=turn.usage,
+                        estimated_tokens=False,
                     )
                     with self._lock:
                         sess.thread_id = turn.thread_id

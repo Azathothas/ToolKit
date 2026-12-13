@@ -1102,6 +1102,58 @@ class DotsBackendClient:
     def get_usage(self) -> dict[str, Any]:
         return self.request_json("GET", "/wham/usage")
 
+    def get_wham_models(self, *, client_version: str = "0.177.3") -> dict[str, Any]:
+        return self.request_json("GET", "/wham/models", params={"client_version": client_version})
+
+    def get_plan_limit_history(self) -> dict[str, Any]:
+        return self.request_json("GET", "/wham/usage/plan_limit_history")
+
+    def get_daily_token_usage_breakdown(self) -> dict[str, Any]:
+        return self.request_json("GET", "/wham/usage/daily-token-usage-breakdown")
+
+    def get_daily_workspace_user_token_usage_breakdown(self) -> dict[str, Any]:
+        return self.request_json("GET", "/wham/usage/daily-workspace-user-token-usage-breakdown")
+
+    def get_rate_limit_reset_credits(self) -> dict[str, Any]:
+        return self.request_json("GET", "/wham/rate-limit-reset-credits")
+
+    def query_thread_usage(self, thread_ids: list[str]) -> dict[str, Any]:
+        clean = [tid.strip() for tid in thread_ids if isinstance(tid, str) and tid.strip()]
+        if not clean:
+            raise ValidationError("thread_ids must contain at least one thread_id.")
+        return self.request_json(
+            "POST",
+            "/wham/usage/thread_usage/query_v2",
+            json_body={"threads": [{"thread_id": tid} for tid in clean]},
+        )
+
+    def get_account_plan_flags(self) -> dict[str, Any]:
+        """Fetch /accounts/check/v5 and return ONLY non-PII plan and feature-flag metadata."""
+        raw = self.request_json("GET", "/accounts/check/v5")
+        accounts = raw.get("accounts") if isinstance(raw.get("accounts"), dict) else {}
+        out_accounts: list[dict[str, Any]] = []
+        for entry in accounts.values():
+            if not isinstance(entry, dict):
+                continue
+            acct = entry.get("account") if isinstance(entry.get("account"), dict) else {}
+            entitlement = entry.get("entitlement") if isinstance(entry.get("entitlement"), dict) else {}
+            features = entry.get("features") if isinstance(entry.get("features"), list) else []
+            safe_flags = sorted(
+                str(f)
+                for f in features
+                if isinstance(f, str)
+                and any(k in f.lower() for k in ("dot", "orbit", "aeon", "codex", "credit", "billing", "business"))
+            )
+            out_accounts.append(
+                {
+                    "plan_type": acct.get("plan_type") or entitlement.get("subscription_plan"),
+                    "structure": acct.get("structure"),
+                    "has_active_subscription": bool(entitlement.get("has_active_subscription", False)),
+                    "flags": safe_flags,
+                }
+            )
+        return {"accounts": out_accounts}
+
     # --- Real-time endpoints ---
 
     def get_ws_url(self) -> str:

@@ -23,6 +23,11 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-13
 
+### 2026-12-13T12:52:11Z: `scripts/dot_bridge/` adds isolated multi-project sessions, quota failover, and zero-PII usage analytics
+
+**Record:** `TOOL-47` in [`TODO/tooling.md`](TODO/tooling.md): per-profile persistent project session registry (`sessions.json`) with multi-turn `Resume`, `fanout` (bounded to 32 tasks), `reset`/`archive`/`gc`, strict ASB `(threadId, turnId)` stream isolation and mid-turn EOF recovery, merged `ListModels` + `/wham/models` context windows (including `872000` override), quota preflight and opt-in cross-plane/cross-profile failover, zero-PII `analytics.jsonl` ledger and server usage breakdowns across 33 MCP tools, CLI, HTTP gateway, and ACP (51/51 offline pytest, ruff/shellcheck/PSSA/STE clean, 5/5 live-verified across both signed-in profiles).
+**Deployed:** no deploy, and no tag. Re-installed locally into `~/bin` via `dot_bridge.ps1 install`.
+
 ### 2026-12-13T08:07:31Z: `scripts/dot_bridge/` bridges ChatGPT Dots and `aeon_child` subagents, and `cg_profile default` unifies `web\Codex` identity
 
 **Record:** `TOOL-46` in [`TODO/tooling.md`](TODO/tooling.md): `cg_profile default` now uses MSIX AUMID activation (and custom-env `argv[0]` fallback via `resources\owl-app.ini`) so Start Menu and `cg_profile default` share `web\Codex`; `scripts/dot_bridge/` adds a multi-profile `uv` Python bridge for Plane 1 Dots (`/tbo`, `/messaging`, Celsius WebSocket) and Plane 2 ASB `aeon_child` subagents (`/oaiproto.codex_app_server_backend.*`) across 5 interfaces (stdio MCP, CLI, local WS watch/relay, opt-in HTTP `/mcp` + `/v1/responses`, opt-in ACP), verified offline (42/42 pytest, `cg_profile -Live -Mutate`) and live across both signed-in profiles.

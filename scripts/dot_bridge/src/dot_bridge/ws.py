@@ -5,11 +5,14 @@ Speaks the verified Celsius pubsub batch command wire protocol:
   `[{"id": 1, "command": {"type": "connect", "presence": {"type": "presence", "state": "foreground"}}},
     {"id": 2, "command": {"type": "subscribe", "topic_id": "calpico-chatgpt-messaging", ...}}]`
 - Server sends JSON arrays of message frames, command replies (with optional catchups),
-  or explicit error frames (`{"id": ..., "type": "error", "error": ...}`), which are
-  raised as BackendError instead of silently dropped.
+  or explicit error frames (`{"id": ..., "type": "error", "error": ...}`).
+- Unwraps double-nested Celsius `payload.payload` frames (`calpico-room-live` ->
+  `calpico-room-live-state`, `calpico-message-add`, `heartbeat`), extracting `room_id`,
+  `threads[]`, `is_throttled`, and `message_metadata.server_notice` (`orbit_daily_limit`,
+  `orbit_subagent_throughput_limit`).
 
-Validates the websocket_url scheme and host before sending credentials, and falls
-back automatically to jittered polling on any WebSocketException or connection drop.
+Validates the websocket_url scheme and host before sending credentials, supports
+reconnect with `last_offset` catchup replay, and falls back to jittered polling on drop.
 
 SPDX-License-Identifier: 0BSD
 """
@@ -23,7 +26,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from websockets.exceptions import ConnectionClosed, WebSocketException
@@ -76,6 +79,10 @@ class PushEvent:
     room_id: str | None
     payload: dict[str, Any]
     offset: str | int | None = None
+    outer_type: str | None = None
+    is_throttled: bool = False
+    server_notice: str | None = None
+    threads: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
 
 def build_celsius_subscribe_batch(
@@ -102,14 +109,19 @@ def build_celsius_subscribe_batch(
     return batch
 
 
-def _parse_single_frame_obj(frame: dict[str, Any]) -> list[PushEvent]:
+def _extract_server_notice(body: dict[str, Any]) -> str | None:
+    msg = body.get("message") if isinstance(body.get("message"), dict) else body
+    meta = msg.get("message_metadata") if isinstance(msg.get("message_metadata"), dict) else {}
+    notice = meta.get("server_notice") or msg.get("server_notice") or body.get("server_notice")
+    return str(notice).strip() if isinstance(notice, str) and notice.strip() else None
+
+
+def _parse_single_frame_obj(frame: dict[str, Any], *, _depth: int = 0) -> list[PushEvent]:
     """Parse one Celsius message/reply/error dictionary into PushEvent(s)."""
-    # Explicit server protocol error frame: fail loudly instead of silently dropping!
     if frame.get("type") == "error" and "error" in frame:
         err_msg = redact_text(str(frame.get("error") or "Celsius WebSocket error"))
         raise BackendError(f"Celsius WebSocket command error (id={frame.get('id')}): {err_msg}")
 
-    # Command reply envelope: {"id": <n>, "reply": {...}}
     if "reply" in frame and isinstance(frame.get("reply"), dict):
         reply = frame["reply"]
         if reply.get("type") == "error" or reply.get("error"):
@@ -119,11 +131,10 @@ def _parse_single_frame_obj(frame: dict[str, Any]) -> list[PushEvent]:
         if reply.get("type") == "subscribe":
             topic_id = str(reply.get("topic_id") or "")
             catchups = reply.get("catchups")
-            if isinstance(catchups, list):
+            if isinstance(catchups, list) and _depth < 2:
                 for item in catchups:
                     if isinstance(item, dict):
-                        events.extend(_parse_single_frame_obj(item))
-            # Emit a lightweight subscribed event carrying last_offset if present so watch tracks offset.
+                        events.extend(_parse_single_frame_obj(item, _depth=_depth + 1))
             if reply.get("last_offset") is not None:
                 events.append(
                     PushEvent(
@@ -136,27 +147,54 @@ def _parse_single_frame_obj(frame: dict[str, Any]) -> list[PushEvent]:
                 )
         return events
 
-    topic = str(frame.get("topic_id") or frame.get("topic") or "")
-    body = frame.get("payload") if "payload" in frame else frame.get("data")
-    if isinstance(body, str):
+    topic = str(frame.get("topic_id") or frame.get("topic") or frame.get("channel") or "")
+    outer_body = frame.get("payload") if "payload" in frame else frame.get("data")
+    if isinstance(outer_body, str):
         try:
-            body = json.loads(body)
+            outer_body = json.loads(outer_body)
         except ValueError:
-            body = {"raw": body}
-    if not isinstance(body, dict):
-        body = frame
+            outer_body = {"raw": outer_body}
+    if not isinstance(outer_body, dict):
+        outer_body = frame
+
+    # Unwrap verified double-nested Celsius payload.payload while preserving flat-frame compatibility.
+    outer_type: str | None = None
+    body = outer_body
+    nested = outer_body.get("payload")
+    if isinstance(nested, str):
+        try:
+            parsed_nested = json.loads(nested)
+            if isinstance(parsed_nested, dict):
+                nested = parsed_nested
+        except ValueError:
+            pass
+    if isinstance(nested, dict):
+        outer_type = str(outer_body.get("type") or "") or None
+        body = nested
 
     event_type = str(
-        body.get("type") or body.get("event_type") or frame.get("event_type") or frame.get("type") or "unknown"
+        body.get("type")
+        or body.get("event_type")
+        or outer_type
+        or frame.get("event_type")
+        or frame.get("type")
+        or "unknown"
     )
     room_id = (
         body.get("room_id")
         or body.get("messaging_room_id")
         or (body.get("message", {}).get("room_id") if isinstance(body.get("message"), dict) else None)
+        or outer_body.get("room_id")
+        or outer_body.get("messaging_room_id")
     )
     if room_id is None and topic.startswith("calpico-room-live:"):
         room_id = topic.split(":", 1)[1]
-    offset = frame.get("offset") if "offset" in frame else body.get("offset")
+    offset = frame.get("offset") if "offset" in frame else (outer_body.get("offset") or body.get("offset"))
+    is_throttled = bool(body.get("is_throttled") or outer_body.get("is_throttled"))
+    server_notice = _extract_server_notice(body) or _extract_server_notice(outer_body)
+    raw_threads = body.get("threads")
+    threads = tuple(t for t in raw_threads if isinstance(t, dict)) if isinstance(raw_threads, list) else ()
+
     return [
         PushEvent(
             topic=topic,
@@ -164,6 +202,10 @@ def _parse_single_frame_obj(frame: dict[str, Any]) -> list[PushEvent]:
             room_id=str(room_id) if room_id is not None else None,
             payload=body,
             offset=offset,
+            outer_type=outer_type,
+            is_throttled=is_throttled,
+            server_notice=server_notice,
+            threads=threads,
         )
     ]
 
@@ -279,20 +321,33 @@ def wait_for_dot_reply(
     on_progress: Callable[[str, dict[str, Any]], None] | None = None,
     ws_client: DotsWsClient | None = None,
     use_websocket: bool = True,
+    max_ws_reconnects: int = 1,
     initial_poll_interval: float = 2.0,
     max_poll_interval: float = 8.0,
     sleep_fn: Callable[[float], None] | None = None,
+    telemetry_out: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Wait for a Dot reply newer than `after`, preferring WS push and falling back to polling."""
+    """Wait for a Dot reply newer than `after`, preferring WS push with reconnect + polling fallback."""
     author_map = names if names is not None else backend.get_room_authors(room_id, dot)
     dot_name = dot_display_label(dot)
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     sleeper = sleep_fn or time.sleep
 
+    def _record_meta(is_throttled: bool = False, server_notice: str | None = None) -> None:
+        if telemetry_out is None:
+            return
+        if is_throttled:
+            telemetry_out["is_throttled"] = True
+        if server_notice:
+            telemetry_out["server_notice"] = server_notice
+
     def _check_messages() -> tuple[bool, list[dict[str, Any]]]:
         raw_items = backend.read_all_after(room_id, after)
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
         normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
+        for nm in normalized:
+            if nm.get("server_notice"):
+                _record_meta(server_notice=str(nm["server_notice"]))
         return replied, normalized
 
     replied, current = _check_messages()
@@ -301,36 +356,52 @@ def wait_for_dot_reply(
 
     if use_websocket:
         client = ws_client or DotsWsClient(backend)
-        try:
-            remaining = max(0.1, deadline - time.monotonic())
-            for ev in client.stream_events(
-                room_id=room_id,
-                timeout_seconds=remaining,
-                cancel_event=cancel_event,
-            ):
-                if cancel_event is not None and cancel_event.is_set():
-                    return current
-                if ev.room_id and ev.room_id != room_id:
-                    continue
-                if ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
-                    if on_progress:
-                        progress_msg = (
-                            ev.payload.get("text")
-                            or ev.payload.get("status")
-                            or ev.payload.get("turn_status")
-                            or "Dot is responding"
-                        )
-                        on_progress(str(progress_msg), ev.payload)
-                elif ev.event_type in ("calpico-message-add", "calpico-message-update"):
-                    replied, current = _check_messages()
-                    if replied:
+        last_offset: str | int | None = None
+        for attempt in range(max(0, max_ws_reconnects) + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.05 or (cancel_event is not None and cancel_event.is_set()):
+                break
+            try:
+                for ev in client.stream_events(
+                    room_id=room_id,
+                    last_offset=last_offset,
+                    timeout_seconds=remaining,
+                    cancel_event=cancel_event,
+                ):
+                    if ev.offset is not None:
+                        last_offset = ev.offset
+                    if ev.is_throttled or ev.server_notice:
+                        _record_meta(is_throttled=ev.is_throttled, server_notice=ev.server_notice)
+                    if cancel_event is not None and cancel_event.is_set():
                         return current
-            replied, current = _check_messages()
-            if replied or time.monotonic() >= deadline or (cancel_event and cancel_event.is_set()):
-                return current
-        except (BridgeError, WebSocketException, OSError, TimeoutError, RuntimeError):
-            if on_progress:
-                on_progress("WebSocket unavailable; falling back to polling", {"fallback": "polling"})
+                    if ev.room_id and ev.room_id != room_id:
+                        continue
+                    if ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
+                        if on_progress:
+                            progress_msg = (
+                                ev.payload.get("text")
+                                or ev.payload.get("status")
+                                or ev.payload.get("turn_status")
+                                or "Dot is responding"
+                            )
+                            on_progress(str(progress_msg), ev.payload)
+                    elif ev.event_type in ("calpico-message-add", "calpico-message-update"):
+                        replied, current = _check_messages()
+                        if replied:
+                            return current
+                replied, current = _check_messages()
+                if replied or time.monotonic() >= deadline or (cancel_event and cancel_event.is_set()):
+                    return current
+                # Clean socket close before deadline: reconnect with last_offset if retries remain.
+                if attempt < max_ws_reconnects:
+                    continue
+                break
+            except (BridgeError, WebSocketException, OSError, TimeoutError, RuntimeError):
+                if attempt < max_ws_reconnects and last_offset is not None:
+                    continue
+                if on_progress:
+                    on_progress("WebSocket unavailable; falling back to polling", {"fallback": "polling"})
+                break
 
     poll_interval = max(0.2, initial_poll_interval)
     step = 0

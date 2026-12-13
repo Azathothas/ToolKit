@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-13T08:07:31Z; it ends on TOOL-46, dot_bridge and cg_profile default identity, for the operator
-baseline        61ff481, full gate 24/24 ok (146 s, zero skips)
-head            this commit on main: scripts/dot_bridge/ and cg_profile default web\Codex identity fix, TOOL-46 done
-entries         total 292  open 10  blocked 0  done 282
-this session    two asks: unify cg_profile default with Start Menu web\Codex identity, and build/verify/install scripts/dot_bridge/
+session started 2026-12-13T12:52:11Z; it ends on TOOL-47, dot_bridge Phase 3 multi-project sessions, failover and analytics, for the operator
+baseline        99d9b1c, full gate 24/24 ok (84 s, zero skips)
+head            this commit on main: scripts/dot_bridge/ multi-project sessions, quota failover, and zero-PII analytics, TOOL-47 done
+entries         total 293  open 10  blocked 0  done 283
+this session    one ask: add isolated multi-project sessions, model context windows, quota failover, and zero-PII usage analytics to dot_bridge
 ```
 
 ## Baseline
@@ -23,7 +23,7 @@ Measured on this host unless a row says read.
 
 | what | value | read from |
 | --- | --- | --- |
-| the gate | 24 checks, run at once; 146 s on this host at `fd2ec18` | `tools/check/main.go`; prior session |
+| the gate | 24 checks, run at once; 84 s on this host at `99d9b1c` | `tools/check/main.go`; prior session |
 | mutation rows | 2,161 at `2225272` | `tools/repo/mutations.json` |
 | CI | 20 jobs, 3 of them required; a `wsl-toolkit` push 752 to 780 s, its 12 shards at most 736 s | `gh run view` on the last five runs |
 | the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time | `.githooks/pre-push` |
@@ -47,14 +47,14 @@ Measured on this host unless a row says read.
 
 ## This session
 
-- ⭐ **`scripts/cg_profile/` `default` identity fix**: clean `default` launches activate via MSIX AUMID (`IApplicationActivationManager::ActivateApplication`) matching Start Menu (`web\Codex`), while custom/scrubbed/inherited/elevated `default` launches keep `chatgpt-desktop.exe` package identity with `TargetExe` (`ChatGPT.exe`) as `argv[0]` so `chrome_elf.dll` reads `resources\owl-app.ini`. Verified with independent security and deep reviews plus hidden-desktop `-Live -Mutate`.
-- ⭐ **`scripts/dot_bridge/` unified multi-profile Dots and subagent bridge**: frozen `uv` Python package with `.sh`, `.ps1`, and `.cmd` launchers supporting Plane 1 (`/tbo`, `/messaging`, `/wham/usage`, Celsius WebSocket batch) and Plane 2 ASB (`/oaiproto.codex_app_server_backend.*` `aeon_child`) across 5 interfaces (25-tool stdio MCP, CLI, zero-port WS watch/relay, opt-in loopback HTTP `/mcp` + `/v1/responses`, opt-in ACP).
-- **Verified offline, reviewed, and live-tested across both signed-in profiles**: 42/42 offline pytest cases, ruff, shellcheck, PSScriptAnalyzer, and STE clean; independent deep and security reviews all closed; live end-to-end wire verification passed across both signed-in profiles.
-- **Installed and wired locally**: re-installed `cg_profile`, installed `dot_bridge` into `~/bin`, and wired `[mcp_servers.dot_bridge]` into both profiles via `dot_bridge install-mcp --all-profiles`.
+- ⭐ **`scripts/dot_bridge/` multi-project sessions and strict ASB isolation (`sessions.py`, `asb.py`, `delegate.py`)**: persistent per-profile `<codex_home>/.dot_bridge/sessions.json` with validated project slugs, per-project locks, multi-turn `Resume` + stale-thread auto-recreate, bounded parallel `fanout()` (`MAX_FANOUT_TASKS = 32`), strict `(threadId, turnId)` stream filtering, mid-stream EOF recovery, FIFO wait queue, and `ArchiveThread` cleanup.
+- ⭐ **Model context windows, quota preflight, and opt-in failover (`analytics.py`, `backend.py`, `ws.py`)**: merged `ListModels` + `/wham/models` catalog (exposing `500000`/`272000` context windows and `872000` override), server usage breakdowns (`/wham/usage/plan_limit_history`, daily token breakdown, reset credits, `/accounts/check/v5`), Celsius WS `payload.payload` unwrapping for hidden Dot limits (`orbit_daily_limit`, `is_throttled`), and fail-closed opt-in cross-plane or cross-profile failover.
+- ⭐ **Zero-PII local analytics ledger across all interfaces (`analytics.py`, `mcp_stdio.py`, `http_server.py`, `acp.py`, `cli.py`)**: `0o600` `fsync`-flushed `analytics.jsonl` with bounded streaming tail reads, 33 MCP tools (destructive project reset/archive gated on `serve`), HTTP `/v1/projects*`, `/v1/quota`, and `/v1/analytics` (`ledger_path` stripped), ACP streaming, and CLI subcommands.
+- **Verified offline, reviewed, live-tested, and re-installed**: 51/51 offline pytest + ruff/shellcheck/PSSA/STE clean; Security Review (10/10) and Deep Review (12/12) signed off; 5/5 live end-to-end verification across both signed-in profiles (99.3% turn-2 cache hit, 0% leakage, zero-PII disk audit); re-installed into `~/bin` and smoke-tested from `PATH`.
 
 ## In progress
 
-None. `TOOL-46` is closed on `main`. The open entries wait on the order below.
+None. `TOOL-47` is closed on `main`. The open entries wait on the order below.
 
 ## The work order, set by the operator on 2026-12-01
 
@@ -85,6 +85,10 @@ later one.
     `cg_profile default` `web\Codex` fix (72/72 cases, 66/66 mutations proved), `scripts/dot_bridge/`
     multi-profile Dots and `aeon_child` bridge (42/42 pytest, live-verified across both profiles),
     installed into `~/bin` with MCP wiring.
+15. **dot_bridge Phase 3 multi-project sessions, quota failover and analytics, asked on 2026-12-13**: `TOOL-47`. **Closed:**
+    persistent isolated project sessions (`sessions.py`), merged model context windows, quota
+    preflight/failover, zero-PII analytics ledger (`analytics.py`), 33 MCP tools, 51/51 offline
+    pytest, 5/5 live verification across both profiles, re-installed into `~/bin`.
 
 ## Open questions for the operator
 

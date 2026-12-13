@@ -12,6 +12,11 @@ Routes:
 - GET  /healthz
 - POST /mcp                  (Streamable-HTTP MCP via shared McpDispatcher)
 - GET  /v1/models
+- GET  /v1/analytics         (Zero-PII local analytics rollup + optional server history)
+- GET  /v1/quota             (Unified Plane 2 + Plane 1 quota snapshot)
+- GET  /v1/projects          (List isolated project sessions for this profile)
+- POST /v1/projects/fanout   (Parallel isolated multi-project fanout)
+- POST /v1/projects/{id}/turns (Run one persistent isolated project turn)
 - POST /v1/chat/completions  (JSON + SSE streaming, Plane 2 aeon_child or Plane 1 dot:<name>)
 - POST /v1/responses         (JSON + Responses API SSE event sequence)
 
@@ -28,16 +33,18 @@ import re
 import secrets
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .asb import extract_models_from_response
+from .analytics import discover_unified_models
 from .backend import dot_display_label
 from .errors import BridgeError, ValidationError, redact_text
 from .mcp_stdio import McpDispatcher
 from .profiles import ProfileContext
+from .sessions import clamp_timeout, parse_optional_int, validate_project_id
 
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 18426
@@ -422,19 +429,43 @@ def create_http_server(
         def do_GET(self) -> None:
             self._with_concurrency_guard(self._do_get_inner)
 
+        def _parse_query(self) -> dict[str, str]:
+            parsed = urllib.parse.urlsplit(self.path)
+            qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+            return {k: v[-1] for k, v in qs.items() if v}
+
+        @staticmethod
+        def _query_bool(query: dict[str, str], key: str) -> bool:
+            return query.get(key, "").strip().lower() in ("1", "true", "yes", "on")
+
         def _do_get_inner(self) -> None:
             if not self._check_security_headers():
                 return
-            path = self.path.split("?", 1)[0]
+            path = urllib.parse.urlsplit(self.path).path
             if path == "/healthz":
                 self._send_json(200, {"status": "ok"})
                 return
             principal = self._authenticate()
             if principal is None:
                 return
+            query = self._parse_query()
             if path == "/v1/models":
-                self._handle_v1_models(principal)
+                self._handle_v1_models(principal, query)
                 return
+            if path == "/v1/analytics":
+                self._handle_v1_analytics(principal, query)
+                return
+            if path == "/v1/quota":
+                self._handle_v1_quota(principal, query)
+                return
+            if path == "/v1/projects":
+                self._handle_v1_projects_list(principal)
+                return
+            if path.startswith("/v1/projects/"):
+                pid = urllib.parse.unquote(path[len("/v1/projects/") :]).strip("/")
+                if pid and "/" not in pid:
+                    self._handle_v1_project_status(principal, pid)
+                    return
             self._send_json(404, {"error": f"Unknown route: {path}"})
 
         def do_POST(self) -> None:
@@ -446,7 +477,7 @@ def create_http_server(
             principal = self._authenticate()
             if principal is None:
                 return
-            path = self.path.split("?", 1)[0]
+            path = urllib.parse.urlsplit(self.path).path
             if path == "/mcp":
                 self._handle_mcp(principal)
                 return
@@ -456,6 +487,15 @@ def create_http_server(
             if path == "/v1/responses":
                 self._handle_responses(principal)
                 return
+            if path == "/v1/projects/fanout":
+                self._handle_v1_projects_fanout(principal)
+                return
+            if path.startswith("/v1/projects/") and path.endswith("/turns"):
+                inner = path[len("/v1/projects/") : -len("/turns")].strip("/")
+                pid = urllib.parse.unquote(inner)
+                if pid and "/" not in pid:
+                    self._handle_v1_project_turn(principal, pid)
+                    return
             self._send_json(404, {"error": f"Unknown route: {path}"})
 
         def _handle_mcp(self, principal: TokenPrincipal) -> None:
@@ -480,22 +520,37 @@ def create_http_server(
                 return
             self._send_json(200, reply)
 
-        def _handle_v1_models(self, principal: TokenPrincipal) -> None:
+        def _handle_v1_models(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
             try:
                 pctx = self._resolve_principal_profile(principal)
                 bundle = state.dispatcher._get_clients(pctx)
                 now_ts = int(time.time())
+                include_hidden = self._query_bool(query, "include_hidden")
                 models_out: list[dict[str, Any]] = []
-                try:
-                    asb_res = bundle.asb.list_models()
-                    for item in extract_models_from_response(asb_res):
-                        mid = item.get("id") or item.get("slug") or item.get("model")
-                        if mid:
-                            models_out.append(
-                                {"id": str(mid), "object": "model", "created": now_ts, "owned_by": "codex-cloud"}
-                            )
-                except BridgeError:
-                    pass
+                unified = discover_unified_models(bundle.backend, bundle.asb, include_hidden=include_hidden)
+                for item in unified.get("models") or []:
+                    mid = item.get("id")
+                    if mid:
+                        entry: dict[str, Any] = {
+                            "id": str(mid),
+                            "object": "model",
+                            "created": now_ts,
+                            "owned_by": "codex-cloud",
+                        }
+                        for key in (
+                            "display_name",
+                            "visibility",
+                            "context_window",
+                            "effective_context_window",
+                            "max_context_window",
+                            "default_effort",
+                            "supported_efforts",
+                            "service_tiers",
+                            "input_modalities",
+                        ):
+                            if item.get(key) is not None:
+                                entry[key] = item[key]
+                        models_out.append(entry)
                 try:
                     for dot in bundle.backend.list_dots():
                         dname = dot_display_label(dot)
@@ -509,12 +564,145 @@ def create_http_server(
             except BridgeError as exc:
                 self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
 
+        def _handle_v1_analytics(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
+            try:
+                pctx = self._resolve_principal_profile(principal)
+                bundle = state.dispatcher._get_clients(pctx)
+                res = bundle.ledger.summarize(
+                    since=query.get("since"),
+                    project=query.get("project"),
+                    group_by=query.get("group_by"),
+                )
+                # Strip local server filesystem path from remote HTTP responses.
+                res.pop("ledger_path", None)
+                if self._query_bool(query, "include_history"):
+                    try:
+                        res["server_plan_limit_history"] = bundle.backend.get_plan_limit_history()
+                    except BridgeError as exc:
+                        res["server_plan_limit_history_error"] = str(exc)
+                if self._query_bool(query, "include_breakdown"):
+                    try:
+                        res["server_daily_token_breakdown"] = (
+                            bundle.backend.get_daily_workspace_user_token_usage_breakdown()
+                        )
+                    except BridgeError as exc:
+                        res["server_daily_token_breakdown_error"] = str(exc)
+                self._send_json(200, res)
+            except ValidationError as exc:
+                self._send_json(400, {"error": {"message": str(exc), "type": exc.code}})
+            except BridgeError as exc:
+                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+
+        def _handle_v1_quota(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
+            try:
+                pctx = self._resolve_principal_profile(principal)
+                bundle = state.dispatcher._get_clients(pctx)
+                snap = bundle.quota.snapshot(
+                    include_history=self._query_bool(query, "include_history"),
+                    include_breakdown=self._query_bool(query, "include_breakdown"),
+                    include_flags=self._query_bool(query, "include_flags"),
+                )
+                self._send_json(200, snap)
+            except BridgeError as exc:
+                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+
+        def _handle_v1_projects_list(self, principal: TokenPrincipal) -> None:
+            try:
+                pctx = self._resolve_principal_profile(principal)
+                bundle = state.dispatcher._get_clients(pctx)
+                projects = bundle.sessions.list_projects()
+                self._send_json(200, {"projects": projects, "count": len(projects)})
+            except BridgeError as exc:
+                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+
+        def _handle_v1_project_status(self, principal: TokenPrincipal, project_id: str) -> None:
+            try:
+                pid = validate_project_id(project_id)
+                pctx = self._resolve_principal_profile(principal)
+                bundle = state.dispatcher._get_clients(pctx)
+                self._send_json(200, bundle.sessions.status(pid))
+            except ValidationError as exc:
+                self._send_json(404 if "Unknown project_id" in str(exc) else 400, {"error": {"message": str(exc)}})
+            except BridgeError as exc:
+                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+
+        def _handle_v1_project_turn(self, principal: TokenPrincipal, project_id: str) -> None:
+            ok, body = self._read_json_body()
+            if not ok:
+                return
+            if not isinstance(body, dict) or not str(body.get("prompt") or "").strip():
+                self._send_json(400, {"error": {"message": "prompt is required", "type": "invalid_request_error"}})
+                return
+            try:
+                pid = validate_project_id(project_id)
+                pctx = self._resolve_principal_profile(principal)
+                bundle = state.dispatcher._get_clients(pctx)
+                cw_raw = body.get("context_window") if "context_window" in body else body.get("model_context_window")
+                cw_val = parse_optional_int(cw_raw, field_name="context_window")
+                timeout_val = clamp_timeout(body.get("timeout"))
+                res = bundle.sessions.run(
+                    pid,
+                    str(body["prompt"]),
+                    plane=str(body.get("plane") or "subagent"),
+                    dot=body.get("dot"),
+                    model=body.get("model"),
+                    effort=body.get("effort"),
+                    service_tier=body.get("service_tier"),
+                    context_window=cw_val,
+                    ephemeral=bool(body.get("ephemeral", False)),
+                    fallback_plane=str(body.get("fallback_plane") or "none"),
+                    allow_cross_profile=bool(body.get("allow_cross_profile", False)) and pctx.allow_cross_profile,
+                    timeout=timeout_val,
+                    allow_danger_sandbox=state.dispatcher.allow_danger_sandbox,
+                )
+                self._send_json(200, res)
+            except ValidationError as exc:
+                self._send_json(400, {"error": {"message": str(exc), "type": exc.code}})
+            except BridgeError as exc:
+                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+
+        def _handle_v1_projects_fanout(self, principal: TokenPrincipal) -> None:
+            ok, body = self._read_json_body()
+            if not ok:
+                return
+            if not isinstance(body, dict) or not isinstance(body.get("tasks"), list):
+                self._send_json(400, {"error": {"message": "tasks list is required", "type": "invalid_request_error"}})
+                return
+            try:
+                pctx = self._resolve_principal_profile(principal)
+                bundle = state.dispatcher._get_clients(pctx)
+                mw_raw = body.get("max_workers")
+                mw_val = parse_optional_int(mw_raw, field_name="max_workers") if mw_raw is not None else 6
+                if mw_val is None or mw_val < 1:
+                    raise ValidationError("max_workers must be a positive integer.")
+                timeout_val = clamp_timeout(body.get("timeout"))
+                res = bundle.sessions.fanout(
+                    body["tasks"],
+                    max_workers=mw_val,
+                    default_plane=str(body.get("default_plane") or "subagent"),
+                    default_model=body.get("default_model"),
+                    default_effort=body.get("default_effort"),
+                    default_fallback_plane=str(body.get("default_fallback_plane") or "none"),
+                    allow_cross_profile=bool(body.get("allow_cross_profile", False)) and pctx.allow_cross_profile,
+                    timeout=timeout_val,
+                    allow_danger_sandbox=state.dispatcher.allow_danger_sandbox,
+                )
+                self._send_json(200, res)
+            except ValidationError as exc:
+                self._send_json(400, {"error": {"message": str(exc), "type": exc.code}})
+            except BridgeError as exc:
+                self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
+
         def _execute_generation(
             self,
             principal: TokenPrincipal,
             prompt: str,
             model: str | None,
             *,
+            effort: str | None = None,
+            context_window: int | None = None,
+            service_tier: str | None = None,
+            project_id: str | None = None,
             on_delta: Any = None,
             cancel_event: threading.Event | None = None,
         ) -> tuple[str, str, dict[str, Any]]:
@@ -531,6 +719,24 @@ def create_http_server(
             elif state.config.default_plane == "room" and not model:
                 use_room = True
 
+            if project_id:
+                res = bundle.sessions.run(
+                    project_id,
+                    prompt,
+                    plane="room" if use_room else "subagent",
+                    dot=dot_target,
+                    model=effective_model,
+                    effort=effort,
+                    service_tier=service_tier,
+                    context_window=context_window,
+                    cancel_event=cancel_event,
+                    on_delta=on_delta,
+                    allow_danger_sandbox=state.dispatcher.allow_danger_sandbox,
+                )
+                text = str(res.get("text") or "")
+                used = str(res.get("model") or model or ("dot:primary" if use_room else "aeon-child"))
+                return text, used, dict(res.get("usage") or {})
+
             if use_room:
                 res = bundle.delegates.delegate(
                     prompt,
@@ -544,15 +750,48 @@ def create_http_server(
                 text = str(res.get("text") or "")
                 if on_delta and text:
                     on_delta(text)
-                return text, model or f"dot:{res.get('dot') or 'primary'}", {}
+                return text, model or f"dot:{res.get('dot') or 'primary'}", dict(res.get("usage") or {})
 
-            turn = bundle.asb.run_turn(
-                prompt,
-                model=effective_model,
-                on_delta=on_delta,
-                cancel_event=cancel_event,
+            started = time.monotonic()
+            try:
+                turn = bundle.asb.run_turn(
+                    prompt,
+                    model=effective_model,
+                    effort=effort,
+                    model_context_window=context_window,
+                    service_tier=service_tier,
+                    ephemeral=True,
+                    archive_after=True,
+                    on_delta=on_delta,
+                    cancel_event=cancel_event,
+                )
+            except BridgeError as exc:
+                bundle.ledger.record_turn(
+                    profile=pctx.name,
+                    plane="subagent",
+                    model=effective_model,
+                    effort=effort,
+                    service_tier=service_tier,
+                    status="failed",
+                    error_code=exc.code,
+                    wall_ms=int((time.monotonic() - started) * 1000),
+                )
+                raise
+            bundle.ledger.record_turn(
+                profile=pctx.name,
+                plane="subagent",
+                thread_id=turn.thread_id,
+                turn_id=turn.turn_id,
+                model=turn.model,
+                effort=turn.effort,
+                service_tier=turn.service_tier,
+                status=turn.status,
+                wall_ms=turn.wall_ms,
+                server_duration_ms=turn.server_duration_ms,
+                usage=turn.usage,
+                estimated_tokens=False,
             )
-            return turn.text, effective_model or "aeon-child", turn.usage
+            return turn.text, effective_model or turn.model or "aeon-child", turn.usage
 
         def _handle_chat_completions(self, principal: TokenPrincipal) -> None:
             ok, body = self._read_json_body()
@@ -576,13 +815,37 @@ def create_http_server(
                 )
                 return
             model = str(body.get("model") or "") or None
+            effort = (
+                str(body.get("reasoning_effort") or body.get("effort") or "")
+                or (str(body["reasoning"].get("effort") or "") if isinstance(body.get("reasoning"), dict) else "")
+                or None
+            )
+            cw_raw = body.get("model_context_window") if "model_context_window" in body else body.get("context_window")
+            try:
+                context_window = parse_optional_int(cw_raw, field_name="context_window")
+            except ValidationError as exc:
+                self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
+                return
+            service_tier = str(body.get("service_tier") or "") or None
+            project_id = str(body.get("project_id") or "") or None
             stream = bool(body.get("stream", False))
             comp_id = f"chatcmpl-{secrets.token_hex(12)}"
             created = int(time.time())
 
             if not stream:
                 try:
-                    text, used_model, usage = self._execute_generation(principal, prompt, model)
+                    text, used_model, usage = self._execute_generation(
+                        principal,
+                        prompt,
+                        model,
+                        effort=effort,
+                        context_window=context_window,
+                        service_tier=service_tier,
+                        project_id=project_id,
+                    )
+                except ValidationError as exc:
+                    self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
+                    return
                 except BridgeError as exc:
                     self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
                     return
@@ -636,6 +899,10 @@ def create_http_server(
                     principal,
                     prompt,
                     model,
+                    effort=effort,
+                    context_window=context_window,
+                    service_tier=service_tier,
+                    project_id=project_id,
                     on_delta=_emit_delta,
                     cancel_event=cancel_ev,
                 )
@@ -677,6 +944,19 @@ def create_http_server(
                 )
                 return
             model = str(body.get("model") or "") or None
+            effort = (
+                str(body.get("effort") or body.get("reasoning_effort") or "")
+                or (str(body["reasoning"].get("effort") or "") if isinstance(body.get("reasoning"), dict) else "")
+                or None
+            )
+            cw_raw = body.get("model_context_window") if "model_context_window" in body else body.get("context_window")
+            try:
+                context_window = parse_optional_int(cw_raw, field_name="context_window")
+            except ValidationError as exc:
+                self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
+                return
+            service_tier = str(body.get("service_tier") or "") or None
+            project_id = str(body.get("project_id") or "") or None
             stream = bool(body.get("stream", False))
             resp_id = f"resp_{secrets.token_hex(12)}"
             item_id = f"msg_{secrets.token_hex(10)}"
@@ -684,7 +964,18 @@ def create_http_server(
 
             if not stream:
                 try:
-                    text, used_model, usage = self._execute_generation(principal, prompt, model)
+                    text, used_model, usage = self._execute_generation(
+                        principal,
+                        prompt,
+                        model,
+                        effort=effort,
+                        context_window=context_window,
+                        service_tier=service_tier,
+                        project_id=project_id,
+                    )
+                except ValidationError as exc:
+                    self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
+                    return
                 except BridgeError as exc:
                     self._send_json(502, {"error": {"message": str(exc), "type": exc.code}})
                     return
@@ -783,6 +1074,10 @@ def create_http_server(
                     principal,
                     prompt,
                     model,
+                    effort=effort,
+                    context_window=context_window,
+                    service_tier=service_tier,
+                    project_id=project_id,
                     on_delta=_emit_delta,
                     cancel_event=cancel_ev,
                 )

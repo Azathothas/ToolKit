@@ -4235,3 +4235,130 @@ confirmed Plane 1 REST (`/tbo`, `/messaging`, `/wham/usage`, unnamed primary Dot
 `AddUserMessage` + NDJSON error unwrapping), stdio MCP (25 tools + cross-profile refusal), HTTP
 gateway (`/healthz`, 401, 403 bad-Origin, `/mcp`, `/v1/models` 10 models), and ACP (`initialize` +
 `session/new`).
+
+---
+
+## TOOL-47. `dot_bridge` lacks isolated multi-project sessions, model context windows, quota-aware failover, and zero-PII usage analytics
+
+**Source** the operator, on 2026-12-13: extend `scripts/dot_bridge/` to run multiple parallel
+projects with strictly isolated multi-turn context, expose real model context windows and effort
+levels, detect and fail over across separate Codex Cloud and Dot quota pools, and record rich
+zero-PII usage analytics across all interfaces, verified offline and live, committed to `main`,
+and re-installed in `~/bin`. Authored and built in the same session on that instruction (ruling 36).
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+After `TOOL-46`, `scripts/dot_bridge/` drove single-shot `aeon_child` delegations and Plane 1 Dot
+rooms, but left four operational gaps for multi-project orchestration:
+
+1. Parallel projects had no persistent per-project session registry (`project_id` to `thread_id`),
+   no multi-turn `Resume` with stale-thread recovery, no strict `(threadId, turnId)` stream filter
+   on `Attach`, and no bounded FIFO wait queue when concurrent slots filled.
+2. `DiscoveryService/ListModels` omits `context_window` and `max_context_window`, so callers could
+   not inspect real context ceilings or request the `872000` extended context override.
+3. Plane 2 Codex Cloud (`aeon_child`) and Plane 1 ChatGPT Dots use separate quota pools, and Dots
+   surfaces hidden limits reactively via `message_metadata.server_notice` (`orbit_daily_limit`,
+   `orbit_subagent_throughput_limit`) and `calpico-room-live-state.is_throttled`. Without quota
+   preflight and explicit opt-in failover, callers hit opaque credit errors with no structured
+   recovery path.
+4. No local zero-PII ledger recorded consumed tokens, cache hit rates, context utilization, models,
+   efforts, planes, latency percentiles, or server-side usage breakdowns.
+
+## Premise
+
+⭐ **Measured live on 2026-12-13 across both signed-in profiles (`default` and a second isolated
+profile):**
+
+- `GET /wham/models?client_version=0.177.3` returns real `context_window` (`500000` on
+  `gpt-6.2-sol`/`gpt-6.1-terra`/`gpt-6.1-sol`, `272000` on `gpt-6.3-astra` and siblings) and
+  `max_context_window: 872000`. Passing `config.model_context_window: 872000` on `Prewarm` was
+  honored server-side (`threadTokenUsageUpdated.modelContextWindow: 828400`, exact 95% ceiling).
+- While one profile's Plane 2 ASB credits were 100% depleted (`USAGE_LIMIT_EXCEEDED`), a Plane 1
+  Dot room turn on that same profile succeeded live in 17.88 s while `/wham/usage` stayed at 100%,
+  confirming separate quota pools.
+- Working server analytics endpoints confirmed HTTP 200 on both profiles:
+  `/wham/usage/plan_limit_history`, `/wham/usage/daily-token-usage-breakdown`,
+  `/wham/usage/daily-workspace-user-token-usage-breakdown`, `/wham/rate-limit-reset-credits`,
+  `POST /wham/usage/thread_usage/query_v2`, and `/accounts/check/v5`.
+- Concurrent `Prewarm` + `Attach` proved 8/8 parallel threads, and two-turn parallel canary tests
+  showed 99.3% prompt cache hits on turn 2 with 0% cross-project leakage when `(threadId, turnId)`
+  filtering is enforced.
+
+## Approach
+
+Extend `scripts/dot_bridge/` across two new modules (`sessions.py`, `analytics.py`) and updates to
+`asb.py`, `backend.py`, `ws.py`, `messages.py`, `delegate.py`, `errors.py`, `mcp_stdio.py`,
+`http_server.py`, `acp.py`, `cli.py`, and `README.md`:
+
+- **Hardened Plane 2 ASB (`asb.py`):** strict `(threadId, turnId)` filtering, pre-turn replay
+  `turnId` draining, early abort on initial `Attach` failure/timeout, mid-stream EOF recovery via
+  `ListItems`/`ListTurns` with prefix deduplication (`TURN_STATUS_COMPLETED`, `FAILED`,
+  `INTERRUPTED`), `effort` and `model_context_window` forwarding, `ephemeral=False` persistence
+  for project sessions, and `UsageLimitExceededError` classification.
+- **Persistent Multi-Project Session Registry (`sessions.py`):** atomic locked per-profile
+  `<codex_home>/.dot_bridge/sessions.json` with validated slugs (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`),
+  per-project locks, multi-turn `Resume` + stale-thread auto-recreate, `fanout()` bounded to
+  `MAX_FANOUT_TASKS = 32` and clamped timeouts (`1.0..600.0`), `reset` / `archive` (`ArchiveThread`),
+  TTL `gc()`, and fail-closed opt-in failover (`fallback_plane="none"`, `allow_cross_profile=False`
+  by default; one-shot cross-profile failover runs ephemeral and archives afterward).
+- **Admission Control (`delegate.py`):** configurable active delegation slots with bounded FIFO
+  wait queue (`status="queued"` visible prior to slot acquisition), wakeup on `cancel()`, and
+  guaranteed slot release plus `InterruptTurn`/`ArchiveThread` cleanup.
+- **Zero-PII Analytics & Quota Discovery (`analytics.py`, `backend.py`, `ws.py`):** append-only
+  `0o600` (`0o700` dir) `fsync`-flushed `<codex_home>/.dot_bridge/analytics.jsonl` storing zero
+  prompt/reply text, emails, or tokens; bounded streaming tail reads (`16 MiB` / `50,000` records);
+  merged `ListModels` + `/wham/models` catalog; unified `quota` preflight and `usage` breakdown
+  endpoints; Celsius WS double-nested `payload.payload` unwrapping with recursion cap (`_depth <= 2`)
+  capturing `is_throttled` and `server_notice`.
+- **Full Surface Parity:** 33 MCP tools (25 Phase 2 + 8 Phase 3, with `dot_project_reset` and
+  `dot_project_archive` gated under `DESTRUCTIVE_GATED_TOOLS`), HTTP `/v1/projects*`, `/v1/quota`,
+  and `/v1/analytics` (stripping `ledger_path`), ACP streaming callbacks, and CLI subcommands
+  (`project`, `quota`, `analytics`, extended `usage` and `models`).
+
+## Consumers
+
+None. No row of [`../docs/consumers.md`](../docs/consumers.md) fetches `scripts/dot_bridge/`.
+`~/bin/dot_bridge*` is refreshed via `dot_bridge.ps1 install`.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -q -p no:cacheprovider
+```
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync ruff check --no-cache src tests
+```
+
+```bash
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+Exit 0 on all three commands: 51/51 offline pytest cases passed, ruff clean, and all 24/24 repo
+gate checks `ok`.
+
+---
+
+## Closing
+
+**Closed 2026-12-13T12:52:11Z.** Phase 3 passed independent Security Review (all 10 findings
+closed), Deep Code Review (all 12 findings closed), 51/51 offline pytest + ruff/shellcheck/PSSA/STE,
+5/5 live end-to-end verification across both signed-in profiles, and the full 24/24 repo gate:
+
+```text
+...................................................                      [100%]
+All checks passed!
+```
+
+⭐ **Live verification highlights across both signed-in profiles:** `models --json` returned 9 live
+models merged with `500000`/`272000` context windows, `max_context_window: 872000`, `supported_efforts`,
+and `service_tiers`; `quota --json` and `usage --history --breakdown --credits --json` returned all
+4 server sections with zero errors; concurrent 2-project `fanout` + turn-2 `Resume` proved
+`model_context_window: 828400` (exact 95% of `872000`), `dropped_cross_thread_events: 2` caught
+live, 99.3% turn-2 prompt cache hit rate, 100% canary recall with 0% cross-project leakage, clean
+`ArchiveThread` cleanup, zero-PII disk audit on `.dot_bridge/{analytics.jsonl,sessions.json}`,
+33 MCP tools, and HTTP `/v1/models`, `/v1/quota`, `/v1/analytics` (`ledger_path` stripped), and
+`/v1/projects` all returning HTTP 200.
