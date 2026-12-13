@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-11T08:50:00Z; it ends on TOOL-44, gc_profile, for the operator
-baseline        e185030, the gate not run whole (focused checks and the gc_profile suite, then push)
-head            this commit on branch ra-gc-accel: GPU and TPU runtimes in gc_profile, TOOL-44 done
-entries         total 290  open 10  blocked 0  done 280 (with HOST-20, merged from ra-tailscale-ws)
-this session    one ask: GPU and TPU runtimes in gc_profile up, issues #48, #49 and #50
+session started 2026-12-13T03:36:46Z; it ends on TOOL-45, cg_profile, for the operator
+baseline        fd2ec18, full gate 24/24 ok (146 s, zero skips)
+head            this commit on main: isolated ChatGPT/Codex desktop profiles in scripts/cg_profile/, TOOL-45 done
+entries         total 291  open 10  blocked 0  done 281
+this session    one ask: create, verify, commit, push, and install cg_profile for ChatGPT/Codex desktop profiles
 ```
 
 ## Baseline
@@ -23,43 +23,38 @@ Measured on this host unless a row says read.
 
 | what | value | read from |
 | --- | --- | --- |
-| the gate | 24 checks, run at once; about 145 s a run on an idle host | `tools/check/main.go`; the last four pushes |
+| the gate | 24 checks, run at once; 146 s on this host at `fd2ec18` | `tools/check/main.go`; this session |
 | mutation rows | 2,161 at `2225272` | `tools/repo/mutations.json` |
 | CI | 20 jobs, 3 of them required; a `wsl-toolkit` push 752 to 780 s, its 12 shards at most 736 s | `gh run view` on the last five runs |
-| the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time: 183 rows in about 9 minutes, one row in 147 s, none in 104 s. 106 of the 183 rows needed no compile | the last five pushes |
+| the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time | `.githooks/pre-push` |
 | the acceptance suite | 104 cases quick, 111 full; the full suite 998 s with the installed 9.0.1 on a fresh instance | `acceptance.ps1`; the last run |
 | the last release | `wsl-toolkit-v9.0.1`, 22 assets, 19 release jobs green on a second attempt | `gh release view`, `gh run view` |
-| this host | Windows 11 Pro 26300, PowerShell 7.6.8, WSL 3.0.3.0, git 2.55.0, Go 1.27.0 | the doctor |
+| this host | Windows 11 Pro 26300, PowerShell 7.7.1, Go 1.27.0, git 2.55.0, ShellCheck 0.11.0, PSScriptAnalyzer 1.25.0, node 26.7.0, uv 0.12.0 | `scripts/doctor/doctor.ps1` |
 
 ### This host's state
 
 | | what is there, and how to undo it |
 | --- | --- |
-| the tools | `%USERPROFILE%\bin\wsl-toolkit.exe` 9.0.1, from `selfupdate`, and `text-tool.exe` from the same release, each digest checked against `SHA256SUMS`. No previous copy is kept |
-| distributions | `podman-machine-default`, stopped and WSL's default, its engine empty and its disk sparse. `wsl-toolkit-jobs`, the default base, with no grant, no job and no session; its disk sparse, the proof's cache and images removed after the last push. No scratch instance is registered |
-| WSL's memory | `.wslconfig` caps the VM at `memory=16GB` and `swap=8GB`, with `autoMemoryReclaim=gradual`. The operator approved the cap after the VM reached 19.5 GB |
+| the tools | `%USERPROFILE%\bin\wsl-toolkit.exe` 9.0.1, `text-tool.exe`, `cc_profile.{ps1,cmd}`, `ag_profile.{ps1,cmd}`, `gc_profile{,.ps1,.cmd}`, and `cg_profile.{ps1,cmd}` from `cg_profile.ps1 install` |
+| distributions | `podman-machine-default`, stopped and WSL's default, its engine empty and its disk sparse. `wsl-toolkit-jobs`, the default base, with no grant, no job and no session |
+| WSL's memory | `.wslconfig` caps the VM at `memory=16GB` and `swap=8GB`, with `autoMemoryReclaim=gradual` |
 | the podman connection | `podman-machine-default`, the rootless one, is the default again |
-| the package's copy of the state directory | absent. A Bash shell this desktop app starts recreates it when it runs the tool, `WSL-118` |
-| the skills | the three the skills manager installed match `main`, and so does this host's profile copy of `wsl-toolkit` |
-| herdr in the default base | one workspace, `work`, in the account's home. The muse-code guide's workspace in the demo grant is closed, and the grant revoked |
-| scratch under `.tmp` | `check.exe`, `repo.exe`, `repo-pre-push.exe` and `consumer-wsl-toolkit.exe`, which the gate and the hooks rebuild; the empty `go-tmp`; `bsd67-driver`, kept by `WSL-67` |
+| the skills | the installed skills match `main`, and so does this host's profile copy of `wsl-toolkit` |
+| herdr in the default base | one workspace, `work`, in the account's home |
+| scratch under `.tmp` | `check.exe`, `repo.exe`, `repo-pre-push.exe` and `consumer-wsl-toolkit.exe`, which the gate and the hooks rebuild; `go-tmp`; `bsd67-driver` |
 | git | `main` alone, and one worktree, this checkout |
 | StormWatch | the task `StormWatch` runs `C:\Program Files\StormWatch\stormwatch.ps1 run` at logon. `stormwatch.ps1 uninstall` removes the task; the folder stays |
 
 ## This session
 
-- ⭐ **`up --gpu LIST | --tpu LIST`**: GPU and TPU runtimes with the CPU runtime's JSON, keep-alive,
-  Drive token, labels, failover and ledger; a list is tried in order, then the next profile (#50).
-- ⭐ **A capacity refusal is not a throttle**: a 503 on an accelerator is `accelerator_unavailable`,
-  backs that accelerator off for 5 minutes and leaves the account's cooldown alone (#48).
-- **A slow allocation is reconciled**: a 600 s POST, never repeated, and an assign in doubt for 30
-  minutes; a pass-through `colab new` that timed out is found in the listing by `ps` (#49).
-- **`cuPerHour`** measured on the meter at the assign; `ps`, `cost` and `shapes` carry it.
-- Driven on both accounts; every runtime released and verified gone.
+- ⭐ **`scripts/cg_profile/cg_profile.ps1`**: full profile manager for `OpenAI.Codex` (`ChatGPT.exe` / `chatgpt-desktop.exe`) with three-part isolation (`--user-data-dir`, `CODEX_ELECTRON_USER_DATA_PATH`, `CODEX_HOME`), clean registry environment, safe recursive `seed`, atomic locked config writes, process-tree tracking, `stop`, shortcuts, `discover`, `doctor`, and `install`.
+- ⭐ **Verified live and mutation-proved**: `cg_profile.tests.ps1 -Live -Mutate` ran on a hidden Win32 desktop (`CreateDesktopW`, zero foreground popups): `cases=71 passed=71 failed=0 skipped=0 mutations=60 proved=60 theatre=0 misfired=0 broken=0 unrun=0`.
+- **Deep Code Review and Security Review completed**: fixed `stop` dispatch, `seed` defaults/blocklists/reparse-point safety, `remove -PurgeData` lock & schema ordering, `Get-DirActivityUtc` `.codex` filtering, PID-reuse & session checks, Win32 env NUL-byte rejection, hardened `.cmd` shim, and README/help accuracy.
+- **Installed and configured locally**: installed `cg_profile.{ps1,cmd}` into `~/bin`, configured `default` and second isolated test profile, and launched the second profile for operator sign-in.
 
 ## In progress
 
-None. `TOOL-44` is closed; the branch `ra-gc-accel` waits to be merged. The open entries wait on the order below.
+None. `TOOL-45` is closed on `main`. The open entries wait on the order below.
 
 ## The work order, set by the operator on 2026-12-01
 
@@ -83,6 +78,9 @@ later one.
     and features driven on runtimes of both accounts, every runtime released.
 12. **gc_profile on GPU and TPU runtimes, from issues 48, 49 and 50, recorded on 2026-12-11**: `TOOL-44`. **Closed:** `up --gpu/--tpu`, the
     capacity rule and the reconciliation, driven on runtimes of both accounts.
+13. **cg_profile for ChatGPT/Codex desktop, asked on 2026-12-13**: `TOOL-45`. **Closed:** script,
+    71-case / 60-mutation suite with hidden-desktop `-Live` isolation, README, deep/security reviews,
+    installed into `~/bin`.
 
 ## Open questions for the operator
 

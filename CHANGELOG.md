@@ -21,6 +21,13 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-13
+
+### 2026-12-13T04:36:53Z: `scripts/cg_profile/` runs isolated ChatGPT/Codex desktop profiles on Windows
+
+**Record:** `TOOL-45` in [`TODO/tooling.md`](TODO/tooling.md): three-part isolation (`--user-data-dir`, `CODEX_ELECTRON_USER_DATA_PATH`, `CODEX_HOME`), MSIX execution alias launch (`chatgpt-desktop.exe`), process-tree tracking (`codex.exe` workers), safe seeding, detached launch read-back, and a 71-case / 60-mutation suite running `-Live` on a hidden Win32 desktop (`CreateDesktopW`).
+**Deployed:** no deploy, and no tag. Installed locally into `~/bin` via `cg_profile.ps1 install`.
+
 ## 2026-12-11
 
 ### 2026-12-11T09:50:22Z: `gc_profile up` assigns GPU and TPU runtimes, and a capacity refusal no longer blocks the account

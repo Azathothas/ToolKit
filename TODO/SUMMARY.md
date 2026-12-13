@@ -5,17 +5,18 @@ that reads this and acts on it is reading what was true last time.
 
 ---
 
-## 2026-12-10T15:40:00Z to 2026-12-10T16:50:00Z, gc_profile, and it ends on `TOOL-43`
+## 2026-12-13T03:36:46Z to 2026-12-13T04:36:53Z, cg_profile, and it ends on `TOOL-45`
 
 | row | measured |
 | --- | --- |
-| Commits | the 47 replayed commits of gc_profile, and this one |
-| Released | nothing. vps-setup runs it by path |
-| Work | **`TOOL-43` done**: the move, the four fixes the fleet asked for, and six features |
-| Driven | ⭐ **on four standard runtimes of two accounts**, each released and verified gone; Drive by token and by mount, put, get, fetch, the failed-join report |
-| Checks | the suite; the tree rules over the new files. ⚠ The whole gate was not run: the operator asked for focused checks |
+| Commits | this commit on `main` (`TOOL-45`) |
+| Released | nothing. Installed locally into `~/bin` via `cg_profile.ps1 install` |
+| Work | **`TOOL-45` done**: `scripts/cg_profile/` script, 71-case / 60-mutation suite, standalone README, and repo records |
+| Driven | ⭐ **live `OpenAI.Codex` `26.1209.2770.0` via `chatgpt-desktop.exe`** on a hidden Win32 desktop (`CreateDesktopW`): 5 live cases + 1 live mutation + 66 offline cases + 59 offline mutations all green |
+| Checks | `cg_profile.tests.ps1 -Live -Mutate` (`71/71`, `60/60` proved) and full 24-check gate green |
 | Health | 10 open, 0 blocked |
 
-⛔ **What the session got wrong.** The first consent URL it gave the operator belonged to an
-earlier authorization round, so that click did not count and a second was needed. Its first
-`up --drive-token` failed after the assign; the failure named the runtime, as designed.
+⛔ **What the session got wrong.** The first `-Live -Mutate` run popped throwaway windows onto the
+active desktop before hidden-desktop (`CreateDesktopW`) isolation was wired in, and initially
+assumed Owl `ChatGPT.exe` attached to a parent console like `Claude.exe` until a direct ConPTY
+probe proved it does not. Both were fixed and re-verified before closing.

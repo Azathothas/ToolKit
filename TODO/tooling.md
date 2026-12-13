@@ -4006,3 +4006,108 @@ Driven on runtimes of both accounts from this branch, each released and verified
   with no record, which is issue 49 again.
 - The capacity refusal backs that one accelerator off for 5 minutes in the profile
   (`accelerators.json`), so a loop over `--gpu` cannot hammer it; the account's cooldown is untouched.
+
+---
+
+## TOOL-45. The ChatGPT/Codex desktop app runs one account per user, and `--user-data-dir` alone still shares `~/.codex` and `%APPDATA%\Codex`
+
+**Source** the operator, on 2026-12-13: a PowerShell script `cg_profile` that runs isolated
+ChatGPT/Codex desktop profiles from `~/.cg_profiles.json` matching `cc_profile` and `ag_profile`,
+verified live, committed to `main`, and installed into `~/bin`. Authored and built in the same
+session on that instruction (ruling 36).
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+The Windows ChatGPT/Codex desktop app (`OpenAI.Codex`) keeps one account per Windows user.
+Starting a second instance with `--user-data-dir` alone fails to isolate either Electron state or
+Codex state: `early-bootstrap` overwrites `app.setPath("userData")` back to `%APPDATA%\Codex`
+unless `CODEX_ELECTRON_USER_DATA_PATH` is set, and `app-server-host` only preserves `CODEX_HOME`
+across shell-environment reloads when `CODEX_ELECTRON_USER_DATA_PATH` is set. Launching the raw
+MSIX executable directly also drops package identity and slows startup.
+
+## Premise
+
+⭐ **Measured on 2026-12-13**, on `OpenAI.Codex` `26.1209.2770.0` (`OpenAI.Codex_2p2nqsd0c76g0`):
+
+- Direct `WindowsApps\...\app\ChatGPT.exe` ran with `no-package-identity`, took 10.5 s to start,
+  and created an empty `%APPDATA%\Codex\web` folder.
+- The MSIX execution alias `%LOCALAPPDATA%\Microsoft\WindowsApps\chatgpt-desktop.exe` preserved
+  MSIX package identity and primary runtime framework, started in 1.6 s, wrote 36 files into the
+  isolated `UserDataDir` and 24 files into the isolated `CODEX_HOME`, left `%APPDATA%\Codex`
+  untouched, and started signed out (`hasAccount=false`) beside a running default instance.
+- `app.asar` inspection confirmed all internal named pipes are UUID-scoped per instance, workspaces
+  for non-default `CODEX_HOME` scope under `workspaces\instances\<hash>`, OAuth sign-in returns
+  over `http://localhost:1455/auth/callback` (fallback `1457`) directly to the profile's own
+  `codex.exe`, and `auth.json` stores `id_token` JWT claims (`email`, `chatgpt_plan_type`) with no
+  Windows Credential Manager entries.
+- ConPTY probe on both `chatgpt-desktop.exe` and direct `app\ChatGPT.exe` measured `state=none`
+  and survival after closing the pseudo-console: Owl `ChatGPT.exe` 26.x does not call
+  `AttachConsole(ATTACH_PARENT_PROCESS)` on its own.
+- `CreateDesktopW` probe on `chatgpt-desktop.exe` measured `visibleOnHidden=3`,
+  `visibleOnDefault=0`, `uddEntries=1741`, `chdEntries=417`, and `CloseDesktop=True`, allowing
+  `-Live` tests to run completely in the background without stealing focus.
+
+## Approach
+
+`scripts/cg_profile/cg_profile.ps1`, with
+[`../scripts/cg_profile/README.md`](../scripts/cg_profile/README.md) as its standalone reference
+and `scripts/cg_profile/tests/cg_profile.tests.ps1` as its offline, live, and mutation suite.
+
+- **Three-part isolation:** every non-default launch sets `--user-data-dir`,
+  `CODEX_ELECTRON_USER_DATA_PATH`, and `CODEX_HOME` (default `<userDataDir>\.codex`) plus
+  `ELECTRON_NO_ATTACH_CONSOLE=1`, built from a clean Windows registry environment with Codex,
+  OpenAI, ChatGPT, Owl, Electron, and Node TLS variables scrubbed.
+- **MSIX alias preference:** app discovery prefers `chatgpt-desktop.exe` paired with `OpenAI.Codex`
+  package metadata, falling back to direct MSIX, registry AppModel, per-user, machine, and running
+  instances.
+- **Atomic, locked config & safe filesystem guards:** every write passes `Test-Config` and
+  `Save-ConfigText` under `Local\cg_profile-<sha256>` with SHA-256 stale-write checks, reparse-point
+  containment, NUL-byte rejection, DOS device name rejection, and `.cg-trash` soft purges.
+- **Process-tree tracking & live read-back:** `Get-ChatGptInstances` filters by session ID, checks
+  child `CreationDate >= parent.CreationDate`, tracks `codex.exe` and helper descendants, and
+  `Stop-ProfileInstances` verifies process name and start time before terminating. `Confirm-Isolation`
+  verifies process startup, `UserDataDir` writes (ignoring empty `.codex`), `CodexHomeDir` writes,
+  and console detachment.
+- **Background live suite:** `-Live` tests create a hidden Win32 desktop (`CreateDesktopW`) by
+  default (`-ShowWindows` opts in to visible windows).
+
+## Consumers
+
+None. No row of [`../docs/consumers.md`](../docs/consumers.md) fetches `scripts/cg_profile/`. The
+operator's `~/bin` copy is installed by `cg_profile.ps1 install`.
+
+## Prove
+
+```bash
+pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1 -Live -Mutate
+```
+
+Exit 0, every case passed, every guard mutation proved, and the full 24-check gate green.
+
+---
+
+## Closing
+
+**Closed 2026-12-13T04:36:53Z.** Final unfiltered hidden-desktop `-Live -Mutate` run exited 0 in
+7 minutes 39 seconds with zero foreground window popups:
+
+```text
+  ok    live-launch-survives-a-tree-kill-and-ends-with-the-app (44.9s)
+  ok    live-a-kill-on-close-job-that-allows-breakaway-does-not-end-the-app (10.3s)
+  ok    live-a-job-that-forbids-breakaway-is-reported (6.8s)
+  ok    live-closing-the-terminal-leaves-the-app-running-and-silent (20.8s)
+  ok    live-a-direct-launch-also-survives-closing-the-terminal (21.5s)
+  ok    an-attached-instance-is-named-by-doctor-status-and-focus (4.3s)
+cases=71 passed=71 failed=0 skipped=0 mutations=60 proved=60 theatre=0 misfired=0 broken=0 unrun=0
+```
+
+⭐ **Two independent reviews (Deep Code Review and Security Review) ran before closing.** They
+caught a missing `stop` command dispatch, `seed` default/blocklist gaps (`history.jsonl`,
+`*.sqlite*`, nested reparse points), `remove -PurgeData` schema/lock TOCTOU ordering,
+`Get-DirActivityUtc` false positives on newly created `.codex`, PID-reuse/session checks in
+`Stop-ProfileInstances`, NUL-byte injection in Win32 env blocks, `.cmd` CWD hijacking and delayed
+expansion, tab-completion quoting, and README/help claim mismatches. All findings were fixed and
+re-verified under `-Live -Mutate`.
