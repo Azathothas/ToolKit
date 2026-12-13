@@ -1,0 +1,134 @@
+"""Shared pytest fixtures and offline network guard for dot_bridge.
+
+SPDX-License-Identifier: 0BSD
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+TESTS_DIR = Path(__file__).resolve().parent
+SRC_DIR = TESTS_DIR.parent / "src"
+OFFLINE_DIR = TESTS_DIR / "offline"
+sys.path.insert(0, str(SRC_DIR))
+sys.path.insert(0, str(OFFLINE_DIR))
+
+import db_offline_guard  # noqa: E402
+
+os.environ["PYTHONPATH"] = os.pathsep.join([str(OFFLINE_DIR), *[p for p in [os.environ.get("PYTHONPATH")] if p]])
+
+
+def make_test_jwt(
+    *,
+    email: str = "tester@example.com",
+    account_id: str = "acct-test-001",
+    user_id: str = "user-test-001",
+    plan_type: str = "plus",
+    is_fedramp: bool = False,
+    exp: int | None = None,
+) -> str:
+    """Build a synthetic unsigned JWT string for offline tests."""
+    header = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()
+    payload_obj: dict[str, Any] = {
+        "exp": int(time.time() + 3600) if exp is None else exp,
+        "https://api.openai.com/profile": {"email": email},
+        "https://api.openai.com/auth": {
+            "chatgpt_account_id": account_id,
+            "chatgpt_user_id": user_id,
+            "chatgpt_plan_type": plan_type,
+            "chatgpt_account_is_fedramp": is_fedramp,
+        },
+    }
+    payload = base64.urlsafe_b64encode(json.dumps(payload_obj).encode()).rstrip(b"=").decode()
+    return f"{header}.{payload}.sig_test_placeholder"
+
+
+def write_auth_json(
+    codex_home: Path,
+    *,
+    email: str = "tester@example.com",
+    account_id: str = "acct-test-001",
+    user_id: str = "user-test-001",
+    plan_type: str = "plus",
+    is_fedramp: bool = False,
+    exp: int | None = None,
+    refresh_token: str | None = "rt_test_refresh_placeholder_12345",
+) -> Path:
+    codex_home.mkdir(parents=True, exist_ok=True)
+    token = make_test_jwt(
+        email=email,
+        account_id=account_id,
+        user_id=user_id,
+        plan_type=plan_type,
+        is_fedramp=is_fedramp,
+        exp=exp,
+    )
+    data: dict[str, Any] = {
+        "tokens": {
+            "access_token": token,
+            "account_id": account_id,
+            "id_token": token,
+        }
+    }
+    if refresh_token is not None:
+        data["tokens"]["refresh_token"] = refresh_token
+    auth_path = codex_home / "auth.json"
+    auth_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return auth_path
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail loudly if any test attempts a real DNS lookup or non-loopback connection."""
+    for (owner, name), fn in db_offline_guard.replacements().items():
+        monkeypatch.setattr(owner, name, fn)
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Ensure tests never read the host user's real ~/.codex or ~/.cg_profiles.json."""
+    fake_cfg = tmp_path / "cg_profiles.json"
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(fake_cfg))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("DOT_BRIDGE_BASE_URL", raising=False)
+    monkeypatch.delenv("DOT_BRIDGE_ASB_URL", raising=False)
+    monkeypatch.delenv("DOT_BRIDGE_HTTP_TOKEN", raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def two_profiles_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """Create two isolated cg_profile homes ('alpha' and 'beta') with distinct auth.json files."""
+    alpha_home = tmp_path / "profiles" / "alpha" / ".codex"
+    beta_home = tmp_path / "profiles" / "beta" / ".codex"
+    write_auth_json(alpha_home, email="alpha@example.com", account_id="acct-alpha", user_id="user-alpha")
+    write_auth_json(beta_home, email="beta@example.com", account_id="acct-beta", user_id="user-beta")
+
+    cfg_path = tmp_path / "cg_profiles.json"
+    cfg_data = {
+        "version": 1,
+        "root": str(tmp_path / "profiles"),
+        "profiles": {
+            "alpha": {
+                "email": "alpha@example.com",
+                "aliases": ["a"],
+                "codexHomeDir": str(alpha_home),
+            },
+            "beta": {
+                "email": "beta@example.com",
+                "aliases": ["b"],
+                "userDataDir": str(tmp_path / "profiles" / "beta"),
+            },
+        },
+    }
+    cfg_path.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(cfg_path))
+    return {"config": cfg_path, "alpha": alpha_home, "beta": beta_home}

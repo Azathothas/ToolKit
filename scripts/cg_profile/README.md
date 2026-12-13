@@ -86,8 +86,21 @@ cg_profile w
 ### Default profile
 
 `default` represents the stock ChatGPT/Codex desktop installation using MSIX default app data and `~/.codex`.
+For standard launches, `cg_profile` activates the MSIX package by its AppUserModelID (`<PackageFamily>!<AppId>`), matching the Windows Start Menu.
+That activation keeps the `web\Codex` user-data path and shares the same Dots device identity as Start Menu launches.
+When `default` scrubs registry variables, sets custom environment variables, or uses `inherit` mode, `cg_profile` starts `chatgpt-desktop.exe` with `ChatGPT.exe` in `argv[0]`.
+That preserves MSIX package identity and lets Owl read `resources\owl-app.ini` so `default` still opens `web\Codex` instead of `web\chatgpt-desktop`.
 Assign an email or alias to it with `cg_profile set default -Email PRIMARY-EMAIL -Alias main`.
+
 Custom folder flags (`-UserDataDir`, `-CodexHomeDir`, `-ShareCodexHome`) are refused on `default`.
+
+### Dots devices and multiple profiles
+
+Each Windows profile stores its Dots local executor UUID in `<userDataDir>\.codex-tpp-local-executor-installation-id`.
+Because `default` shares Start Menu activation (`web\Codex`), both entry points reuse one Dots device registration.
+Each isolated profile has its own `userDataDir` and registers a separate device named after your computer hostname on first sign-in.
+New devices start with `No access` until you grant permission.
+Open **Dots -> Devices** in that profile, rename the new device to match the profile, and select **Allow access** for each Dot.
 
 ### Removing and purging data
 
@@ -194,6 +207,7 @@ Every save passes through `Test-Config` and `Save-ConfigText` under a per-config
 
 **App discovery.** Each launch finds the app again. It tries `-AppExe` or `app.exePath` first, then the MSIX execution alias (`chatgpt-desktop.exe`) paired with `OpenAI.Codex` package metadata.
 If absent, it falls back to direct MSIX manifest executables, HKCU AppModel registry entries, per-user or machine installs, and running processes.
+Clean `default` launches activate the discovered MSIX AppUserModelID through `IApplicationActivationManager`, while isolated profiles launch through `chatgpt-desktop.exe`.
 
 **Detached process tree.** `Start-DetachedProcess` compiles a small P/Invoke helper using `CreateProcessW`:
 

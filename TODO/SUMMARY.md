@@ -5,18 +5,15 @@ that reads this and acts on it is reading what was true last time.
 
 ---
 
-## 2026-12-13T03:36:46Z to 2026-12-13T04:36:53Z, cg_profile, and it ends on `TOOL-45`
+## 2026-12-13T08:07:31Z, dot_bridge and cg_profile default identity, and it ends on `TOOL-46`
 
 | row | measured |
 | --- | --- |
-| Commits | this commit on `main` (`TOOL-45`) |
-| Released | nothing. Installed locally into `~/bin` via `cg_profile.ps1 install` |
-| Work | **`TOOL-45` done**: `scripts/cg_profile/` script, 71-case / 60-mutation suite, standalone README, and repo records |
-| Driven | ⭐ **live `OpenAI.Codex` `26.1209.2770.0` via `chatgpt-desktop.exe`** on a hidden Win32 desktop (`CreateDesktopW`): 5 live cases + 1 live mutation + 66 offline cases + 59 offline mutations all green |
-| Checks | `cg_profile.tests.ps1 -Live -Mutate` (`71/71`, `60/60` proved) and full 24-check gate green |
+| Commits | this commit on `main` (`TOOL-46`) |
+| Released | nothing. Installed locally into `~/bin` (`cg_profile`, `dot_bridge`) and wired `[mcp_servers.dot_bridge]` into both profiles |
+| Work | **`TOOL-46` done**: `cg_profile default` `web\Codex` identity fix (MSIX AUMID + custom-env `argv[0]`) and `scripts/dot_bridge/` multi-profile Dots + `aeon_child` bridge (5 interfaces, 25 MCP tools) |
+| Driven | ⭐ **live across both signed-in profiles**: Plane 1 REST (`/tbo`, `/messaging`, `/wham/usage`), Celsius WS (`[connect, subscribe]` batch ACK), Plane 2 ASB (`ListModels` 9 models, `Prewarm` + `Attach` + `AddUserMessage`), stdio MCP (25 tools + cross-profile refusal), HTTP `/mcp` + `/v1/models` (10 models), and ACP (`initialize` + `session/new`) |
+| Checks | `dot_bridge` 42/42 offline pytest + ruff/shellcheck/PSScriptAnalyzer/STE, `cg_profile.tests.ps1 -Live -Mutate` (`72/72`, `66/66` proved), and full 24/24 gate green |
 | Health | 10 open, 0 blocked |
 
-⛔ **What the session got wrong.** The first `-Live -Mutate` run popped throwaway windows onto the
-active desktop before hidden-desktop (`CreateDesktopW`) isolation was wired in, and initially
-assumed Owl `ChatGPT.exe` attached to a parent console like `Claude.exe` until a direct ConPTY
-probe proved it does not. Both were fixed and re-verified before closing.
+⛔ **What the session got wrong.** Early live verification caught bare ASB method names (missing `/oaiproto.codex_app_server_backend.` prefix and `inputText` vs `text` in `AddUserMessage`), a bare-object Celsius WebSocket subscribe frame (instead of a JSON-array `[connect, subscribe]` batch), and unnamed primary Dots (`display_name: ""`). All four were fixed, covered with offline tests, and re-verified live before closing.

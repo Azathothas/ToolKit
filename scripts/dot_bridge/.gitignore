@@ -1,0 +1,9 @@
+# runtime state, caches and secrets never belong in the tree
+__pycache__/
+*.pyc
+.venv/
+.venv-*/
+.pytest_cache/
+.ruff_cache/
+.env/
+.tmp/

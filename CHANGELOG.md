@@ -23,6 +23,11 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-13
 
+### 2026-12-13T08:07:31Z: `scripts/dot_bridge/` bridges ChatGPT Dots and `aeon_child` subagents, and `cg_profile default` unifies `web\Codex` identity
+
+**Record:** `TOOL-46` in [`TODO/tooling.md`](TODO/tooling.md): `cg_profile default` now uses MSIX AUMID activation (and custom-env `argv[0]` fallback via `resources\owl-app.ini`) so Start Menu and `cg_profile default` share `web\Codex`; `scripts/dot_bridge/` adds a multi-profile `uv` Python bridge for Plane 1 Dots (`/tbo`, `/messaging`, Celsius WebSocket) and Plane 2 ASB `aeon_child` subagents (`/oaiproto.codex_app_server_backend.*`) across 5 interfaces (stdio MCP, CLI, local WS watch/relay, opt-in HTTP `/mcp` + `/v1/responses`, opt-in ACP), verified offline (42/42 pytest, `cg_profile -Live -Mutate`) and live across both signed-in profiles.
+**Deployed:** no deploy, and no tag. Installed locally into `~/bin` via `cg_profile.ps1 install` and `dot_bridge.ps1 install`, with `[mcp_servers.dot_bridge]` wired into both profiles via `dot_bridge install-mcp --all-profiles`.
+
 ### 2026-12-13T04:36:53Z: `scripts/cg_profile/` runs isolated ChatGPT/Codex desktop profiles on Windows
 
 **Record:** `TOOL-45` in [`TODO/tooling.md`](TODO/tooling.md): three-part isolation (`--user-data-dir`, `CODEX_ELECTRON_USER_DATA_PATH`, `CODEX_HOME`), MSIX execution alias launch (`chatgpt-desktop.exe`), process-tree tracking (`codex.exe` workers), safe seeding, detached launch read-back, and a 71-case / 60-mutation suite running `-Live` on a hidden Win32 desktop (`CreateDesktopW`).

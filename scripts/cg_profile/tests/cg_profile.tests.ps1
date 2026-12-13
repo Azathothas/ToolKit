@@ -1688,6 +1688,127 @@ Add-Case 'a-default-launch-is-read-back-too' {
     Assert-That ($r.Out -match 'VERIFIED=default') "a default launch was not read back: $(Format-Snip $r.Out)"
 }
 
+# Owl's chrome_elf.dll picks <APPDATA>\Codex\web\<name> from resources\owl-app.ini beside
+# argv[0], falling back to argv[0]'s stem. Default launches must use MSIX AUMID activation
+# (matching Start Menu's web\Codex) or pass the package's ChatGPT.exe as argv[0] when custom
+# env overrides require CreateProcessW through chatgpt-desktop.exe.
+Add-Case 'default-profile-keeps-start-menu-web-codex-identity' {
+    Assert-Exit (Run 'add' 't-iso') 0
+    $r = Invoke-Unit {
+        $aliasExe = 'C:\Apps\WindowsApps\chatgpt-desktop.exe'
+        $targetExe = 'C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe'
+        $msixAlias = New-AppCandidate $aliasExe 'msix-alias' '26.1209.2770.0' 'C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0' 'OpenAI.Codex_2p2nqsd0c76g0' @() $true 'App' $targetExe
+        $badAppId = New-AppCandidate $aliasExe 'msix-alias' '26.1209.2770.0' $null 'OpenAI.Codex_2p2nqsd0c76g0' @() $true 'App!bad' $targetExe
+        $badFamily = New-AppCandidate $aliasExe 'msix-alias' '26.1209.2770.0' $null 'OpenAI.Codex_short' @() $true 'App' $targetExe
+        $overrideApp = New-AppCandidate 'C:\custom\ChatGPT.exe' 'override' '1.0' $null $null @() $true
+
+        # Verify the COM activation C# helper compiles cleanly offline.
+        if (-not ('CgProfileAumid1' -as [type])) { Add-Type -TypeDefinition $script:AumidSource -Language CSharp }
+        "AUMID_COMPILED=$([bool]('CgProfileAumid1' -as [type]))"
+        "BAD_AUMID=$($badAppId.Aumid)|$($badFamily.Aumid)"
+
+        $script:FakeBaseEnv = @{ SystemRoot = 'C:\Windows'; Path = 'C:\Windows\System32' }
+        function Get-BaseEnvironment([string]$Mode) {
+            $null = $Mode
+            $d = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($k in $script:FakeBaseEnv.Keys) { $d[$k] = $script:FakeBaseEnv[$k] }
+            return $d
+        }
+        $script:AumidCalls = [Collections.Generic.List[string]]::new()
+        $script:NativeCalls = [Collections.Generic.List[string]]::new()
+        function Invoke-AumidStart([string]$Aumid, [string]$Arguments) {
+            $script:AumidCalls.Add("$Aumid|$Arguments")
+            return [pscustomobject]@{ Pid = 4321 }
+        }
+        function Invoke-NativeStart([string]$Exe, [string]$CommandLine, [string[]]$Environment, [string]$Directory, [bool]$HiddenConsole, [int]$WaitMs) {
+            $null = $Environment, $Directory, $HiddenConsole, $WaitMs
+            $script:NativeCalls.Add("$Exe|$CommandLine")
+            return [pscustomobject]@{ Pid = 5432; BrokeAway = $true; Exited = $true; ExitCode = 0 }
+        }
+
+        $cfg = (Read-Config).Config
+        $defView = Get-ProfileView $cfg 'default'
+
+        # 1a. Clean default launch with empty args uses MSIX AUMID activation.
+        $cfg['app']['extraArgs'] = @()
+        $spec0 = New-LaunchSpec $cfg $defView $msixAlias
+        $null = Start-DetachedProcess $spec0 'cmd'
+        "EMPTY_CALLS=$($script:AumidCalls -join ';')"
+
+        # 1b. Clean default launch with extra args forwards them to AUMID activation.
+        $script:AumidCalls.Clear(); $script:NativeCalls.Clear()
+        $cfg['app']['extraArgs'] = @('--test-flag')
+        $spec1 = New-LaunchSpec $cfg $defView $msixAlias
+        $dry1 = (Show-LaunchSpec $spec1 $defView $msixAlias $cfg 6>&1 | Out-String) -replace '\s+', ' '
+        $res1 = Start-DetachedProcess $spec1 'cmd'
+        "CLEAN_AUMID=$($spec1.Aumid)"
+        "CLEAN_EXE=$($spec1.Exe)"
+        "CLEAN_METHOD=$($res1.Method)"
+        "CLEAN_CALLS=$($script:AumidCalls -join ';')"
+        "CLEAN_NATIVE=$($script:NativeCalls.Count)"
+        "CLEAN_DRY=$dry1"
+
+        # 2. Default launch with custom env keeps chatgpt-desktop.exe for MSIX identity
+        #    and sets argv[0] to the package's ChatGPT.exe so owl-app.ini still resolves web\Codex.
+        $script:AumidCalls.Clear(); $script:NativeCalls.Clear()
+        $cfg['app']['extraArgs'] = @()
+        $cfg['profiles']['default'] = [ordered]@{ env = [ordered]@{ CUSTOM_FLAG = '1' } }
+        $defEnvView = Get-ProfileView $cfg 'default'
+        $spec2 = New-LaunchSpec $cfg $defEnvView $msixAlias
+        $dry2 = (Show-LaunchSpec $spec2 $defEnvView $msixAlias $cfg 6>&1 | Out-String) -replace '\s+', ' '
+        $res2 = Start-DetachedProcess $spec2 'cmd'
+        "ENV_AUMID=$($spec2.Aumid)"
+        "ENV_EXE=$($spec2.Exe)"
+        "ENV_ARGV0=$($spec2.Argv0)"
+        "ENV_AUMID_CALLS=$($script:AumidCalls.Count)"
+        "ENV_NATIVE=$($script:NativeCalls -join ';')"
+        "ENV_METHOD=$($res2.Method)"
+        "ENV_DRY=$dry2"
+
+        # 3. Registry-level scrubbed variable forces msix-alias + TargetExe argv[0] so it is scrubbed.
+        $cfg['profiles'].Remove('default')
+        $defPlain = Get-ProfileView $cfg 'default'
+        $script:FakeBaseEnv = @{ SystemRoot = 'C:\Windows'; OPENAI_API_KEY = 'from-registry' }
+        $specScrub = New-LaunchSpec $cfg $defPlain $msixAlias
+        "SCRUB_AUMID=$($specScrub.Aumid)|SCRUB_ARGV0=$($specScrub.Argv0)|SCRUB_REMOVED=$(-not $specScrub.Env.ContainsKey('OPENAI_API_KEY'))"
+
+        # 4. envMode = 'inherit' on default also uses msix-alias + TargetExe argv[0].
+        $script:FakeBaseEnv = @{ SystemRoot = 'C:\Windows'; Path = 'C:\Windows\System32' }
+        $cfg['envMode'] = 'inherit'
+        $specInherit = New-LaunchSpec $cfg $defPlain $msixAlias
+        "INHERIT_AUMID=$($specInherit.Aumid)|INHERIT_ARGV0=$($specInherit.Argv0)"
+        $cfg['envMode'] = 'clean'
+
+        # 5. Explicit override exe on default bypasses MSIX AUMID and argv[0] rewriting.
+        $spec3 = New-LaunchSpec $cfg $defPlain $overrideApp
+        "OVR_AUMID=$($spec3.Aumid)|OVR_ARGV0=$($spec3.Argv0)|OVR_EXE=$($spec3.Exe)"
+
+        # 6. Isolated profile continues using chatgpt-desktop.exe with --user-data-dir (no AUMID).
+        $isoView = Get-ProfileView $cfg 't-iso'
+        $spec4 = New-LaunchSpec $cfg $isoView $msixAlias
+        "ISO_AUMID=$($spec4.Aumid)|ISO_ARGV0=$($spec4.Argv0)|ISO_EXE=$($spec4.Exe)|ISO_HAS_UDD=$(@($spec4.Args | Where-Object { $_ -like '--user-data-dir=*' }).Count)"
+    }
+    Assert-Exit $r 0
+    Assert-That ($r.Out -match '(?m)^AUMID_COMPILED=True\s*$') "CgProfileAumid1 failed to compile: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^BAD_AUMID=\|\s*$') "malformed AUMID was accepted: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^CLEAN_AUMID=OpenAI\.Codex_2p2nqsd0c76g0!App\s*$') "default did not select MSIX AUMID: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^EMPTY_CALLS=OpenAI\.Codex_2p2nqsd0c76g0!App\|\s*$') "default with empty args did not activate via AUMID: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^CLEAN_CALLS=OpenAI\.Codex_2p2nqsd0c76g0!App\|--test-flag\s*$') "default did not activate via AUMID with args: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^CLEAN_NATIVE=0\s*$') "default AUMID launch should not invoke native CreateProcess: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^CLEAN_METHOD=MSIX AUMID activation \(OpenAI\.Codex_2p2nqsd0c76g0!App\)\s*$') "wrong launch method: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match 'CLEAN_DRY=.*MSIX AUMID OpenAI\.Codex_2p2nqsd0c76g0!App') "dry run did not show MSIX AUMID: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^ENV_AUMID=\s*$') "default with custom env should not use AUMID: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^ENV_EXE=.*chatgpt-desktop\.exe\s*$') "default with custom env lost msix-alias exe: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^ENV_ARGV0=.*OpenAI\.Codex_26\.1209\.2770\.0_x64__2p2nqsd0c76g0\\app\\ChatGPT\.exe\s*$') "default with custom env did not set argv[0] to TargetExe: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^ENV_AUMID_CALLS=0\s*$') "custom env launch should not call AUMID: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^ENV_NATIVE=.*chatgpt-desktop\.exe\|"C:\\Program Files\\WindowsApps\\OpenAI\.Codex_26\.1209\.2770\.0_x64__2p2nqsd0c76g0\\app\\ChatGPT\.exe"\s*$') "custom env launch did not pass TargetExe as argv[0] to CreateProcess: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match 'ENV_DRY=.*Command argv\[0\] : .*ChatGPT\.exe') "dry run did not show Command argv[0]: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^SCRUB_AUMID=\|SCRUB_ARGV0=.*ChatGPT\.exe\|SCRUB_REMOVED=True\s*$') "registry scrub did not bypass AUMID: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^INHERIT_AUMID=\|INHERIT_ARGV0=.*ChatGPT\.exe\s*$') "inherit mode did not bypass AUMID: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^OVR_AUMID=\|OVR_ARGV0=\|OVR_EXE=C:\\custom\\ChatGPT\.exe\s*$') "override app was rewritten: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match '(?m)^ISO_AUMID=\|ISO_ARGV0=\|ISO_EXE=.*chatgpt-desktop\.exe\|ISO_HAS_UDD=1\s*$') "isolated profile launch changed unexpectedly: $(Format-Snip $r.Out)"
+}
+
 # An instance whose console could not be read is named, not passed as fine.
 Add-Case 'stop-handles-idle-and-running-profiles' {
     Assert-Exit (Run 'add' 't-a') 0
@@ -2035,6 +2156,18 @@ $script:Mutations = @(
         Find = '$viaCmd = $Via -eq ''cmd'' -and -not @('; Replace = '$viaCmd = $false -and -not @(' }
     @{ Name = 'attached-instance-warnings'; Case = 'an-attached-instance-is-named-by-doctor-status-and-focus'; Expect = 'did not name it|did not warn'
         Find = '        if ($a -and $a.State -eq ''none'') { continue }'; Replace = '        continue' }
+    @{ Name = 'default-msix-aumid'; Case = 'default-profile-keeps-start-menu-web-codex-identity'; Expect = 'did not select MSIX AUMID'
+        Find = '        if ($appAumid -and -not $hasCustomEnv) {'; Replace = '        if ($false -and -not $hasCustomEnv) {' }
+    @{ Name = 'default-custom-env-argv0'; Case = 'default-profile-keeps-start-menu-web-codex-identity'; Expect = 'did not set argv\[0\] to TargetExe'
+        Find = '        elseif ($App.Source -eq ''msix-alias'' -and $appTargetExe -and -not (Test-PathEqual $appTargetExe $App.Exe)) {'; Replace = '        elseif ($false) {' }
+    @{ Name = 'start-aumid-dispatch'; Case = 'default-profile-keeps-start-menu-web-codex-identity'; Expect = 'did not activate via AUMID'
+        Find = "    if (`$aumid) {`r`n        foreach (`$a in @(`$Spec.Args)) {"; Replace = "    if (`$false) {`r`n        foreach (`$a in @(`$Spec.Args)) {" }
+    @{ Name = 'custom-env-argv0-skips-cmd'; Case = 'default-profile-keeps-start-menu-web-codex-identity'; Expect = 'did not pass TargetExe as argv\[0\]'
+        Find = '-and -not $hasArgv0'; Replace = '-and $true' }
+    @{ Name = 'default-scrub-bypasses-aumid'; Case = 'default-profile-keeps-start-menu-web-codex-identity'; Expect = 'registry scrub did not bypass AUMID'
+        Find = '-or $scrubbed.Count -gt 0 -or'; Replace = '-or $false -or' }
+    @{ Name = 'aumid-format-guard'; Case = 'default-profile-keeps-start-menu-web-codex-identity'; Expect = 'malformed AUMID was accepted'
+        Find = '$aumid = if ($validFamily -and $validAppId) { "$Family!$AppId" } else { $null }'; Replace = '$aumid = if ($Family -and $AppId) { "$Family!$AppId" } else { $null }' }
 )
 
 #endregion

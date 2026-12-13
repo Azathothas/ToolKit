@@ -1,0 +1,298 @@
+"""Opt-in Agent Client Protocol (ACP) stdio adapter (`dot_bridge acp`).
+
+Implements ACP JSON-RPC (`initialize`, `session/new`, `session/prompt`, `session/cancel`)
+and emits `session/update` streaming chunks (`agent_message_chunk`), backed directly by
+Plane 2 (`aeon_child`) or Plane 1 (Dot room) with zero browser automation.
+
+SPDX-License-Identifier: 0BSD
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sys
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import __version__
+from .asb import AsbClient
+from .backend import DotsBackendClient
+from .delegate import DelegationManager
+from .errors import BridgeError, redact_text
+from .ws import DotsWsClient
+
+ACP_PROTOCOL_VERSION = 1
+
+
+@dataclass
+class AcpSession:
+    session_id: str
+    mode: str = "subagent"  # subagent | room
+    dot: str | None = None
+    model: str | None = None
+    thread_id: str | None = None
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    prompt_lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class AcpAdapter:
+    """ACP JSON-RPC handler backed by Plane 2 ASB or Plane 1 Dots."""
+
+    def __init__(
+        self,
+        backend: DotsBackendClient,
+        asb: AsbClient,
+        *,
+        ws_client: DotsWsClient | None = None,
+        default_mode: str = "subagent",
+        default_dot: str | None = None,
+        default_model: str | None = None,
+    ) -> None:
+        self.backend = backend
+        self.asb = asb
+        self.delegates = DelegationManager(backend, asb, ws_client=ws_client)
+        self.default_mode = default_mode
+        self.default_dot = default_dot
+        self.default_model = default_model
+        self._lock = threading.Lock()
+        self._sessions: dict[str, AcpSession] = {}
+
+    def cancel_all_sessions(self) -> None:
+        with self._lock:
+            sids = list(self._sessions.keys())
+        for sid in sids:
+            self._cancel_session(sid)
+        self.delegates.cancel_all()
+
+    def close(self) -> None:
+        self.cancel_all_sessions()
+        self.backend.close()
+        self.asb.close()
+
+    def handle_message(
+        self,
+        msg: Any,
+        *,
+        emit_notification: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any] | None:
+        if not isinstance(msg, dict):
+            return _acp_error(None, -32600, "Invalid Request: expected JSON object.")
+        method = msg.get("method")
+        has_id = "id" in msg
+        req_id = msg.get("id")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+
+        if not isinstance(method, str) or not method:
+            return _acp_error(req_id, -32600, "Invalid Request: missing method.") if has_id else None
+
+        if method == "session/cancel":
+            session_id = str(params.get("sessionId") or "")
+            self._cancel_session(session_id)
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"cancelled": True}} if has_id else None
+
+        if not has_id:
+            return None
+
+        if method == "initialize":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": ACP_PROTOCOL_VERSION,
+                    "agentCapabilities": {"loadSession": False, "promptCapabilities": {"embeddedContext": True}},
+                    "agentInfo": {"name": "dot-bridge", "version": __version__},
+                },
+            }
+
+        if method == "session/new":
+            sid = f"sess_{secrets.token_hex(8)}"
+            mode = str(params.get("mode") or self.default_mode)
+            if mode not in ("subagent", "room"):
+                return _acp_error(req_id, -32602, f"Unsupported mode {mode!r}; expected 'subagent' or 'room'.")
+            sess = AcpSession(
+                session_id=sid,
+                mode=mode,
+                dot=params.get("dot") or self.default_dot,
+                model=params.get("model") or self.default_model,
+            )
+            with self._lock:
+                self._sessions[sid] = sess
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": sid}}
+
+        if method == "session/prompt":
+            session_id = str(params.get("sessionId") or "")
+            with self._lock:
+                sess = self._sessions.get(session_id)
+            if sess is None:
+                return _acp_error(req_id, -32602, f"Unknown sessionId: {session_id!r}")
+            prompt_text = _extract_acp_prompt(params.get("prompt"))
+            if not prompt_text:
+                return _acp_error(req_id, -32602, "prompt must contain at least one text block.")
+
+            # Serialize turns per session so concurrent prompts never race cancel_event or thread_id.
+            with sess.prompt_lock:
+                sess.cancel_event.clear()
+
+                def _emit_chunk(text: str) -> None:
+                    if emit_notification and text:
+                        emit_notification(
+                            {
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sess.session_id,
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": {"type": "text", "text": text},
+                                    },
+                                },
+                            }
+                        )
+
+                def _record_thread(tid: str) -> None:
+                    with self._lock:
+                        sess.thread_id = tid
+
+                try:
+                    if sess.mode == "room":
+                        res = self.delegates.delegate(
+                            prompt_text,
+                            dot=sess.dot,
+                            mode="room",
+                            wait=True,
+                            request_id=sess.session_id,
+                            cancel_event=sess.cancel_event,
+                        )
+                        if res.get("status") == "cancelled":
+                            return {"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled"}}
+                        if res.get("status") == "timeout":
+                            return {"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "timeout"}}
+                        if res.get("status") != "completed":
+                            return _acp_error(req_id, -32000, str(res.get("error") or "Dot room turn failed"))
+                        _emit_chunk(str(res.get("text") or ""))
+                        return {"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}}
+
+                    turn = self.asb.run_turn(
+                        prompt_text,
+                        thread_id=sess.thread_id,
+                        model=sess.model,
+                        cancel_event=sess.cancel_event,
+                        on_thread_ready=_record_thread,
+                        on_delta=_emit_chunk,
+                    )
+                    with self._lock:
+                        sess.thread_id = turn.thread_id
+                    if turn.status == "cancelled":
+                        stop_reason = "cancelled"
+                    elif turn.status == "timeout":
+                        stop_reason = "timeout"
+                    else:
+                        stop_reason = "end_turn"
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {"stopReason": stop_reason, "threadId": turn.thread_id},
+                    }
+                except BridgeError as exc:
+                    return _acp_error(req_id, -32000, str(exc))
+
+        return _acp_error(req_id, -32601, f"Method not found: {method}")
+
+    def _cancel_session(self, session_id: str) -> None:
+        with self._lock:
+            sess = self._sessions.get(session_id)
+            active_thread_id = sess.thread_id if sess is not None else None
+        if sess is None:
+            return
+        sess.cancel_event.set()
+        self.delegates.cancel_by_request(session_id)
+        if active_thread_id:
+            try:
+                self.asb.interrupt_turn(active_thread_id)
+            except Exception:
+                pass
+
+
+def _extract_acp_prompt(prompt: Any) -> str:
+    if isinstance(prompt, str):
+        return prompt.strip()
+    if isinstance(prompt, list):
+        parts: list[str] = []
+        for block in prompt:
+            if isinstance(block, str) and block.strip():
+                parts.append(block.strip())
+            elif isinstance(block, dict):
+                text = block.get("text")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+        return "\n\n".join(parts)
+    return ""
+
+
+def _acp_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": redact_text(message)}}
+
+
+def run_acp_stdio(adapter: AcpAdapter, *, stdin: Any = None, stdout: Any = None) -> int:
+    in_stream = stdin or sys.stdin
+    out_stream = stdout or sys.stdout
+    reconf_in = getattr(in_stream, "reconfigure", None)
+    if callable(reconf_in):
+        try:
+            reconf_in(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+    reconf_out = getattr(out_stream, "reconfigure", None)
+    if callable(reconf_out):
+        try:
+            reconf_out(encoding="utf-8", errors="replace", newline="\n")
+        except (OSError, ValueError):
+            pass
+
+    write_lock = threading.Lock()
+    workers: list[threading.Thread] = []
+
+    def _send(obj: dict[str, Any]) -> None:
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        with write_lock:
+            out_stream.write(line)
+            out_stream.flush()
+
+    def _run_prompt(parsed: dict[str, Any]) -> None:
+        reply = adapter.handle_message(parsed, emit_notification=_send)
+        if reply is not None:
+            _send(reply)
+
+    try:
+        for raw_line in in_stream:
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except ValueError as exc:
+                _send(_acp_error(None, -32700, f"Parse error: {exc}"))
+                continue
+
+            if isinstance(parsed, dict) and parsed.get("method") == "session/prompt":
+                t = threading.Thread(target=_run_prompt, args=(parsed,), daemon=True)
+                workers.append(t)
+                t.start()
+                workers = [w for w in workers if w.is_alive()]
+            else:
+                reply = adapter.handle_message(parsed, emit_notification=_send)
+                if reply is not None:
+                    _send(reply)
+    finally:
+        # Allow normal piped prompts to finish before cancelling any still-running turns on EOF.
+        for worker in workers:
+            worker.join(timeout=5.0)
+        if any(worker.is_alive() for worker in workers):
+            adapter.cancel_all_sessions()
+            for worker in workers:
+                worker.join(timeout=2.0)
+        adapter.close()
+    return 0

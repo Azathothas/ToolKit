@@ -16,13 +16,17 @@
 
     WHAT IT DOES. Each isolated profile gets its own Electron/Owl user-data folder
     (passed as both --user-data-dir and CODEX_ELECTRON_USER_DATA_PATH) and its own
-    CODEX_HOME (default <userDataDir>\.codex). Launches prefer the MSIX execution
-    alias (chatgpt-desktop.exe) so package identity and runtime frameworks stay
-    intact for both default and isolated profiles, build the environment from the
-    Windows registry like Explorer, scrub built-in and configured patterns, and
-    start the app detached with no console, no live parent and no caller job. Each
-    launch reads back from the running process and folders that the app wrote into
-    its own UserDataDir and CodexHomeDir and has no console.
+    CODEX_HOME (default <userDataDir>\.codex). Isolated launches prefer the MSIX
+    execution alias (chatgpt-desktop.exe) so package identity and runtime frameworks
+    stay intact, while the built-in default profile activates through the MSIX AUMID
+    (matching Start Menu so Owl resolves resources\owl-app.ini to web\Codex instead
+    of splitting into web\chatgpt-desktop; custom env overrides keep MSIX identity
+    via chatgpt-desktop.exe with argv[0] set to the package's ChatGPT.exe). Launches
+    build the environment from the Windows registry like Explorer, scrub built-in
+    and configured patterns, and start the app detached with no console, no live
+    parent and no caller job. Each launch reads back from the running process and
+    folders that the app wrote into its own UserDataDir and CodexHomeDir and has no
+    console.
 
     WINDOWS ONLY, POWERSHELL 7.5 OR LATER. #Requires -Version 7.5 rejects older
     PowerShell with exit 1; on Linux or macOS under PowerShell 7.5+ it exits 2.
@@ -1233,14 +1237,27 @@ function Get-ManifestApp([string]$InstallDir) {
     return $null
 }
 
-function New-AppCandidate([string]$Exe, [string]$Source, $Version, [string]$InstallDir, [string]$Family, [string[]]$LogoDirs, [Nullable[bool]]$IsElectron = $null) {
+function Get-ObjectProperty($Obj, [string]$Name) {
+    if ($null -eq $Obj) { return $null }
+    $prop = $Obj.PSObject.Properties[$Name]
+    if ($prop) { return $prop.Value }
+    return $null
+}
+
+function New-AppCandidate([string]$Exe, [string]$Source, $Version, [string]$InstallDir, [string]$Family, [string[]]$LogoDirs, [Nullable[bool]]$IsElectron = $null, [string]$AppId = $null, [string]$TargetExe = $null) {
     $isEl = if ($null -ne $IsElectron) { [bool]$IsElectron } else { Test-ElectronAppExe $Exe }
+    $validFamily = $Family -and $Family -match '^[A-Za-z0-9._-]+_[A-Za-z0-9]{13}\z'
+    $validAppId = $AppId -and $AppId -match '^[A-Za-z0-9._-]{1,64}\z'
+    $aumid = if ($validFamily -and $validAppId) { "$Family!$AppId" } else { $null }
     return [pscustomobject]@{
         Exe           = $Exe
         Source        = $Source
         Version       = if ($Version) { [string]$Version } else { Get-ExeVersion $Exe }
         InstallDir    = $InstallDir
         PackageFamily = $Family
+        AppId         = $AppId
+        Aumid         = $aumid
+        TargetExe     = if ($TargetExe) { $TargetExe } else { $Exe }
         LogoDirs      = @($LogoDirs)
         IsElectron    = $isEl
     }
@@ -1289,7 +1306,7 @@ function Find-ChatGptAppCandidates($Cfg) {
                 $msixFound.Add([pscustomobject]@{
                         Exe = $m.Exe; Source = 'msix'; Version = [string]$p.Version
                         InstallDir = $p.InstallLocation; Family = $p.PackageFamilyName
-                        LogoDirs = $m.LogoDirs; AliasName = $m.AliasName
+                        AppId = $m.AppId; LogoDirs = $m.LogoDirs; AliasName = $m.AliasName
                     })
             }
         }
@@ -1310,7 +1327,7 @@ function Find-ChatGptAppCandidates($Cfg) {
                 $msixFound.Add([pscustomobject]@{
                         Exe = $m.Exe; Source = 'msix-registry'; Version = $parts[1]
                         InstallDir = $root; Family = "$($parts[0])_$($parts[-1])"
-                        LogoDirs = $m.LogoDirs; AliasName = $m.AliasName
+                        AppId = $m.AppId; LogoDirs = $m.LogoDirs; AliasName = $m.AliasName
                     })
             }
         }
@@ -1327,7 +1344,7 @@ function Find-ChatGptAppCandidates($Cfg) {
             $aliasPath = [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'WindowsApps', $an)
             if ([IO.File]::Exists($aliasPath)) {
                 if ($primaryMsix) {
-                    $out.Add((New-AppCandidate $aliasPath 'msix-alias' $primaryMsix.Version $primaryMsix.InstallDir $primaryMsix.Family $primaryMsix.LogoDirs $true))
+                    $out.Add((New-AppCandidate $aliasPath 'msix-alias' $primaryMsix.Version $primaryMsix.InstallDir $primaryMsix.Family $primaryMsix.LogoDirs $true $primaryMsix.AppId $primaryMsix.Exe))
                 }
                 else {
                     $out.Add((New-AppCandidate $aliasPath 'execution-alias'))
@@ -1338,7 +1355,7 @@ function Find-ChatGptAppCandidates($Cfg) {
     }
 
     foreach ($m in $msixFound) {
-        $out.Add((New-AppCandidate $m.Exe $m.Source $m.Version $m.InstallDir $m.Family $m.LogoDirs))
+        $out.Add((New-AppCandidate $m.Exe $m.Source $m.Version $m.InstallDir $m.Family $m.LogoDirs $null $m.AppId $m.Exe))
     }
 
     if ($env:LOCALAPPDATA) {
@@ -1768,8 +1785,31 @@ function New-LaunchSpec($Cfg, $View, $App) {
         }
     }
 
+    # Owl's chrome_elf.dll resolves the default userData subfolder (<APPDATA>\Codex\web\<name>)
+    # from resources\owl-app.ini beside argv[0], falling back to argv[0]'s stem when absent.
+    # Starting default via WindowsApps\chatgpt-desktop.exe with argv[0]=chatgpt-desktop.exe
+    # misses owl-app.ini and splits default into web\chatgpt-desktop (minting a duplicate Dots
+    # executor UUID) instead of reusing Start Menu's web\Codex.
+    $appAumid = Get-ObjectProperty $App 'Aumid'
+    $appTargetExe = Get-ObjectProperty $App 'TargetExe'
+    $hasCustomEnv = $applied.Count -gt 0 -or $scrubbed.Count -gt 0 -or $Cfg['envMode'] -eq 'inherit' -or ($AllowElevated -and (Test-IsElevated))
+    $launchExe = $App.Exe
+    $launchAumid = $null
+    $launchArgv0 = $null
+    if ($View.IsDefault -and $App.Source -ne 'override') {
+        if ($appAumid -and -not $hasCustomEnv) {
+            $launchAumid = $appAumid
+            if ($appTargetExe) { $launchExe = $appTargetExe }
+        }
+        elseif ($App.Source -eq 'msix-alias' -and $appTargetExe -and -not (Test-PathEqual $appTargetExe $App.Exe)) {
+            $launchArgv0 = $appTargetExe
+        }
+    }
+
     return [pscustomobject]@{
-        Exe              = $App.Exe
+        Exe              = $launchExe
+        Argv0            = $launchArgv0
+        Aumid            = $launchAumid
         Args             = $argv.ToArray()
         Env              = $envd
         Scrubbed         = $scrubbed.ToArray()
@@ -1780,12 +1820,27 @@ function New-LaunchSpec($Cfg, $View, $App) {
 
 function Show-LaunchSpec($Spec, $View, $App, $Cfg) {
     $quoted = @($Spec.Args | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
+    $aumid = Get-ObjectProperty $Spec 'Aumid'
+    $argv0 = Get-ObjectProperty $Spec 'Argv0'
     Write-Line "Profile               : $($View.Name)$(if ($View.Email) { " <$($View.Email)>" })"
-    Write-Line "Executable            : $($Spec.Exe)  (v$($App.Version), via $($App.Source))"
+    if ($aumid) {
+        Write-Line "Activation            : MSIX AUMID $aumid  (v$($App.Version), matches Start Menu web\Codex)"
+        Write-Line "Executable            : $($Spec.Exe)  (via $($App.Source))"
+    }
+    else {
+        Write-Line "Executable            : $($Spec.Exe)  (v$($App.Version), via $($App.Source))"
+        if ($argv0 -and -not (Test-PathEqual $argv0 $Spec.Exe)) {
+            Write-Line "Command argv[0]       : $argv0  (preserves owl-app.ini web\Codex lookup)"
+        }
+    }
     Write-Line "Arguments             : $($quoted -join ' ')"
     Write-Line "CODEX_ELECTRON_USER_DATA_PATH: $(if ($Spec.Env.ContainsKey('CODEX_ELECTRON_USER_DATA_PATH')) { $Spec.Env['CODEX_ELECTRON_USER_DATA_PATH'] } else { '(unset -> app default)' })"
     Write-Line "CODEX_HOME            : $(if ($Spec.Env.ContainsKey('CODEX_HOME')) { $Spec.Env['CODEX_HOME'] } else { '(unset -> ~/.codex)' })"
     Write-Line "Working directory     : $($Spec.WorkingDirectory)"
+    if ($aumid) {
+        Write-Line 'Environment           : Windows AppModel activation (clean user environment; shell variables are not passed)'
+        return
+    }
     Write-Line "Environment           : $($Cfg['envMode']) mode, $($Spec.Env.Count) variables"
     $current = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($de in [Environment]::GetEnvironmentVariables().GetEnumerator()) { $current[[string]$de.Key] = [string]$de.Value }
@@ -1912,6 +1967,55 @@ function Invoke-NativeStart([string]$Exe, [string]$CommandLine, [string[]]$Envir
     return [pscustomobject]@{ Pid = $id; BrokeAway = $brokeAway; Exited = $exited; ExitCode = $exitCode }
 }
 
+# Activates an MSIX package by its AppUserModelID through Windows' out-of-process
+# ApplicationActivationManager COM server, matching Start Menu activation exactly.
+$script:AumidSource = @(
+    'using System;'
+    'using System.Runtime.InteropServices;'
+    ''
+    'public static class CgProfileAumid1 {'
+    '    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]'
+    '    interface IApplicationActivationManager {'
+    '        [PreserveSig]'
+    '        int ActivateApplication('
+    '            [MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,'
+    '            [MarshalAs(UnmanagedType.LPWStr)] string arguments,'
+    '            uint options,'
+    '            out uint processId);'
+    '    }'
+    '    [ComImport, Guid("45ba127d-10a8-46ea-8ab7-56ea9078943c")]'
+    '    class ApplicationActivationManager {}'
+    ''
+    '    public static int Activate(string aumid, string arguments) {'
+    '        if (string.IsNullOrEmpty(aumid) || aumid.IndexOf((char)0) >= 0) throw new ArgumentException("invalid AUMID");'
+    '        if (arguments != null && arguments.IndexOf((char)0) >= 0) throw new ArgumentException("arguments contain NUL");'
+    '        var mgr = (IApplicationActivationManager)new ApplicationActivationManager();'
+    '        try {'
+    '            uint pid;'
+    '            int hr = mgr.ActivateApplication(aumid, string.IsNullOrEmpty(arguments) ? null : arguments, 0, out pid);'
+    '            if (hr < 0) Marshal.ThrowExceptionForHR(hr);'
+    '            return unchecked((int)pid);'
+    '        } finally {'
+    '            Marshal.ReleaseComObject(mgr);'
+    '        }'
+    '    }'
+    '}'
+) -join "`n"
+
+# One activation through IApplicationActivationManager. Separate function so tests can stub it.
+function Invoke-AumidStart([string]$Aumid, [string]$Arguments) {
+    try { if (-not ('CgProfileAumid1' -as [type])) { Add-Type -TypeDefinition $script:AumidSource -Language CSharp } }
+    catch {
+        Stop-CannotRun "Cannot activate ChatGPT/Codex via MSIX AUMID here: compiling the launcher failed ($($_.Exception.Message)). Nothing was launched."
+    }
+    try { $id = [CgProfileAumid1]::Activate($Aumid, $Arguments) }
+    catch {
+        $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        throw "Could not activate ${Aumid}: $inner"
+    }
+    return [pscustomobject]@{ Pid = $(if ($id -gt 0) { $id } else { $null }) }
+}
+
 # Starts the app so nothing the launching terminal does can end it.
 #
 # NO CONSOLE. ELECTRON_NO_ATTACH_CONSOLE, which New-LaunchSpec sets on every launch,
@@ -1927,7 +2031,19 @@ function Invoke-NativeStart([string]$Exe, [string]$CommandLine, [string[]]$Envir
 # expands % inside quotes and cannot carry a double quote or a line break, so an
 # argument holding one goes direct. /v:off keeps ! literal whatever the registry says.
 function Start-DetachedProcess($Spec, [string]$Via = 'cmd') {
-    $argv = @($Spec.Exe) + @($Spec.Args)
+    $aumid = Get-ObjectProperty $Spec 'Aumid'
+    if ($aumid) {
+        foreach ($a in @($Spec.Args)) {
+            if (([string]$a).IndexOf([char]0) -ge 0) { throw 'Launch arguments must not contain NUL bytes.' }
+        }
+        $argText = if (@($Spec.Args).Count) { (@($Spec.Args) | ForEach-Object { Format-CommandLineArg $_ }) -join ' ' } else { $null }
+        $r = Invoke-AumidStart $aumid $argText
+        return [pscustomobject]@{ Pid = $r.Pid; Via = $null; Method = "MSIX AUMID activation ($aumid)" }
+    }
+    $specArgv0 = Get-ObjectProperty $Spec 'Argv0'
+    $hasArgv0 = [bool]($specArgv0 -and -not (Test-PathEqual $specArgv0 $Spec.Exe))
+    $argv0 = if ($hasArgv0) { [string]$specArgv0 } else { [string]$Spec.Exe }
+    $argv = @($argv0) + @($Spec.Args)
     if (@($argv | Where-Object { ([string]$_).IndexOf([char]0) -ge 0 }).Count) { throw 'Launch arguments must not contain NUL bytes.' }
     $direct = ($argv | ForEach-Object { Format-CommandLineArg $_ }) -join ' '
     $quoted = ($argv | ForEach-Object { Format-CommandLineArg $_ -Always }) -join ' '
@@ -1936,7 +2052,7 @@ function Start-DetachedProcess($Spec, [string]$Via = 'cmd') {
             if ($val.IndexOf([char]0) -ge 0) { throw "Environment variable '$_' contains a NUL byte." }
             "$_=$val"
         })
-    $viaCmd = $Via -eq 'cmd' -and -not @($argv | Where-Object { $_ -match '[%"\r\n]' }).Count
+    $viaCmd = $Via -eq 'cmd' -and -not @($argv | Where-Object { $_ -match '[%"\r\n]' }).Count -and -not $hasArgv0
     if ($viaCmd) {
         $cmdExe = [IO.Path]::Combine([Environment]::SystemDirectory, 'cmd.exe')
         $cmdLine = "`"$cmdExe`" /d /v:off /s /c `"start `"`" $quoted`""
@@ -3014,7 +3130,7 @@ function Invoke-Doctor($Cfg, $ReadResult) {
         Write-Ok "App: v$($a.Version) via $($a.Source): $($a.Exe)"
         if (-not $a.IsElectron) { Write-Warn "Launching through $($a.Source); the install itself can't be inspected. Launch verification still checks isolation." }
         if ($a.Source -in 'msix', 'msix-registry') {
-            Write-Warn 'MSIX execution alias chatgpt-desktop.exe was not found; direct launch runs without MSIX package identity (enable chatgpt-desktop.exe under App execution aliases so default profile shares MSIX AppData).'
+            Write-Warn 'MSIX execution alias chatgpt-desktop.exe was not found; isolated profiles run without MSIX package identity (enable chatgpt-desktop.exe under App execution aliases for full MSIX runtime support).'
         }
         foreach ($c in @($cands | Select-Object -Skip 1)) { Write-Line "       fallback: $($c.Source): $($c.Exe)" -Color DarkGray }
     }

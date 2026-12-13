@@ -1,0 +1,306 @@
+"""Multi-profile discovery and strict CODEX_HOME isolation.
+
+Reads cg_profile configuration from CG_PROFILES_CONFIG or ~/.cg_profiles.json.
+Never silently falls back to ~/.codex when an explicit --codex-home is missing.
+
+SPDX-License-Identifier: 0BSD
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .errors import ProfileIsolationError, ValidationError
+
+
+def _expand_path(raw: str) -> Path:
+    expanded = os.path.expandvars(os.path.expanduser(raw.strip()))
+    return Path(expanded).resolve()
+
+
+def default_codex_home() -> Path:
+    return (Path.home() / ".codex").resolve()
+
+
+def cg_profiles_config_path(override: str | Path | None = None) -> Path:
+    if override is not None:
+        return _expand_path(str(override))
+    env_path = os.environ.get("CG_PROFILES_CONFIG")
+    if env_path and env_path.strip():
+        return _expand_path(env_path)
+    return (Path.home() / ".cg_profiles.json").resolve()
+
+
+@dataclass(frozen=True)
+class ProfileInfo:
+    name: str
+    codex_home: Path
+    email: str | None = None
+    aliases: tuple[str, ...] = ()
+    user_data_dir: Path | None = None
+    share_codex_home: bool = False
+    is_default: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "codex_home": str(self.codex_home),
+            "email": self.email,
+            "aliases": list(self.aliases),
+            "user_data_dir": str(self.user_data_dir) if self.user_data_dir else None,
+            "share_codex_home": self.share_codex_home,
+            "is_default": self.is_default,
+            "auth_exists": (self.codex_home / "auth.json").is_file(),
+        }
+
+
+@dataclass(frozen=True)
+class ProfileContext:
+    """Resolved execution profile with explicit isolation boundaries."""
+
+    name: str
+    codex_home: Path
+    source: str
+    email: str | None = None
+    locked_codex_home: Path | None = None
+    allow_cross_profile: bool = False
+    config_path: Path | None = None
+    discovered: tuple[ProfileInfo, ...] = field(default_factory=tuple)
+
+    def resolve_target(self, requested_profile: str | None = None) -> ProfileContext:
+        """Resolve a per-call profile override, enforcing isolation rules."""
+        if not requested_profile:
+            return self
+        profile_map = _index_profiles(self.discovered)
+        target = profile_map.get(requested_profile.casefold())
+        if target is None:
+            known = sorted({p.name for p in self.discovered})
+            raise ProfileIsolationError(f"Unknown profile {requested_profile!r}. Known profiles: {known}.")
+        anchor_home = self.locked_codex_home or self.codex_home
+        same_home = _paths_equal(target.codex_home, anchor_home)
+        if not same_home and not self.allow_cross_profile:
+            raise ProfileIsolationError(
+                f"Cross-profile access to {target.name!r} is disabled (bound to {self.name!r}). "
+                "Start with --allow-cross-profile to permit targeting other profiles."
+            )
+        if not target.codex_home.is_dir():
+            raise ProfileIsolationError(
+                f"Target profile {target.name!r} CODEX_HOME does not exist: {target.codex_home}"
+            )
+        return ProfileContext(
+            name=target.name,
+            codex_home=target.codex_home,
+            source=f"profile:{target.name}",
+            email=target.email,
+            locked_codex_home=self.locked_codex_home,
+            allow_cross_profile=self.allow_cross_profile,
+            config_path=self.config_path,
+            discovered=self.discovered,
+        )
+
+
+def _paths_equal(a: Path, b: Path) -> bool:
+    return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+
+
+def _index_profiles(profiles: tuple[ProfileInfo, ...]) -> dict[str, ProfileInfo]:
+    index: dict[str, ProfileInfo] = {}
+    for prof in profiles:
+        index[prof.name.casefold()] = prof
+        for alias in prof.aliases:
+            index[alias.casefold()] = prof
+    return index
+
+
+def discover_profiles(
+    config_path: str | Path | None = None,
+    *,
+    require_config_exists: bool = False,
+) -> tuple[ProfileInfo, ...]:
+    """Discover configured cg_profile entries plus the default ~/.codex profile."""
+    cfg_path = cg_profiles_config_path(config_path)
+    default_home = default_codex_home()
+    profiles: list[ProfileInfo] = []
+    seen_default = False
+
+    if require_config_exists and not cfg_path.is_file():
+        raise ValidationError(f"Configured cg_profile file does not exist: {cfg_path}")
+
+    if cfg_path.is_file():
+        try:
+            raw_text = cfg_path.read_text(encoding="utf-8-sig")
+            data = json.loads(raw_text)
+        except (OSError, ValueError) as exc:
+            raise ValidationError(f"Failed to read cg_profile config {cfg_path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValidationError(f"cg_profile config {cfg_path} must be a JSON object.")
+
+        root_raw = data.get("root") or "~/cg-profiles"
+        root_dir = _expand_path(str(root_raw))
+        raw_profiles = data.get("profiles")
+        if isinstance(raw_profiles, dict):
+            for name, entry in raw_profiles.items():
+                if not isinstance(entry, dict):
+                    continue
+                is_default = name == "default"
+                if is_default:
+                    seen_default = True
+                share = bool(entry.get("shareCodexHome", False))
+                user_data_raw = entry.get("userDataDir")
+                user_data_dir = (
+                    _expand_path(str(user_data_raw))
+                    if user_data_raw
+                    else (None if is_default else (root_dir / name).resolve())
+                )
+                codex_home_raw = entry.get("codexHomeDir")
+                if codex_home_raw:
+                    codex_home = _expand_path(str(codex_home_raw))
+                elif is_default or share:
+                    codex_home = default_home
+                elif user_data_dir is not None:
+                    codex_home = (user_data_dir / ".codex").resolve()
+                else:
+                    codex_home = default_home
+
+                aliases_raw = entry.get("aliases") or []
+                aliases = tuple(str(a) for a in aliases_raw if isinstance(a, str) and a.strip())
+                email = entry.get("email") if isinstance(entry.get("email"), str) else None
+                profiles.append(
+                    ProfileInfo(
+                        name=str(name),
+                        codex_home=codex_home,
+                        email=email,
+                        aliases=aliases,
+                        user_data_dir=user_data_dir,
+                        share_codex_home=share,
+                        is_default=is_default,
+                    )
+                )
+
+    if not seen_default:
+        profiles.insert(
+            0,
+            ProfileInfo(
+                name="default",
+                codex_home=default_home,
+                is_default=True,
+            ),
+        )
+    return tuple(profiles)
+
+
+def resolve_profile(
+    *,
+    codex_home: str | Path | None = None,
+    profile: str | None = None,
+    allow_cross_profile: bool = False,
+    require_existing_codex_home: bool = True,
+    strict_profile_mode: bool = False,
+    config_path: str | Path | None = None,
+    env: dict[str, str] | None = None,
+) -> ProfileContext:
+    """Resolve active profile & CODEX_HOME with strict isolation guarantees.
+
+    Precedence:
+    1. Explicit --codex-home (never silently falls back to ~/.codex if missing)
+    2. Explicit --profile (in strict_profile_mode such as MCP/serve, refused if it
+       conflicts with an explicit --codex-home unless --allow-cross-profile)
+    3. CODEX_HOME environment variable (never silently falls back if set and missing)
+    4. Default ~/.codex
+    """
+    environ = env if env is not None else os.environ
+    cfg_path = cg_profiles_config_path(config_path)
+    discovered = discover_profiles(cfg_path, require_config_exists=config_path is not None)
+    index = _index_profiles(discovered)
+
+    if codex_home is not None and str(codex_home).strip():
+        resolved_home = _expand_path(str(codex_home))
+        if require_existing_codex_home and not resolved_home.is_dir():
+            raise ProfileIsolationError(
+                f"Configured --codex-home does not exist: {resolved_home}. Refusing to fall back to ~/.codex."
+            )
+        matched = _find_by_codex_home(discovered, resolved_home)
+        if profile:
+            req = index.get(profile.casefold())
+            if req is None:
+                raise ProfileIsolationError(f"Unknown profile {profile!r}.")
+            if not _paths_equal(req.codex_home, resolved_home):
+                raise ProfileIsolationError(
+                    f"--codex-home ({resolved_home}) and --profile {profile!r} ({req.codex_home}) conflict. "
+                    "Omit one of the conflicting flags."
+                )
+        return ProfileContext(
+            name=matched.name if matched else resolved_home.name,
+            codex_home=resolved_home,
+            source="flag:--codex-home",
+            email=matched.email if matched else None,
+            locked_codex_home=resolved_home,
+            allow_cross_profile=allow_cross_profile,
+            config_path=cfg_path,
+            discovered=discovered,
+        )
+
+    if profile is not None and profile.strip():
+        target = index.get(profile.casefold())
+        if target is None:
+            known = sorted({p.name for p in discovered})
+            raise ProfileIsolationError(f"Unknown profile {profile!r}. Known profiles: {known}.")
+        if require_existing_codex_home and not target.codex_home.is_dir():
+            raise ProfileIsolationError(
+                f"Profile {target.name!r} CODEX_HOME does not exist: {target.codex_home}. "
+                "Refusing to fall back to ~/.codex."
+            )
+        return ProfileContext(
+            name=target.name,
+            codex_home=target.codex_home,
+            source=f"flag:--profile:{target.name}",
+            email=target.email,
+            locked_codex_home=target.codex_home,
+            allow_cross_profile=allow_cross_profile,
+            config_path=cfg_path,
+            discovered=discovered,
+        )
+
+    env_home = environ.get("CODEX_HOME")
+    if env_home and env_home.strip():
+        resolved_home = _expand_path(env_home)
+        if require_existing_codex_home and not resolved_home.is_dir():
+            raise ProfileIsolationError(
+                f"CODEX_HOME environment variable points to a missing directory: {resolved_home}. "
+                "Refusing to fall back to ~/.codex."
+            )
+        matched = _find_by_codex_home(discovered, resolved_home)
+        return ProfileContext(
+            name=matched.name if matched else resolved_home.name,
+            codex_home=resolved_home,
+            source="env:CODEX_HOME",
+            email=matched.email if matched else None,
+            locked_codex_home=resolved_home,
+            allow_cross_profile=allow_cross_profile,
+            config_path=cfg_path,
+            discovered=discovered,
+        )
+
+    fallback_home = default_codex_home()
+    matched = _find_by_codex_home(discovered, fallback_home)
+    return ProfileContext(
+        name=matched.name if matched else "default",
+        codex_home=fallback_home,
+        source="default:~/.codex",
+        email=matched.email if matched else None,
+        locked_codex_home=fallback_home if strict_profile_mode else None,
+        allow_cross_profile=allow_cross_profile,
+        config_path=cfg_path,
+        discovered=discovered,
+    )
+
+
+def _find_by_codex_home(profiles: tuple[ProfileInfo, ...], codex_home: Path) -> ProfileInfo | None:
+    for prof in profiles:
+        if _paths_equal(prof.codex_home, codex_home):
+            return prof
+    return None

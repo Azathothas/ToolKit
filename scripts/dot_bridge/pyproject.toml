@@ -1,0 +1,49 @@
+[project]
+name = "dot-bridge"
+dynamic = ["version"]
+description = "Multi-profile bridge connecting local and cloud Codex sessions and external harnesses with ChatGPT Dots and isolated aeon_child subagents."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "0BSD"
+dependencies = [
+    "filelock>=3.20",
+    "httpx>=0.28",
+    "tomli-w>=1.2",
+    "websockets>=15",
+]
+
+[project.scripts]
+dot_bridge = "dot_bridge.cli:main"
+dot-bridge = "dot_bridge.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.9",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/dot_bridge/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dot_bridge"]
+
+[tool.uv]
+# Hermetic by default: a uv-managed CPython, never whatever is on PATH.
+python-preference = "only-managed"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008", "SIM105", "SIM108"]

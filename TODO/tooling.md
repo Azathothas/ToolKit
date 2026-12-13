@@ -4111,3 +4111,127 @@ caught a missing `stop` command dispatch, `seed` default/blocklist gaps (`histor
 `Stop-ProfileInstances`, NUL-byte injection in Win32 env blocks, `.cmd` CWD hijacking and delayed
 expansion, tab-completion quoting, and README/help claim mismatches. All findings were fixed and
 re-verified under `-Live -Mutate`.
+
+---
+
+## TOOL-46. `cg_profile default` splits Owl userData from Start Menu, and local sessions have no multi-profile bridge to ChatGPT Dots or `aeon_child` subagents
+
+**Source** the operator, on 2026-12-13: unify `cg_profile default` with the Start Menu `web\Codex`
+device identity, and build `scripts/dot_bridge/` as a unified multi-profile Dots and isolated
+subagent bridge, verified offline and live across both signed-in profiles, committed to `main`, and
+installed into `~/bin` with MCP wiring. Authored and built in the same session on that instruction
+(ruling 36).
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+Two linked gaps blocked multi-profile ChatGPT/Codex desktop workflows:
+
+1. Launching `cg_profile default` via the MSIX execution alias `WindowsApps\chatgpt-desktop.exe`
+   without `--user-data-dir` caused Owl's native `chrome_elf.dll` to look for
+   `WindowsApps\resources\owl-app.ini` (which does not exist), fall back to the `argv[0]` stem
+   (`chatgpt-desktop`), open `LocalCache\Roaming\Codex\web\chatgpt-desktop` instead of
+   `web\Codex`, and mint a duplicate `.codex-tpp-local-executor-installation-id` device entry.
+2. Local Codex sessions, cloud Codex sessions, and external agent harnesses had no profile-isolated
+   bridge to drive ChatGPT Dots rooms (`/tbo`, `/messaging`, Celsius WebSocket) or spawn isolated
+   `aeon_child` cloud subagents (`/oaiproto.codex_app_server_backend.*`) without leaking credentials
+   across `cg_profile` accounts.
+
+## Premise
+
+⭐ **Measured on 2026-12-13**:
+
+- Read-only inspection of `chrome_elf.dll`, `chrome.dll`, `resources\owl-app.ini`, and `app.asar`
+  confirmed `chrome_elf.dll` resolves `[Owl] UserDataDirectoryName=Codex` relative to `argv[0]`
+  before JS runs, while `chrome.dll` ignores late `app.setPath("userData", ...)` changes. A live
+  Win32 `CreateProcessW` alias probe proved Windows App Execution Aliases preserve custom `argv[0]`.
+- Live endpoint probes across two signed-in profiles (`default` and a second isolated profile)
+  confirmed Plane 1 REST (`/tbo`, `/messaging`, `/wham/usage`), Plane 1 Celsius WebSocket
+  (`/celsius/ws/user` JSON-array `[connect, subscribe]` batch handshake), and Plane 2 ASB gRPC-JSON
+  (`/oaiproto.codex_app_server_backend.{DiscoveryService/ListModels,ThreadService/Prewarm,ThreadService/Attach,ThreadService/AddUserMessage}`).
+
+## Approach
+
+1. **`scripts/cg_profile/` `default` identity fix:**
+   - Propagate `AppId`, validated `Aumid` (`<PackageFamily>!<AppId>`), and `TargetExe`
+     (`<InstallDir>\app\ChatGPT.exe`) onto MSIX candidates in `cg_profile.ps1`.
+   - For clean `default` launches on non-override MSIX packages, activate via Win32
+     `IApplicationActivationManager::ActivateApplication` (matching Start Menu so Owl opens
+     `web\Codex` with no `--user-data-dir`). When custom env, scrubbed registry env, `envMode =
+     "inherit"`, or elevated launch applies, launch `chatgpt-desktop.exe` as `lpApplicationName`
+     with `TargetExe` as `argv[0]` so `chrome_elf.dll` finds `resources\owl-app.ini` and still
+     opens `web\Codex`.
+   - Extend `tests/cg_profile.tests.ps1` with offline coverage and 6 guard mutations, and document
+     the behavior and multi-profile Dots device registration in `scripts/cg_profile/README.md`.
+2. **`scripts/dot_bridge/` unified multi-profile Dots and subagent bridge:**
+   - One frozen `uv` Python package with `.sh` (`dot_bridge`), `.ps1`, and `.cmd` launchers.
+   - Strict four-step `CODEX_HOME` resolution (`--codex-home`, `--profile`, `CODEX_HOME`, `~/.codex`),
+     cross-profile access locked off by default, fresh `auth.json` reads per request,
+     `dot_bridge_refresh.lock`-coordinated `codex app-server` token refresh, and opt-in direct
+     OAuth refresh (`--allow-direct-refresh`).
+   - Plane 1 REST + Celsius WS batch client (`/tbo`, `/messaging`, `/wham/usage`, `/celsius/ws/user`)
+     and Plane 2 ASB NDJSON streaming `aeon_child` client (`/oaiproto.codex_app_server_backend.*`)
+     with read-only sandbox and on-request approval defaults.
+   - Five interfaces from one package: 25-tool stdio MCP server (`mcp`), operator CLI, zero-port WS
+     watcher and local thread relay (`watch`), opt-in loopback HTTP gateway (`serve`: `/mcp`,
+     `/v1/models`, `/v1/chat/completions`, `/v1/responses`), and opt-in ACP stdio adapter (`acp`).
+   - `install` (shims in `~/bin`) and `install-mcp --all-profiles` (comment-preserving TOML splice
+     with `tomllib` verification and timestamped backups).
+
+## Consumers
+
+None. No row of [`../docs/consumers.md`](../docs/consumers.md) fetches `scripts/cg_profile/` or
+`scripts/dot_bridge/`. Both install locally into `~/bin` via their `install` commands.
+
+## Prove
+
+```bash
+pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1 -Live -Mutate
+```
+
+```bash
+sh -c 'cd scripts/dot_bridge && uv run --frozen --no-sync pytest -q -p no:cacheprovider'
+```
+
+```bash
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+Exit 0 on all three commands, 100% pass and proved on `cg_profile`, 42/42 offline tests green on
+`dot_bridge`, ruff/shellcheck/PSScriptAnalyzer/STE clean, and all 24/24 gate checks `ok`.
+
+---
+
+## Closing
+
+**Closed 2026-12-13T08:07:31Z.** Final hidden-desktop `cg_profile.tests.ps1 -Live -Mutate`
+exited 0 in 7 minutes 56 seconds with zero foreground window popups, `dot_bridge` offline pytest
+exited 0 with 42/42 passed + ruff/shellcheck/PSScriptAnalyzer/STE clean, and live wire
+verification passed end-to-end across both signed-in profiles:
+
+```text
+  ok    default-profile-keeps-start-menu-web-codex-identity (1.8s)
+  ok    live-launch-survives-a-tree-kill-and-ends-with-the-app (46.3s)
+  ok    live-a-kill-on-close-job-that-allows-breakaway-does-not-end-the-app (10.7s)
+  ok    live-a-job-that-forbids-breakaway-is-reported (7.2s)
+  ok    live-closing-the-terminal-leaves-the-app-running-and-silent (21.4s)
+  ok    live-a-direct-launch-also-survives-closing-the-terminal (22.1s)
+  ok    an-attached-instance-is-named-by-doctor-status-and-focus (4.3s)
+cases=72 passed=72 failed=0 skipped=0 mutations=66 proved=66 theatre=0 misfired=0 broken=0 unrun=0
+```
+
+```text
+..........................................                               [100%]
+All checks passed!
+```
+
+⭐ **Independent Security and Deep Code Reviews completed for both tools.** Every finding across
+both reviews was closed and re-verified, and live verification across both signed-in profiles
+confirmed Plane 1 REST (`/tbo`, `/messaging`, `/wham/usage`, unnamed primary Dot `"Dot"` +
+`is_from_dot`), Plane 1 Celsius WebSocket (`[connect, subscribe]` batch ACK), Plane 2 ASB
+(`/oaiproto.codex_app_server_backend.*` `ListModels` 9 models + `Prewarm` -> `Attach` ->
+`AddUserMessage` + NDJSON error unwrapping), stdio MCP (25 tools + cross-profile refusal), HTTP
+gateway (`/healthz`, 401, 403 bad-Origin, `/mcp`, `/v1/models` 10 models), and ACP (`initialize` +
+`session/new`).

@@ -1,0 +1,60 @@
+#!/bin/sh
+# dot_bridge launcher for POSIX shells (Linux, macOS, WSL, Git Bash).
+# Runs this checkout through uv: a uv-managed CPython and the exact versions in
+# uv.lock (--frozen). A checkout shared with Windows keeps a separate environment
+# per OS so the two never overwrite each other's .venv.
+# SPDX-License-Identifier: 0BSD
+set -eu
+
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink -- "$self")
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname -- "$self")/$link ;;
+    esac
+done
+here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd -P)
+
+uv=$(command -v uv 2>/dev/null || true)
+if [ -z "$uv" ]; then
+    for candidate in ${XDG_BIN_HOME:+"$XDG_BIN_HOME/uv"} "${HOME:-}/.local/bin/uv" "${HOME:-}/.cargo/bin/uv"; do
+        if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+            uv=$candidate
+            break
+        fi
+    done
+fi
+if [ -z "$uv" ]; then
+    echo "dot_bridge: uv is required (https://docs.astral.sh/uv/getting-started/installation/);" \
+        "not on PATH, \$XDG_BIN_HOME, ~/.local/bin or ~/.cargo/bin." >&2
+    exit 2
+fi
+
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*)
+        MSYS_NO_PATHCONV=1
+        MSYS2_ARG_CONV_EXCL='*'
+        export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+        if command -v cygpath >/dev/null 2>&1; then
+            here=$(cygpath -w "$here")
+        fi
+        ;;
+    *)
+        if [ -z "${UV_PROJECT_ENVIRONMENT:-}" ] && [ -d "$here/.venv/Scripts" ]; then
+            UV_PROJECT_ENVIRONMENT="$here/.venv-$(uname -s | tr '[:upper:]' '[:lower:]')"
+            export UV_PROJECT_ENVIRONMENT
+        fi
+        ;;
+esac
+
+unset DOT_BRIDGE_ENV_SYNC_FAILED
+if ! "$uv" sync --frozen --quiet --project "$here" >/dev/null 2>&1 &&
+    ! "$uv" sync --frozen --check --no-install-project --inexact --quiet --project "$here" >/dev/null 2>&1; then
+    DOT_BRIDGE_ENV_SYNC_FAILED=1
+    export DOT_BRIDGE_ENV_SYNC_FAILED
+    echo "dot_bridge: warning: could not install the packages uv.lock asks for (files in use?); running the installed ones" >&2
+fi
+
+# -P (safe_path): `python -m` would put the current directory first on sys.path.
+exec "$uv" run --frozen --no-sync --quiet --project "$here" python -P -m dot_bridge "$@"

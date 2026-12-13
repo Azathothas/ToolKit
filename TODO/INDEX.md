@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 291  open 10  blocked 0  done 281
+total 292  open 10  blocked 0  done 282
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 8 | 8 |
 | P1 | 0 | 0 | 96 | 96 |
-| P2 | 4 | 0 | 138 | 142 |
+| P2 | 4 | 0 | 139 | 143 |
 | P3 | 6 | 0 | 39 | 45 |
-| **all** | **10** | **0** | **281** | **291** |
+| **all** | **10** | **0** | **282** | **292** |
 
 ---
 
@@ -121,6 +121,7 @@ total 291  open 10  blocked 0  done 281
 | TOOL-43 | P2 | L | done | Colab runtimes are driven from a tool that lives outside this tree, and four of its gaps cost the fleet | [`tooling.md`](tooling.md) |
 | TOOL-44 | P2 | L | done | gc_profile gives a GPU or TPU runtime none of what a CPU runtime gets, and two refusals cost the account | [`tooling.md`](tooling.md) |
 | TOOL-45 | P2 | M | done | The ChatGPT/Codex desktop app runs one account per user, and `--user-data-dir` alone still shares `~/.codex` and `%APPDATA%\Codex` | [`tooling.md`](tooling.md) |
+| TOOL-46 | P2 | L | done | `cg_profile default` splits Owl userData from Start Menu, and local sessions have no multi-profile bridge to ChatGPT Dots or `aeon_child` subagents | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
