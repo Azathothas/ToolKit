@@ -23,6 +23,11 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-13
 
+### 2026-12-13T13:15:30Z: `dot_bridge` and `cg_profile` docs document `872,000` context windows, verified quota architecture, and all HTTP routes
+
+**Record:** `TOOL-47` and `TOOL-46` in [`TODO/tooling.md`](TODO/tooling.md): amended [`scripts/dot_bridge/README.md`](scripts/dot_bridge/README.md) (added `GET /healthz`, explicit `--context-window 872000` / `828,400` 95% ceiling and effort guidance, separate Dot/Codex quota architecture confirming no `/tbo/usage` endpoint exists, destructive tool gating list on `serve`), [`scripts/cg_profile/README.md`](scripts/cg_profile/README.md) (`-AllowElevated` `argv[0]` note), and [`README.md`](README.md).
+**Deployed:** no deploy, and no tag. Installed `dot-bridge` skill into default user skills directories.
+
 ### 2026-12-13T12:52:11Z: `scripts/dot_bridge/` adds isolated multi-project sessions, quota failover, and zero-PII usage analytics
 
 **Record:** `TOOL-47` in [`TODO/tooling.md`](TODO/tooling.md): per-profile persistent project session registry (`sessions.json`) with multi-turn `Resume`, `fanout` (bounded to 32 tasks), `reset`/`archive`/`gc`, strict ASB `(threadId, turnId)` stream isolation and mid-turn EOF recovery, merged `ListModels` + `/wham/models` context windows (including `872000` override), quota preflight and opt-in cross-plane/cross-profile failover, zero-PII `analytics.jsonl` ledger and server usage breakdowns across 33 MCP tools, CLI, HTTP gateway, and ACP (51/51 offline pytest, ruff/shellcheck/PSSA/STE clean, 5/5 live-verified across both signed-in profiles).

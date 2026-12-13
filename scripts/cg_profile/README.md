@@ -88,7 +88,7 @@ cg_profile w
 `default` represents the stock ChatGPT/Codex desktop installation using MSIX default app data and `~/.codex`.
 For standard launches, `cg_profile` activates the MSIX package by its AppUserModelID (`<PackageFamily>!<AppId>`), matching the Windows Start Menu.
 That activation keeps the `web\Codex` user-data path and shares the same Dots device identity as Start Menu launches.
-When `default` scrubs registry variables, sets custom environment variables, or uses `inherit` mode, `cg_profile` starts `chatgpt-desktop.exe` with `ChatGPT.exe` in `argv[0]`.
+When `default` scrubs registry variables, sets custom environment variables, uses `inherit` mode, or launches elevated with `-AllowElevated`, `cg_profile` starts `chatgpt-desktop.exe` with `ChatGPT.exe` in `argv[0]`.
 That preserves MSIX package identity and lets Owl read `resources\owl-app.ini` so `default` still opens `web\Codex` instead of `web\chatgpt-desktop`.
 Assign an email or alias to it with `cg_profile set default -Email PRIMARY-EMAIL -Alias main`.
 

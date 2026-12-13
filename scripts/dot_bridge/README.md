@@ -97,7 +97,7 @@ Run `doctor` to inspect profile resolution, JWT claims, MCP configuration, and o
 ### Subagent Delegation (Plane 2 and Plane 1)
 
 ```powershell
-.\dot_bridge.ps1 delegate "Review the parser edge cases" --mode subagent
+.\dot_bridge.ps1 delegate "Review the parser edge cases" --mode subagent --effort high --context-window 872000
 .\dot_bridge.ps1 delegate "Check linked devices" --mode room --dot Intern
 ```
 
@@ -108,7 +108,7 @@ Delegation enforces a depth limit of 1, up to 8 active slots (`DOT_BRIDGE_MAX_CO
 ### Multi-Project Isolated Sessions
 
 ```powershell
-.\dot_bridge.ps1 project run alpha "Audit parser boundaries" --effort high --context-window 500000
+.\dot_bridge.ps1 project run alpha "Audit parser boundaries" --effort high --context-window 872000
 .\dot_bridge.ps1 project fanout --tasks-json '[{"project_id":"alpha","prompt":"Check A"},{"project_id":"beta","prompt":"Check B"}]'
 .\dot_bridge.ps1 project list --json
 .\dot_bridge.ps1 project status alpha --json
@@ -123,17 +123,33 @@ Turns on the same project serialize through a per-project lock while distinct pr
 
 Quota failover stays fail-closed by default. Callers can opt into `--fallback-plane room` or `--allow-cross-profile` when Codex Cloud quota is exhausted.
 
-### Quota Inspection and Zero-PII Analytics
+### Context Windows, Effort, and Models
 
 ```powershell
 .\dot_bridge.ps1 models --json
+.\dot_bridge.ps1 models --include-hidden --json
+```
+
+`models` merges `DiscoveryService/ListModels` capabilities with `/wham/models` context limits so every model reports both its default window and its extended ceiling.
+
+- Default context windows are `500,000` tokens on `gpt-6.2-sol`, `gpt-6.1-terra`, and `gpt-6.1-sol`, and `272,000` tokens on `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, and `gpt-5.6-luna`.
+- To request the highest offered context length on `project run`, `delegate`, `acp`, or MCP/HTTP project calls, pass `--context-window 872000` (or `context_window: 872000` in JSON).
+- The server enforces a 95% effective ceiling on the requested window: `828,400` tokens for `872,000`, `475,000` for `500,000`, and `258,400` for `272,000`.
+- Supported reasoning efforts span `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`, with `persistent` also offered on `gpt-6.3-astra`. Pass `--service-tier priority` (or `fast`) when supported.
+
+### Quota Architecture and Zero-PII Analytics
+
+```powershell
 .\dot_bridge.ps1 quota --history --breakdown --flags --json
+.\dot_bridge.ps1 usage --history --breakdown --credits --json
 .\dot_bridge.ps1 analytics --since 7d --group-by project --json
 ```
 
-`models` merges `DiscoveryService/ListModels` reasoning efforts with `/wham/models` context windows up to 872,000 tokens. `quota` combines `/wham/usage`, ASB rate limits, reset credits, and hidden Dot notices.
+No separate `/tbo/usage` or `/tbo/quota` endpoint exists in the backend. Plane 1 Dot rooms use a separate quota pool from Plane 2 Codex Cloud (`aeon_child`). Hidden Dot limits surface reactively via `message_metadata.server_notice` (`orbit_daily_limit` or `orbit_subagent_throughput_limit`) and `calpico-room-live-state.is_throttled`.
 
-`analytics` (alias `stats`) summarizes `$CODEX_HOME/.dot_bridge/analytics.jsonl` by tokens, cache hit rate, context utilization, and p95 latency. Neither state file ever stores prompts, replies, emails, or tokens.
+`quota` and `usage` read Plane 2 limits and historical consumption from `DiscoveryService/ReadAccountRateLimits`, `/wham/usage`, `/wham/usage/plan_limit_history`, `/wham/usage/daily-workspace-user-token-usage-breakdown`, `/wham/rate-limit-reset-credits`, and `/accounts/check/v5`, alongside observed Plane 1 throttle notices.
+
+`analytics` (alias `stats`) summarizes `$CODEX_HOME/.dot_bridge/analytics.jsonl` by tokens, cache hit rate, context utilization, and p95 latency across both planes. Neither `sessions.json` nor `analytics.jsonl` ever stores prompts, replies, emails, or tokens.
 
 ### Local Watcher and Thread Relay
 
@@ -151,12 +167,13 @@ Quota failover stays fail-closed by default. Callers can opt into `--fallback-pl
 
 The HTTP gateway binds strictly to `127.0.0.1:18426` by default and refuses to start without bearer tokens. Tokens compare as SHA-256 digests in constant time, and `PROFILE=TOKEN` pins a token to one profile.
 
-On `serve`, file tools and destructive MCP tools stay off by default unless `--allowed-file-root` or `--enable-destructive-tools` is passed.
+On `serve`, file tools and destructive MCP tools (`dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`) stay off by default unless `--allowed-file-root` or `--enable-destructive-tools` is passed.
 
 The server enforces a `Host` allowlist, rejects browser `Origin` and `Transfer-Encoding` headers, caps request bodies at 1 MiB, bounds concurrency, and rate-limits requests.
 
 | Route | Behavior |
 | --- | --- |
+| `GET /healthz` | Unauthenticated liveness probe returning `{"status": "ok"}` |
 | `POST /mcp` | Streamable-HTTP MCP JSON-RPC endpoint sharing the stdio dispatcher |
 | `GET /v1/models` | Lists unified Plane 2 models with context windows plus Plane 1 `dot:NAME` targets |
 | `GET /v1/analytics` | Returns zero-PII local analytics rollups and optional server history |
@@ -171,7 +188,7 @@ The server enforces a `Host` allowlist, rejects browser `Origin` and `Transfer-E
 ### Opt-In ACP Adapter
 
 ```powershell
-.\dot_bridge.ps1 acp --mode subagent
+.\dot_bridge.ps1 acp --mode subagent --effort high --context-window 872000
 ```
 
 The ACP stdio server handles `initialize`, `session/new`, `session/prompt`, and `session/cancel`, streaming `session/update` chunks directly from Plane 2 or Plane 1.
@@ -199,7 +216,7 @@ The offline test suite blocks all non-loopback sockets and DNS lookups so accide
 ```powershell
 cd scripts/dot_bridge
 uv run --frozen --no-sync pytest -q -p no:cacheprovider
-uv run --frozen --no-sync ruff check src tests
+uv run --frozen --no-sync ruff check --no-cache src tests
 ```
 
 ---
