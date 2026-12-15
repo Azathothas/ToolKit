@@ -109,7 +109,9 @@ verify_tool() {
     current=$("$tools/dot-bridge/bin/python" -IB -c \
         'import sys; from dot_bridge.distribution import verify_tool; print(verify_tool(*sys.argv[1:]))' \
         "$tools/dot-bridge" "$bin") || fail "Cannot verify the selected uv tool." 5
-    [ -n "$current" ] && [ "${receipt:-$current}" = "$current" ] || fail "The uv receipt changed." 5
+    if [ -z "$current" ] || [ "${receipt:-$current}" != "$current" ]; then
+        fail "The uv receipt changed." 5
+    fi
     receipt=$current
 }
 receipt=
