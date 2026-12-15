@@ -1,0 +1,368 @@
+# SPDX-License-Identifier: 0BSD
+"""Single-use decoder process. Only bytes cross stdin, never paths, filenames or URLs."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+import os
+import subprocess
+import sys
+import threading
+import wave
+from fractions import Fraction
+from pathlib import Path
+
+if __name__ == "__main__":
+    # A checkout may be newer than the installed wheel. Use this exact package under -I.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from dot_bridge.media import (
+    MAX_AUDIO_SECONDS,
+    MAX_DIMENSION,
+    MAX_FILE_BYTES,
+    MAX_PIXELS,
+    MAX_TOTAL_BYTES,
+    MAX_TOTAL_PIXELS,
+    MediaError,
+    MediaPart,
+    decode_base64,
+    text_part,
+    too_large,
+)
+
+MAX_PAGES = 8
+MAX_TEXT_BYTES = 1 << 20
+MAX_VIDEO_FRAMES = 1800
+MAX_SAMPLES = 8
+MAX_VIDEO_PIXELS = 1_000_000_000
+MAX_VIDEO_SECONDS = 60
+_MEMORY = 768 << 20
+_TIMEOUT = 15
+_SLOTS = threading.BoundedSemaphore(2)
+
+
+def _limit_memory():
+    if os.name != "nt":
+        import resource
+
+        _, hard = resource.getrlimit(resource.RLIMIT_AS)
+        limit = _MEMORY if hard == resource.RLIM_INFINITY else min(_MEMORY, hard)
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        return
+
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Basic(c.Structure):
+        _fields_ = [
+            ("process_time", c.c_int64),
+            ("job_time", c.c_int64),
+            ("flags", w.DWORD),
+            ("min_ws", c.c_size_t),
+            ("max_ws", c.c_size_t),
+            ("active", w.DWORD),
+            ("affinity", c.c_size_t),
+            ("priority", w.DWORD),
+            ("scheduling", w.DWORD),
+        ]
+
+    class Extended(c.Structure):
+        _fields_ = [
+            ("basic", Basic),
+            ("io", c.c_uint64 * 6),
+            ("process_memory", c.c_size_t),
+            ("job_memory", c.c_size_t),
+            ("peak_process", c.c_size_t),
+            ("peak_job", c.c_size_t),
+        ]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = w.HANDLE
+    job = w.HANDLE(kernel.CreateJobObjectW(None, None))
+    limits = Extended()
+    limits.basic.flags = 0x100 | 0x8  # process memory and active process limits
+    limits.basic.active = 1
+    limits.process_memory = _MEMORY
+    if not (
+        job
+        and kernel.SetInformationJobObject(job, 9, c.byref(limits), c.sizeof(limits))
+        and kernel.AssignProcessToJobObject(job, w.HANDLE(-1))
+    ):
+        raise OSError("Cannot limit decoder.")
+    # The OS releases this job handle at child exit.
+
+
+def _pixels(width, height):
+    if min(width, height) < 1 or max(width, height) > MAX_DIMENSION or width * height > MAX_PIXELS:
+        raise too_large()
+    return width * height
+
+
+def _image(data, mime):
+    from PIL import Image
+
+    formats = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WEBP"}
+    allowed = [formats[mime]]
+    with Image.open(io.BytesIO(data), formats=allowed) as img:
+        pixels = _pixels(*img.size)
+        if getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) != 1:
+            raise MediaError("Use static images.")
+        img.verify()
+    with Image.open(io.BytesIO(data), formats=allowed) as img:
+        img.load()
+    return {"pixels": pixels}
+
+
+class _Output:
+    def __init__(self, convert):
+        self.convert = convert
+        self.rows = []
+        self.size = self.pixels = self.text = 0
+        self.seconds = 0
+
+    def add(self, mime, data, *, pixels=0, seconds=0):
+        self.pixels += pixels
+        self.size += len(data)
+        self.seconds += seconds
+        if mime == "text/plain":
+            self.text += len(data)
+        if (
+            not data
+            or len(data) > MAX_FILE_BYTES
+            or self.size > MAX_TOTAL_BYTES
+            or self.pixels > MAX_TOTAL_PIXELS
+            or self.text > MAX_TEXT_BYTES
+            or self.seconds > MAX_AUDIO_SECONDS
+        ):
+            raise too_large()
+        if self.convert:
+            self.rows.append([mime, base64.b64encode(data).decode("ascii"), pixels, seconds])
+
+    def image(self, img):
+        pixels = _pixels(*img.size)
+        with io.BytesIO() as out:
+            img.convert("RGB").save(out, "PNG")
+            self.add("image/png", out.getvalue(), pixels=pixels)
+
+    def result(self):
+        return {"pixels": self.pixels, "seconds": float(self.seconds), "rows": self.rows}
+
+
+def _pdf(data, out):
+    import pypdfium2 as pdf
+
+    if b"%%EOF" not in data[-1024:]:
+        raise MediaError()
+    with pdf.PdfDocument(data) as doc:
+        count = len(doc)
+        if not 1 <= count <= MAX_PAGES:
+            raise too_large()
+        for index in range(count):
+            page = doc[index]
+            width, height = page.get_size()
+            if not all(math.isfinite(n) and 0 < n <= 14400 for n in (width, height)):
+                raise too_large()
+            scale = min(2.0, 2048 / max(width, height))
+            _pixels(math.ceil(width * scale), math.ceil(height * scale))
+            textpage = page.get_textpage()
+            if textpage.count_chars() > MAX_TEXT_BYTES:
+                raise too_large()
+            text = textpage.get_text_range()
+            textpage.close()
+            out.add("text/plain", f"[PDF page {index + 1}/{count}, rendered PNG and extracted text]\n{text}".encode())
+            bitmap = page.render(scale=scale, draw_annots=True)
+            out.image(bitmap.to_pil())
+            bitmap.close()
+            page.close()
+
+
+def _check_audio(frame):
+    if not 8000 <= frame.sample_rate <= 192000 or len(frame.layout.channels) > 8 or frame.samples <= 0:
+        raise too_large()
+    return Fraction(frame.samples, frame.sample_rate)
+
+
+def _av(data, mime, out):
+    import av
+
+    formats = {"audio/wav": "wav", "audio/mpeg": "mp3", "video/mp4": "mov", "video/webm": "matroska"}
+    # Force a demuxer, ban external protocol handlers and never give libav a filesystem path.
+    options = {"protocol_whitelist": "none", "enable_drefs": "0", "use_absolute_path": "0", "err_detect": "explode"}
+    with av.open(io.BytesIO(data), format=formats[mime], options=options) as container:
+        video = container.streams.video
+        audio = container.streams.audio
+        is_video = mime.startswith("video/")
+        if len(video) != int(is_video) or len(audio) > 1 or (not is_video and not audio):
+            raise MediaError()
+        if len(container.streams) != len(audio) + len(video):
+            raise MediaError()
+        for stream in container.streams:
+            stream.thread_count = 1
+            stream.codec_context.options = {"max_pixels": str(MAX_PIXELS), "err_detect": "explode"}
+        if not is_video:
+            if mime == "audio/wav":
+                with wave.open(io.BytesIO(data), "rb") as wav:
+                    if wav.getnframes() > MAX_AUDIO_SECONDS * wav.getframerate():
+                        raise too_large()
+                    expected = wav.getnframes()
+            samples = 0
+            for frame in container.decode(audio=0):
+                samples += frame.samples
+                out.seconds += _check_audio(frame)
+                if out.seconds > MAX_AUDIO_SECONDS:
+                    raise too_large()
+            if not samples or (mime == "audio/wav" and expected != samples):
+                raise MediaError()
+            return
+        duration = container.duration / av.time_base if container.duration else 0
+        if not 0 < duration <= MAX_VIDEO_SECONDS:
+            raise too_large()
+        if video[0].name not in ("h264", "hevc", "vp8", "vp9", "av1", "mpeg4"):
+            raise MediaError()
+        _pixels(video[0].width, video[0].height)
+        out.add(
+            "text/plain",
+            b"[Video converted to sampled PNG frames in time order. "
+            + (b"Audio converted to mono 16 kHz PCM WAV.]" if audio else b"No audio stream.]"),
+        )
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+        frames = decoded = selected = 0
+        seconds = 0
+        start = None
+        with io.BytesIO() as buf:
+            with wave.open(buf, "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+                for frame in container.decode():
+                    if isinstance(frame, av.AudioFrame):
+                        seconds += _check_audio(frame)
+                        if seconds > MAX_VIDEO_SECONDS:
+                            raise too_large()
+                        _pcm(resampler, wav, frame)
+                        continue
+                    frames += 1
+                    decoded += _pixels(frame.width, frame.height)
+                    if frames > MAX_VIDEO_FRAMES or decoded > MAX_VIDEO_PIXELS or frame.time is None:
+                        raise too_large()
+                    if start is None:
+                        start = frame.time
+                    elapsed = frame.time - start
+                    if not 0 <= elapsed <= MAX_VIDEO_SECONDS:
+                        raise too_large()
+                    if selected < MAX_SAMPLES and elapsed >= selected * duration / MAX_SAMPLES:
+                        selected += 1
+                        out.add("text/plain", f"[Sample at {elapsed:.3f}s]".encode())
+                        out.image(frame.to_image())
+                if not selected or (audio and not seconds):
+                    raise MediaError()
+                if audio:
+                    _pcm(resampler, wav, None)
+            if audio:
+                out.add("audio/wav", buf.getvalue(), seconds=float(seconds))
+
+
+def _pcm(resampler, wav, frame):
+    for chunk in resampler.resample(frame):
+        wav.writeframesraw(bytes(chunk.planes[0])[: chunk.samples * 2])
+
+
+def _decode(data, mime, convert):
+    if mime.startswith("image/"):
+        return _image(data, mime)
+    out = _Output(convert)
+    if mime == "application/pdf":
+        _pdf(data, out)
+    else:
+        _av(data, mime, out)
+    return out.result()
+
+
+def _worker():
+    try:
+        _limit_memory()
+    except Exception:
+        return 4
+    try:
+        data = sys.stdin.buffer.read(MAX_FILE_BYTES + 1)
+        if not 0 < len(data) <= MAX_FILE_BYTES:
+            return 3
+        result = _decode(data, sys.argv[1], sys.argv[2] == "1")
+        sys.stdout.buffer.write(json.dumps(result).encode("ascii"))
+        return 0
+    except ImportError:
+        return 4
+    except MemoryError:
+        return 3
+    except MediaError as exc:
+        return 3 if exc.status_code == 413 else 2
+    except Exception:
+        return 2
+
+
+def inspect_media(data: bytes, mime: str, *, convert: bool) -> dict:
+    from .registry import process as bridge_env
+
+    if not _SLOTS.acquire(timeout=_TIMEOUT):
+        raise MediaError("Media decoder busy.", code="media_busy", status_code=429)
+    try:
+        child = subprocess.run(
+            [sys.executable, "-I", "-B", str(Path(__file__).resolve()), mime, "1" if convert else "0"],
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=_TIMEOUT,
+            check=False,
+            env={key: bridge_env[key] for key in ("SYSTEMROOT", "WINDIR") if key in bridge_env},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if child.returncode == 3:
+            raise too_large()
+        if child.returncode == 2:
+            raise MediaError("Invalid or unsupported media encoding. Use static images or a client conversion tool.")
+        if child.returncode == 0:
+            return json.loads(child.stdout)
+    except subprocess.TimeoutExpired:
+        raise MediaError("Media decoder timed out.", code="media_timeout", status_code=413) from None
+    except (OSError, ValueError):
+        pass
+    finally:
+        _SLOTS.release()
+    raise MediaError(
+        "Media decoder unavailable. Convert locally or use a client tool.", code="media_unavailable", status_code=503
+    )
+
+
+def converted_parts(part: MediaPart, info: dict) -> list[MediaPart]:
+    context = {"role": part.role, "call_id": part.call_id}
+    if part.mime == "text/plain" and part.kind == "document":
+        return [text_part(part.data.decode("utf-8"), **context)]
+    if part.kind not in ("video", "document"):
+        return [part]
+    result = []
+    for mime, encoded, pixels, seconds in info["rows"]:
+        data = decode_base64(encoded)
+        if mime == "text/plain":
+            result.append(text_part(data.decode(), **context))
+        elif mime == "image/png":
+            result.append(MediaPart("image", part.role, part.call_id, "high", mime, data, pixels=pixels))
+        elif mime == "audio/wav":
+            result.append(MediaPart("audio", part.role, part.call_id, None, mime, data, audio_seconds=float(seconds)))
+        else:
+            raise MediaError()
+    if not result:
+        raise MediaError()
+    return result
+
+
+def expand(part: MediaPart) -> list[MediaPart]:
+    info = {}
+    if part.kind in ("video", "document") and part.mime != "text/plain":
+        info = inspect_media(part.data, part.mime, convert=True)
+    return converted_parts(part, info)
+
+
+if __name__ == "__main__":
+    sys.exit(_worker())

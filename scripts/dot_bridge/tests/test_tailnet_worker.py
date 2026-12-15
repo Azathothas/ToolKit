@@ -458,10 +458,16 @@ def test_ssh_and_scp_argv_resolve_the_address_in_memory(rig, monkeypatch):
     rig.workers.join(khash)
     monkeypatch.setattr(tw.shutil, "which", lambda name: "/usr/bin/" + name)
     argv = rig.workers.ssh_argv(khash, ["-tt", "uptime"])
-    assert argv[0] == "/usr/bin/ssh" and argv[-3:] == ["agent@" + ADDR, "-tt", "uptime"]
+    native = Path(tw.bridge_env.get("SystemRoot", r"C:\Windows")) / "System32/OpenSSH"
+
+    def expected(tool):
+        path = native / (tool + ".exe")
+        return str(path) if tw.os.name == "nt" and path.is_file() else "/usr/bin/" + tool
+
+    assert argv[0] == expected("ssh") and argv[-3:] == ["agent@" + ADDR, "-tt", "uptime"]
     assert "StrictHostKeyChecking=accept-new" in argv
     scp = rig.workers.ssh_argv(khash, ["local.txt", ":/workspace/x"], scp=True)
-    assert scp[0] == "/usr/bin/scp" and scp[-2:] == ["local.txt", f"agent@{ADDR}:/workspace/x"]
+    assert scp[0] == expected("scp") and scp[-2:] == ["local.txt", f"agent@{ADDR}:/workspace/x"]
     with pytest.raises(BridgeError):
         rig.workers.ssh_argv(khash, ["a", "b"], scp=True)
 

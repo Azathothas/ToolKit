@@ -13,6 +13,7 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from . import agent_spec as spec
+from .activity import preview
 from .analytics import _ensure_private_dir, action_for, diagnosis, estimate_tokens, model_hidden, worker_label
 from .asb import WorkerStartup, _validate_context_window, known_efforts, register_catalog_limits, retry_rpc
 from .errors import BridgeError, ValidationError
@@ -285,6 +286,9 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
         "You are the Dot coordinator. "
         + operation
         + "Request the specified model and reasoning effort where offered. Use ephemeral helpers if available. "
+        + "Tell each helper the following rule:"
+        + spec.QUESTION_RULE
+        + " "
         "Give each helper only its own assignment and the common instructions. No external actions, files, "
         "computers, web, apps or further delegation by helpers. Never solve the tasks yourself. "
         "Wait for every helper and send only one JSON object. Use the exact run and assignment names. "
@@ -406,7 +410,7 @@ CONTAINER_RETRY_S = 60
 def batch_text(parts: dict[str, str], failed: dict[str, str | None]) -> str:
     """One text for a multi-worker turn: a `=== name ===` line before each worker's answer."""
     return "\n\n".join(
-        f"=== {name} ===\n" + (text if name not in failed else f"[failed: {failed[name] or 'unknown'}]")
+        f"=== {name} ===\n" + (f"[failed: {failed[name] or 'unknown'}]\n" if name in failed else "") + text
         for name, text in parts.items()
     )
 
@@ -584,6 +588,31 @@ def refuse_missing_history(row, helper):
     )
 
 
+def _publish_activity(activity, name, ev):
+    if activity is None:
+        return
+    if ev.type == "reasoning_delta":
+        activity(name, "summary", ev.text)
+    elif ev.type == "text_delta":
+        activity(name, "output", ev.text)
+    elif ev.type == "tool_call" and ev.tool_call:
+        activity(name, "tool", ev.tool_call.name)
+    elif ev.kind == "usage":
+        count = ev.data.get("total_tokens") or sum(ev.data.get(k) or 0 for k in ("input_tokens", "output_tokens"))
+        if type(count) is int and count > 0:
+            activity(name, "usage", str(count))
+    elif ev.kind == "environmentActivity":
+        tool = ev.data["kind"]
+        if tool == "command":
+            tool += " " + ev.data.get("command", "").partition(" ")[0]
+        if tool == "file_change":
+            paths = ev.data.get("paths") or []
+            tool += " " + ", ".join(preview(Path(p).name, 40) for p in paths[:2])
+        activity(name, "tool", tool)
+        if ev.data.get("output_preview"):
+            activity(name, "result", ev.data["output_preview"])
+
+
 def run_dot_workers(
     pool, row: dict, prompt: str, assignments, stop, progress, files=None, *, activity=None, on_part=None
 ) -> tuple[str, dict, dict, dict, dict]:
@@ -596,7 +625,7 @@ def run_dot_workers(
     """
     from .cloud_env import EnvironmentSpec, connection_status
     from .errors import CloudEnvBusyError
-    from .input_files import inline_block, managed_note
+    from .input_files import managed_note, with_inputs
     from .worker_plane import WorkerUnavailable
 
     helpers = list(row.get("turn_helpers") or row["helpers"])
@@ -604,13 +633,15 @@ def run_dot_workers(
     for name, recap in row.get("recaps", {}).items():
         if name in helpers:
             prompts[name] = recap + "\n\n" + prompts[name]
-    files = list(files or [])
+    artifacts = row.get("_artifacts")
     env_mode = (row.get("environment") or {}).get("mode", "none")
     known = row.get("workers") or {}
     if files:
         for name, text in prompts.items():
-            note = managed_note(files, first_turn=not known.get(name)) if env_mode == "managed" else inline_block(files)
-            prompts[name] = text + "\n\n" + note
+            if env_mode == "managed":
+                prompts[name] = text + "\n\n" + managed_note(files, first_turn=not known.get(name))
+            else:
+                prompts[name] = with_inputs(text, files)
     env = EnvironmentSpec.from_dict(row.get("environment"))
     extra = {"environment": env} if env.own_tools else {}
     per = {name: helper_settings(row, name) for name in helpers}
@@ -660,7 +691,8 @@ def run_dot_workers(
             effort=per[name]["effort"],
             context_window=per[name]["context_window"],
             tools=[],
-            developer_instructions=WORKER_ENV_INSTRUCTIONS if env.own_tools else WORKER_INSTRUCTIONS,
+            developer_instructions=(WORKER_ENV_INSTRUCTIONS if env.own_tools else WORKER_INSTRUCTIONS)
+            + spec.QUESTION_RULE,
             **extra,
         )
 
@@ -767,7 +799,11 @@ def run_dot_workers(
             with startup.activate():
                 handle = retry_rpc(
                     lambda: session.start_turn(
-                        prompts[name], model=per[name]["model"], effort=per[name]["effort"], cancel_event=stop
+                        prompts[name],
+                        model=per[name]["model"],
+                        effort=per[name]["effort"],
+                        cancel_event=stop,
+                        **({"files": artifacts.scope(row["id"], row["turn"], name)} if artifacts else {}),
                     ),
                     admission=True,
                 )
@@ -777,6 +813,9 @@ def run_dot_workers(
             return
         started = time.monotonic()
         startup.turn_created = True
+        control = row.get("_controls", {}).get(name)
+        if control:
+            control.bind(handle)
         startup.phase("run")
         if activity:
             activity(name, "status", "running")
@@ -787,6 +826,7 @@ def run_dot_workers(
             )
             uploader.start()
             uploaders.append(uploader)
+        steered_at_boundary = False
         seen = False
         last_phase = None
         while handle.status not in ("completed", "failed", "interrupted") and time.monotonic() < deadline:
@@ -797,21 +837,17 @@ def run_dot_workers(
                 poll_s = 1.0
             for ev in handle.events(timeout=max(0, min(poll_s, deadline - time.monotonic()))):
                 seen = seen or ev.type != "signal" or ev.kind == "environmentActivity"
-                if activity is None:
-                    continue
-                if ev.type == "reasoning_delta":
-                    activity(name, "summary", ev.text)
-                elif ev.type == "text_delta":
-                    activity(name, "output", ev.text)
-                elif ev.type == "tool_call" and ev.tool_call:
-                    activity(name, "tool", ev.tool_call.name)
-                elif ev.kind == "environmentActivity":
-                    tool = ev.data["kind"]
-                    if tool == "command":
-                        tool += " " + ev.data.get("command", "").partition(" ")[0]
-                    activity(name, "tool", tool)
-                    if ev.data.get("output_preview"):
-                        activity(name, "result", ev.data["output_preview"])
+                if (
+                    control
+                    and control.boundary.is_set()
+                    and ev.kind == "environmentActivity"
+                    and not ev.data.get("started")
+                ):
+                    handle.interrupt()
+                    steered_at_boundary = True
+                    row["_soft_boundary"] = True
+                    control.boundary.clear()
+                _publish_activity(activity, name, ev)
             if env.mode == "managed" and handle.status not in ("completed", "failed", "interrupted"):
                 retry_after_s = None
                 if seen:
@@ -835,8 +871,8 @@ def run_dot_workers(
         # The finish hook replaces the evidence object. A rejected admission
         # or an unfinished interrupt must never reuse the previous turn.
         if handle.status in ("completed", "failed", "interrupted"):
-            for _ in handle.events(timeout=5):
-                pass
+            for ev in handle.events(timeout=5):
+                _publish_activity(activity, name, ev)
         elapsed = getattr(handle, "run_ms", None)
         startup.timings["run_ms"] = elapsed if isinstance(elapsed, int) else _elapsed_ms(started)
         startup.cause = getattr(handle, "upstream_error", None)
@@ -844,6 +880,14 @@ def run_dot_workers(
             startup.timings["first_event_ms"] = handle.first_event_ms
         if session.confirmed is not prior:
             fresh[name] = session.confirmed
+        if steered_at_boundary and handle.status == "interrupted":
+            outcomes[name] = {
+                "duration_ms": startup.timings["run_ms"],
+                "status": "cancelled",
+                "error_code": "cancelled",
+                "text": "",
+            }
+            return
         if timed_out or handle.error_code == "turn_timeout":
             # The turn ran out of time: say so (never the generic interrupted) and keep what it wrote.
             outcomes[name] = {
@@ -865,9 +909,21 @@ def run_dot_workers(
             "text": handle.partial_text if handle.error_code == "stream_lost" else handle.text,
         }
 
+        if artifacts and handle.status == "completed" and not stop.is_set():
+            from .result_files import capture_outputs
+
+            outputs = getattr(files, "outputs", ())
+            images = getattr(handle, "images", None) or ()
+            if outputs or images:
+                captured = capture_outputs(session, outputs) if outputs else ()
+                outcomes[name]["artifacts"] = artifacts.collect(row, name, images, captured)
+
     def confirmation(name):
         outcome = outcomes[name]
+
         info = {k: v for k, v in fresh.get(name, {}).items() if k != "usage"}
+        if outcome.get("artifacts"):
+            info["artifacts"] = outcome["artifacts"]
         info.setdefault("route", sessions[name].route)
         if per[name].get("model_alias"):
             info["model_alias"] = per[name]["model_alias"]
@@ -900,6 +956,8 @@ def run_dot_workers(
             startups[name].cause = exc
             outcomes[name] = {"status": "failed", "error_code": getattr(exc, "code", "worker_failed"), "text": ""}
         finally:
+            if control := row.get("_controls", {}).get(name):
+                control.bind(None)
             for uploader in uploaders:
                 cancel_upload.set()
                 uploader.join()
@@ -963,15 +1021,15 @@ def run_dot_workers(
     }
     refs = {name: s.binding() for name, s in sessions.items()}
     done = [n for n in helpers if outcomes[n]["status"] == "completed"]
-    if not done:
+    if not done and len(helpers) == 1:
         first = outcomes[helpers[0]]
+        if first["error_code"] == "cancelled":
+            raise CancelledError
         if first["error_code"] == "turn_timeout":
             raise TurnTimeoutError(
                 f"The turn ran past its {int(float(row.get('turn_timeout_s') or row['timeout']))} s timeout and "
                 "was stopped; its partial answer is in text.",
-                partial=batch_text({n: outcomes[n]["text"] or "" for n in helpers}, {})
-                if len(helpers) > 1
-                else outcomes[helpers[0]]["text"] or "",
+                partial=first["text"] or "",
                 settings=settings,
             )
         if first["error_code"] == "stream_lost":

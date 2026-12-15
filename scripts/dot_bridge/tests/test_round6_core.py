@@ -501,7 +501,8 @@ def test_repeat_close_verifies_stop(tmp_path, managed, monkeypatch):
         assert result["remote_archive"] == "confirmed" and result["container"] == "stopped"
         assert poll.call_args_list[0].args[1] == poll.call_args_list[1].args[1]
         assert len(managed.asb.archived) == 1
-        assert "container" not in close()
+        assert close() == result
+        assert poll.call_count == 2
     finally:
         d.close()
 

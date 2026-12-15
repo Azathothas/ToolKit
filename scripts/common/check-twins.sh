@@ -222,7 +222,7 @@ compare_pair() {
   b=$(printf '%s\n' "$_b_raw" | sed -n '/^{/,/^}/p')
 
   if [ "$a" = "$b" ] && [ "$ra" = "$rb" ]; then
-    ok "$_p_name: both say $( [ -n "$a" ] && printf '%s' "$a" || printf 'nothing' ), exit $ra"
+    ok "$_p_name: both say ${a:-nothing}, exit $ra"
   else
     note "$_p_name: the twins disagree"
     printf '           sh: exit %s  %s\n' "$ra" "$a"

@@ -2,6 +2,7 @@
 """Reviewed integration points outside argparse and MCP."""
 
 OUTBOUND = [
+    ("GET", "HTTPS *.oaiusercontent.com (signed room download, pinned, no credentials)", "backend.py media.py"),
     ("GET", "/tbo", "backend.py wire.py"),
     ("GET", "/tbo/primary", "backend.py wire.py"),
     ("GET", "/tbo/{dot}", "backend.py wire.py"),
@@ -58,6 +59,15 @@ OUTBOUND = [
     ("ANY", "{desktop-upstream}/{suffix}", "desktop_proxy.py"),
 ]
 FEATURES = [
+    ("Gateway", "Media conversion, Files API and generated artifacts", "media documents artifacts responses"),
+    ("Gateway", "Claude Code, Messages and estimated counts", "anthropic hosts"),
+    ("Gateway", "Member consent, routing, replay and canaries", "profiles pool affinity replay"),
+    ("Gateway", "First-output hedge and physical attempt accounting", "hedge analytics"),
+    ("Gateway", "Offline echo fixtures and wire tests", "echo acceptance"),
+    ("Gateway", "Opt-in idle refresh and clock advisories", "idle_refresh auth gateway"),
+    ("Gateway", "Room batches, correction and scoped attachments", "room_protocol delegate"),
+    ("MCP and worker lifecycle", "Independent compute, draft cleanup and checkpoints", "env_access result_files"),
+    ("MCP and worker lifecycle", "Fleet, steering and activity cursors", "fleet agents"),
     ("Identity and distribution", "Explicit home, registry or profile", "cli profiles"),
     ("Identity and distribution", "Cross-profile permission", "cli"),
     ("Identity and distribution", "Direct OAuth fallback", "cli auth"),
@@ -192,3 +202,276 @@ FEATURES = [
     ("Profile workflows", "Backend selector, suppress restart, signed-in or own credential", "PS"),
     ("Profile workflows", "Per-profile setup, default delegation effort and gateway settings", "PS"),
 ]
+
+
+CLIENTS = """## Images, documents and generated files
+
+The default install includes Pillow, pypdfium2 and PyAV. PDF rendering and video decoding increase download and disk
+size.
+
+Send Responses input_image with image_url and detail, or input_file with file_data.
+
+Chat image_url takes an object with url and detail. Use inline data URLs or a scoped file ID.
+
+CLI image input and view_image tool replies preserve order alongside text.
+
+POST multipart file and purpose (user_data or image-only vision) to /v1/files.
+
+Use the returned id in `{"type":"input_image","file_id":"file-ID","detail":"high"}`.
+
+GET metadata at /v1/files/{id}, append /content for bytes and DELETE the metadata URL after use.
+
+Authenticate every time with the same principal and account. Pool uploads use the first configured member and pin that
+input.
+
+Metadata includes a synthetic filename, MIME type, byte length, SHA-256, purpose and creation and expiry times.
+
+Server memory holds 256 files or 128 MiB for one hour at most. Restart clears them.
+
+Deletion cannot recall resolved inputs or upstream copies. Re-upload generated files to use them as new input.
+
+Allow 8 MiB each, 32 MiB and 32 attachments in total before and after conversion, within the HTTP cap.
+
+Multipart overhead has 32 KiB extra. Validate strict base64, actual format and decoded dimensions.
+
+Server paths, URI fetches and opaque binary input are refused. Use explicit managed storage for other formats.
+
+PNG, JPEG, WebP and static GIF allow 8192 pixels per side, 16 MP each and 64 MP total.
+
+Two isolated decoder slots allow 15 seconds and 768 MiB per process.
+
+Only trusted library callers can enable public HTTPS, pinned per hop on 443 with three redirects, ten seconds and no
+proxy or credentials.
+
+UTF-8 text passes directly. PDF conversion includes up to eight pages, 1 MiB of labelled text and PNGs up to 2048
+pixels at most 2x.
+
+MP4 and WebM allow 60 seconds, 1800 frames and one billion decoded pixels.
+
+Conversion discloses up to eight timestamped samples and any mono 16 kHz WAV.
+
+PCM WAV and MP3 allow 120 seconds total. Use managed storage for audio until transport support is verified.
+
+Worker input.values uses image.image.url and detail. Dynamic tool results use inputImage.imageUrl.
+
+Use a client function such as render_chart or a managed render. Native generation requests stay disabled pending route
+and billing evidence.
+
+The passive values.enums probe classifies imageGeneration shapes without testing entitlement. Codex media and
+generation have fixture coverage only.
+
+A verified inline result produces a Responses image_generation_call, including image-only replies.
+
+Streamed items progress through in_progress, generating and completed. Recovery deduplicates turn and item IDs.
+
+The bridge never opens returned host paths. Truncated item history can fail with stream_lost.
+
+Chat requires `x-dot-bridge-artifacts: references` for file_id entries in message.artifacts or delta.artifacts.
+
+Messages returns authenticated download links.
+
+Version 2 bindings hash ordered roles, call IDs, bytes and detail. Changed images break prefix reuse.
+
+Resend complete history without previous_response_id after migration. Trimming keeps tool pairs together.
+
+Bindings retain worker_key and emitted image digests. Generated bytes stay out of persistent receipts.
+
+## Claude Code and Messages
+
+Set ANTHROPIC_BASE_URL to the gateway origin without /v1. Inject ANTHROPIC_API_KEY from private storage into a clean
+child.
+
+Use hosts.claude_env and pin ANTHROPIC_MODEL plus the default Sonnet, Opus and Haiku models.
+
+Keep keys out of arguments, logs and MCP configuration. Remove competing credentials.
+
+Choose an offered model or explicitly map it in .dot_bridge/model-aliases.json, for example
+`{"claude-sonnet-4-6":"gpt-6.3-astra"}`.
+
+Try `claude --bare -p --model claude-sonnet-4-6 --tools Read --allowedTools Read -- "Read a.png"`.
+
+SDK clients use messages.create or messages.stream with positive max_tokens.
+
+POST /v1/messages accepts ?beta=true, one Bearer or x-api-key header and anthropic-version `2023-06-01` or `2026-10-21`.
+
+X-Claude-Code-Session-Id scopes the conversation. POST /v1/messages/count_tokens estimates input without submitting a
+turn.
+
+Estimates use roughly four characters per unit with framing and 1600 per rendered image.
+
+Usage separates uncached input, cache reads and writes, and cumulative output. Missing counts carry estimated=true.
+
+Send text system blocks, images, documents and input_schema tools. Choices are auto, none, any or a named tool.
+
+Preserve parallel IDs, nested tool_result media and is_error. Return every result once. disable_parallel_tool_use
+limits replies to one call.
+
+SSE carries message_start, indexed blocks, text or JSON deltas, message_delta and message_stop. After headers an error
+ends the stream.
+
+The claude-code-20250219 and `interleaved-thinking-2025-05-14` betas cover client tools and display summaries.
+`context-management-2025-06-27` supports only clear_thinking_20251015 with keep=all.
+`effort-2025-11-24` maps output_config.effort. `thinking-token-count-2026-05-13` and cache_control are advisory.
+
+Exact budgets, compaction and unsupported edits fail validation.
+
+Enabled thinking defaults high. Adaptive uses catalog defaults. Omitted display suppresses summaries.
+
+Signed thinking covers only display summaries scoped to principal, model and session. Process signatures expire on
+restart.
+
+Replay verifies then drops them. Stop reasons include end_turn, tool_use, max_tokens and stop_sequence.
+
+Up to 32 stops of 1024 characters apply across chunks. The cap charges one unit per UTF-8 byte and can stop early.
+
+Tool batches remain whole.
+
+## Pool consent and cost
+
+Keep provider dot_bridge. Only `--dot-pool dev` enables the operator file .dot_bridge/dot-pools.json.
+
+An example is `[{"id":"dev","members":["p1","p2"],"principals":["local"],"share_history":true,"probe":false}]`.
+
+Replace local with the exact unbound principal ID. Members need distinct homes and accounts.
+
+Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
+room or fallback.
+
+Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member and
+one second of queuing.
+
+MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
+
+Only proven dot_worker_limit rejection before output permits a switch. Look for x-dot-bridge-profile-failover set to 1.
+
+Honor Retry-After on 429 or 503. Retry uncertainty on the same member. For pool_replay_required send complete paired
+history within 64 MiB.
+
+Private SQLite affinity stores hashes, bindings, generations, pending intent and health. Membership changes invalidate
+aliases.
+
+Idle routes expire after 24 hours or 30 minutes for environments. Authentication failures quarantine the member.
+
+Optional probe=true spends Dot usage on a sticky low-effort canary. Acceptance lasts 420 seconds.
+
+Failures back off from 15 seconds or 420 after repeated quota, up to 3600 plus 20 percent jitter or longer server
+delays.
+
+Repeated quota needs successful probing. No reset time is inferred.
+
+Opt in with `--hedge-first-output 8` only with approval for extra Dot spend.
+
+A slow first output or overload in the previous 20 minutes can enable one race after eight silent seconds.
+
+Only fresh isolated tool-free Dot turns without environment, retry or fallback qualify.
+
+An immediately ready same-account spare shares the deadline. First text or summary wins.
+
+Headers wait for selection. x-dot-bridge-hedged set to 1 marks a race. Disconnect cancels both. Startup retries
+guarded archive receipts.
+
+Use `dot_bridge analytics --group-by surface` or `dot_bridge usage --offline --source bridge --by account`.
+
+The member ledger hashes account, pool, logical request and physical call IDs.
+It records reason, winner and first-event and first-output times.
+
+Totals include loser costs and one selected outcome. Inspect `attempts`, `attempt_statuses`, `loser_tokens` and
+latency.first_output.
+
+Probes are separate. Only winners match rollout responses.
+
+## Room visibility
+
+Only direct authenticated room turns accept
+`"room_attachments":{"room_id":"ROOM","project_id":null,"file_ids":["file-ID"]}`.
+
+Use the exact project ID for projects. Room retention applies even after partial upload failure.
+
+Projects sharing a room share visibility. Attachments do not establish vision support.
+
+Room downloads can use pinned HTTPS subdomains of oaiusercontent.com without credentials, redirects or proxies. Dot
+can re-encode images.
+
+Return one nonce-bound call or a calls array of up to eight independent calls, one with parallelism disabled.
+
+The client executes validated calls. Duplicate keys, stale nonces, invalid schemas and partial batches fail together.
+
+Replies allow a single fence or label, 256 KiB and depth 40. Local references and bounds use 16384 visits per call.
+
+Remote references and regex assertions fail closed. One correlated punctuation correction may cost another persistent
+message under the same deadline.
+
+It preserves intent and nonce with a separate correction ID and no repeat attachments.
+
+## Offline wire checks and credential care
+
+Run `dot_bridge doctor --wire-test --json` for installed Codex and Claude Code in disposable homes.
+
+Try `dot_bridge serve --force-plane echo --port 0 --token-file FILE --echo-fixture summary`.
+
+Use dedicated unbound credentials on loopback, including health. Echo reports route echo and billing none.
+
+It has no profile, live fallback, tools executor, file API or MCP.
+
+Text returns ECHO_OK. Tool accepts only dot_bridge_echo_fixture with empty arguments. Never bind a real action.
+
+Media uses a fixed PNG. Error returns 500. Rate-limit and unavailable return 429 or 503 once per principal before
+success.
+
+Doctor reports last_refresh_days, last_refresh_status and last_refresh_advisory. Age cannot predict sign-in lifetime.
+
+Unknown timestamps or clock skew suppress rotation. Check the clock before retrying.
+
+Use `--idle-refresh-days 7` on serve or managed gateway settings to require seven days of age and observed inactivity.
+
+Default off. Disable with `--no-idle-refresh`. Restart to apply saved settings and restart observation.
+
+Observation covers this process per home. Checks use jitter and locked generation checks, with transient backoff from
+one to 24 hours.
+
+Direct OAuth requires separate permission. Reauthentication stops maintenance until restart. Shutdown waits for issued
+rotations.
+"""
+
+COMPUTE = """## Standalone compute and checkpoints
+
+Managed compute has a separate quota bucket from Dot model turns. Availability, price and lifetime are unknown.
+
+Run `dot_bridge env start --json` and use the returned worker handle.
+
+The default verifies a managed Orbit fork without submitting a model turn. No model heartbeat is needed.
+
+Check `dot_bridge env status --worker HANDLE`, then `dot_bridge env exec --worker HANDLE -- echo OK`.
+
+For a background job in the guest use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
+
+Always run `dot_bridge env stop --worker HANDLE` in cleanup and verify termination. Retry cleanup_pending.
+
+The full destructive MCP set offers env_start and env_stop. Dispatcher shutdown retires its handles.
+
+CLI handles survive exit. The --draft option starts a threadless owned configuration without approval or snapshot.
+
+Doctor and `dot_bridge env gc` discard all recorded drafts, including active drafts, and retry pending cleanup.
+
+They preserve active forks. Unrecorded upstream drafts cannot be enumerated.
+
+Request named outputs before release.
+
+```text
+agent_spawn(name="rotate",environment="managed",allow_writes=true,files=["a.png"],
+            outputs=["out.png"],prompt="Rotate a.png clockwise into /workspace/out.png")
+```
+Read native images or resources and the artifacts manifest on page zero of wait or result.
+
+Fetch individual members for deferred batches over 32 MiB. Capture verifies generation, containment and SHA-256 in 512
+KiB chunks.
+
+Use `agent_result(name="rotate",export_artifacts=true,dest="checkpoint")` before close.
+
+Pin expected_generation_id and expected_completion_id. Exports are atomic per file and grouped by assignment.
+
+Restore via files on a fresh spawn. Session memory holds 256 items or 128 MiB for up to one hour.
+
+Compact listings show lifecycle, activity and a five-second release_warning. Released workers reject sends with
+worker_lost.
+"""

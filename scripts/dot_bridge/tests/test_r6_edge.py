@@ -574,7 +574,7 @@ def test_startup_lease_contention(tmp_path, monkeypatch):
 
     root = tmp_path / ".dot_bridge"
     root.mkdir()
-    monkeypatch.setattr("dot_bridge.cli.main", lambda args: 0)
+    monkeypatch.setattr(gateway, "_supervise", lambda *args: 0)
     monkeypatch.setenv("DOT_BRIDGE_MANAGED_INSTANCE", "")
     lease = FileLock(root / "gateway.owner")
     started = threading.Event()

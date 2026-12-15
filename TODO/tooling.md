@@ -4581,6 +4581,12 @@ damping, `POST /v1/messages`, and authenticated `GET /healthz?deep=1` (with unau
 
 ---
 
+### Verification, 2026-12-15
+
+`TOOL-73` and `TOOL-79` cover Messages and token counts. The Dot pool in `TOOL-74` has its own cooldowns.
+The shared retries in `TOOL-67` do not prove a sliding budget across fanout calls.
+Keep the cross-profile rest windows, fanout budget and authenticated deep health check open.
+
 ## TOOL-51. `tools/check/internal/checks/secrets.go` lacks expanded credential-shape sync and a dated pin-expiry check
 
 **Source** Deferred from Phase 4 cross-repo hardening recon on 2026-12-13: `dot_bridge/errors.py`
@@ -4909,6 +4915,9 @@ The independent client trial in `TOOL-58` confirms parallel assignments and foll
 It does not exercise project fanout counters or cancellation from two observers.
 Repeat those cases and check generation counters on a live `backend=dots` worker.
 
+The live progress check in `TOOL-68` used one worker. The mixed batch in `TOOL-82` retained
+the failed member after a wait. Neither trial covers two live observers or project generation counters.
+
 ## TOOL-55. Recover background workers and deliver results across hosts
 
 **Source** the operator's bridge QA report, 2026-12-14.
@@ -4971,6 +4980,10 @@ Verify the budget check before a supervisor round. An expired thread cannot guar
 
 One Windows run of `test_t03_upload_retires_without_close` still saw the slot holder after four seconds.
 The same group passed on rerun without edits. Investigate the intermittent release before relying on a fixed timeout.
+
+`TOOL-67` verifies crash recovery for a matching session. `TOOL-82` checks unread results and final close.
+The three full runs in `TOOL-79` passed. They do not explain the earlier timing failure.
+The live two-host ownership and recovery checks remain open.
 
 ## TOOL-56. Install and verify the bridge for Codex and both Claude tabs
 
@@ -5043,6 +5056,10 @@ The client sent no progress token.
 
 Keep the joint-host gate open. Check Chat installation, timeouts, output limits, progress display and permission prompts in the applications.
 Test concurrent edits, ownership transfer and restart across all three hosts.
+
+The stdio trial in `TOOL-68` received progress with a token. Both installed clients passed the
+offline wire checks in `TOOL-77`. Neither result establishes what the applications display.
+The second blind trial preserved the MCP-only provider and the custom environment table on reinstall.
 
 ## TOOL-57. dot_bridge worker plane: direct model/effort/context workers on Dot quota
 
@@ -5297,7 +5314,7 @@ The initial audit listed a failed path test, missing Desktop proof, slow first t
 - `TOOL-57` records the corrected path classification and passing suites. The twelve round 6 fixture failures also cleared.
 - Setup no longer assigns a gateway to a profile that has none. A prior install changed an implicit provider. The rollout restored the profile from backup. The MCP-only test now checks preview and repeated setup.
 - The live signed-in passthrough broke workspace loading and blocked Send. The probe had passed while the app failed. The rollout disabled the relay. Passthrough remains experimental and off by default. Own-token mode uses command authentication, a local catalog and `usage_url`. Remote Control and other account-linked features are off in that mode.
-- The platform permits one managed container per account. MCP queues assignments and reports cooldown. A successful archive and a confirmed container stop are separate results. The base runs without sudo. `rootbox` gives package access inside a separate user-space environment. The host account remains unprivileged.
+- The bridge reserves one managed slot per profile. MCP queues assignments and reports cooldown. A successful archive and a confirmed container stop are separate results. The base runs without sudo. `rootbox` gives package access inside a separate user-space environment. The host account remains unprivileged.
 - The offline configuration disables network access. The platform still injects proxy variables. CONNECT returned 403 or 200 followed by TLS EOF. Direct DNS failed. Platform file transfers still work. A turn flag alone did not block the online proxy.
 - `cloud_worker/pins.tsv` now pins tailbridge at `b91b501` with fallback `c8deb01`. The bridge manual documents shutdown and adoption. Gateway shutdown preserves eligible sessions for adoption. Explicit close archives the fork.
 
@@ -5311,6 +5328,17 @@ The initial audit listed a failed path test, missing Desktop proof, slow first t
   `TOOL-66` covers the offline regressions. Repeat the cloud job after rollout.
 - The remote skill copy passed its digest check. A known seed now suppresses repeated `scan_empty` warnings.
   `TOOL-61` measures server contention. `TOOL-62` records fresh-shell authentication.
+
+### Integrated trials, 2026-12-15
+
+The second blind trial scored 6/10. It confirmed keyed retries and single delivery.
+`TOOL-82` covers the new failures and the cold upload retest. `TOOL-87` tracks the independent repeat.
+The integrated image and compute trials in `TOOL-79` and `TOOL-80` used the checkout.
+The named configuration still needs `TOOL-85`.
+
+The initial trial in `TOOL-57` suggested a limit of one container per account.
+A separate trial ran a fork, a threadless draft and the on-demand workspace together.
+The earlier refusal does not prove a platform ceiling.
 
 ### Open checks
 
@@ -5759,7 +5787,7 @@ Tests Passed: 37, Failed: 0, Skipped: 0, Pending: 0, Inconclusive: 0
 ## TOOL-67. Recover interrupted requests and report Dot limits accurately (RES)
 
 **Source** the operator, resilience plan and Dot limit study, 2026-12-15.
-**Category** tooling, **Priority** P1, **Effort** XL, **Status** open
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
 
 ---
 
@@ -5808,15 +5836,35 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_resilience.py
 ```
 
-Add the named suite and require exit zero. Inject crashes, partial streams, resets, slow replies
+Require exit zero. Inject crashes, partial streams, resets, slow replies
 and bursts of 429 and 5xx responses. Require one upstream turn across all retries.
 Check independent fresh turns, shell access, isolation, recovery and stale limits.
 Never automate from free text.
 
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** The preamble follows the tools on each request. A loopback client ran a shell command.
+A bounded queue handles worker limits. Before streaming, refusal returns 503 with `Retry-After`.
+
+Quota, doctor, analytics and fleet distinguish worker refusals from daily notices and other credit windows.
+Neither signal proves an exact reset, balance or concurrency cap.
+
+Identified retries can reattach or replay a completion. Ambiguous submissions return a conflict.
+Tests cover process death, stream resets, circuit breakers, crash backoff and idle drain.
+
+Stdio reclaims matching orphaned workers. Other sessions need explicit adoption.
+Remote tunnels reconnect. Windows defaults to native OpenSSH. The outage tests used simulated upstream failures.
+
+```text
+16 passed in 10.38s
+```
+
 ## TOOL-68. Support worker questions, steering and local `fleet` commands (F13)
 
 **Source** the operator, worker interaction plan, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
@@ -5848,16 +5896,33 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 ## Prove
 
 ```bash
-uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_fleet.py
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_f13.py
 ```
 
-Add the named suite and require exit zero. Verify progress, a live question and answer, steering mode, stall detection, resume and cleanup.
+Require exit zero. Verify progress, a live question and answer, steering mode, stall detection, resume and cleanup.
 Only transport errors, stream errors, nonzero exits or watchdog stalls can trigger recovery.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** Stdio and HTTP send progress for calls with a token. Other callers can poll by cursor.
+A live worker sent 12 notifications across three waits. It asked a question and used the reply on its second turn.
+
+Only a complete, successful line with the exact marker sets `needs_input`. The marker triggers no automatic action.
+
+Scripted tests distinguish native steering from queued guidance. Fleet reads briefs from standard input,
+tracks activity and limits automatic resume to deterministic failures or stalls.
+Windows and Linux trials used simulated child processes for recovery and cleanup.
+
+```text
+27 passed in 19.74s
+```
 
 ## TOOL-69. Validate multimedia and scope uploaded files (A)
 
 **Source** the operator, media plan, package A, 2026-12-15.
-**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
 
 ---
 
@@ -5886,13 +5951,28 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_a.py
 ```
 
-Add the named suite and require exit zero. Reject malformed data, oversized decodes, private redirects and foreign or expired files. Check
+Require exit zero. Reject malformed data, oversized decodes, private redirects and foreign or expired files. Check
 deletion and recognition of a rendered page.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** The bridge checks type, encoding and size before dispatch. It bounds document rendering
+and video sampling. HTTPS retrieval defaults to off. Uploaded files expire after one hour or at restart.
+Access requires the correct principal and account.
+
+A live worker read the code on a rendered PDF page
+that had no extractable code in its text.
+
+```text
+56 passed in 9.27s
+```
 
 ## TOOL-70. Carry media through worker turns and recover generated images (B)
 
 **Source** the operator, media plan, package B, 2026-12-15.
-**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
 
 ---
 
@@ -5921,13 +6001,27 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_b.py
 ```
 
-Add the named suite and require exit zero. Verify a live Dot image and tool round trip. Replay duplicate events and partial replies. Use
+Require exit zero. Verify a live Dot image and tool round trip. Replay duplicate events and partial replies. Use
 fixtures for the opt-in route until authorized.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** Both drivers preserve ordered images on turns and tool replies. A live Dot worker
+distinguished two different patterns across a turn and a tool reply.
+Recovery checks the item and digest before publishing a completed image. It never opens a returned host path.
+
+Generated output and the separate credit route used fixtures. Native generation still requires route and billing evidence.
+
+```text
+49 passed in 8.77s
+```
 
 ## TOOL-71. Transfer binary MCP inputs and capture managed outputs (C)
 
 **Source** the operator, media plan, package C, 2026-12-15.
-**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
 
 ---
 
@@ -5956,13 +6050,28 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_c.py
 ```
 
-Add the named suite and require exit zero. Test root replacement, pagination, batches and HTTP without a root. Verify pixels and digest after
+Require exit zero. Test root replacement, pagination, batches and HTTP without a root. Verify pixels and digest after
 a managed image rotation.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** MCP accepts inline binary data and rooted images. Managed staging verifies bytes
+before it signals readiness. Capture checks the target, generation and digest before release.
+Wait and result return content with a manifest.
+
+The live rotation used the base configuration.
+Both file hashes, every rotated pixel and the explicit export matched. The container stopped.
+
+```text
+39 passed in 11.78s
+```
 
 ## TOOL-72. Preserve media in Chat and Responses history and output (D)
 
 **Source** the operator, media plan, package D, 2026-12-15.
-**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
 
 ---
 
@@ -5991,13 +6100,27 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_d.py
 ```
 
-Add the named suite and require exit zero. Change one image and require a prefix miss. Check mixed tool results, restart, stream parity and a
+Require exit zero. Change one image and require a prefix miss. Check mixed tool results, restart, stream parity and a
 live screenshot.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** Image bytes and detail affect the conversation hash. Replay keeps tool calls and
+results together. Responses supports inline image output. Chat can request scoped references.
+
+A loopback adapter sent two synthetic screenshots to a live worker. It read both codes in order.
+Fixtures covered generated output. See `TOOL-79` for the integrated listener.
+
+```text
+30 passed in 14.35s
+```
 
 ## TOOL-73. Translate Anthropic Messages and token counts (E)
 
 **Source** the operator, media plan, package E, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
@@ -6026,13 +6149,27 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_e.py
 ```
 
-Add the named suite and require exit zero. Compare buffered and streamed turns. Reject orphan results and invalid signatures. Exercise a live
+Require exit zero. Compare buffered and streamed turns. Reject orphan results and invalid signatures. Exercise a live
 file read and verify the tool reply.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** The authenticated Messages and token count routes share the listener.
+JSON and event streams preserve tool order and stop reasons. Counting needs no worker.
+Unmeasured counts are estimates. The byte guard can stop output early.
+
+A live file read returned the expected PNG through a loopback adapter. The client identified the colors and shape.
+
+```text
+46 passed in 1.58s
+```
 
 ## TOOL-74. Keep conversation affinity in an opt-in Dot account pool (F)
 
 **Source** the operator, media plan, package F, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
@@ -6061,13 +6198,27 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_f.py
 ```
 
-Add the named suite and require exit zero. Race resumes and remove a member. Verify isolation, cooldown, affinity and a simulated refusal
+Require exit zero. Race resumes and remove a member. Verify isolation, cooldown, affinity and a simulated refusal
 followed by live acceptance.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** The optional pool requires history consent and separate member homes and accounts.
+A conversation keeps its provider. Only a confirmed worker limit before output permits a switch with portable history.
+Uncertain work stays with its member. Open calls and account files pin the conversation.
+
+A simulated refusal preceded one live acceptance. The integrated switch used fixtures.
+
+```text
+42 passed in 2.75s
+```
 
 ## TOOL-75. Attribute usage and hedge slow first output on request (G)
 
 **Source** the operator, media plan, package G, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
@@ -6096,13 +6247,27 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_g.py
 ```
 
-Add the named suite and require exit zero. Race simultaneous outputs and disconnect the client. Require one completion and both usage
+Require exit zero. Race simultaneous outputs and disconnect the client. Require one completion and both usage
 records. Keep the extra-cost live trial opt-in.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** Usage groups each physical try by surface and hashed account and pool.
+The ledger retains measured costs for both workers and counts one selected completion. Probes stay separate.
+During degradation, eligible fresh turns can race one spare on the same account.
+
+Scripted tests cover winner selection, disconnect and cleanup. No paid live race ran.
+
+```text
+48 passed in 2.12s
+```
 
 ## TOOL-76. Validate room tool batches and explicit attachments (H)
 
 **Source** the operator, media plan, package H, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
 
 ---
 
@@ -6132,13 +6297,27 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_h.py
 ```
 
-Add the named suite and require exit zero. Reject stale nonces, duplicate keys and partial batches. Verify a scoped live attachment and the
+Require exit zero. Reject stale nonces, duplicate keys and partial batches. Verify a scoped live attachment and the
 correction limit.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** The room parser checks every call under one nonce before dispatch.
+One syntax correction can use the remaining deadline. Explicit uploads bind to a room and project.
+
+A live round trip preserved all 256 pixels despite re-encoding. A project upload preserved all 29 bytes.
+The correction tests used fixtures.
+
+```text
+72 passed in 0.49s
+```
 
 ## TOOL-77. Exercise clients offline with an echo plane (I)
 
 **Source** the operator, media plan, package I, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
 
 ---
 
@@ -6166,13 +6345,28 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_i.py
 ```
 
-Add the named suite and require exit zero. Run both clients on loopback with outbound traffic denied. Verify no profile access, network
+Require exit zero. Run both clients on loopback with outbound traffic denied. Verify no profile access, network
 dependency or billable call.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** The authenticated loopback listener serves fixtures without profile lookup or upstream calls.
+Request headers cannot enable echo.
+
+Both installed clients completed offline streams.
+One client retried the 429 and 503 fixtures successfully. The native trials used a non-forwarding proxy.
+They did not test an operating system firewall.
+
+```text
+25 passed in 2.30s
+```
 
 ## TOOL-78. Report credential age and offer idle refresh (J)
 
 **Source** the operator, media plan, package J, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
 
 ---
 
@@ -6200,13 +6394,26 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_j.py
 ```
 
-Add the named suite and require exit zero. Use a controlled clock to race activity and rotation. Check disabled defaults and an opt-in
+Require exit zero. Use a controlled clock to race activity and rotation. Check disabled defaults and an opt-in
 refresh in a disposable profile.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** Doctor distinguishes unknown age and clock skew. Idle refresh defaults to off.
+Both age and observed inactivity must reach the selected threshold. The monitor checks again under the home lock.
+
+Shutdown and a sign-in requirement stop the monitor. Tests used synthetic credentials in disposable homes.
+
+```text
+43 passed in 0.78s
+```
 
 ## TOOL-79. Integrate the media routes and verify installed references (K)
 
 **Source** the operator, media plan, package K, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
@@ -6236,13 +6443,48 @@ uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovi
 uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
 ```
 
-Add the named suite and require exit zero. Verify route and error parity, client retries, an unchanged second generation and wheel contents.
+Require exit zero. Verify route and error parity, client retries, an unchanged second generation and wheel contents.
 Require drift mutations, full suites, the gate and a live client check.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** The listener connects file operations, Messages, account selection and optional hedging.
+Conflicting authentication headers fail. Persistent receipts exclude generated bytes.
+The default installation includes PDF and video dependencies.
+
+Two documentation writes and drift checks passed. The wheel checks compare installed skills.
+
+A temporary listener returned the expected image codes on Messages and Responses.
+Stdio MCP read a third code. The live workers used Dot without fallback and closed with archive confirmation.
+Pool switches, hedging and generated images used fixtures. The public installation remains in `TOOL-81`.
+
+The Windows 11 integration checks ran this command three times in succession from `scripts/dot_bridge`.
+
+```bash
+uv run --frozen --offline --no-sync python -I -B -m pytest -p no:cacheprovider --tb=short --color=no
+```
+
+```text
+2741 passed, 16 skipped in 596.61s (0:09:56)
+2741 passed, 16 skipped in 606.76s (0:10:06)
+2741 passed, 16 skipped in 564.58s (0:09:24)
+```
+
+Pester passed all 37 cases.
+Both ShellCheck 0.9.0 and 0.11.0 passed all 67 tracked shell scripts with `-s sh`.
+The integration gate passed all 25 checks.
+
+```text
+8 passed in 10.23s
+Bridge coverage 100%: 94 commands, 211 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 157 inputs, 188 files, 204 codes, 632 examples
+```
 
 ## TOOL-80. Show cloud release state and preserve checkpoints before slot reuse
 
 **Source** the operator, managed cloud lifetime study, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
 
 ---
 
@@ -6270,11 +6512,30 @@ None in [the consumer register](../docs/consumers.md). The change concerns bridg
 ## Prove
 
 ```bash
-uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_cloud_lifecycle.py
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_c.py
 ```
 
-Add the named suite and require exit zero. Queue a competing job. Check warnings, old result access, stop confirmation, restored bytes,
+Require exit zero. Queue a competing job. Check warnings, old result access, stop confirmation, restored bytes,
 cooldown and final cleanup.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** Package C covers both transfers and lifecycle in the same suite as `TOOL-71`.
+Compact listings include age, activity and release state. Queued work gives five seconds of warning
+before an idle slot changes hands. The old result remains readable. Sends return `worker_lost`.
+
+The checkpoint test exported bytes and restored them as input on a fresh worker.
+
+Both a fork and an owned threadless draft ran without a model turn.
+Live checks verified command execution, file transfer and deletion in both modes.
+The integrated CLI also verified start, status, execution and stop on the base configuration.
+The bridge holds one local slot through cleanup. This does not establish a platform limit.
+
+```text
+39 passed in 11.78s
+```
 
 ## TOOL-81. Verify a public bridge release tag from a clean container
 
@@ -6312,3 +6573,231 @@ dot_bridge post-install --dry-run
 Require exit zero from installation and preview. Verify the selected revision, repeat setup, eight
 tools, doctor and removal. Record missing sign-in separately. Refresh cloud content, gateways and
 skills before local, remote and independent client trials.
+
+## TOOL-82. Report partial batches and guard exports, close and cold uploads (QA2fix)
+
+**Source** the second blind client trial, 2026-12-15.
+**Category** tooling, **Priority** P0, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A mixed batch can report success after a timeout. An export can save an old answer or omit a file.
+A closed worker can accept another turn. An upload can fail while a new container starts.
+
+## Premise
+
+The trial reproduced all five failures. The upload succeeded once the container was ready.
+
+## Approach
+
+Use the same member evidence for wait, replay and result in `agents.py:602`. Pin the generation
+and completion. Check the entire manifest before any write. Guard unread results at close in
+`agents.py:4074`. Probe the verified target within the staging deadline.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_qa2_fix.py
+```
+
+Require exit zero. Check both wait orders, stale exports, malformed file blocks, close races and cold staging.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T10:45:38Z.** Mixed batches report `partial_failure`. Pending work blocks unpinned saves.
+Malformed file blocks invalidate the manifest before writes. Close protects unread results and refuses later sends.
+
+A live retry, wait and roster agreed on the timeout and draft. The stale save failed as expected.
+A cold offline upload matched all 705 bytes and the digest. The workers closed and the container stopped.
+
+```text
+25 passed in 13.69s
+```
+
+## TOOL-83. Review the integrated bridge twice per scope
+
+**Source** the operator and the integration review plan, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+Each package passed its own checks. A shared route can still lose a guard or apply a retry twice.
+
+## Premise
+
+The earlier paired reviews shared only eight findings in each scope. `TOOL-66` records the merged defects.
+Read the new routes in `routes.py:32` and the retry boundary in `replay.py:117`.
+
+## Approach
+
+Use two independent reviews of the same committed revision for each of three scopes.
+Cover recovery and worker control, media and cloud transfers, and routing, accounts and credentials.
+Trace callers through each boundary. Challenge the guards and check the published claims.
+Reproduce each finding, merge duplicates and test each repair before release.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```powershell
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+Require exit zero and six independent reports. Match each finding to evidence and a disposition.
+Rerun the affected suites and the full gate after repairs. A green gate alone cannot close the review.
+
+## TOOL-84. Restore proxy and certificate settings in managed SSH sessions
+
+**Source** the blind VM trial and the SSH proxy finding, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+An online worker appears offline over SSH. Some clients reject the proxy certificate even after HTTPS works.
+
+## Premise
+
+The live shell lacked the proxy settings of the initial process. A manual shell change restored HTTPS
+and a remote Git query. Clients with private trust stores still needed the system certificate bundle.
+
+## Approach
+
+Extend the join path in `tailnet_worker.py:708`. Load only the required proxy settings and verify
+the trust bundle before use. Cover login shells and commands that run before the interactive shell check.
+Repeat after replacement. Preserve offline policy and certificate checks. Never print environment values.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_tailnet_worker.py tests/test_tailnet_hardening.py
+```
+
+Require exit zero. On a fresh online worker, check HTTPS, a Git query and a package fetch through SSH.
+Repeat after a second join and replacement. Confirm that an offline worker still refuses network access.
+
+## TOOL-85. Refresh and verify the named cloud worker configuration
+
+**Source** the cloud lifetime study and keeper trial, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** S, **Status** open
+
+---
+
+## Problem
+
+The named online environment fails verification. The base image lacks tools that the workload expects.
+
+## Premise
+
+The keeper trial selected the base image after the named configuration failed. The trial found no
+`pip`, `pytest`, `cmake` or `node`. The content check at `cloud_worker_env.py:908` rejects stale sources.
+
+## Approach
+
+Use the existing update path at rollout. Wait for the approved version and compare the installed tools
+with the worker specification. Evaluate `uv` separately. Keep the stale content check in place.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+dot_bridge cloudenv update
+dot_bridge cloudenv verify
+```
+
+Require both commands to exit zero. Start a fresh worker with the named configuration and confirm
+current content, required tools, upload and cleanup. A base image trial cannot establish this.
+
+## TOOL-86. Package the managed VM keeper and verify recovery
+
+**Source** the operator and the managed VM recovery experiment, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+The keeper runs from a local prototype. An installed bridge cannot run the same recovery procedure.
+
+## Premise
+
+A controlled loss test restored a 5 MiB marker from two chunks and verified its digest.
+The replacement reused the network name. The trial added no model turns. It did not measure natural expiry,
+continuous uptime or compute charges.
+
+## Approach
+
+Reuse start, stop and collection in `env_access.py:845` and `env_access.py:943`.
+Package health checks, status, checkpoint retention, restore and shutdown. Require verified cleanup
+before replacement. Preserve cooldown and verify the restored files. Keep package recovery best effort.
+
+The host must stay awake. Exclude the separate on-demand workspace.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_vm_keeper.py
+```
+
+Add this suite and require exit zero. From an isolated install, simulate loss and verify the replacement checksum.
+Check that uncertain cleanup prevents a second start. Stop and verify that no lease or joined device remains.
+
+## TOOL-87. Repeat the blind MCP client trial on the reviewed build (round 3)
+
+**Source** the operator and the second blind trial, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+The fixes have focused coverage. An independent client has yet to repeat the workflow on the integrated build.
+
+## Premise
+
+The second trial found the failures in `TOOL-82`. The live checks in `TOOL-79` used a checkout.
+Read the client probe in `acceptance.py:1154`.
+
+## Approach
+
+Install the reviewed build in an isolated MCP-only profile. Preserve the provider and set guidance aside
+for the blind trial. Use a fresh client and disposable files. Record the unaided result before showing
+instructions. Restore guidance and verify cleanup even on failure.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+dot_bridge acceptance --profile NAME --clients mcp --live
+```
+
+Require exit zero. Independently repeat mixed batches, keyed retries, stale saves, malformed blocks,
+close and cold upload. Check progress, a question and reply, image transfer and cleanup.
+Compare observed results with the files and worker state. File any discrepancy.

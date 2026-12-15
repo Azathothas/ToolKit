@@ -23,7 +23,7 @@ from dot_bridge.worker_plane import WorkerPool
 @pytest.fixture
 def workers(tmp_path, monkeypatch):
     monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
-    monkeypatch.setattr("dot_bridge.asb.random.uniform", lambda *_: 0.001)
+    monkeypatch.setattr("dot_bridge.upstream.random.uniform", lambda *_: 0.001)
     bundle = make_bundle(FakeAsb())
     bundle.ledger = AnalyticsLedger(tmp_path / "home")
     d = server(tmp_path, bundle, allow_codex=False)
@@ -221,7 +221,7 @@ def test_seed_retries_reuse_idempotency_key(tmp_path, monkeypatch):
     from test_worker_plane import ROOT, SRC_A
 
     backend = FakeBackend([])
-    monkeypatch.setattr("dot_bridge.asb.random.uniform", lambda *_: 0.001)
+    monkeypatch.setattr("dot_bridge.upstream.random.uniform", lambda *_: 0.001)
     submissions = []
 
     def submit(text, *, idempotency_token):

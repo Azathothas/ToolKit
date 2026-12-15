@@ -1,0 +1,284 @@
+# SPDX-License-Identifier: 0BSD
+"""Private Dot pool routing metadata. Never store a transcript, credential or worker id."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import secrets
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+from filelock import FileLock, Timeout
+
+from .errors import BridgeError
+
+
+class PoolError(BridgeError):
+    def __init__(self, code: str = "pool_unavailable", *, retry_after: float = 1, status_code: int = 503):
+        message = {
+            "pool_unavailable": "No compatible Dot worker is available. Retry shortly.",
+            "pool_replay_required": "Resend complete client history and portable media without previous_response_id.",
+            "pool_uncertain": "Submission unresolved. Retry the same request to reattach on its original member.",
+        }[code]
+        super().__init__(message, code=code)
+        self.status_code = status_code
+        self.retry_after = max(1, math.ceil(retry_after))
+
+
+def digest(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Intent:
+    account: str
+    binding: str
+    fingerprint: str
+    receipt_key: str
+    fresh: bool
+    failover: bool
+
+
+@dataclass(frozen=True)
+class Route:
+    revision: str
+    account: str = ""
+    binding: str = ""
+    environment: str = "none"
+    pending: tuple[str, ...] = ()
+    intent: Intent | None = None
+    replayable: bool = False
+    # A previous, proven refusal can survive a retry with the required full transcript.
+    refused: bool = False
+
+
+@dataclass
+class Conversation:
+    store: Affinity
+    scope: str
+    key: str
+    generation: int
+    route: Route
+    response: str
+    prefix: str
+
+    def save(
+        self, route: Route, *, response: str | None = None, prefix: str | None = None, detach: bool = False
+    ) -> None:
+        """Compare-and-swap the owner and both indexes together, including across restarts."""
+        response = self.response if response is None else response
+        prefix = self.prefix if prefix is None else prefix
+        ttl = 1800 if route.environment != "none" else 86400
+        values = (json.dumps(asdict(route)), response, prefix, time.time() + ttl, self.scope, self.key)
+        key = self.key
+        with self.store.transaction() as db:
+            if not self.generation:
+                db.execute("INSERT INTO routes VALUES (?,?,?,?,?,?,1)", values)
+            else:
+                updated = db.execute(
+                    "UPDATE routes SET data=?, response=?, prefix=?, expires=?, generation=generation+1 "
+                    "WHERE scope=? AND conversation=? AND generation=?",
+                    (*values, self.generation),
+                )
+                if not updated.rowcount:
+                    raise PoolError("pool_uncertain")
+            if detach:
+                # A bare one-shot request has no stable conversation id. Its fingerprint
+                # coordinates ambiguous attempts only. Keep the completed response
+                # addressable without treating a later identical prompt as a follow-up.
+                key = secrets.token_hex(32)
+                db.execute(
+                    "UPDATE routes SET conversation=? WHERE scope=? AND conversation=?", (key, self.scope, self.key)
+                )
+            if route.pending != self.route.pending:
+                db.execute("DELETE FROM pending WHERE scope=? AND conversation=?", (self.scope, key))
+                db.executemany(
+                    "INSERT INTO pending VALUES (?,?,?)", ((self.scope, key, call) for call in set(route.pending))
+                )
+        self.key = key
+        self.generation += 1
+        self.route, self.response, self.prefix = route, response, prefix
+
+
+@dataclass(frozen=True)
+class Health:
+    success: float = 0
+    until: float = 0
+    limits: int = 0
+    failures: int = 0
+    quarantined: bool = False
+
+
+class Affinity:
+    def __init__(self, root: Path):
+        self.root = root
+        self.path = root / "affinity.sqlite3"
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if root.resolve() != root or self.path.resolve() != self.path:
+            raise PoolError()
+        with self.transaction() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS routes(
+                    data TEXT, response TEXT, prefix TEXT, expires REAL,
+                    scope TEXT, conversation TEXT, generation INTEGER,
+                    PRIMARY KEY(scope, conversation));
+                CREATE TABLE IF NOT EXISTS pending(
+                    scope TEXT, conversation TEXT, call TEXT, PRIMARY KEY(scope,conversation,call),
+                    FOREIGN KEY(scope,conversation) REFERENCES routes(scope,conversation)
+                        ON DELETE CASCADE ON UPDATE CASCADE);
+                CREATE INDEX IF NOT EXISTS calls ON pending(scope,call);
+                CREATE INDEX IF NOT EXISTS previous ON routes(scope, response);
+                CREATE INDEX IF NOT EXISTS history ON routes(scope, prefix);
+                CREATE INDEX IF NOT EXISTS expiry ON routes(expires);
+                CREATE TABLE IF NOT EXISTS health(account TEXT PRIMARY KEY, data TEXT);
+            """)
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        try:
+            with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+        except sqlite3.Error:
+            raise PoolError() from None
+
+    def health(self, account: str) -> Health:
+        with self.transaction() as db:
+            row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
+            return Health(**json.loads(row[0])) if row else Health()
+
+    def note(
+        self,
+        account: str,
+        *,
+        success: bool = False,
+        code: str | None = None,
+        retry_after: float = 0,
+        probe: bool = False,
+    ) -> None:
+        """Only a completed canary may thaw repeated quota refusals. Auth needs an operator."""
+        with self.transaction() as db:
+            row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
+            old = Health(**json.loads(row[0])) if row else Health()
+            now = time.time()
+            if code in ("auth_error", "reauth_required"):
+                new = replace(old, quarantined=True)
+            elif old.quarantined:
+                return
+            elif success:
+                if not probe and old.limits >= 2:
+                    return
+                new = Health(success=now)
+            else:
+                limits = old.limits + int(code == "dot_worker_limit")
+                base = 420 if limits >= 2 else 15
+                # 0-20% positive jitter, with server Retry-After as a hard floor.
+                exponent = max(0, old.failures - int(limits >= 2))
+                delay = min(3600, base * 2 ** min(exponent, 8)) * (1 + secrets.randbelow(201) / 1000)
+                new = Health(old.success, max(old.until, now + max(delay, retry_after)), limits, old.failures + 1)
+            db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, json.dumps(asdict(new))))
+
+    def _resolve(
+        self, scope: str, explicit: str, previous: str, prefixes: list[str], fallback: str, outputs: list[str]
+    ) -> str:
+        with self.transaction() as db:
+            db.execute("DELETE FROM routes WHERE expires <= ?", (time.time(),))
+            db.commit()
+            # A changed or abbreviated transcript cannot make a live tool pause portable.
+            for start in range(0, len(outputs), 500):
+                chunk = outputs[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"SELECT DISTINCT conversation FROM pending WHERE scope=? AND call IN ({marks}) LIMIT 2",
+                    (scope, *chunk),
+                ).fetchall()
+                if rows:
+                    if len(rows) != 1 or (explicit and explicit != rows[0][0]):
+                        raise PoolError("pool_replay_required")
+                    explicit = rows[0][0]
+            if previous:
+                rows = db.execute(
+                    "SELECT conversation FROM routes WHERE scope=? AND response=? LIMIT 2", (scope, previous)
+                ).fetchall()
+                if len(rows) != 1 or (explicit and rows[0][0] != explicit):
+                    raise PoolError("pool_replay_required")
+                return rows[0][0]
+            if explicit:
+                return explicit
+            # Longest exact transcript only. Never guess between identical histories.
+            for end in range(len(prefixes), 0, -500):
+                chunk = prefixes[max(0, end - 500) : end]
+                marks = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"SELECT prefix,conversation FROM routes WHERE scope=? AND prefix IN ({marks})", (scope, *chunk)
+                ).fetchall()
+                if rows:
+                    candidates = dict(rows)
+                    tip = next(p for p in reversed(chunk) if p in candidates)
+                    if sum(p == tip for p, _ in rows) != 1:
+                        raise PoolError("pool_replay_required")
+                    return candidates[tip]
+            return fallback
+
+    @contextmanager
+    def lock(
+        self,
+        *,
+        scope: str,
+        revision: str,
+        explicit: str,
+        previous: str,
+        prefixes: list[str],
+        outputs: list[str],
+        fallback: str,
+        deadline: float | None,
+    ) -> Iterator[Conversation]:
+        # Resolve aliases twice so that a concurrent resume cannot consume an old response.
+        args = scope, explicit, previous, prefixes, fallback, outputs
+        key = self._resolve(*args)
+        timeout = 30 if deadline is None else max(0, min(30, deadline - time.monotonic()))
+        # Fixed stripes bound lock files even for anonymous one-shot conversation ids.
+        mutex = FileLock(self.root / (digest(scope, key)[:3] + ".lock"), mode=0o600)
+        try:
+            mutex.acquire(timeout=timeout)
+        except Timeout:
+            raise PoolError() from None
+        try:
+            if self._resolve(*args) != key:
+                raise PoolError("pool_replay_required")
+            with self.transaction() as db:
+                row = db.execute(
+                    "SELECT generation,data,response,prefix FROM routes WHERE scope=? AND conversation=?", (scope, key)
+                ).fetchone()
+            if row:
+                generation, raw, response, prefix = row
+                data = json.loads(raw)
+                if data["intent"]:
+                    data["intent"] = Intent(**data["intent"])
+                data["pending"] = tuple(data["pending"])
+                route = Route(**data)
+                if route.revision != revision:
+                    if previous or not explicit or route.intent or route.pending or route.environment != "none":
+                        raise PoolError("pool_replay_required")
+                    # Preserve only proof of an old conversation. No obsolete member may be selected.
+                    route = Route(route.revision, replayable=route.replayable)
+            else:
+                generation, route, response, prefix = 0, Route(revision), "", ""
+            yield Conversation(self, scope, key, generation, route, response, prefix)
+        finally:
+            mutex.release()
+
+    def clear_quarantine(self, account: str) -> None:
+        # Retain the last admission evidence, including any independent quota hold.
+        with self.transaction() as db:
+            row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
+            if row:
+                state = replace(Health(**json.loads(row[0])), quarantined=False)
+                db.execute("UPDATE health SET data=? WHERE account=?", (json.dumps(asdict(state)), account))

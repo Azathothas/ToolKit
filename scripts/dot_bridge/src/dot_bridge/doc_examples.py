@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from .arguments import check
-from .doc_spec import HERE, PROFILE, ROOT, parse
+from .doc_spec import HERE, PROFILE, ROOT, example_arguments, parse
 from .registry import FILES
 
 BRIDGE = HERE.parents[1]
@@ -53,11 +53,16 @@ def validate_call(call, spec):
             raise ValueError(f"Repeated field in {name}")
     validated = False
     for ad, modes in spec.tools[name].variants.items():
-        if "save_to" in args and not any("stdio" in s or "+files" in s for s in modes):
+        needs_root = (
+            "save_to" in args
+            or args.get("export_artifacts")
+            or any(isinstance(item, str) for item in (args["files"] if isinstance(args.get("files"), list) else []))
+        )
+        if needs_root and not any("stdio" in s or "+files" in s for s in modes):
             continue
         if args.get("mode") == "subagent" and not any("+credits" in s for s in modes):
             continue
-        check(args, json.loads(ad)["inputSchema"])
+        check(example_arguments(name, args), json.loads(ad)["inputSchema"])
         validated = True
     if not validated:
         raise ValueError(f"No eligible transport for {name}")

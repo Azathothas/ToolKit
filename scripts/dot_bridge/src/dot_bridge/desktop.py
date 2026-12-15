@@ -413,7 +413,9 @@ def _switch_backend(
         )
         res = update_codex_provider_config(
             home,
-            name=str(entry.get("name") or DEFAULT_MODEL_PROVIDER_NAME),
+            name=str(
+                entry.get("name") if entry.get("name") not in (None, "", "Dot Bridge") else DEFAULT_MODEL_PROVIDER_NAME
+            ),
             base_url=base_url,
             model_catalog_url=(catalog_url.removesuffix("/all") if all_models and catalog_url else catalog_url),
             env_key=None if bearer else str(entry.get("env_key") or DEFAULT_MODEL_PROVIDER_ENV_KEY),

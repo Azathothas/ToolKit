@@ -79,6 +79,7 @@ def test_fork_conflicts_back_off_without_room_downgrade(tmp_path, monkeypatch, c
     pool = make_pool(tmp_path, FakeBackend(), asb, source_originators=("orbit_cca",))
     delays = []
     monkeypatch.setattr(worker_plane.time, "sleep", delays.append)
+    monkeypatch.setattr("dot_bridge.upstream.random.uniform", lambda *_: 1.0)
     try:
         if count == 2:
             assert acquire(pool).strategy == "fork"

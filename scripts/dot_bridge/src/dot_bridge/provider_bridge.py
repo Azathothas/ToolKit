@@ -22,6 +22,7 @@ Only hashes, opaque call ids and tool names are persisted (`$CODEX_HOME/.dot_bri
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -29,12 +30,13 @@ import re
 import secrets
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .artifacts import FileScope
 from .asb import (
     CLOUD_BUILTIN_NAMESPACES,
     CLOUD_BUILTIN_TOOL_NAMES,
@@ -44,7 +46,9 @@ from .asb import (
     ToolCall,
     TurnEvent,
     add_usage,
+    checked_input,
     max_context_window,
+    rejected_before_commit,
 )
 from .cloud_env import (
     DOT_WORKSPACE_REFUSAL,
@@ -64,9 +68,10 @@ from .errors import (
     CloudEnvOfflineError,
     ValidationError,
 )
-from .responses import CLIENT_TOOL_POLICY
+from .media import MediaBudget, MediaError, MediaPart, normalize_parts, text_part
+from .responses import CLIENT_TOOL_POLICY, reject_media_envelope
 from .sessions import _atomic_write_json, parse_context_window_arg
-from .worker_plane import ClientToolPolicy, short_hash
+from .worker_plane import ClientToolPolicy, DotWorkerLimitError, short_hash
 
 log = logging.getLogger(__name__)
 
@@ -94,13 +99,7 @@ CLOUD_ENV_ERRORS: dict[str, type[BridgeError]] = {
 VOLATILE_ITEM_KEYS = frozenset({"id", "status", "encrypted_content"})
 OUTPUT_TYPES = frozenset({"function_call_output", "custom_tool_call_output"})
 CALL_TYPES = frozenset({"function_call", "custom_tool_call"})
-# Items only a model produces. In a suffix they are echoes of the worker's own output, or history
-# the worker never saw (then the binding is bootstrapped from a transcript).
-MODEL_ITEM_TYPES = frozenset(
-    {"reasoning", "function_call", "custom_tool_call", "local_shell_call", "web_search_call", "tool_search_call"}
-)
-IMAGE_PART_TYPES = frozenset({"input_image", "image_url", "image"})
-IMAGE_NOTICE = "[An image was attached here; this bridge cannot forward images to the worker.]"
+IMAGE_NOTICE = "[Empty image placeholder]"
 # A bootstrap transcript is budgeted against the worker's token window: share x effective window x
 # chars per token. 3 chars per token is the pessimistic end for code and JSON (prose runs nearer 4), so
 # an under-estimate costs only older history, never a context overflow.
@@ -110,7 +109,6 @@ TRANSCRIPT_WINDOW_SHARE_LIMITS = (0.05, 0.9)
 # Never budget below this; a tiny or unknown window still gets a useful tail of the conversation.
 TRANSCRIPT_MIN_CHARS = 60_000
 TRANSCRIPT_EFFECTIVE_WINDOW_PERCENT = 95
-ITEM_MAX_CHARS = 60_000
 MAX_EMITTED_TEXTS = 256
 MAX_EMITTED_CALLS = 512
 BINDING_LOCK_TIMEOUT_S = 30.0
@@ -125,19 +123,41 @@ MAX_RESPONSE_ROWS = 4096
 CONFIRM_WAIT_S = 20.0
 
 BRIDGE_PREAMBLE = (
-    "You serve a client through a bridge. Your built-in tools have no execution environment, so never use "
-    "built-in shell, exec, patch, file or environment tools. Use the client's tools for anything that reads or "
-    "changes files or runs commands; their results come from the user's machine and are authoritative. A client "
-    "namespace that clashes with a built-in name carries a `local__` prefix (`local__functions.exec` is the "
-    "client's `functions.exec`). Call client tools directly, never from inside your built-in `functions.exec`. "
-    "A missing cloud computer is expected. Client tools work independently and need no attachment.\n"
-    "Sub-agents run on the user's machine through the client. To spawn, message, wait for, list or stop one, call "
-    "the client's `local__collaboration` tools (`local__collaboration.spawn_agent`, "
-    "`local__collaboration.wait_agent`, `local__collaboration.send_message`, ...), with the model and "
-    "reasoning_effort the user asked for. Never call the built-in spawn_agent, send_message, wait_agent, "
-    "followup_task, list_agents or interrupt_agent: they start cloud agents that cannot see the user's files.\n"
+    "Use client tools for files, commands and delegation. Never execute work on the worker's own "
+    "shell, filesystem, environment or agents. No cloud attachment is needed. "
+    "The outer tool dispatcher is permitted as transport for client calls. "
     f"{CLIENT_TOOL_POLICY}"
 )
+
+
+def client_routes(tools: list[dict[str, Any]]) -> str:
+    from .worker_plane import map_tools
+
+    _, meta, _ = map_tools(tools)
+    names = sorted(
+        f"{ns}__{name}" if ns else name
+        for name, ns in meta
+        if re.fullmatch(r"[A-Za-z0-9_-]+", name) and (not ns or re.fullmatch(r"[A-Za-z0-9_-]+", ns))
+    )
+    if not names:
+        return "No client tools are registered."
+    note = "Client tool names in the dispatcher: " + ", ".join(names) + "."
+    for name in ("local__functions__exec", "local__exec"):
+        if name in names:
+            note += (
+                f" Client Code Mode is active. Call tools.{name}({{input: javascript}}) through the outer "
+                'dispatcher. For a client shell use input such as text(await tools.exec_command({cmd:"pwd"})). '
+                "Nested names belong to the client. Use its wait tool for yielded cells when available."
+            )
+            wait_name = name.removesuffix("exec") + "wait"
+            if wait_name in names:
+                note += f" Resume a yielded cell via tools.{wait_name}({{cell_id: id}})."
+            break
+    else:
+        note += " Call the listed client tools directly using their declared arguments."
+    return note
+
+
 TOOL_REQUIRED_NOTE = "You must answer this turn with a call to one of the client tools."
 
 
@@ -173,67 +193,129 @@ def _is_instruction(item: dict[str, Any]) -> bool:
     return item.get("type") == "message" and item.get("role") in ("developer", "system")
 
 
-def _normal_part(part: Any, role: str) -> Any:
-    if isinstance(part, str):
-        return {"type": "output_text" if role == "assistant" else "input_text", "text": part}
-    if not isinstance(part, dict):
-        return part
-    if isinstance(part.get("text"), str):
-        return {"type": part.get("type"), "text": part["text"]}
-    return {k: v for k, v in part.items() if v is not None}
+class _MediaItem(dict):
+    """Portable Responses item for pool replay with a request-local validated snapshot."""
+
+    def __init__(self, item: dict, key: str, parts: list[MediaPart]):
+        super().__init__(item)
+        self.parts = tuple(parts)
+        self[key] = [part.to_input() for part in parts]
+
+
+def _prepare_item(item: dict, budget: MediaBudget, files: FileScope | None = None) -> dict:
+    if isinstance(item, _MediaItem):
+        return item
+    kind = item.get("type")
+    if not isinstance(kind, str):
+        raise ValidationError("Expected an input item type.")
+    if kind in CALL_TYPES and (not isinstance(item.get("call_id"), str) or not item["call_id"]):
+        raise ValidationError("Expected a tool call ID.")
+    if kind == "image_generation_call":
+        # A Responses client may replay the completed output verbatim.
+        result = item.get("result")
+        if not isinstance(result, str) or not result:
+            raise ValidationError("Replay the generated image with its result.")
+        item = {"type": "message", "role": "assistant", "content": [{"type": "image", "data": result}]}
+        kind = "message"
+    if kind == "message":
+        key, role, call = "content", item.get("role", "user"), None
+        if role not in ("user", "assistant", "developer", "system"):
+            raise ValidationError("Invalid message role.")
+    elif kind in OUTPUT_TYPES:
+        key, role, call = "output", "tool", item.get("call_id")
+        if not isinstance(call, str) or not call or not isinstance(item.get("is_error", False), bool):
+            raise ValidationError("Expected a tool call ID and optional boolean is_error.")
+    else:
+        reject_media_envelope(item)
+        return item
+    value = item.get(key)
+    if isinstance(value, str) or value is None:
+        return item
+    if isinstance(value, list) and all(
+        isinstance(p, str)
+        or (
+            isinstance(p, dict)
+            and p.keys() <= {"type", "text", "annotations", "logprobs", "cache_control"}
+            and p.get("type") in ("text", "input_text", "output_text")
+            and isinstance(p.get("text"), str)
+        )
+        for p in value
+    ):
+        return item
+    parts = normalize_parts(value, role=role, call_id=call, budget=budget, files=files)
+    if any(p.kind != "text" for p in parts):
+        return _MediaItem(item, key, parts)
+    return {**item, key: [p.to_input() for p in parts]}
 
 
 def normalize_item(raw: Any) -> dict[str, Any]:
-    """A stable form of one item: volatile fields and nulls dropped, string content as parts."""
-    item = as_item(raw)
+    """Hash the resolved content, never a source URL, filename, or mutable file ID."""
+    item = _prepare_item(as_item(raw), MediaBudget())
     out = {k: v for k, v in item.items() if k not in VOLATILE_ITEM_KEYS and v is not None}
-    if out.get("type") == "message":
-        role = str(out.get("role") or "user")
-        content = out.get("content")
+    if isinstance(item, _MediaItem):
+        key = "content" if item["type"] == "message" else "output"
+        out[key] = [part.canonical() for part in item.parts]
+    elif out.get("type") == "message" or out.get("type") in OUTPUT_TYPES:
+        key = "content" if out["type"] == "message" else "output"
+        content = out.get(key)
         if isinstance(content, str):
             content = [content]
         if isinstance(content, list):
-            out["content"] = [_normal_part(p, role) for p in content]
+            out[key] = [p if isinstance(p, str) else p["text"] for p in content]
     return out
 
 
 def item_hash(raw: Any) -> str:
-    return _sha(compact(normalize_item(raw)))[:HASH_LEN]
+    try:
+        normalized = normalize_item(raw)
+    except MediaError:
+        # Pool routing can inspect unresolved references before a member exists.
+        # Opaque entries never match a validated prefix or bypass parse_request.
+        return _sha("unresolved:" + compact(raw))[:HASH_LEN]
+    return _sha(compact(normalized))[:HASH_LEN]
 
 
 def text_hash(text: str) -> str:
     return _sha(" ".join(text.split()))[:HASH_LEN]
 
 
-def _parts_text(parts: Any) -> tuple[str, int]:
-    """(text, images) for message content or a tool output."""
-    if isinstance(parts, str):
-        return parts, 0
-    if not isinstance(parts, list):
-        return (compact(parts) if parts is not None else ""), 0
-    texts: list[str] = []
-    images = 0
-    for part in parts:
+def _parts_text(parts: Any) -> str:
+    """Text-only fields and summaries. Never encode an unknown block as text."""
+    if parts is None:
+        return ""
+    texts = []
+    for part in parts if isinstance(parts, list) else [parts]:
         if isinstance(part, str):
             texts.append(part)
-        elif isinstance(part, dict):
-            if isinstance(part.get("text"), str):
-                texts.append(part["text"])
-            elif part.get("type") in IMAGE_PART_TYPES:
-                images += 1
-                texts.append(IMAGE_NOTICE)
-            elif part.get("type") == "input_file":
-                texts.append("[A file was attached here; this bridge cannot forward files.]")
-            else:
-                texts.append(compact(part))
-    return "\n".join(texts), images
+        elif isinstance(part, dict) and isinstance(part.get("text"), str):
+            texts.append(part["text"])
+        else:
+            raise ValidationError("Expected text content.")
+    return "\n".join(texts)
 
 
-def _clip(text: str, limit: int = ITEM_MAX_CHARS) -> str:
-    if len(text) <= limit:
-        return text
-    head = limit * 2 // 3
-    return text[:head] + f"\n[... {len(text) - limit} characters omitted by the bridge ...]\n" + text[-(limit - head) :]
+WorkerInput = str | list[MediaPart]
+
+
+def _join(blocks: list[WorkerInput], sep: str = "") -> WorkerInput:
+    if all(isinstance(b, str) for b in blocks):
+        return sep.join(blocks)
+    parts = []
+    for i, block in enumerate(blocks):
+        if i and sep:
+            parts.append(text_part(sep))
+        if isinstance(block, str):
+            if block:
+                parts.append(text_part(block))
+        else:
+            parts.extend(block)
+    return parts
+
+
+def _render_content(item: dict, key: str) -> WorkerInput:
+    if isinstance(item, _MediaItem):
+        return list(item.parts)
+    return _parts_text(item.get(key))
 
 
 def call_label(item: dict[str, Any]) -> str:
@@ -242,38 +324,51 @@ def call_label(item: dict[str, Any]) -> str:
     return f"{ns}.{name}" if isinstance(ns, str) and ns else name
 
 
-def render_item(raw: Any) -> tuple[str, str]:
-    """(label, text) for one conversation item."""
-    item = as_item(raw)
+def render_item(raw: Any) -> tuple[str, WorkerInput]:
+    """Render labels separately so replay never turns an attachment into prose."""
+    return next(_render_items([raw]))[1]
+
+
+def _render_prepared(item: dict) -> tuple[str, WorkerInput]:
     kind = item.get("type")
     if kind == "message":
         role = str(item.get("role") or "user")
-        text, _ = _parts_text(item.get("content"))
-        label = {"system": "developer"}.get(role, role)
-        return label, text
+        return ("developer" if role == "system" else role), _render_content(item, "content")
     if kind in CALL_TYPES:
         body = item.get("input") if kind == "custom_tool_call" else item.get("arguments")
-        return f"tool call {call_label(item)} (call {item.get('call_id')})", _clip(str(body or ""))
+        return f"tool call {call_label(item)} (call {item.get('call_id')})", str(body or "")
     if kind in OUTPUT_TYPES:
-        text, _ = _parts_text(item.get("output"))
-        return f"tool result (call {item.get('call_id')})", _clip(text)
+        label = "tool error" if item.get("is_error") else "tool result"
+        return f"{label} (call {item.get('call_id')})", _render_content(item, "output")
     if kind == "reasoning":
         summary = item.get("summary")
-        text, _ = _parts_text(summary if isinstance(summary, list) else [])
+        text = _parts_text(summary if isinstance(summary, list) else [])
         return "assistant reasoning summary", text
-    return f"item {kind}", _clip(compact(item), 4000)
+    return f"item {kind}", compact(item)
 
 
-def render_turn(items: list[Any]) -> str:
-    """The text of a new worker turn: user text verbatim, other items labelled."""
-    blocks: list[str] = []
-    plain = all(as_item(i).get("type") == "message" and as_item(i).get("role") == "user" for i in items)
+def _render_items(items: list[Any]):
+    budget = MediaBudget()
     for raw in items:
-        label, text = render_item(raw)
-        if not text.strip() and label != "user":
+        item = as_item(raw)
+        # Keep the direct rendering helper usable on incomplete diagnostic
+        # captures. parse_request always requires a validated media source.
+        content = item.get("content")
+        if isinstance(content, list) and {"type": "input_image"} in content:
+            item = {**item, "content": [IMAGE_NOTICE if p == {"type": "input_image"} else p for p in content]}
+        item = _prepare_item(item, budget)
+        yield item, _render_prepared(item)
+
+
+def render_turn(items: list[Any]) -> WorkerInput:
+    """User content verbatim, other items labelled."""
+    blocks = []
+    plain = all(as_item(i).get("type") == "message" and as_item(i).get("role") == "user" for i in items)
+    for _, (label, text) in _render_items(items):
+        if isinstance(text, str) and not text.strip():
             continue
-        blocks.append(text if plain else f"[{label}]\n{text}")
-    return "\n\n".join(b for b in blocks if b.strip())
+        blocks.append(text if plain else _join([f"[{label}]\n", text]))
+    return _join(blocks, "\n\n")
 
 
 def transcript_budget_chars(window_tokens: int | None, *, share: float = DEFAULT_TRANSCRIPT_WINDOW_SHARE) -> int:
@@ -286,71 +381,87 @@ def transcript_budget_chars(window_tokens: int | None, *, share: float = DEFAULT
     return max(TRANSCRIPT_MIN_CHARS, int(effective * float(share) * TRANSCRIPT_CHARS_PER_TOKEN))
 
 
-def _oldest_kept(blocks: list[str], max_chars: int) -> int:
-    """Index of the first block kept so `"\n\n".join(blocks[i:])` fits `max_chars` (the newest block is
-    always kept). One pass: the joined length is tracked arithmetically, never rebuilt per drop."""
-    total = sum(len(b) for b in blocks) + 2 * max(0, len(blocks) - 1)
-    start = 0
-    while total > max_chars and len(blocks) - start > 1:
-        total -= len(blocks[start]) + 2
-        start += 1
-    return start
+def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = None) -> WorkerInput:
+    """Keep the newest suffix within the existing text budget, extending across tool pairs.
 
-
-def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = None) -> str:
-    """One message carrying the whole conversation, for a worker that has none of it.
-
-    The oldest entries are dropped (and counted in the note) until the body fits `max_chars`
-    (default: the budget of the fallback window).
+    Binary payloads have a separate, request-wide media budget. A boundary inside a
+    parallel set of calls moves back to the first matching call, never past a result.
     """
     cap = transcript_budget_chars(None) if max_chars is None else int(max_chars)
     blocks = []
+    sizes = []
+    calls = {}
+    starts = []
     environment_index = None
-    for raw in items:
-        label, text = render_item(raw)
-        stripped = text.strip()
-        if stripped:
-            # Codex sends its environment as a standalone user message. Keep
-            # its role and the latest copy when trimming a replay for a new fork.
-            if (
-                label == "user"
-                and stripped.startswith("<environment_context>")
-                and stripped.endswith("</environment_context>")
-            ):
-                environment_index = len(blocks)
-            blocks.append(f"[{label}]\n{text}")
-    omitted = _oldest_kept(blocks, cap)
+    for item, (label, body) in _render_items(items):
+        stripped = body.strip() if isinstance(body, str) else None
+        kind = item["type"]
+        if stripped == "" and kind not in CALL_TYPES | OUTPUT_TYPES:
+            continue
+        i = len(blocks)
+        if (
+            label == "user"
+            and stripped
+            and stripped.startswith("<environment_context>")
+            and stripped.endswith("</environment_context>")
+        ):
+            environment_index = i
+        call = item.get("call_id")
+        if kind in CALL_TYPES:
+            calls[call] = i
+        starts.append(calls.pop(call, i) if kind in OUTPUT_TYPES else i)
+        block = _join([f"[{label}]\n", body])
+        sizes.append(len(block) if isinstance(block, str) else sum(len(p.text) for p in block))
+        blocks.append(block)
+
+    def boundary(limit: int) -> int:
+        start = len(blocks)
+        required = start - 1
+        while start:
+            size = sizes[start - 1] + (2 if start < len(blocks) else 0)
+            if start <= required and limit < size:
+                break
+            start -= 1
+            limit -= size
+            required = min(required, starts[start])
+        return start
+
+    omitted = boundary(cap)
     kept = blocks[omitted:]
     note = f" The oldest {omitted} entries were omitted for size." if omitted else ""
     if environment_index is not None and environment_index < omitted:
-        context = blocks[environment_index]
-        remaining = cap - len(context) - 2
-        if len(blocks[-1]) <= remaining:
-            start = _oldest_kept(blocks, remaining)
-            kept = [context, *blocks[start:]]
+        remaining = cap - sizes[environment_index] - 2
+        if sizes[-1] <= remaining:
+            start = boundary(remaining)
+            kept = [blocks[environment_index], *blocks[start:]]
             note = f" {start - 1} older entries were omitted for size."
-    body = "\n\n".join(kept)
-    return (
-        f'<conversation_transcript reason="{reason}">\n'
-        "The client replayed this conversation. Treat it as your own history; tool results in it are "
-        f"authoritative.{note}\n\n{body}\n</conversation_transcript>\n\n"
-        "Continue from the end of the transcript above."
+    return _join(
+        [
+            f'<conversation_transcript reason="{reason}">\n'
+            "The client replayed this conversation. Treat it as your own history; tool results in it are "
+            f"authoritative.{note}\n\n",
+            _join(kept, "\n\n"),
+            "\n</conversation_transcript>\n\nContinue from the end of the transcript above.",
+        ]
     )
 
 
-def render_recovery(outputs: list[dict[str, Any]], others: list[Any], calls: dict[str, dict[str, Any]]) -> str:
+def render_recovery(outputs: list[dict[str, Any]], others: list[Any], calls: dict[str, dict[str, Any]]) -> WorkerInput:
     blocks = [
         "Your previous turn was cut off while the client ran your tool calls (the bridge restarted). Those "
         "calls are finished: their results follow and are final. Do not repeat them; continue the task."
     ]
-    for out in outputs:
+    for out, (role, body) in _render_items(outputs):
+        if out["type"] not in OUTPUT_TYPES:
+            blocks.append(_join([f"[{role}]\n", body]))
+            continue
         meta = calls.get(str(out.get("call_id"))) or {}
         name = call_label(meta) if meta else "a tool"
-        text, _ = _parts_text(out.get("output"))
-        blocks.append(f"[tool result for {name} (call {out.get('call_id')})]\n{_clip(text)}")
+        label = "tool error" if out.get("is_error") else "tool result"
+        blocks.append(_join([f"[{label} for {name} (call {out.get('call_id')})]\n", body]))
     if others:
         blocks.append(render_turn(others))
-    return "\n\n".join(blocks)
+    return _join(blocks, "\n\n")
 
 
 # --- request parsing ---
@@ -371,7 +482,7 @@ class ProviderRequest:
     context_window: int | None
     stream: bool
     instructions: str
-    items: list[dict[str, Any]]
+    items: list[dict[str, Any]] = field(repr=False)
     tools: list[dict[str, Any]]
     tool_note: str | None
     conv_id: str | None
@@ -391,8 +502,12 @@ class ProviderRequest:
     cloud_alias: bool = False
     store: bool = True
     client_policy: ClientToolPolicy | None = None
+    receipt: Any = None
     submission_key: str | None = None
     service_tier: str | None = None
+    files: FileScope | None = field(default=None, repr=False)
+    has_media: bool = False
+    artifacts: bool = False
 
     @property
     def helper(self) -> bool:
@@ -475,6 +590,8 @@ def _validate_tools(tools: list[Any]) -> None:
         tool = pending.pop()
         if not isinstance(tool, dict):
             raise ValidationError("tools must be objects.")
+        if tool.get("type") == "image_generation":
+            raise ValidationError("Native generation is unavailable. Advertise a client function.")
         if "function" in tool and not isinstance(tool["function"], dict):
             raise ValidationError("tool function must be an object.")
         if tool.get("type") == "namespace":
@@ -496,11 +613,24 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
             parts = []
             for p in content:
                 if isinstance(p, dict) and p.get("type") == "text":
-                    parts.append(
-                        {"type": "input_text" if role != "assistant" else "output_text", "text": p.get("text")}
-                    )
+                    parts.append({**p, "type": "input_text" if role != "assistant" else "output_text"})
                 elif isinstance(p, dict) and p.get("type") == "image_url":
-                    parts.append({"type": "input_image"})
+                    source = p.get("image_url")
+                    if isinstance(source, dict):
+                        if source.keys() - {"url", "detail"}:
+                            raise ValidationError("Expected image_url with url and optional detail.")
+                        if "detail" in p and p["detail"] != source.get("detail", p["detail"]):
+                            raise ValidationError("Conflicting image detail.")
+                        parts.append(
+                            {
+                                **p,
+                                "type": "input_image",
+                                "image_url": source.get("url"),
+                                "detail": source.get("detail", p.get("detail")),
+                            }
+                        )
+                    else:
+                        parts.append({**p, "type": "input_image"})
                 else:
                     parts.append(p)
             content = parts
@@ -509,15 +639,17 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
         elif role == "user":
             items.append({"type": "message", "role": "user", "content": content or ""})
         elif role == "assistant":
-            text, _ = _parts_text(content) if content is not None else ("", 0)
-            if text.strip():
-                items.append(
-                    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}
-                )
+            if content:
+                items.append({"type": "message", "role": "assistant", "content": content})
+            for artifact in _array(msg, "artifacts"):
+                if not isinstance(artifact, dict) or not isinstance(artifact.get("file_id"), str):
+                    raise ValidationError("Expected a generated file reference.")
+                items.append({"type": "image_generation_call", "file_id": artifact["file_id"]})
             for call in _array(msg, "tool_calls"):
                 fn = call.get("function") if isinstance(call, dict) else None
                 if not isinstance(fn, dict):
                     raise ValidationError("assistant tool_calls need a function.")
+                reject_media_envelope(fn.get("arguments"))
                 items.append(
                     {
                         "type": "function_call",
@@ -530,7 +662,10 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
                 )
         elif role in ("tool", "function"):
             call_id = msg.get("tool_call_id") or msg.get("name")
-            items.append({"type": "function_call_output", "call_id": str(call_id or ""), "output": content or ""})
+            item = {"type": "function_call_output", "call_id": str(call_id or ""), "output": content or ""}
+            if "is_error" in msg:
+                item["is_error"] = msg["is_error"]
+            items.append(item)
         else:
             raise ValidationError(f"Unsupported message role {role!r}.")
     tools = []
@@ -556,7 +691,18 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
     choice = body.get("tool_choice")
     if isinstance(choice, dict) and isinstance(choice.get("function"), dict):
         out["tool_choice"] = {"type": "function", "name": choice["function"].get("name")}
-    for key in ("reasoning_effort", "reasoning", "prompt_cache_key", "model_context_window", "context_window"):
+    for key in (
+        "reasoning_effort",
+        "reasoning",
+        "prompt_cache_key",
+        "model_context_window",
+        "context_window",
+        "room_attachments",
+        "project_id",
+        "parallel_tool_calls",
+        "stream_options",
+        "store",
+    ):
         if key in body:
             out[key] = body[key]
     return out
@@ -643,6 +789,7 @@ def parse_request(
     wire: str,
     defaults: RequestDefaults,
     title: str | None = None,
+    files: FileScope | None = None,
 ) -> ProviderRequest:
     """Validate a Responses-shaped body (Chat bodies go through chat_to_responses first)."""
     hdrs = _lower_headers(headers)
@@ -675,8 +822,27 @@ def parse_request(
     dev_parts: list[str] = [instructions] if instructions.strip() else []
     client_policy = None
     items: list[dict[str, Any]] = []
+    budget = MediaBudget()
+    artifact_mode = hdrs.get("x-dot-bridge-artifacts", "").strip().lower()
+    if artifact_mode and (wire != "chat" or artifact_mode != "references"):
+        raise ValidationError("Chat supports x-dot-bridge-artifacts: references.")
     for entry in raw:
         item = as_item(entry)
+        if item.get("type") == "image_generation_call" and item.get("file_id"):
+            if not files or "result" in item or not isinstance(item["file_id"], str):
+                raise ValidationError("Expected a scoped generated file reference.")
+            generated = files.get(item["file_id"], purpose="generated")
+            item = {
+                "role": "assistant",
+                "type": "message",
+                "content": [
+                    {
+                        "type": "image",
+                        "image_url": "data:" + generated.mime + ";base64," + base64.b64encode(generated.data).decode(),
+                    }
+                ],
+            }
+        item = _prepare_item(item, budget, files)
         if item.get("type") == "additional_tools":
             if item.get("role") != "developer":
                 raise ValidationError("additional_tools must have developer role.")
@@ -689,12 +855,17 @@ def parse_request(
         # environment item precedes a policy update. Keep later updates in the
         # delta too: a paused turn can only receive them with its tool output.
         if (wire == "responses" or not items) and _is_instruction(item):
-            text, _ = _parts_text(item.get("content"))
+            if isinstance(item, _MediaItem):
+                # UpdateConfig accepts text only. Also retain the ordered, labelled
+                # item for the worker turn, including when it leads the request.
+                text = "\n".join(p.text for p in item.parts if p.kind == "text")
+            else:
+                text = _parts_text(item.get("content"))
             if wire == "responses" and item["role"] == "developer":
                 client_policy = _developer_policy(item.get("content")) or client_policy
             if text.strip():
                 dev_parts.append(text)
-            if not items:
+            if not items and not isinstance(item, _MediaItem):
                 continue
         items.append(item)
     _validate_tools(tools)
@@ -722,6 +893,9 @@ def parse_request(
     agent = str(meta.get("agent_name") or "/root")
     return ProviderRequest(
         wire=wire,
+        files=files,
+        has_media=bool(budget.source.size) or any(isinstance(i, _MediaItem) for i in items),
+        artifacts=bool(artifact_mode),
         model=model,
         effort=effort,
         context_window=window if isinstance(window, int) else None,
@@ -768,7 +942,7 @@ def alias_instruction_refs(text: str, tools: list[dict[str, Any]]) -> str:
             name = inner.get("name") if isinstance(inner, dict) else None
             if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_]+", name):
                 continue
-            target = f"{LOCAL_TOOL_PREFIX}{ns}.{name}"
+            target = f"{LOCAL_TOOL_PREFIX}{ns}__{name}"
             text = re.sub(rf"(?<![\w.])(?:functions\.)?{re.escape(ns)}\.{name}\b", target, text)
             if ns != "functions" and name in CLOUD_BUILTIN_TOOL_NAMES:
                 text = text.replace(f"`{name}`", f"`{target}`")
@@ -790,7 +964,7 @@ def developer_instructions(req: ProviderRequest, environment: EnvironmentSpec = 
     # Codex context blocks must travel verbatim, even if they contain a tool name.
     parts = _CLIENT_CONTEXT.split(req.instructions)
     own = "".join(part if i % 2 else alias_instruction_refs(part, req.tools) for i, part in enumerate(parts))
-    return BRIDGE_PREAMBLE + ("\n\n" + own if own.strip() else "")
+    return BRIDGE_PREAMBLE + "\n" + client_routes(req.tools) + ("\n\n" + own if own.strip() else "")
 
 
 def room_idempotency_key(req: ProviderRequest, principal_id: str) -> str | None:
@@ -863,9 +1037,14 @@ class Binding:
     generation: int = 0
     emitted_calls: dict[str, dict[str, Any]] = field(default_factory=dict)
     emitted_texts: list[str] = field(default_factory=list)
+    emitted_images: list[str] = field(default_factory=list)
     last_response_id: str | None = None
     environment: str = "none"
     updated_at: float = 0.0
+    paused: dict[str, Any] = field(default_factory=dict)
+    answered: list[str] = field(default_factory=list)
+    worker_key: str | None = None
+    hash_version: int = 2
     # live, in-process only
     handle: Any = None
     # (worker thread, generation, requested effort, server confirmation), in-process only.
@@ -880,13 +1059,18 @@ class Binding:
     def to_record(self) -> dict[str, Any]:
         return {
             "schema_version": BINDING_SCHEMA_VERSION,
+            "hash_version": self.hash_version,
+            "worker_key": self.worker_key,
             "kind": self.kind,
+            "paused": self.paused,
+            "answered": self.answered,
             "scope": self.scope,
             "prefix": list(self.prefix),
             "thread_tag": self.thread_tag,
             "generation": self.generation,
             "emitted_calls": dict(list(self.emitted_calls.items())[-MAX_EMITTED_CALLS:]),
             "emitted_texts": self.emitted_texts[-MAX_EMITTED_TEXTS:],
+            "emitted_images": self.emitted_images[-MAX_EMITTED_TEXTS:],
             "last_response_id": self.last_response_id,
             "environment": self.environment,
             "updated_at": self.updated_at,
@@ -896,17 +1080,27 @@ class Binding:
     def from_record(cls, key: str, data: dict[str, Any]) -> Binding:
         if data.get("schema_version") != BINDING_SCHEMA_VERSION:
             raise BridgeError("Unsupported binding record version.", code="invalid_binding")
+        worker_key = data.get("worker_key")
+        if worker_key is not None and (
+            not isinstance(worker_key, str) or not re.fullmatch("gw1:hedge:[a-f0-9]{32}", worker_key)
+        ):
+            raise BridgeError("Invalid physical worker.", code="invalid_binding")
         prefix = data.get("prefix")
         if not isinstance(prefix, list) or not all(isinstance(h, str) for h in prefix):
             raise BridgeError("Malformed binding record.", code="invalid_binding")
         return cls(
             key=key,
+            worker_key=worker_key,
+            hash_version=data.get("hash_version", 1),
             kind=str(data.get("kind") or "header"),
             scope=str(data.get("scope") or ""),
             prefix=list(prefix),
+            paused=dict(data.get("paused") or {}),
+            answered=list(data.get("answered") or []),
             thread_tag=data.get("thread_tag"),
             generation=int(data.get("generation") or 0),
             emitted_calls={str(k): v for k, v in (data.get("emitted_calls") or {}).items() if isinstance(v, dict)},
+            emitted_images=list(data.get("emitted_images") or []),
             emitted_texts=[str(t) for t in data.get("emitted_texts") or []],
             last_response_id=data.get("last_response_id"),
             environment=str(data.get("environment") or "none"),
@@ -1060,7 +1254,7 @@ class BindingStore:
 
 @dataclass
 class Out:
-    """One wire-neutral output event. kind: text, reasoning, tool_call, keepalive, end."""
+    """One wire-neutral event. Image generation carries only a scoped artifact descriptor."""
 
     kind: str
     key: str = ""
@@ -1086,6 +1280,10 @@ def integral_numbers(value: Any) -> Any:
 
 def _route_of(session: Any) -> str:
     return ROUTE_SUBAGENT if getattr(session, "origin", "fork") == "prewarm" else ROUTE_WORKER
+
+
+def _file_options(req: ProviderRequest) -> dict:
+    return {"files": req.files} if req.files is not None else {}
 
 
 class Exchange:
@@ -1120,7 +1318,7 @@ class Exchange:
         self.policy_violation: str | None = None
         self.final_status: str | None = None
         self.error_code: str | None = None
-        self._buffer: list[TurnEvent] = []
+        self._buffer: deque[TurnEvent] = deque()
         self.response_usage: dict[str, Any] = {}
         self.model_calls = 0
         self.model_ms: list[int] = []
@@ -1135,6 +1333,103 @@ class Exchange:
         self._output_seen = False
         self._polled_at = time.monotonic()
         self._last_container: tuple[Any, Any] | None = None
+
+        self._images: set[str] = set()
+        self._input: WorkerInput | None = None
+        self.fresh = False
+        self._spare_of: Exchange | None = None
+
+    def open_spare(self, key: str, *, deadline: float, cancel: threading.Event) -> Exchange | None:
+        acquire = getattr(self.state.pool, "acquire_spare", None)
+        if (
+            not acquire
+            or not self.fresh
+            or self.mode != "new_turn"
+            or self._input is None
+            or self.route != ROUTE_WORKER
+            or self.environment.mode != "none"
+            or self.req.tools
+            or self.session.isolation != "isolated"
+            or self.session.tool_meta
+            or self._closed
+            or self.req.helper
+            or self.req.previous_response_id
+            or self.req.submission_key
+            or not re.fullmatch(r"gw1:hedge:[a-f0-9]{32}", key)
+            or cancel.is_set()
+            or time.monotonic() >= deadline
+        ):
+            return None
+        session = acquire(key, primary=self.session, deadline=deadline, cancel=cancel)
+        if session is None or session is self.session or session.key != key or session.pool is not self.state.pool:
+            return None
+        other = None
+        try:
+            if (
+                cancel.is_set()
+                or time.monotonic() >= deadline
+                or session.origin != "fork"
+                or session.isolation != "isolated"
+                or session.environment.mode != "none"
+                or session.tool_meta
+            ):
+                return None
+            handle = session.start_turn(
+                self._input,
+                model=self.req.model,
+                effort=self.req.effort,
+                client_policy=self.req.client_policy,
+                deadline=deadline,
+                cancel_event=cancel,
+                **_file_options(self.req),
+            )
+            other = Exchange(
+                self.bridge,
+                self.state,
+                Binding(key, "one_shot", self.binding.scope),
+                self.req,
+                handle,
+                mode=self.mode,
+                binding_kind=self.binding_kind,
+                hashes=self.hashes,
+                requested_effort=self.requested_effort,
+            )
+            other._spare_of = self
+            other.response_id = self.response_id
+            return other
+        finally:
+            if other is None:
+                self.state.pool.release(key, binding=session.binding())
+
+    def adopt_spare(self, other: Exchange) -> None:
+        """Transfer the locked logical binding without changing the loser's session."""
+        if (
+            other._spare_of is not self
+            or self._closed
+            or not self.binding.lock.locked()
+            or other.state is not self.state
+            or other.req is not self.req
+        ):
+            raise BridgeError("Invalid spare transfer.", code="conversation_conflict")
+        target = self.binding
+        target.worker_key = other.session.key
+        target.thread_tag = short_hash(other.session.thread_id, 16)
+        target.generation = other.session.generation
+        target.handle = other.handle
+        self.state.store.save(target)
+        if self.req.receipt:
+            self.req.receipt.save(
+                state="active",
+                key=target.key,
+                turn_id=other.handle.turn_id,
+                thread_hash=short_hash(other.session.thread_id, 32),
+                generation=target.generation,
+                prefix=target.prefix,
+                response_id=self.response_id,
+            )
+        other.binding = target
+        other._spare_of = None
+        self._closed = True
 
     # --- truthful metadata ---
 
@@ -1221,8 +1516,15 @@ class Exchange:
     def early_failure(self) -> BridgeError | None:
         """A turn refused for its environment before any output: answered as a typed HTTP error
         (429 + Retry-After for a busy container) instead of a 200 stream that fails."""
-        if self.handle.status != "failed" or any(ev.type == "text_delta" for ev in self._buffer):
+        if self.handle.status != "failed" or self._output_seen:
             return None
+        # A terminal may race the configuration signal that ended prime().
+        if not self._buffer or not self._buffer[-1].terminal:
+            self._buffer.extend(self.handle.events(timeout=0))
+        if any(ev.type in ("text_delta", "reasoning_delta", "image_generation", "tool_call") for ev in self._buffer):
+            return None
+        if self.handle.error_code == "dot_worker_limit":
+            return DotWorkerLimitError("Dot worker limit reached. Retry shortly.", retry_after=2)
         cls = CLOUD_ENV_ERRORS.get(str(self.handle.error_code or ""))
         if cls is None:
             return None
@@ -1233,12 +1535,18 @@ class Exchange:
 
     def prime(self, wait_s: float = CONFIRM_WAIT_S) -> None:
         """Read ahead until the server confirms the effort, content starts, or `wait_s` passes."""
+        if self._buffer:
+            return
+        # A terminal failure may already have queued output behind configuration.
+        if self.handle.status == "failed":
+            self._buffer.extend(self.handle.events(timeout=0))
+            return
         if isinstance(self.handle.signals.get("configurationUpdate"), dict):
             return
         end = time.monotonic() + wait_s
         while time.monotonic() < end:
             got = False
-            for ev in self.handle.events(timeout=0.5):
+            for ev in self.handle.events(timeout=min(0.5, max(0, end - time.monotonic()))):
                 got = True
                 self._buffer.append(ev)
                 if ev.type == "signal":
@@ -1263,15 +1571,17 @@ class Exchange:
 
     def _events(self, timeout: float) -> Iterator[TurnEvent]:
         while self._buffer:
-            yield self._buffer.pop(0)
+            yield self._buffer.popleft()
         yield from self.handle.events(timeout=timeout)
 
     def _call_item(self, call: ToolCall) -> dict[str, Any]:
-        call_id = "call_" + secrets.token_hex(12)
+        # A restart between the tool item and response.completed must keep its call identity.
+        nonce = _sha(compact([self.response_id, call.request_id]))
+        call_id = "call_" + nonce[:24]
         custom = call.kind == "custom"
         item: dict[str, Any] = {
             "type": "custom_tool_call" if custom else "function_call",
-            "id": ("ctc_" if custom else "fc_") + secrets.token_hex(10),
+            "id": ("ctc_" if custom else "fc_") + nonce[24:44],
             "status": "completed",
             "call_id": call_id,
             "name": call.name,
@@ -1323,13 +1633,25 @@ class Exchange:
             got = False
             for ev in self._events(keepalive_s):
                 got = True
-                if ev.type in ("text_delta", "reasoning_delta", "tool_call") or ev.kind == "environmentActivity":
+                if (
+                    ev.type in ("text_delta", "reasoning_delta", "tool_call", "image_generation")
+                    or ev.kind == "environmentActivity"
+                ):
                     self._output_seen = True
                 if ev.type == "text_delta":
                     key = str(ev.data.get("item_id") or "")
                     self._texts.setdefault(key, []).append(ev.text)
                     self._ordered.append(ev.text)
                     yield Out("text", key=key, text=ev.text)
+                elif ev.type == "image_generation":
+                    identity = ev.data.get("id")
+                    if identity not in self._images:
+                        self._images.add(identity)
+                        digest = ev.data.get("artifact", {}).get("sha256")
+                        if digest:
+                            self.binding.emitted_images.append(digest)
+                            self.binding.emitted_images = self.binding.emitted_images[-MAX_EMITTED_TEXTS:]
+                        yield Out("image_generation", item=ev.data)
                 elif ev.type == "signal" and ev.kind == "environmentActivity":
                     line = progress_line(ev.data)
                     if line:
@@ -1361,8 +1683,17 @@ class Exchange:
                     stale = [c for c in self.handle.pending_tool_calls() if c.request_id not in emitted]
                     fresh = stale
                 if fresh:
-                    for call in fresh:
-                        yield Out("tool_call", item=self._call_item(call))
+                    items = [self._call_item(call) for call in fresh]
+                    if self.req.receipt:
+                        self.binding.paused = dict(
+                            turn_id=self.handle.turn_id,
+                            generation=self.session.generation,
+                            thread_hash=short_hash(self.session.thread_id, 32),
+                            calls=dict(self.binding.calls),
+                        )
+                        self.state.store.save(self.binding)
+                    for item in items:
+                        yield Out("tool_call", item=item)
                     self.final_status = "tool_pause"
                     # A paused handle can still contain counters from the previous tool call.
                     yield Out("end", status="completed", usage=self.response_usage)
@@ -1390,7 +1721,7 @@ class Exchange:
             self.binding.calls.pop(cid, None)
 
     def close(self, *, client_gone: bool = False) -> None:
-        if self._closed:
+        if self._closed or self._spare_of is not None:
             return
         self._closed = True
         try:
@@ -1406,6 +1737,7 @@ class Exchange:
             self.binding.emitted_texts = self.binding.emitted_texts[-MAX_EMITTED_TEXTS:]
             if self.handle.status in TERMINAL_TURN_STATES:
                 self.binding.calls = {}
+                self.binding.paused = {}
                 self.binding.handle = None
             # Capture the verdict while the binding lock still excludes the next request.
             self._final_effort = self._effort()
@@ -1539,7 +1871,7 @@ class WorkerBridge:
                 if binding.live_handle() is not None or now - binding.updated_at < binding_ttl(binding):
                     continue
                 released += 1
-                st.pool.release(binding.key, archive=True)
+                st.pool.release(binding.worker_key or binding.key, archive=True)
                 st.store.forget(binding)
             except BridgeError as exc:
                 log.warning("idle worker not released: %s", exc.code)
@@ -1620,8 +1952,12 @@ class WorkerBridge:
         *,
         principal_id: str,
         plane: str,
+        resume_only: bool = False,
+        pool_admission: bool = False,
     ) -> Exchange:
         """Bind, compute the delta, admit the turn (or continue it). Raises typed errors before any output."""
+        if pool_admission and plane != "worker":
+            raise ValidationError("Pool admission requires a Dot worker.")
         if plane not in PLANE_ORIGINS:
             raise ValidationError(f"Plane {plane!r} does not use workers.")
         if billing_of(plane) == "codex":
@@ -1629,14 +1965,86 @@ class WorkerBridge:
         environment = self.environment_for(req)
         if environment.own_tools and plane != "worker":
             raise ValidationError(f"Worker environment {environment.mode!r} needs the worker plane, not {plane!r}.")
+        # Validate all media against the worker capability before acquiring a
+        # fork, interrupting a pause or delivering any of a parallel batch.
+        for item in req.items:
+            if isinstance(item, _MediaItem):
+                checked_input(item.parts, tool=item["type"] in OUTPUT_TYPES)
         st = self.state(pctx, bundle)
         hashes = [item_hash(i) for i in req.items]
         owner = _sha(compact([principal_id, getattr(pctx, "name", None)]))
-        binding, kind = self._resolve_binding(st, req, owner, hashes)
+        receipt = req.receipt
+        saved = receipt.data if receipt else {}
+        if resume_only and (saved.get("state") != "active" or not saved.get("turn_id")):
+            raise BridgeError("An active receipt is required to reattach.", code="conversation_conflict")
+        if saved:
+            if not saved.get("turn_id"):
+                raise BridgeError(
+                    "Prior submission unconfirmed. Check the original thread before starting a new turn.",
+                    code="conversation_conflict",
+                )
+            binding = st.store.get(saved["key"])
+            if not binding or binding.scope != binding_scope(owner, req.agent_name, req.lane):
+                raise BridgeError("Prior worker unavailable. Check the original thread.", code="conversation_conflict")
+            kind = binding.kind
+        else:
+            binding, kind = self._resolve_binding(st, req, owner, hashes)
         if not binding.lock.acquire(timeout=BINDING_LOCK_TIMEOUT_S):
             raise BridgeError("Another request on this conversation is still running.", code="busy")
         try:
-            exchange = self._admit(st, binding, req, kind, hashes, plane=plane, environment=environment)
+            if saved:
+                if (
+                    binding.hash_version != 2
+                    or binding.generation != saved["generation"]
+                    or binding.prefix != saved["prefix"]
+                    or (binding.prefix[-len(hashes) :] if req.previous_response_id else binding.prefix) != hashes
+                ):
+                    raise BridgeError(
+                        "Conversation advanced. Retrieve the earlier result.", code="conversation_conflict"
+                    )
+                session = st.pool.acquire(
+                    binding.worker_key or binding.key,
+                    model=req.model,
+                    effort=req.effort,
+                    context_window=req.context_window,
+                    tools=req.tools,
+                    developer_instructions=developer_instructions(req, environment),
+                    origin=PLANE_ORIGINS[plane],
+                    environment=environment,
+                    binding=saved,
+                )
+                if short_hash(session.thread_id, 32) != saved["thread_hash"]:
+                    raise BridgeError("Worker changed. Check the original thread.", code="conversation_conflict")
+                binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
+                binding.calls = {}
+                exchange = Exchange(
+                    self,
+                    st,
+                    binding,
+                    req,
+                    binding.handle,
+                    mode="resume",
+                    binding_kind=kind,
+                    hashes=hashes,
+                    requested_effort=req.effort,
+                )
+                exchange.response_id = saved["response_id"]
+            else:
+                exchange = self._admit(
+                    st, binding, req, kind, hashes, plane=plane, environment=environment, pool_admission=pool_admission
+                )
+                if receipt:
+                    exchange.response_id = receipt.response_id or exchange.response_id
+                    st.store.save(binding)
+                    receipt.save(
+                        state="active",
+                        key=binding.key,
+                        turn_id=exchange.handle.turn_id,
+                        thread_hash=short_hash(exchange.session.thread_id, 32),
+                        generation=binding.generation,
+                        prefix=binding.prefix,
+                        response_id=exchange.response_id,
+                    )
         except BaseException:
             binding.lock.release()
             raise
@@ -1652,6 +2060,7 @@ class WorkerBridge:
         *,
         plane: str,
         environment: EnvironmentSpec,
+        pool_admission: bool = False,
     ) -> Exchange:
         origin = PLANE_ORIGINS[plane]
         live = binding.live_handle()
@@ -1660,18 +2069,57 @@ class WorkerBridge:
         ):
             raise BridgeError("The active turn uses a different plane or environment.", code="conversation_conflict")
         if kind == "previous_response":
-            if binding.last_response_id != req.previous_response_id:
+            if binding.hash_version != 2 or binding.last_response_id != req.previous_response_id:
                 raise ValidationError("previous_response_id is not the latest response of this conversation.")
             suffix, full_hashes, state = list(req.items), binding.prefix + hashes, "matched"
-        elif binding.prefix and hashes[: len(binding.prefix)] == binding.prefix:
+        elif binding.hash_version == 2 and binding.prefix and hashes[: len(binding.prefix)] == binding.prefix:
             suffix, full_hashes, state = req.items[len(binding.prefix) :], hashes, "matched"
         elif binding.prefix or binding.thread_tag:
             suffix, full_hashes, state = list(req.items), hashes, "mismatch"
         else:
             suffix, full_hashes, state = list(req.items), hashes, "new"
         outputs = [i for i in suffix if i.get("type") in OUTPUT_TYPES]
-        others = [i for i in suffix if i.get("type") not in OUTPUT_TYPES and not self._is_echo(binding, i)]
+        if len({i["call_id"] for i in outputs}) != len(outputs):
+            raise ValidationError("Duplicate tool result.")
+        delta = [i for i in suffix if not self._is_echo(binding, i)]
+        others = [i for i in delta if i.get("type") not in OUTPUT_TYPES]
         requested_effort = req.effort
+        if req.receipt and state == "matched" and outputs and binding.paused:
+            paused = binding.paused
+            calls = paused["calls"]
+            if not all(o.get("call_id") in calls for o in outputs):
+                raise BridgeError("Unknown tool result for this pause.", code="conversation_conflict")
+            if live is None:
+                session = st.pool.acquire(
+                    binding.worker_key or binding.key,
+                    model=req.model,
+                    effort=req.effort,
+                    context_window=req.context_window,
+                    tools=req.tools,
+                    developer_instructions=developer_instructions(req, environment),
+                    origin=origin,
+                    environment=environment,
+                    binding=paused,
+                )
+                live = session.recover_existing(paused["turn_id"], binding.answered, **_file_options(req))
+                binding.handle = live
+            # Consume replayed text and tool notifications up to the prior pause only.
+            if not binding.calls:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    for _ in live.events(timeout=0.2):
+                        pass
+                    if live.status in TERMINAL_TURN_STATES:
+                        raise BridgeError(
+                            "Original tool turn already ended. Check its result.", code="conversation_conflict"
+                        )
+                    if set(calls.values()) == {c.request_id for c in live.pending_tool_calls()}:
+                        binding.calls = dict(calls)
+                        break
+                if not binding.calls:
+                    raise BridgeError(
+                        "Waiting for the original tool requests. Retry shortly.", code="upstream_unavailable"
+                    )
         if (
             live is not None
             and state == "matched"
@@ -1690,8 +2138,15 @@ class WorkerBridge:
             and all(str(o.get("call_id")) in binding.calls for o in outputs)
         ):
             try:
-                self._continue(binding, live, outputs, others)
+                if req.receipt:
+                    req.receipt.save(state="submitting")
+                self._continue(binding, live, delta)
             except BridgeError as exc:
+                if req.receipt:
+                    raise BridgeError(
+                        "Tool delivery uncertain. Check the original turn before retrying.",
+                        code="conversation_conflict",
+                    ) from exc
                 # The paused turn ended under us (tool deadline, server); recover from the outputs.
                 log.warning("paused turn could not take tool output (%s); recovering", exc.code)
                 live = binding.live_handle()
@@ -1731,15 +2186,16 @@ class WorkerBridge:
             binding.calls = {}
             binding.handle = None
 
-        # A new worker turn gets Responses developer messages via UpdateConfig,
-        # never a second time as user text in a replay or bootstrap transcript.
+        # Text-only Responses instructions already travel via UpdateConfig.
+        # Mixed instructions also need their labelled, ordered media in the turn.
         turn_items = req.items
         if req.wire == "responses":
-            turn_items = [item for item in turn_items if not _is_instruction(item)]
-            others = [item for item in others if not _is_instruction(item)]
+            turn_items = [item for item in turn_items if not _is_instruction(item) or isinstance(item, _MediaItem)]
+            delta = [item for item in delta if not _is_instruction(item) or isinstance(item, _MediaItem)]
+            others = [i for i in delta if i.get("type") not in OUTPUT_TYPES]
 
         if state == "matched" and outputs:
-            mode, text = "recovery", render_recovery(outputs, others, binding.emitted_calls)
+            mode, text = "recovery", render_recovery(delta, [], binding.emitted_calls)
             log.warning("tool output for a lost turn; starting a recovery turn")
         elif state == "matched" and others:
             mode, text = "new_turn", render_turn(others)
@@ -1765,7 +2221,7 @@ class WorkerBridge:
 
         fresh = state in ("new", "mismatch")
         session = st.pool.acquire(
-            binding.key,
+            binding.worker_key or binding.key,
             model=req.model,
             effort=req.effort,
             context_window=req.context_window,
@@ -1799,11 +2255,42 @@ class WorkerBridge:
             except Exception as exc:  # noqa: BLE001 - best effort; start_turn reports a real conflict
                 log.info("recovery pre-interrupt refused: %s", type(exc).__name__)
         if req.tool_note and not environment.own_tools:
-            text = text + "\n\n" + req.tool_note
+            text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")
-        handle = session.start_turn(text, model=req.model, effort=req.effort, client_policy=req.client_policy)
+        if req.receipt:
+            req.receipt.save(state="submitting")
+        try:
+            handle = session.start_turn(
+                text, model=req.model, effort=req.effort, client_policy=req.client_policy, **_file_options(req)
+            )
+        except BridgeError as exc:
+            rejected = rejected_before_commit(exc)
+            # RES has a separate, same-member retry queue for typed refusals.
+            # A pooled attempt must retain the receipt on any uncertain RPC.
+            local_refusal = (
+                not pool_admission
+                and isinstance(exc, DotWorkerLimitError)
+                and exc.status_code is None
+                and exc.rpc_code is None
+                and not getattr(exc.__cause__, "__cause__", None)
+            )
+            if req.receipt and (rejected or local_refusal):
+                req.receipt.rejected()
+            if pool_admission and rejected and isinstance(exc, DotWorkerLimitError) and mode != "recovery":
+                from .pool import AdmissionError
+
+                raise AdmissionError(exc.code, submission="rejected", retry_after=exc.retry_after) from exc
+            raise
         binding.handle = handle
         binding.calls = {}
+        binding.paused = {}
+        binding.answered = []
+        if fresh:
+            binding.emitted_calls.clear()
+            binding.emitted_texts.clear()
+            binding.emitted_images.clear()
+            binding.last_response_id = None
+        binding.hash_version = 2
         binding.thread_tag = tag
         binding.generation = session.generation
         binding.prefix = full_hashes
@@ -1820,6 +2307,9 @@ class WorkerBridge:
             hashes=hashes,
             requested_effort=requested_effort,
         )
+        exchange.fresh = state == "new"
+        if exchange.fresh:
+            exchange._input = text
         exchange.announce = provisioning
         return exchange
 
@@ -1831,7 +2321,14 @@ class WorkerBridge:
         if kind in CALL_TYPES:
             return str(item.get("call_id")) in binding.emitted_calls
         if kind == "message" and item.get("role") == "assistant":
-            text, _ = _parts_text(item.get("content"))
+            if isinstance(item, _MediaItem):
+                return (
+                    len(item.parts) == 1
+                    and item.parts[0].kind == "image"
+                    and item.parts[0].detail == "auto"
+                    and item.parts[0].sha256 in binding.emitted_images
+                )
+            text = _parts_text(item.get("content"))
             return text_hash(text) in binding.emitted_texts
         return False
 
@@ -1846,17 +2343,25 @@ class WorkerBridge:
         return out
 
     @staticmethod
-    def _continue(binding: Binding, live: Any, outputs: list[dict[str, Any]], others: list[Any]) -> None:
-        note = ""
-        if others:
-            note = "\n\n[The client added this while the tool ran]\n" + render_turn(others)
+    def _continue(binding: Binding, live: Any, delta: list[dict[str, Any]]) -> None:
+        # Keep additions between two results there, not after the entire batch.
+        # Build every response before answering the first request.
+        replies = []
+        prefix = []
+        for item, (label, body) in _render_items(delta):
+            if item["type"] in OUTPUT_TYPES:
+                replies.append((item, [*prefix, body]))
+                prefix = []
+            else:
+                extra = _join([f"\n\n[The client added this while the tool ran]\n[{label}]\n", body])
+                if replies:
+                    replies[-1][1].append(extra)
+                else:
+                    prefix.extend([extra, "\n\n"])
         answered = set()
-        for n, out in enumerate(outputs):
-            call_id = str(out.get("call_id"))
-            text, _ = _parts_text(out.get("output"))
-            if n == len(outputs) - 1:
-                text += note
-            live.submit_tool_output(binding.calls[call_id], text)
+        for out, blocks in replies:
+            call_id = out["call_id"]
+            live.submit_tool_output(binding.calls[call_id], _join(blocks), success=not out.get("is_error", False))
             answered.add(call_id)
         for call_id in [c for c in binding.calls if c not in answered]:
             try:
@@ -1865,7 +2370,9 @@ class WorkerBridge:
                 )
             except BridgeError:
                 pass
+        binding.answered.extend(binding.calls.values())
         binding.calls = {}
+        binding.paused = {}
 
 
 def responses_usage(usage: Mapping[str, Any] | None) -> dict[str, Any]:

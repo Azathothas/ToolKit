@@ -29,6 +29,20 @@ ROUTES = (
     Route("POST", "/v1/projects/fanout", "_handle_v1_projects_fanout", "Fanout", "principal"),
     Route("POST", "/v1/projects/{id}/turns", "_handle_v1_project_turn", "Project turn", "principal"),
     Route("POST", "/v1/chat/completions", "_handle_chat_completions", "Chat JSON or stream", "principal"),
+    Route("POST", "/v1/files", "_handle_files", "Upload multipart user_data or vision", "authenticated"),
+    Route("GET", "/v1/files/{id}", "_handle_files", "Scoped metadata", "authenticated"),
+    Route("GET", "/v1/files/{id}/content", "_handle_files", "Download original bytes", "authenticated"),
+    Route("DELETE", "/v1/files/{id}", "_handle_files", "Revoke file", "authenticated"),
+    Route(
+        "POST", "/v1/messages", "_handle_messages", "Messages JSON or SSE, including ?beta=true", "Bearer or x-api-key"
+    ),
+    Route(
+        "POST",
+        "/v1/messages/count_tokens",
+        "_handle_messages",
+        "Estimated input count, no submission",
+        "Bearer or x-api-key",
+    ),
     Route("POST", "/v1/responses", "_handle_responses", "Responses JSON or stream", "principal"),
     Route(
         "ANY",

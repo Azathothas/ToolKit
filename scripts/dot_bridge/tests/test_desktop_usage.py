@@ -138,8 +138,8 @@ def test_usage_only_and_dot_refusals(relay):
     assert history.json() == EXHAUSTED and history.headers["ETag"] == "original"
     assert not blocked(client.get(USAGE + "?fail").json())
     h.server.state.note_generation({"error_code": "dot_worker_limit"})
-    assert blocked(client.get(USAGE).json())
-    assert blocked(client.get(USAGE + "?fail").json())
+    assert not blocked(client.get(USAGE).json())
+    assert not blocked(client.get(USAGE + "?fail").json())
 
 
 def test_streamed_upload_headers_and_safe_log(relay):
@@ -224,8 +224,8 @@ def test_doctor_and_acceptance_use_matching_gateway(relay, tmp_path, monkeypatch
     assert all(name != "account/rateLimits/read" for name, _ in rpc.sent)
     h.server.state.note_generation({"error_code": "dot_worker_limit"})
     section, issues, _ = desktop.doctor_section(h.home, {"allowed": False})
-    assert issues and not section["send"]["send_enabled"]
-    assert not _run_desktop(monkeypatch, tmp_path, h.home, rpc)["send_enabled"].ok
+    assert section["send"]["send_enabled"]
+    assert _run_desktop(monkeypatch, tmp_path, h.home, rpc)["send_enabled"].ok
 
 
 ROW = dict(

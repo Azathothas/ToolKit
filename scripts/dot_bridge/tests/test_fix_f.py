@@ -424,7 +424,8 @@ def test_result_writer_refuses_short_name_aliases_of_git(tmp_path):
 
 def test_marker_parsing_is_linear_and_keeps_content_bytes():
     start = time.monotonic()
-    extract_files("=== FILE:" + " " * 20000 + "x\n" + "\n" * 100000)
+    with pytest.raises(ResultFileError, match="Malformed or overlong"):
+        extract_files("=== FILE:" + " " * 20000 + "x\n" + "\n" * 100000)
     assert time.monotonic() - start < 1.0
     files = extract_files("=== FILE: a.txt ===\r\nl1\u2028l2\fz\x85\r\n=== END FILE ===\n")
     assert files == [("a.txt", "l1\u2028l2\fz\x85\r\n")]

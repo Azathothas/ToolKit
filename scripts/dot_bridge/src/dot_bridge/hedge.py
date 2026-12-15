@@ -1,0 +1,528 @@
+# SPDX-License-Identifier: 0BSD
+"""One optional, same-member race before an HTTP response has been committed."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import math
+import queue
+import re
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from .analytics import AnalyticsLedger, _digest, _ensure_private_dir
+from .asb import TERMINAL_TURN_STATES
+from .errors import BridgeError
+from .fileio import atomic_write_text
+from .provider_bridge import Out
+
+log = logging.getLogger(__name__)
+WINDOW = dt.timedelta(minutes=20)
+OVERLOAD = frozenset({"overloaded", "server_overloaded", "server_busy", "worker_overloaded"})
+_POLL = 0.1
+_KEY = re.compile(r"gw1:(?:[0-9a-f]{40}|(?:one|hedge):[0-9a-f]{32})")
+_JOURNAL = "hedge-cleanup"
+
+
+def degraded(ledger: AnalyticsLedger, account: str, seconds: float, *, now: dt.datetime | None = None) -> bool:
+    """One recent slow first output or typed overload. Never infer health from prose or quota."""
+    if seconds <= 0 or not math.isfinite(seconds):
+        return False
+    now = now or dt.datetime.now(dt.UTC)
+    lower = now - WINDOW
+    member = _digest("account", account)
+    for row in reversed(ledger.read_records(since=lower.isoformat())):
+        if row.get("account") != member or row.get("plane") not in ("worker", "dot_worker"):
+            continue
+        if row.get("probe") or row.get("status") == "started" or row.get("environment") not in (None, "none"):
+            continue
+        try:
+            stamp = dt.datetime.fromisoformat(row["ts"])
+            if not lower < stamp <= now:
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        delay = row.get("first_output_ms")
+        if (type(delay) is int and delay >= seconds * 1000) or str(row.get("error_code")) in OVERLOAD:
+            return True
+    return False
+
+
+def _eligible(ex) -> bool:
+    req = ex.req
+    return (
+        getattr(ex, "fresh", False) is True
+        and ex.mode == "new_turn"
+        and ex.route == "dot_worker"
+        and ex.session.isolation == "isolated"
+        and ex.environment.mode == "none"
+        and not (req.tools or req.previous_response_id or req.helper or req.cloud_alias or req.submission_key)
+        and not ex.binding.calls
+        and not ex.session.tool_meta
+        and bool(req.items)
+        and all(
+            item.get("type") == "message" and item.get("role") in ("user", "system", "developer") for item in req.items
+        )
+        and callable(getattr(ex, "open_spare", None))
+        and callable(getattr(ex, "adopt_spare", None))
+    )
+
+
+def _receipt(account, key, binding):
+    if not _KEY.fullmatch(key) or type(binding["generation"]) is not int:
+        raise ValueError("Invalid worker identity")
+    if not re.fullmatch("[a-f0-9]{32}", binding["thread_hash"]):
+        raise ValueError("Invalid thread digest")
+    return {
+        "account": _digest("account", account),
+        "key": key,
+        "binding": {k: binding[k] for k in ("generation", "thread_hash")},
+    }
+
+
+def _path(ledger, receipt):
+    name = _digest("cleanup", json.dumps(receipt, sort_keys=True))
+    return ledger.state_dir / _JOURNAL / f"{name}.json"
+
+
+def _archive(ledger, account, ex):
+    # Journal the intent before either RPC. The worker registry also retains
+    # unfinished leases for ordinary orphan GC if this process dies earlier.
+    key = ex.session.key
+    binding = ex.session.binding()
+    path = None
+    try:
+        receipt = _receipt(account, key, binding)
+        path = _path(ledger, receipt)
+        _ensure_private_dir(path.parent)
+        if not atomic_write_text(path, json.dumps(receipt), private=True):
+            log.warning("Could not verify hedge cleanup receipt permissions")
+    except (OSError, ValueError, KeyError, TypeError):
+        log.warning("Could not write hedge cleanup receipt")
+    if ex.handle.status not in TERMINAL_TURN_STATES:
+        try:
+            ex.handle.interrupt()
+        except Exception:
+            log.warning("Hedge interrupt failed, attempting archive")
+    result = ex.state.pool.release(key, binding=binding)
+    if result.get("remote_archive") in ("confirmed", "not_needed"):
+        if path is not None:
+            path.unlink(missing_ok=True)
+        return result["remote_archive"]
+    return "failed"
+
+
+def retry_cleanup(ledger: AnalyticsLedger, worker_pool, *, account: str) -> int:
+    """Retry only our member's abandoned generations. Never retry an unguarded release."""
+    done = 0
+    for path in (ledger.state_dir / _JOURNAL).glob("*.json"):
+        try:
+            if path.is_symlink() or path.stat().st_size > 1024:
+                continue
+            row = json.loads(path.read_text(encoding="utf-8"))
+            receipt = _receipt(account, row["key"], row["binding"])
+            if receipt != row or _path(ledger, receipt) != path:
+                continue
+            try:
+                result = worker_pool.release(row["key"], binding=row["binding"])
+                if result.get("remote_archive") not in ("confirmed", "not_needed"):
+                    continue
+            except BridgeError as exc:
+                if exc.code != "worker_lost":  # Generation replaced. Never release its successor.
+                    raise
+            path.unlink(missing_ok=True)
+            done += 1
+        except Exception:
+            log.warning("Hedge cleanup remains pending")
+    return done
+
+
+@dataclass
+class _Branch:
+    ex: Any
+    started: float
+    name: str
+    attempt_id: str
+    first_ms: int | None = None
+    error: BridgeError | None = None
+    # A single-event handoff prevents read-ahead while the writer is stalled.
+    output: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=1))
+    stop: threading.Event = field(default_factory=threading.Event)
+    resume: threading.Event = field(default_factory=threading.Event)
+
+
+def _fields(branch, *, account, pool, winner):
+    ex = branch.ex
+    first = branch.first_ms
+    if first is None:
+        first = getattr(ex.handle, "first_output_ms", None)
+    return dict(
+        account=account,
+        pool=pool,
+        surface=ex.req.wire,
+        logical_request_id=ex.response_id,
+        attempt_id=branch.attempt_id,
+        reason=branch.name,
+        winner=winner,
+        first_output_ms=first,
+        first_event_ms=getattr(ex.handle, "first_event_ms", None),
+    )
+
+
+def attempt_fields(ex) -> dict:
+    """Extra kwargs for the caller's single HTTP terminal write."""
+    if isinstance(ex, _Race):
+        return _fields(ex.selected, account=ex.account, pool=ex.pool, winner=True)
+    return {}
+
+
+def race_headers(ex) -> dict[str, str]:
+    return {"x-dot-bridge-hedged": "1"} if isinstance(ex, _Race) and ex.spare is not None else {}
+
+
+def prepare(
+    ex,
+    *,
+    ledger: AnalyticsLedger,
+    profile: str,
+    account: str | None = None,
+    pool: str | None = None,
+    seconds: float = 0,
+    started: float,
+    deadline: float,
+    disconnected=None,
+    retry: bool = False,
+    attempt_id: str = "primary",
+    reason: str = "primary",
+):
+    """Wrap an admitted exchange. Disabled and healthy requests retain normal priming."""
+    member = account or profile
+    enabled = False
+    if not retry and reason == "primary" and 0 < seconds < math.inf and time.monotonic() + seconds < deadline:
+        try:
+            enabled = _eligible(ex) and degraded(ledger, member, seconds)
+        except Exception:
+            log.warning("Could not establish hedge eligibility")
+    if retry and reason == "primary":
+        reason = "retry"
+    primary = _Branch(ex, started, reason, attempt_id)
+    return _Race(primary, ledger, profile, member, pool, seconds if enabled else 0, deadline, disconnected)
+
+
+class _Race:
+    """The HTTP thread alone selects and publishes. Readers offer one event each."""
+
+    def __init__(self, primary, ledger, profile, account, pool, seconds, deadline, disconnected):
+        self.ledger, self.profile, self.account, self.pool = ledger, profile, account, pool
+        self.seconds, self.deadline, self.disconnected = seconds, deadline, disconnected
+        self.primary = self.selected = primary
+        self.start_spare = time.monotonic() + seconds
+        self.spare: _Branch | None = None
+        self.cancel = threading.Event()
+        self.lock = threading.Lock()
+        self.ready = queue.Queue()
+        self.cleanup: list[threading.Thread] = []
+        self.error = None
+        self.closed = False
+        self.committed = False
+        self.gone = False
+
+    def __getattr__(self, name):
+        return getattr(self.selected.ex, name)
+
+    def _spawn(self, target, *args):
+        thread = threading.Thread(target=target, args=args, name="dot-hedge", daemon=True)
+        thread.start()
+        return thread
+
+    def _read(self, branch):
+        """Report only real text/summary, a terminal, or a typed failure before commitment."""
+        first = True
+        try:
+            for event in branch.ex.stream(_POLL):
+                if branch.stop.is_set():
+                    return
+                if first:
+                    if event.kind in ("keepalive", "progress"):
+                        continue
+                    if event.kind in ("text", "reasoning", "summary"):
+                        if not event.text:
+                            continue
+                        branch.first_ms = max(0, int((time.monotonic() - branch.started) * 1000))
+                    elif event.kind == "end":
+                        if event.status != "completed":
+                            branch.error = branch.ex.early_failure() or BridgeError(
+                                event.message or "Worker failed before output.", code=event.code or "worker_failed"
+                            )
+                    else:
+                        raise BridgeError("Unexpected output on a tool-free worker.", code="worker_failed")
+                    branch.output.put_nowait(event)
+                    self.ready.put(branch)
+                    first = False
+                    # Don't consume more events (including usage) until the HTTP writer takes ownership.
+                    while not branch.stop.is_set() and not branch.resume.wait(_POLL):
+                        pass
+                else:
+                    self._put(branch, event)
+                if event.kind == "end" or branch.stop.is_set():
+                    return
+            raise BridgeError("Worker stream ended without a terminal.", code="stream_lost")
+        except Exception as exc:
+            error = exc if isinstance(exc, BridgeError) else BridgeError("Worker stream lost.", code="stream_lost")
+            if first:
+                branch.error = error
+                self.ready.put(branch)
+            else:
+                self._put(branch, Out("end", status="failed", code=error.code, message=str(error)))
+
+    def _put(self, branch, event):
+        while not branch.stop.is_set():
+            try:
+                branch.output.put(event, timeout=_POLL)
+                return
+            except queue.Full:
+                pass
+
+    def _open(self):
+        primary = self.primary.ex
+        key = "gw1:hedge:" + secrets.token_hex(16)
+        started = time.monotonic()
+        try:
+            if self.cancel.is_set() or started >= self.deadline or self.primary.first_ms is not None:
+                self.ready.put(None)
+                return
+            ex = primary.open_spare(key, deadline=self.deadline, cancel=self.cancel)
+        except Exception as exc:
+            self.ready.put(None)
+            if isinstance(exc, BridgeError):
+                self._record_refusal(exc, started)
+            return
+        # Never operate on a lease from another member, a reused primary
+        # or a key other than the unique one we reserved.
+        if (
+            ex is None
+            or ex.state.pool is not primary.state.pool
+            or ex.session.key != key
+            or ex.session is primary.session
+        ):
+            self.ready.put(None)
+            return
+        ex.response_id = primary.response_id
+        spare = _Branch(ex, started, "hedge", "hedge")
+        # A late lease and commitment must agree who owns disposal.
+        with self.lock:
+            late = self.committed
+            self.spare = spare
+        if late:
+            self._discard(spare)
+            return
+        if ex.route != "dot_worker" or ex.session.isolation != "isolated" or ex.environment.mode != "none":
+            self.ready.put(None)
+            return
+        self._read(spare)
+
+    def _record_refusal(self, error, started):
+        try:
+            ex = self.primary.ex
+            self.ledger.record_turn(
+                profile=self.profile,
+                account=self.account,
+                pool=self.pool,
+                surface=ex.req.wire,
+                plane=ex.route,
+                model=ex.req.model,
+                response_id=ex.response_id,
+                attempt_id="hedge",
+                reason="hedge",
+                winner=False,
+                status="refused",
+                error_code=error.code,
+                wall_ms=int((time.monotonic() - started) * 1000),
+            )
+        except Exception:
+            log.warning("Could not record spare refusal")
+
+    def _discard(self, branch, loser=True):
+        ex = branch.ex
+        elapsed = int((time.monotonic() - branch.started) * 1000)
+        try:
+            archive = _archive(self.ledger, self.account, ex)
+        except Exception:
+            archive = "failed"
+        if archive == "failed":
+            log.warning("Hedge archive pending")
+        if not loser:
+            return
+        try:
+            # The losing stream may have stopped before the final usage signal.
+            context = getattr(getattr(ex.handle, "_driver", None), "context_report", None)
+            report = context() if context else {}
+            usage = report.get("cumulative") or ex.response_usage or getattr(ex.handle, "usage", {})
+            if usage and report.get("usage_partial"):
+                usage = dict(usage, usage_partial=True)
+            fields = ex.log_fields()
+            status = ex.final_status or ex.handle.status
+            self.ledger.record_turn(
+                profile=self.profile,
+                plane=ex.route,
+                model=fields.get("effective_model") or ex.req.model,
+                effort=fields.get("confirmed_effort")
+                if fields.get("confirmed_effort") not in (None, "unconfirmed")
+                else ex.req.effort,
+                response_id=ex.response_id,
+                environment="none",
+                status="failed" if branch.error else status if status in TERMINAL_TURN_STATES else "interrupted",
+                error_code=branch.error.code
+                if branch.error
+                else ex.error_code or getattr(ex.handle, "error_code", None),
+                wall_ms=elapsed,
+                turn_ms=elapsed,
+                model_calls=report.get("requests") or ex.model_calls or None,
+                model_ms=ex.model_ms,
+                usage=usage,
+                diagnostics={"remote_archive": archive},
+                **_fields(branch, account=self.account, pool=self.pool, winner=False),
+            )
+        except Exception:
+            log.warning("Could not record discarded hedge attempt")
+
+    def _commit(self, branch):
+        with self.lock:
+            if self.committed:
+                return
+            self.committed = True
+            self.selected = branch
+            if branch is self.primary:
+                self.cancel.set()
+                loser = self.spare
+            else:
+                loser = self.primary
+        if loser is not None:
+            loser.stop.set()
+            self.cleanup.append(self._spawn(self._discard, loser))
+
+    def _check(self):
+        receipt = getattr(self.primary.ex.req, "receipt", None)
+        if getattr(receipt, "disconnected", False) or (self.disconnected and self.disconnected()):
+            self.gone = True
+            raise ConnectionAbortedError
+        if time.monotonic() >= self.deadline:
+            raise BridgeError("Worker turn deadline expired.", code="turn_timeout")
+
+    def _choose(self):
+        start_spare = self.start_spare
+        self.cleanup.append(self._spawn(self._read, self.primary))
+        launched = False
+        waiting = 1
+        ended = []
+        while waiting:
+            self._check()
+            now = time.monotonic()
+            timeout = min(_POLL, self.deadline - now)
+            if not launched:
+                timeout = min(timeout, start_spare - now)
+            try:
+                branch = self.ready.get(timeout=max(0, timeout))
+            except queue.Empty:
+                if not launched and time.monotonic() >= start_spare:
+                    self._check()
+                    launched = True
+                    waiting += 1
+                    self.cleanup.append(self._spawn(self._open))
+                continue
+            waiting -= 1
+            if branch is not None:
+                self._check()
+                if branch.first_ms is not None:
+                    return branch
+                ended.append(branch)
+
+        # No text or summary. Preserve a real empty success, then a specific
+        # error over a generic stream failure. Prefer primary on ties.
+        def rank(b):
+            return (
+                b.error is None,
+                b.error and b.error.code not in ("stream_lost", "worker_failed", "interrupted"),
+                b is self.primary,
+            )
+
+        return max(ended, key=rank)
+
+    def prime(self, wait_s):
+        if not self.seconds:
+            return self.primary.ex.prime(wait_s)
+        try:
+            branch = self._choose()
+            if branch is not self.primary and branch.error is None:
+                self.primary.ex.adopt_spare(branch.ex)
+            self._commit(self.primary if branch.error else branch)
+            self.error = branch.error
+        except BridgeError as exc:
+            # An admission error can carry a precise retry delay. A silent
+            # second branch reaching the shared deadline must not erase it.
+            self.error = self.primary.error or exc if exc.code == "turn_timeout" else exc
+        finally:
+            self._commit(self.primary)
+        if self.error:
+            self.selected.ex.error_code = self.error.code
+            self.selected.ex.final_status = "timeout" if self.error.code == "turn_timeout" else "failed"
+
+    def early_failure(self):
+        return self.error if self.seconds else self.selected.ex.early_failure()
+
+    def headers(self):
+        return {**self.selected.ex.headers(), **race_headers(self)}
+
+    def stream(self, keepalive_s):
+        branch = self.selected
+        if not self.seconds:
+            for event in branch.ex.stream(keepalive_s):
+                if branch.first_ms is None and event.kind in ("text", "reasoning", "summary") and event.text:
+                    branch.first_ms = max(0, int((time.monotonic() - branch.started) * 1000))
+                yield event
+            return
+        last = time.monotonic()
+        while True:
+            try:
+                self._check()
+                event = branch.output.get(timeout=max(0, min(_POLL, self.deadline - time.monotonic())))
+            except queue.Empty:
+                continue
+            except BridgeError as exc:
+                self.error = exc
+                event = Out("end", status="failed", code=exc.code, message=str(exc))
+            branch.resume.set()
+            if event.kind == "keepalive" and time.monotonic() - last < keepalive_s:
+                continue
+            last = time.monotonic()
+            if event.kind == "end" and event.status == "failed":
+                branch.ex.error_code = event.code
+                branch.ex.final_status = "timeout" if event.code == "turn_timeout" else "failed"
+            yield event
+            if event.kind == "end":
+                return
+
+    def close(self, *, client_gone=False):
+        if self.closed:
+            return
+        self.closed = True
+        client_gone = client_gone or self.gone
+        branch = self.selected
+        branch.stop.set()
+        if self.seconds:
+            self._commit(branch)
+            if client_gone or self.error or self.selected.ex.final_status is None:
+                self.cleanup.append(self._spawn(self._discard, branch, False))
+        try:
+            branch.ex.close(client_gone=client_gone)
+        finally:
+            # Cleanup can outlive a short HTTP deadline. Its guarded receipt
+            # remains retryable if the process exits while the RPC is pending.
+            until = min(self.deadline, time.monotonic() + 1)
+            for thread in self.cleanup:
+                thread.join(timeout=max(0, until - time.monotonic()))

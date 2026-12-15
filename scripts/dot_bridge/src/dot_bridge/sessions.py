@@ -21,7 +21,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
@@ -32,7 +32,6 @@ from .analytics import (
     QuotaInspector,
     _ensure_private_dir,
     _warn_not_private,
-    estimate_tokens,
 )
 from .arguments import TASK, check, check_dot_tier, check_model
 from .asb import (
@@ -42,7 +41,7 @@ from .asb import (
 )
 from .backend import DotsBackendClient, dot_display_label
 from .credits import refuse_codex_fallback, require_codex_credits
-from .delegate import RoomAccounting, run_room_turn
+from .delegate import CorrectionCost, RoomAccounting, run_room_turn
 from .errors import (
     BridgeError,
     ThreadNotFoundError,
@@ -52,7 +51,11 @@ from .errors import (
 )
 from .fileio import atomic_write_text
 from .registry import process as bridge_env
+from .room_protocol import RoomUploads
 from .ws import DotsWsClient, TurnTiming
+
+if TYPE_CHECKING:
+    from .responses import Turn
 
 SESSIONS_FILENAME = "sessions.json"
 SESSIONS_LOCK_NAME = "sessions.lock"
@@ -350,6 +353,8 @@ class ProjectSessionManager:
         idempotency_key: str | None = None,
         response_id: str | None = None,
         room_accounting: RoomAccounting | None = None,
+        protocol: Turn | None = None,
+        room_uploads: RoomUploads | None = None,
         priority: str = "interactive",
     ) -> dict[str, Any]:
         started = time.monotonic()
@@ -365,12 +370,17 @@ class ProjectSessionManager:
         dot_label = dot_display_label(dot_obj)
         labeled_prompt = f"[Project: {project_id}]\n{prompt.strip()}"
 
+        correction_cost = CorrectionCost()
         try:
             turn = run_room_turn(
                 self.backend,
                 dot_obj=dot_obj,
                 room_id=room_id,
                 text=labeled_prompt,
+                protocol=protocol,
+                room_uploads=room_uploads,
+                project_id=project_id,
+                correction_cost=correction_cost,
                 timeout=timeout,
                 idempotency_key=idempotency_key,
                 priority=priority,
@@ -388,6 +398,8 @@ class ProjectSessionManager:
                 project_id=project_id,
                 response_id=response_id,
                 status="failed",
+                usage=correction_cost.usage(labeled_prompt, "") if correction_cost.reply_tokens else None,
+                estimated_tokens=True,
                 error_code=exc.code,
                 wall_ms=int((time.monotonic() - started) * 1000),
             )
@@ -401,16 +413,18 @@ class ProjectSessionManager:
 
         wall_ms = int((time.monotonic() - started) * 1000)
         reply_text = turn.text if (turn is not None and turn.complete) else ""
-        if on_delta and reply_text:
+        if on_delta and reply_text and protocol is None:
             on_delta(reply_text)
         if turn is None or (cancel_event is not None and cancel_event.is_set()):
             status = "cancelled"
         else:
             status = turn.status
-        in_est = estimate_tokens(labeled_prompt)
-        out_est = estimate_tokens(reply_text)
-        usage_est = {"input_tokens": in_est, "output_tokens": out_est, "total_tokens": in_est + out_est}
+        usage_est = correction_cost.usage(labeled_prompt, reply_text)
 
+        if turn is not None and turn.server_notice == "orbit_daily_limit":
+            from .dot_limits import remember
+
+            remember(getattr(self.ledger, "codex_home", None), turn.server_notice, turn.text)
         fields = dict(
             response_id=response_id,
             turn_ms=int((time.monotonic() - started) * 1000),
@@ -488,6 +502,8 @@ class ProjectSessionManager:
         allow_cross_profile: bool = False,
         response_id: str | None = None,
         room_accounting: RoomAccounting | None = None,
+        protocol: Turn | None = None,
+        room_uploads: RoomUploads | None = None,
         resolved_settings: bool = False,
         model_alias: str | None = None,
         timeout: float = DEFAULT_PROJECT_TIMEOUT,
@@ -501,6 +517,8 @@ class ProjectSessionManager:
     ) -> dict[str, Any]:
         """Run one isolated turn inside `project_id`, serialized per-project and parallel across projects."""
         pid = validate_project_id(project_id)
+        if room_uploads is not None and (plane != "room" or room_uploads.project_id != pid):
+            raise ValidationError("Room uploads require the selected room project without failover.")
         if not prompt or not prompt.strip():
             raise ValidationError("prompt is required.")
         if plane not in ("subagent", "room"):
@@ -563,6 +581,8 @@ class ProjectSessionManager:
             if plane == "room":
                 return self._run_room_turn(
                     room_accounting=room_accounting,
+                    protocol=protocol,
+                    room_uploads=room_uploads,
                     response_id=response_id,
                     project_id=pid,
                     prompt=prompt,
@@ -580,6 +600,7 @@ class ProjectSessionManager:
                     check_dot_tier(effective_tier)
                     return self._run_room_turn(
                         room_accounting=room_accounting,
+                        protocol=protocol,
                         response_id=response_id,
                         project_id=pid,
                         prompt=prompt,
@@ -677,6 +698,7 @@ class ProjectSessionManager:
                     check_dot_tier(effective_tier)
                     return self._run_room_turn(
                         room_accounting=room_accounting,
+                        protocol=protocol,
                         response_id=response_id,
                         project_id=pid,
                         prompt=prompt,

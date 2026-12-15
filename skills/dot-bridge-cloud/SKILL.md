@@ -2,14 +2,14 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=2a72f2abdd98fb9170e4c6ff4380492b48553d1e840c0956109eb1ee37c77a6a -->
+<!-- bridge-sha256: PinnedSha256=78b25deb70837cf151ccedecd729cba88d95cf0a329c70aa074aaa908fd9b273 -->
 
 # dot-bridge-cloud
 
 Read this index before choosing a tool. Check tools/list and agent_capabilities when offered. Verify profile, route, fallback, credits, model, effort and file roots. Run operator commands on the gateway host. Workers use their own shell.
-- dot-bridge: Client delegation, agent_spawn, waits, results, recovery and close.
-- dot-bridge-operator: Gateway, room messages, projects, recorder, logs, doctor, usage and acceptance.
-- dot-bridge-cloud: Managed workers, slots, keep-alive, env, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
+- dot-bridge: Delegation, agent_spawn and media. Check progress, needs_input, steering, recovery and close.
+- dot-bridge-operator: Gateway, Messages, pools, hedging and echo. Fleet, rooms, logs, doctor and usage.
+- dot-bridge-cloud: Managed slots, env start, transfers, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
@@ -54,6 +54,17 @@ dot_bridge tailnet reap --tailscale-oauth-file FILE --dry-run
 Verify removal.
 If leave is unverified, check the node separately before retrying. Review the reap count before deleting anything.
 
+## Compute without model calls
+
+Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket from Dot models.
+Substitute the returned worker for HANDLE. Verify running state before exec.
+For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
+Always finish with `dot_bridge env stop --worker HANDLE` and check for deletion.
+
+Only the full destructive set exposes env_start and env_stop.
+Doctor and env gc retire every recorded draft, even an active draft.
+Export named outputs before release and check the SHA-256 digest. Restore via files.
+
 ## Command reference
 
 Run on the operator host. Replace sample IDs, folders and filenames before use. Read the selected profile first.
@@ -92,6 +103,38 @@ dot_bridge --help
 
 ```sh
 dot_bridge env --help
+```
+
+### env start
+
+`Start managed compute without a model turn.`
+
+```sh
+dot_bridge env start
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--draft` | `draft StoreTrue arity 0, default False` | `Threadless owned-config draft. Doctor and env gc discard it.` |
+
+### env stop
+
+`Close and verify a standalone environment.`
+
+```sh
+dot_bridge env stop --worker HANDLE
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None, required` | `Handle returned by env start.` |
+
+### env gc
+
+`Discard all local drafts and retry unfinished cleanup.`
+
+```sh
+dot_bridge env gc
 ```
 
 ### env status
@@ -435,6 +478,8 @@ dot_bridge cloudenv select base
 
 ## Negotiated MCP tools
 
+Replace HANDLE with the worker value from env_start.
+
 Use tools/list before calling. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
 HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
@@ -465,6 +510,16 @@ Required inputs are `path`.
 
 Check availability for `output_bytes_cap, path, target, worker`.
 
+### env_start
+
+`Start managed compute without a model turn. Use worker on direct calls and env_stop.`
+
+`env_start({"draft": false})`
+
+Required inputs are `none`.
+
+Check availability for `draft`.
+
 ### env_status
 
 `Status, phase, shell and working directory of a cloud environment (also target=pc).`
@@ -474,6 +529,16 @@ Check availability for `output_bytes_cap, path, target, worker`.
 Required inputs are `none`.
 
 Check availability for `target, worker`.
+
+### env_stop
+
+`Archive or discard a standalone environment and verify termination.`
+
+`env_stop({"worker": "HANDLE"})`
+
+Required inputs are `worker`.
+
+Check availability for `worker`.
 
 ### env_write
 

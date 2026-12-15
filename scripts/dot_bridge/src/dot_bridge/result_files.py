@@ -33,6 +33,8 @@ import re
 import secrets
 import stat
 import sys
+import threading
+import time
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -527,7 +529,6 @@ def file_blocks(text: str) -> list[FileBlock]:
     if len(text) > MAX_PARSE_CHARS:
         raise ResultFileError(f"The answer is over {MAX_PARSE_CHARS} characters. Request a smaller answer or page it.")
     blocks = []
-    malformed = False
     path = fence = None
     start = pos = 0
     while pos < len(text):
@@ -555,8 +556,8 @@ def file_blocks(text: str) -> list[FileBlock]:
                     raise ResultFileError(f"END FILE does not match {path!r}.")
             else:
                 bare = _bare(line)
-                if bare.startswith("===") and bare.lstrip("=").lstrip().startswith(("FILE:", "END FILE")):
-                    malformed = True
+                if re.match(r"^={2,}\s*(?:file\b|end\s*file\b|end\s*=)", bare, re.IGNORECASE):
+                    raise ResultFileError("Malformed or overlong FILE marker.")
                 if path is None and (opened := FENCE_OPEN.match(bare)):
                     info = opened.group("info").strip()
                     if FENCE_LABEL.search(info):
@@ -577,11 +578,172 @@ def file_blocks(text: str) -> list[FileBlock]:
         raise ResultFileError("Unterminated file fence. Request the complete file again.")
     if path is not None:
         raise ResultFileError(f"Missing END FILE for {path!r}. Request the complete file again.")
-    if malformed and blocks:
-        raise ResultFileError("Malformed or overlong FILE marker.")
     return blocks
 
 
 def extract_files(text: str) -> list[tuple[str, str]]:
     """Return complete (path, content) pairs."""
     return [(block.path, block.content) for block in file_blocks(text)]
+
+
+# Run in the managed Linux guest. Open every component relative to the previous
+# directory descriptor. The digest and bytes come from the very same file.
+_CAPTURE = """
+import base64, hashlib, os, stat, sys
+offset, chunk, path, cap = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+flags = os.O_RDONLY | os.O_NOFOLLOW
+parent = os.open('/workspace', flags | os.O_DIRECTORY)
+*folders, leaf = path.split('/')
+for name in folders:
+    parent = os.open(name, flags | os.O_DIRECTORY, dir_fd=parent)
+fd = os.open(leaf, flags | os.O_NONBLOCK, dir_fd=parent)
+st = os.fstat(fd)
+if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > cap:
+    sys.exit(1)
+with os.fdopen(fd, 'rb') as f:
+    data = f.read(cap+1)
+    after = os.fstat(fd)
+if len(data) != st.st_size or st.st_ctime_ns != after.st_ctime_ns:
+    sys.exit(1)
+print(hashlib.sha256(data).hexdigest(), base64.b64encode(data[offset:offset+chunk]).decode())
+"""
+
+
+def capture_outputs(session, paths):
+    from .cloud_env import EnvService
+    from .media import MAX_FILE_BYTES, MAX_TOTAL_BYTES, decode_base64
+
+    pool = session.pool
+    binding = session.binding()
+    target = pool._managed_target(session)
+    if not target:
+        raise ResultFileError("No verified container for output.")
+    service = EnvService(pool.asb)
+    remaining = MAX_TOTAL_BYTES
+    results = []
+    for path in paths:
+        name = "/".join(check_relative(path))
+        cap = min(MAX_FILE_BYTES, remaining)
+        # Keep each ExecuteCommand below the guest's output limit. Each
+        # chunk carries the digest of the entire file, so replacement or
+        # truncation between reads fails verification.
+        chunk = 512 * 1024
+        data = bytearray()
+        expected = None
+        while True:
+            res = service.execute(
+                target,
+                ["/usr/bin/python3", "-I", "-S", "-c", _CAPTURE, str(len(data)), str(chunk), name, str(cap)],
+                cwd="/workspace",
+                output_bytes_cap=4 * ((chunk + 2) // 3) + 100,
+            )
+            sha, sep, encoded = res["stdout"].rstrip("\r\n").partition(" ")
+            if res["exit_code"] != 0 or not sep:
+                raise ResultFileError("Cannot safely capture managed output.")
+            part = decode_base64(encoded) if encoded else b""
+            if expected is None:
+                expected = sha
+            if sha != expected or len(part) > chunk or len(data) + len(part) > cap:
+                raise ResultFileError("Managed output digest or length mismatch.")
+            data.extend(part)
+            if hashlib.sha256(data).hexdigest() == expected:
+                break
+            if len(part) < chunk or len(data) >= cap:
+                raise ResultFileError("Managed output digest or length mismatch.")
+        remaining -= len(data)
+        results.append((name, bytes(data)))
+    if pool._managed_target(session) != target or session.binding() != binding:
+        raise ResultFileError("Output target changed.")
+    return results
+
+
+class TurnArtifacts:
+    """Bounded private team cache. Never follow a path or URI from an answer."""
+
+    def __init__(self, session, home):
+        from .artifacts import ArtifactStore
+
+        self.lock = threading.Lock()
+        self.store = ArtifactStore()
+        self.session = session
+        self.account = str(home)
+        self.entries = {}
+
+    def scope(self, generation, turn, helper):
+        return self.store.scope(f"{self.session}:{generation}:{turn}:{helper}", self.account)
+
+    def collect(self, row, helper, images, outputs=()):
+        from .artifacts import TTL_SECONDS
+        from .media import MediaError, binary_part, validate_parts
+
+        generation, turn = row["id"], row["turn"]
+        scope = self.scope(generation, turn, helper)
+        items = []
+        for image in images:
+            metadata = image["artifact"]
+            record = scope.get(metadata["id"], purpose="generated")
+            if metadata["sha256"] != record.sha256:
+                raise ResultFileError("Generated image digest mismatch.")
+            items.append((record.id + "-" + record.metadata()["filename"], record.data, record.mime))
+        inspected = []
+        for name, data in outputs:
+            mime = "application/octet-stream"
+            if data:
+                try:
+                    part = binary_part(data)
+                except MediaError as exc:
+                    if exc.code != "unsupported_media":
+                        raise
+                else:
+                    inspected.append(part)
+                    mime = part.mime
+            items.append((name, data, mime))
+        validate_parts(inspected)
+        manifest = []
+        with self.lock:
+            now = time.monotonic()
+            self.entries = {k: v for k, v in self.entries.items() if v[0] > now}
+            total = sum(len(v[-1]) for v in self.entries.values()) + sum(len(data) for _, data, _ in items)
+            if total > 128 * 1024 * 1024 or len(self.entries) + len(items) > 256:
+                raise ResultFileError("Artifact cache full. Close finished workers.")
+            for path, data, mime in items:
+                entry = dict(
+                    id=secrets.token_hex(16),
+                    path=path,
+                    bytes=len(data),
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    mimeType=mime,
+                    assignment=helper,
+                )
+                self.entries[entry["id"]] = (now + TTL_SECONDS, generation, turn, entry.copy(), data)
+                manifest.append(entry)
+        return manifest
+
+    def read(self, page, item):
+        with self.lock:
+            found = self.entries.get(item["id"])
+            if (
+                not found
+                or found[0] <= time.monotonic()
+                or found[1:4] != (page["generation_id"], page["turn"], item)
+                or hashlib.sha256(found[-1]).hexdigest() != item["sha256"]
+            ):
+                raise ResultFileError("Artifact unavailable in this session or expired.")
+            return found[-1]
+
+    def drop(self, generation=None):
+        with self.lock:
+            self.entries = {k: v for k, v in self.entries.items() if generation and v[1] != generation}
+        if not generation:
+            self.store.close()
+
+    def export(self, page, writer, base, overwrite):
+        files = []
+        batch = bool(page.get("assignments"))
+        for item in page.get("artifacts", []):
+            path = (item["assignment"] + "/" if batch else "") + item["path"]
+            files.append((path, self.read(page, item)))
+        _validated_names(files, base)
+        for path, _ in files:
+            writer.target(path, base, overwrite=overwrite)
+        return [writer.write(path, data, base=base, overwrite=overwrite) for path, data in files]

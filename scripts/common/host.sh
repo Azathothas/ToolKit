@@ -453,13 +453,13 @@ facts_json() {
     "$(json_str "$OS_CODENAME")" "$(json_str "$OS_PRETTY")"
   printf '"arch":%s,"kernel":%s,"cpus":%s,"mem_mb":%s,"virt":%s,"kvm":%s,' \
     "$(json_str "$ARCH")" "$(json_str "$KERNEL")" "$NCPU" "$MEM_MB" "$(json_str "$VIRT")" \
-    "$([ "$KVM" = 1 ] && echo true || echo false)"
+    "$(if [ "$KVM" = 1 ]; then echo true; else echo false; fi)"
   printf '"root_mb":%s,"data_dir":%s,"default_if":%s,"ipv6_global":%s,"swap_mb":%s,' \
     "$ROOT_SIZE_MB" "$(json_str "$DATA_DIR")" "$(json_str "$DEF_IF")" \
-    "$([ "$HAS_V6" = 1 ] && echo true || echo false)" \
+    "$(if [ "$HAS_V6" = 1 ]; then echo true; else echo false; fi)" \
     "$(awk 'NR > 1 {s += $3} END {print int(s / 1024)}' /proc/swaps)"
   printf '"zswap":%s,"zswap_compressor":%s}\n' \
-    "$([ -d /sys/module/zswap ] && echo true || echo false)" \
+    "$(if [ -d /sys/module/zswap ]; then echo true; else echo false; fi)" \
     "$(json_str "$(cat /sys/module/zswap/parameters/compressor 2>/dev/null || true)")"
 }
 
@@ -2881,7 +2881,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'dev=$(ip -4 route show default | sed -n "s/.* dev \\([^ ]*\\).*/\\1/p" | head -n 1); [ -n "$dev" ] && /usr/sbin/ethtool -K "$dev" rx-udp-gro-forwarding on rx-gro-list off || true'
+ExecStart=/bin/sh -c 'dev=$(ip -4 route show default | sed -n "s/.* dev \\([^ ]*\\).*/\\1/p" | head -n 1); if [ -n "$dev" ]; then /usr/sbin/ethtool -K "$dev" rx-udp-gro-forwarding on rx-gro-list off || true; fi'
 
 [Install]
 WantedBy=multi-user.target
@@ -3122,7 +3122,7 @@ report_json() {
     if [ "$rj_first" = 1 ]; then rj_first=0; else printf ','; fi
     printf '{"unit":%s,"status":%s,"detail":%s}' "$(json_str "$rj_u")" "$(json_str "$rj_s")" "$(json_str "$rj_n")"
   done < "$RESULTS_FILE"
-  printf '],"reboot":%s,"reboot_reasons":[' "$([ "$REBOOT" = required ] && echo true || echo false)"
+  printf '],"reboot":%s,"reboot_reasons":[' "$(if [ "$REBOOT" = required ]; then echo true; else echo false; fi)"
   rj_first=1
   while IFS= read -r rj_r; do
     if [ "$rj_first" = 1 ]; then rj_first=0; else printf ','; fi

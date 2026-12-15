@@ -307,3 +307,119 @@ def _find_by_codex_home(profiles: tuple[ProfileInfo, ...], codex_home: Path) -> 
         if _paths_equal(prof.codex_home, codex_home):
             return prof
     return None
+
+
+@dataclass(frozen=True)
+class Member:
+    """Only the operator's pool resolver may construct a cross-home target."""
+
+    profile: ProfileContext
+    account: str
+
+    def verify_account(self, account_id: str) -> None:
+        """Detect a different login on an already resolved member's client."""
+        from hashlib import sha256
+
+        if not account_id or sha256(account_id.strip().casefold().encode()).hexdigest() != self.account:
+            raise ProfileIsolationError("The configured Dot account changed. Reload the pool.")
+
+
+@dataclass(frozen=True)
+class PoolConfig:
+    id: str
+    revision: str
+    members: tuple[Member, ...]
+    principals: frozenset[str]
+    probe: bool
+    root: Path
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValidationError("Duplicate field in Dot pool configuration.")
+    return obj
+
+
+def _labels(values: Any) -> list[str]:
+    if (
+        not isinstance(values, list)
+        or not values
+        or not all(isinstance(v, str) and v and v == v.strip() and v != "*" for v in values)
+    ):
+        raise ValidationError("Dot pool members and principals must be nonempty lists of explicit names.")
+    if len(set(values)) != len(values):
+        raise ValidationError("Duplicate Dot pool entry.")
+    return values
+
+
+def _pool_member(base: ProfileContext, name: str) -> Member:
+    from hashlib import sha256
+
+    from .auth import load_auth_file
+    from .errors import AuthError
+
+    matches = [p for p in base.discovered if any(name.casefold() == label.casefold() for label in (p.name, *p.aliases))]
+    if len(matches) != 1 or not matches[0].codex_home.is_dir():
+        raise ProfileIsolationError("Unknown, ambiguous or missing Dot pool profile.")
+    info = matches[0]
+    home = info.codex_home.resolve(strict=True)
+    try:
+        creds = load_auth_file(home)
+    except AuthError:
+        raise ProfileIsolationError("Cannot identify the signed-in Dot pool account.") from None
+    account = creds.account_id.strip().casefold()
+    claim = creds.claims.chatgpt_account_id
+    if not account or (claim and claim.strip().casefold() != account):
+        raise ProfileIsolationError("Inconsistent Dot pool account identity.")
+    # Do not inherit the server's allow_cross_profile flag, profile index or aliases.
+    ctx = ProfileContext(info.name, home, "dot-pool", info.email, home, discovered=(info,))
+    return Member(ctx, sha256(account.encode()).hexdigest())
+
+
+def load_dot_pool(base: ProfileContext, pool_id: str | None) -> PoolConfig | None:
+    """Freeze an explicitly consented pool once at startup, independent of caller overrides."""
+    from hashlib import sha256
+
+    if pool_id is None:
+        return None
+    folder = base.codex_home / ".dot_bridge"
+    try:
+        pools = json.loads(
+            (folder / "dot-pools.json").read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields
+        )
+    except (OSError, ValueError):
+        raise ValidationError("Cannot read Dot pool configuration.") from None
+    if not isinstance(pools, list):
+        raise ValidationError("Expected an array of Dot pools.")
+    ids: set[str] = set()
+    selected = None
+    for entry in pools:
+        if not isinstance(entry, dict) or entry.keys() - {"id", "members", "principals", "share_history", "probe"}:
+            raise ValidationError("Invalid Dot pool fields.")
+        label = _labels([entry.get("id")])[0]
+        if label.casefold() in ids:
+            raise ValidationError("Duplicate Dot pool id.")
+        ids.add(label.casefold())
+        if label == pool_id:
+            selected = entry
+    if selected is None or selected.get("share_history") is not True:
+        raise ProfileIsolationError("An explicit Dot pool and share_history=true consent are required.")
+    probe = selected.get("probe", False)
+    if not isinstance(probe, bool):
+        raise ValidationError("Dot pool probe must be boolean.")
+    principals = frozenset(_labels(selected.get("principals")))
+    if "loopback-anon" in principals:
+        raise ProfileIsolationError("Dot pools require authenticated principals.")
+    names = _labels(selected.get("members"))
+    if any(name.casefold() in ids for name in names):
+        raise ProfileIsolationError("Nested Dot pools are not allowed.")
+    members = tuple(_pool_member(base, name) for name in names)
+    homes = [m.profile.codex_home for m in members]
+    if len(set(homes)) != len(homes) or len({m.account for m in members}) != len(members):
+        raise ProfileIsolationError("Dot pool members must have distinct homes and accounts.")
+    identities = [(m.profile.name, os.path.normcase(str(m.profile.codex_home)), m.account) for m in members]
+    revision = sha256(json.dumps([pool_id, identities, sorted(principals), probe]).encode()).hexdigest()
+    return PoolConfig(
+        pool_id, revision, members, principals, probe, folder / "pools" / sha256(pool_id.encode()).hexdigest()
+    )

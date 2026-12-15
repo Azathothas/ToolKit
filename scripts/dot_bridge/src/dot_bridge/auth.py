@@ -22,6 +22,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -144,7 +145,28 @@ class AuthCredentials:
     refresh_token: str | None = field(repr=False)
     claims: JwtClaims
     auth_path: Path
-    last_refresh_days: float | None = None
+    last_refresh_days: float | None = field(default=None, compare=False)
+    last_refresh_at: float | None = None
+
+    def refresh_age_seconds(self, now: float) -> float | None:
+        # last_refresh is written on the local clock. Never turn a future date
+        # into evidence of a fresh login, or round up when deciding to rotate.
+        return _age_seconds(self.last_refresh_at, now)
+
+    @property
+    def last_refresh_status(self) -> str:
+        if self.last_refresh_days is not None:
+            return "known"
+        return "unknown" if self.last_refresh_at is None else "clock_skew"
+
+    @property
+    def last_refresh_advisory(self) -> str:
+        if self.last_refresh_status == "unknown":
+            return "Credential age is unknown. No usable last_refresh timestamp was recorded."
+        days = self.last_refresh_days
+        if days is None:
+            return "Credential age is uncertain. Check the system clock and the last_refresh timestamp."
+        return f"Credentials were last refreshed {days:.2f} days ago. The sign-in lifetime is unknown."
 
     def to_safe_dict(self) -> dict[str, Any]:
         return {
@@ -152,6 +174,9 @@ class AuthCredentials:
             "account_id": self.account_id,
             "has_access_token": bool(self.access_token),
             "has_refresh_token": bool(self.refresh_token),
+            "last_refresh_days": self.last_refresh_days,
+            "last_refresh_status": self.last_refresh_status,
+            "last_refresh_advisory": self.last_refresh_advisory,
             "claims": self.claims.to_safe_dict(),
         }
 
@@ -217,9 +242,20 @@ def extract_claims(access_token: str, id_token: str | None = None) -> JwtClaims:
     )
 
 
-def _refresh_age(value: Any) -> float | None:
-    days = _compute_days_until(value) if isinstance(value, str) else None
-    return max(0.0, -days) if days is not None else None
+def _age_seconds(timestamp: float | None, now: float) -> float | None:
+    if timestamp is None or timestamp > now or server_clock_offset():
+        return None
+    return now - timestamp
+
+
+def _refresh_timestamp(value: Any) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+        return parsed.timestamp() if parsed.tzinfo is not None else None
+    except (ValueError, OSError, OverflowError):
+        return None
 
 
 def load_auth_file(codex_home: Path) -> AuthCredentials:
@@ -256,13 +292,16 @@ def _credentials(raw: Any, auth_path: Path) -> AuthCredentials:
     if not account_id:
         raise AuthError(f"No account_id found in {auth_path} or access token claims.")
 
+    timestamp = _refresh_timestamp(raw.get("last_refresh"))
+    age = _age_seconds(timestamp, time.time())
     return AuthCredentials(
         access_token=access_token.strip(),
         account_id=account_id.strip(),
         refresh_token=refresh_token.strip() if refresh_token else None,
         claims=claims,
         auth_path=auth_path,
-        last_refresh_days=_refresh_age(raw.get("last_refresh")),
+        last_refresh_at=timestamp,
+        last_refresh_days=None if age is None else round(age / 86400, 2),
     )
 
 
@@ -291,12 +330,7 @@ class _RefreshDocument(dict):
             owner = _credentials(raw, self.path)
         except (ValueError, AuthError, OverflowError) as exc:
             raise _login_changed() from exc
-        if (owner.account_id, owner.access_token, owner.refresh_token, owner.claims) != (
-            current.account_id,
-            current.access_token,
-            current.refresh_token,
-            current.claims,
-        ):
+        if owner != current:
             raise _login_changed()
         super().__init__(raw)
 
@@ -345,6 +379,25 @@ def _check_rotation_owner(current: AuthCredentials, stored: dict, reply: dict) -
         raise BackendError("OAuth returned credentials for a different account or user.", status_code=502)
 
 
+@dataclass(eq=False)
+class _IdleWatch:
+    stop: threading.Event
+    monotonic: Callable[[], float]
+    last_use: float
+
+
+@dataclass(frozen=True)
+class _IdleAttempt:
+    observed: AuthCredentials
+    stop: threading.Event
+    ready: Callable[[], bool]
+
+    def eligible(self, current: AuthCredentials) -> bool:
+        # Include the account, refresh credential and precise timestamp, even
+        # when an external login reused the access token or is already expired.
+        return not self.stop.is_set() and current == self.observed and self.ready()
+
+
 class _Flight:
     __slots__ = ("done", "error", "result")
 
@@ -359,6 +412,7 @@ class _Flight:
 # threads of one process share a refresh instead of queueing a codex child each.
 _FLIGHTS_LOCK = threading.Lock()
 _FLIGHTS: dict[str, _Flight] = {}
+_IDLE_WATCHES: dict[str, set[_IdleWatch]] = {}
 _COOLDOWN_UNTIL: dict[str, float] = {}
 FLIGHT_WAIT_SECONDS = 120.0
 PROACTIVE_REFRESH_SECONDS = EXPIRY_SKEW_SECONDS
@@ -552,13 +606,42 @@ class AuthManager:
         wait = DESKTOP_ROTATION_WAIT_SECONDS if desktop_wait_seconds is None else desktop_wait_seconds
         self.desktop_wait_seconds = max(0.0, float(wait))
         self.last_refresh: dict[str, Any] | None = None
-        self._key = os.path.normcase(str(Path(codex_home).expanduser().absolute()))
+        self._key = os.path.normcase(str(Path(codex_home).expanduser().resolve()))
 
     def _now(self) -> float:
         """The server's idea of now, as far as it was measured; the local clock otherwise."""
         return self._clock() + server_clock_offset()
 
+    @contextmanager
+    def _watch_idle(self, stop: threading.Event):
+        """Observe use across this listener's clients without creating a usage file."""
+        watch = _IdleWatch(stop, self._monotonic, self._monotonic())
+        with _FLIGHTS_LOCK:
+            _IDLE_WATCHES.setdefault(self._key, set()).add(watch)
+        try:
+            yield watch
+        finally:
+            with _FLIGHTS_LOCK:
+                watches = _IDLE_WATCHES[self._key]
+                watches.remove(watch)
+                if not watches:
+                    del _IDLE_WATCHES[self._key]
+
+    def _note_use(self) -> None:
+        with _FLIGHTS_LOCK:
+            for watch in _IDLE_WATCHES.get(self._key, ()):
+                watch.last_use = watch.monotonic()
+
+    def _refresh_idle(self, idle: _IdleAttempt) -> AuthCredentials | None:
+        """Never queue background work behind another refresh or bypass its cooldown."""
+        with _FLIGHTS_LOCK:
+            if self._key in _FLIGHTS or self._monotonic() < _COOLDOWN_UNTIL.get(self._key, -math.inf):
+                return None
+            flight = _FLIGHTS[self._key] = _Flight()
+        return self._lead(flight, idle.observed.access_token, "forced", idle=idle)
+
     def read(self, *, refresh_if_expired: bool = True) -> AuthCredentials:
+        self._note_use()
         creds = load_auth_file(self.codex_home)
         if not refresh_if_expired:
             return creds
@@ -598,6 +681,7 @@ class AuthManager:
         A thread that finds a refresh in flight waits and reuses its result or error,
         unless that result is the very token this caller was refused with.
         """
+        self._note_use()
         deadline = current_deadline()
         for _ in range(2):
             if deadline is not None and deadline <= time.monotonic():
@@ -609,7 +693,9 @@ class AuthManager:
                     flight = _FLIGHTS[self._key] = _Flight()
             assert flight is not None
             if leader and deadline is None:
-                return self._lead(flight, previous_access_token, refresh_reason)
+                result = self._lead(flight, previous_access_token, refresh_reason)
+                assert result is not None  # Only idle leaders can yield before dispatch.
+                return result
             if leader:
                 # Callers can leave while the owner finishes persisting a single-use rotation.
                 thread = threading.Thread(
@@ -648,13 +734,29 @@ class AuthManager:
                 # _lead publishes the original failure to all waiters.
                 return
 
-    def _lead(self, flight: _Flight, previous_access_token: str | None, refresh_reason: str) -> AuthCredentials:
+    def _lead(
+        self,
+        flight: _Flight,
+        previous_access_token: str | None,
+        refresh_reason: str,
+        *,
+        idle: _IdleAttempt | None = None,
+    ) -> AuthCredentials | None:
         try:
-            flight.result = self._refresh_locked(previous_access_token, refresh_reason)
+            flight.result = self._refresh_locked(previous_access_token, refresh_reason, idle=idle)
+            if flight.result is None:
+                # An idle attempt yielded to activity. Foreground waiters elect
+                # a new leader instead of accepting a skipped rotation.
+                return None
+            self._note_use()
             with _FLIGHTS_LOCK:
                 _COOLDOWN_UNTIL.pop(self._key, None)
             return flight.result
         except BaseException as exc:
+            if isinstance(exc, AuthError) and exc.code == "reauth_required":
+                with _FLIGHTS_LOCK:
+                    for watch in _IDLE_WATCHES.get(self._key, ()):
+                        watch.stop.set()
             # Waiting threads get the leader's error; an interrupt stays with the leader's thread.
             flight.error = (
                 exc
@@ -678,23 +780,32 @@ class AuthManager:
             raise BackendError("Token refresh timed out.", status_code=504)
         return min(limit, remaining)
 
-    def _refresh_locked(self, previous_access_token: str | None, refresh_reason: str) -> AuthCredentials:
+    def _refresh_locked(
+        self, previous_access_token: str | None, refresh_reason: str, *, idle: _IdleAttempt | None = None
+    ) -> AuthCredentials | None:
         """Uses dot_bridge_refresh.lock around the app-server steps so the child `codex`
         process can freely acquire `$CODEX_HOME/auth.lock` without self-deadlocking.
         Acquires `$CODEX_HOME/auth.lock` strictly inside direct OAuth (`_refresh_direct_oauth`).
         """
-        self.codex_home.mkdir(parents=True, exist_ok=True)
+        if not idle:
+            self.codex_home.mkdir(parents=True, exist_ok=True)
         coord_lock = self.codex_home / "dot_bridge_refresh.lock"
         try:
-            with FileLock(str(coord_lock), timeout=self._remaining()):
+            with FileLock(str(coord_lock), timeout=0 if idle else self._remaining()):
                 self._remaining()
-                return self._refresh_strategies(previous_access_token, refresh_reason)
+                return self._refresh_strategies(previous_access_token, refresh_reason, idle=idle)
         except FileLockTimeout as exc:
+            if idle:
+                return None
             raise AuthError("Another process holds the token refresh lock. Retry later.", code="refresh_busy") from exc
 
-    def _refresh_strategies(self, previous_access_token: str | None, refresh_reason: str) -> AuthCredentials:
+    def _refresh_strategies(
+        self, previous_access_token: str | None, refresh_reason: str, *, idle: _IdleAttempt | None = None
+    ) -> AuthCredentials | None:
         # Re-read after acquiring lock: Codex CLI or another worker may already have rotated auth.json.
         current = load_auth_file(self.codex_home)
+        if idle and not idle.eligible(current):
+            return None
         if (
             previous_access_token
             and current.access_token != previous_access_token
@@ -708,20 +819,24 @@ class AuthManager:
         for index, candidate in enumerate(candidates):
             self._remaining()
             if index == 1 and urgent:
-                waited = self._wait_for_external_rotation(previous_access_token, attempts)
+                waited = self._wait_for_external_rotation(previous_access_token, attempts, idle=idle)
                 if waited is not None:
                     return self._succeeded(waited, "desktop_rotation", None, attempts)
             self._remaining()
+            if idle and not idle.eligible(load_auth_file(self.codex_home)):
+                return None
             refreshed = self._try_app_server(candidate, previous_access_token, attempts)
             if refreshed is not None:
                 return self._succeeded(refreshed, "app_server", candidate.source, attempts)
         self._remaining()
         if len(candidates) <= 1 and urgent:
-            waited = self._wait_for_external_rotation(previous_access_token, attempts)
+            waited = self._wait_for_external_rotation(previous_access_token, attempts, idle=idle)
             if waited is not None:
                 return self._succeeded(waited, "desktop_rotation", None, attempts)
 
         self._remaining()
+        if idle and idle.stop.is_set():
+            return None
         # Direct OAuth requires explicit opt-in even if `codex` is absent, preventing
         # accidental consumption of Codex CLI's rotating refresh_token.
         if not self.allow_direct_refresh:
@@ -751,9 +866,11 @@ class AuthManager:
             )
 
         auth_lock = self.codex_home / "auth.lock"
-        with FileLock(str(auth_lock), timeout=self._remaining()):
+        with FileLock(str(auth_lock), timeout=0 if idle else self._remaining()):
             self._remaining()
             latest = load_auth_file(self.codex_home)
+            if idle and not idle.eligible(latest):
+                return None
             if (
                 previous_access_token
                 and latest.access_token != previous_access_token
@@ -823,6 +940,9 @@ class AuthManager:
             )
         except AuthError as exc:
             attempts.append(dict(attempt, outcome=exc.code))
+            if exc.code == "reauth_required":
+                self._report("failed", None, None, attempts)
+                raise
             return None
         outcome = _account_reply_outcome(replies)
         if outcome != "ok":
@@ -857,7 +977,7 @@ class AuthManager:
         return None
 
     def _wait_for_external_rotation(
-        self, previous_access_token: str | None, attempts: list[dict[str, Any]]
+        self, previous_access_token: str | None, attempts: list[dict[str, Any]], *, idle: _IdleAttempt | None = None
     ) -> AuthCredentials | None:
         """Codex Desktop refreshes the shared auth.json on its own; give it a bounded chance."""
         if self.desktop_wait_seconds <= 0:
@@ -866,7 +986,12 @@ class AuthManager:
         wait = self._remaining(self.desktop_wait_seconds)
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
-            time.sleep(min(DESKTOP_ROTATION_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+            delay = min(DESKTOP_ROTATION_POLL_SECONDS, max(0.0, deadline - time.monotonic()))
+            if idle:
+                if idle.stop.wait(delay) or not idle.ready():
+                    return None
+            else:
+                time.sleep(delay)
             if _auth_stamp(self.codex_home) == before:
                 continue
             rotated = self._rotated(previous_access_token, before)

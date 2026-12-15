@@ -124,8 +124,8 @@ def test_codex_capture_tool_loop_and_next_turn_stay_on_one_worker(harness):
     resp2 = completed(r2)
     assert resp2["output_text"] == "Done: CAPTURE-OK"
     assert resp2["usage"]["input_tokens"] == 900
-    # The window is confirmed by the first usage signal: after these headers, before the log line.
-    assert r2.headers["x-dot-bridge-context-window"] == "unconfirmed"
+    # The first usage signal can arrive during durable receipt publication, before headers.
+    assert r2.headers["x-dot-bridge-context-window"] in ("unconfirmed", "828400")
     assert harness.log(2)[-1]["confirmed_context_window"] == "828400"
     assert asb.responses == [("r1", True, "CAPTURE-OK")]
     assert len(asb.added) == 1 and len(asb.forks) == 1
@@ -205,25 +205,27 @@ def test_prefix_mismatch_starts_a_new_generation_with_a_transcript(harness):
     assert harness.log(2)[-1]["mode"] == "bootstrap"
 
 
-def test_gateway_restart_between_tool_call_and_output_runs_a_flagged_recovery_turn(harness):
+def test_gateway_restart_between_tool_call_and_output_reattaches(harness):
     asb = harness.asb
     codex_turn_script(asb)
     cap = fixture("codex_turn_request.json")
     resp = completed(harness.post("/v1/responses", cap["body"], cap["headers"]))
     call = resp["output"][-1]
     harness.restart()
-    asb.script = lambda thread, turn, text: [
-        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="recovered"),
-        done(thread, turn),
-    ]
+    # Real Attach replays the thread. Simulate that on the replacement reader only.
+    attach = asb.attach
+
+    def replay(tid, **kw):
+        yield from asb.script(tid, asb.added[0]["turn"], "")
+        yield from attach(tid, **kw)
+
+    asb.attach = replay
     r = harness.post("/v1/responses", follow_up(cap["body"], call, "TOOL-RESULT-42"), cap["headers"])
-    assert completed(r)["output_text"] == "recovered"
-    assert len(asb.forks) == 1, "the restarted gateway must adopt the same worker"
-    assert asb.added[-1]["thread"] == asb.added[0]["thread"]
-    assert "previous turn was cut off" in asb.added[-1]["text"] and "TOOL-RESULT-42" in asb.added[-1]["text"]
-    assert asb.interrupts, "the dangling server turn is interrupted first"
-    last = harness.log(2)[-1]
-    assert last["mode"] == "recovery" and last["recovery"] is True
+    assert completed(r)["output_text"] == "Done: CAPTURE-OK"
+    assert len(asb.forks) == len(asb.added) == 1
+    assert asb.responses == [("r1", True, "TOOL-RESULT-42")]
+    assert not asb.interrupts
+    assert harness.log(2)[-1]["mode"] == "continue"
 
 
 def test_stateless_chat_client_tool_loop_binds_by_history_prefix(harness):
@@ -270,7 +272,7 @@ def test_previous_response_id_continues_the_bound_worker(harness):
 @pytest.mark.parametrize(
     ("fallback", "route", "status"),
     # A subagent fallback (Codex credits) is refused at startup: see test_credit_policy.py.
-    [("none", None, 429), ("room", "room", 200)],
+    [("none", None, 503), ("room", "room", 200)],
 )
 def test_admission_refusal_is_a_real_status_or_a_reported_fallback(tmp_path, fallback, route, status):
     h = Harness(tmp_path, fallback_plane=fallback)
@@ -285,7 +287,8 @@ def test_admission_refusal_is_a_real_status_or_a_reported_fallback(tmp_path, fal
         h.asb.add_user_message = refuse_forks
         r = h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hi", "stream": True})
         assert r.status_code == status
-        if status == 429:
+        if status == 503:
+            assert int(r.headers["retry-after"]) >= 1
             assert r.headers["content-type"].startswith("application/json")
             assert r.json()["error"]["code"] == "dot_worker_limit"
             return
@@ -588,6 +591,6 @@ def test_instructions_name_the_client_tools_not_the_worker_builtins():
         "Use functions.exec for code; clock.sleep waits; my_spawn_agent and `exec` stay."
     )
     out = alias_instruction_refs(text, req.tools)
-    assert "`local__collaboration.spawn_agent`" in out and "`local__collaboration.wait_agent`" in out
-    assert "to=local__collaboration.spawn_agent" in out and "local__functions.exec for code" in out
-    assert "local__clock.sleep" in out and "my_spawn_agent" in out and "`exec`" in out
+    assert "`local__collaboration__spawn_agent`" in out and "`local__collaboration__wait_agent`" in out
+    assert "to=local__collaboration__spawn_agent" in out and "local__functions__exec for code" in out
+    assert "local__clock__sleep" in out and "my_spawn_agent" in out and "`exec`" in out

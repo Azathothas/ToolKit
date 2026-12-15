@@ -1,0 +1,371 @@
+# SPDX-License-Identifier: 0BSD
+"""Conversation controls and local supervisor tests without a gateway."""
+
+import json
+import sys
+import time
+from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
+
+import pytest
+from test_fix_f import server, tool, wait_ready
+from test_qa_blind_fixes import make_bundle
+from test_worker_plane import FakeAsb, done, notif
+
+from dot_bridge import fleet
+from dot_bridge.activity import Changes, LiveActivity
+from dot_bridge.agents import wait_delivery
+from dot_bridge.errors import ValidationError
+from dot_bridge.sessions import _atomic_write_json
+
+
+def response(thread, turn, text):
+    return [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta=text), done(thread, turn)]
+
+
+def test_question_keeps_history_and_cannot_match_incidental_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
+    asb = FakeAsb()
+    asb.script = lambda t, n, p: response(
+        t, n, "[[NEEDS_INPUT]] Color?" if p == "ask" else "quote [[NEEDS_INPUT]] done"
+    )
+    d = server(tmp_path, make_bundle(asb))
+    try:
+        tool(d, "spawn", name="docs", prompt="ask")
+        row = wait_ready(d, ["docs"], include_text=False)[0]
+        assert row["status"] == "needs_input" and row["question"] == "Color?"
+        assert tool(d, "result", name="docs")["structuredContent"]["question"] == "Color?"
+        assert len(asb.added) == 1
+        assert not tool(d, "send", name="docs", message="blue")["isError"]
+        assert wait_ready(d, ["docs"])[0]["status"] == "completed"
+        assert len(asb.added) == 2 and asb.added[0]["thread"] == asb.added[1]["thread"]
+    finally:
+        tool(d, "close", name="docs", discard_unread=True)
+        d.close()
+
+
+def test_steer_native_receipt_activity_delivery_and_wakeup(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
+    asb = FakeAsb()
+    asb.script = lambda *_: []
+    d = server(tmp_path, make_bundle(asb))
+    try:
+        tool(d, "spawn", name="live", prompt="go")
+        for _ in range(20):
+            with wait_delivery():
+                result = tool(d, "wait", activity=True, timeout=0.25)["structuredContent"]
+            if any(e["message"] == "running" for e in result["activity"]):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("No active handle")
+        events = tool(d, "wait", activity=True, timeout=0)["structuredContent"]
+        assert events["activity"]
+        assert not tool(d, "wait", activity=True, timeout=0)["structuredContent"]["activity"]
+        first = asb.added[0]
+        thread, turn = first["thread"], first["turn"]
+        calls = []
+
+        def steer(tid, text, **kw):
+            assert tid == thread and text == "hint"
+            calls.append(kw["mode"])
+            return {"turn": {"id": turn}, "admissionOutcome": "ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STEERED"}
+
+        asb.add_user_message = steer
+        args = dict(name="live", message="hint", steer=True, request_key="once")
+        assert tool(d, "send", **args)["structuredContent"]["mode"] == "steered"
+        assert tool(d, "send", **args)["structuredContent"]["replayed"]
+        assert calls == ["steer"]
+        assert tool(d, "send", **args, interrupt=True)["isError"]
+        output = []
+        observer = Thread(
+            target=lambda: output.append(tool(d, "wait", cursor=events["next_cursor"], activity=True, timeout=2))
+        )
+        observer.start()
+        asb.feed(thread).put(notif("itemReasoningSummaryTextDelta", threadId=thread, turnId=turn, delta="Reading"))
+        observer.join(1)
+        assert output[0]["structuredContent"]["activity"][0]["message"] == "Reading"
+        for item in response(thread, turn, "ok"):
+            asb.feed(thread).put(item)
+        assert wait_ready(d, ["live"])[0]["turn"] == 1
+    finally:
+        tool(d, "close", name="live", discard_unread=True)
+        d.close()
+
+
+def test_bounded_activity():
+    activity = LiveActivity(Changes())
+    for _ in range(100):
+        activity.add("a", "status", "busy")
+    activity.add("a", "summary", "password=")
+    activity.add("a", "summary", "hidden")
+    activity.add("b", "usage", "1234")
+    assert len(activity.read(0, None)) == 64
+    assert "hidden" not in str(activity.read(0, {"a"}))
+    assert activity.read(0, {"b"})[0]["tokens"] == 1234
+
+
+def config(home, port):
+    home.mkdir(exist_ok=True)
+    (home / "config.toml").write_text(
+        f'[model_providers.dot_bridge]\nbase_url="http://127.0.0.1:{port}/v1"\n'
+        '[model_providers.dot_bridge.auth]\ncommand="fixture"\nargs=["private"]\n'
+    )
+    return home
+
+
+def record(tmp_path):
+    folder = tmp_path / ".dot_bridge" / "fleet" / "test"
+    folder.mkdir(parents=True)
+    row = dict(
+        name="test",
+        prompt="go",
+        retries=1,
+        sequence=0,
+        events=[],
+        status="starting",
+        command_seconds=60,
+        idle_seconds=10,
+        account=str(config(tmp_path, 1234)),
+        binary="codex",
+        model="model",
+        effort="xhigh",
+        report=str(tmp_path / "report.md"),
+        checkpoint=str(tmp_path / "progress.md"),
+        cwd=str(tmp_path),
+    )
+    _atomic_write_json(folder / "state.json", row)
+    return folder, row
+
+
+def test_provider_selection(tmp_path):
+    _, row = record(tmp_path)
+    first = fleet.command(row)
+    row.update(account=str(config(tmp_path / "other", 4321)), thread="fixture")
+    second = fleet.command(row)
+    for argv in first, second:
+        assert 'model_provider="dot_bridge"' in argv
+        assert 'model_providers.dot_bridge.auth.command="fixture"' in argv
+        assert "context_window" not in str(argv) and "compact" not in str(argv)
+        assert argv[-2:] == ["--", "-"] and row["checkpoint"] not in str(argv)
+    assert "resume" in second and "fixture" in second and "4321" in str(second) and "1234" in str(first)
+    assert "1234" not in str(second)
+    with pytest.raises(ValidationError):
+        fleet.directory(tmp_path, "../outside")
+
+
+def test_command_watchdog_ignores_other_traffic(tmp_path):
+    _, row = record(tmp_path)
+    row.update(commands={}, status="running")
+    item = dict(type="command_execution", id="one", command="pytest --private")
+    fleet.event(row, dict(type="item.started", item=item), 0)
+    fleet.event(row, dict(type="item.completed", item=dict(item, id="two")), 59)
+    assert fleet.stall(row, 60) == "command limit"
+    assert "private" not in str(row["events"])
+    fleet.event(row, dict(type="item.completed", item=item), 60)
+    assert not fleet.stall(row, 61)
+    assert fleet.stall(row, 70) == "no events"
+
+
+def test_watch_sanitizes_checkpoints(tmp_path, capsys):
+    folder, row = record(tmp_path)
+    Path(row["checkpoint"]).write_text("saved\npassword=hidden\n")
+    row.update(status="completed", last_activity="complete", thread="private")
+    _atomic_write_json(folder / "state.json", row)
+    fleet.watch([folder], SimpleNamespace(once=True, as_json=True))
+    output = capsys.readouterr().out
+    assert "saved" in output and "hidden" not in output and "private" not in output
+
+
+@pytest.mark.parametrize("failure", ["exit", "stream", "normal", "stall"])
+def test_real_supervisor(tmp_path, monkeypatch, failure):
+    folder, row = record(tmp_path)
+    row.update(idle_seconds=1 if failure == "stall" else 20)
+    _atomic_write_json(folder / "state.json", row)
+    calls = []
+
+    original = fleet._input
+
+    def capture(data, prompt):
+        calls.append(prompt)
+        return original(data, prompt)
+
+    monkeypatch.setattr(fleet, "_input", capture)
+
+    def command(data):
+        lines = [
+            {"type": "thread.started", "thread_id": "fixture"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "blocked transport error"}},
+        ]
+        if len(calls) > 1 or failure == "normal":
+            lines.append({"type": "turn.completed"})
+        elif failure == "stream":
+            lines.append({"type": "error"})
+        code = (
+            "import time,sys;assert b'Append short progress' in sys.stdin.buffer.read();print("
+            + repr("\n".join(map(json.dumps, lines)))
+            + ",flush=True)"
+        )
+        if len(calls) == 1 and failure == "exit":
+            code += ";sys.exit(1)"
+        if len(calls) == 1 and failure == "stall":
+            code += ";time.sleep(60)"
+        return [sys.executable, "-I", "-c", code]
+
+    monkeypatch.setattr(fleet, "command", command)
+    fleet.supervise(folder)
+    result = fleet.load(folder)
+    assert result["status"] == "completed"
+    assert calls == (["go"] if failure == "normal" else ["go", fleet.NOTE])
+    assert result["thread"] == "fixture"
+    if failure == "stall":
+        assert result["last_stall"] == "no events"
+
+
+def test_fleet_launch_send_once_and_stop_orphan(tmp_path, monkeypatch):
+    from dot_bridge.cli import _build_parser
+
+    monkeypatch.chdir(tmp_path)
+    config(tmp_path, 1234)
+    monkeypatch.setattr(fleet, "find_codex_binary", lambda **_: sys.executable)
+    # The supervisor invokes python exec [resume] ... in the original cwd.
+    (tmp_path / "exec").write_text(
+        """import json,sys,time,subprocess,os
+from pathlib import Path
+assert sys.stdin.buffer.read().startswith(b'check'*10000)
+assert sys.argv[-2:]==['--','-']
+assert Path(os.environ["CODEX_HOME"])==Path.cwd()
+print(json.dumps({"type":"thread.started","thread_id":"fixture"}),flush=True)
+if sys.argv[1]=="resume":
+    assert sys.argv[-3]=="fixture"
+    child="import time;from pathlib import Path;time.sleep(3);Path('escaped').touch()"
+    subprocess.Popen([sys.executable,"-c",child],stdin=subprocess.DEVNULL,
+                     start_new_session=sys.platform=="linux")
+    Path("ready").touch()
+    time.sleep(40)
+Path(sys.argv[sys.argv.index("-o")+1]).write_text("done")
+print(json.dumps({"type":"turn.completed"}),flush=True)
+"""
+    )
+    source = tmp_path / "brief.md"
+    source.write_text("check" * 10000)
+    parser = _build_parser()
+    folder = fleet.directory(tmp_path / ".dot_bridge" / "fleet", "solo")
+    folder.mkdir(parents=True)
+    args = parser.parse_args(["fleet", "run", "solo", "--brief", str(source)])
+    result = fleet.submit(folder, args, tmp_path)
+    assert result["status"] in ("running", "completed")
+    end = time.monotonic() + 10
+    while fleet.busy(folder) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert fleet.load(folder)["status"] == "completed"
+    assert fleet.submit(folder, args, tmp_path)["status"] == "completed"
+    args = parser.parse_args(["fleet", "send", "solo", "--message", str(source)])
+    try:
+        assert fleet.submit(folder, args, tmp_path)["status"] == "running"
+        end = time.monotonic() + 5
+        while not (tmp_path / "ready").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert (tmp_path / "ready").exists()
+    finally:
+        fleet.stop(folder)
+    assert fleet.stop(folder)["status"] == "stopped"
+    time.sleep(3.2)
+    assert not (tmp_path / "escaped").exists()
+
+
+@pytest.mark.parametrize("rejected", [True, False])
+def test_only_rejected_steer_can_fall_back(tmp_path, monkeypatch, rejected):
+    monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
+    asb = FakeAsb()
+    asb.script = lambda t, n, p: [] if p == "go" else response(t, n, p)
+    original = asb.add_user_message
+
+    def dispatch(tid, text, **kwargs):
+        if kwargs.get("mode") == "steer":
+            if not rejected:
+                raise ConnectionError
+            return {"admissionOutcome": "ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_REJECTED"}
+        return original(tid, text, **kwargs)
+
+    asb.add_user_message = dispatch
+    d = server(tmp_path, make_bundle(asb))
+    try:
+        tool(d, "spawn", name="docs", prompt="go")
+        for _ in range(30):
+            update = tool(d, "wait", activity=True, timeout=0.2)["structuredContent"]
+            if any(e["message"] == "running" for e in update["activity"]):
+                break
+        first = asb.added[0]
+        args = dict(name="docs", message="hint", steer=True, request_key="guide")
+        result = tool(d, "send", **args)["structuredContent"]
+        assert result["mode"] == ("queued_tool_boundary" if rejected else "unconfirmed")
+        assert tool(d, "send", **args)["structuredContent"]["replayed"]
+        thread, turn = first["thread"], first["turn"]
+        for ev in response(thread, turn, "answer"):
+            asb.feed(thread).put(ev)
+        rows = wait_ready(d, ["docs"], all=True)
+        assert [r["text"] for r in rows] == (["answer", "hint"] if rejected else ["answer"])
+    finally:
+        tool(d, "close", name="docs", discard_unread=True)
+        d.close()
+
+
+def test_question_interrupts_wait_all_and_preserves_batch_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
+    asb = FakeAsb()
+    asb.script = lambda t, n, p: response(t, n, "[[NEEDS_INPUT]] Color?") if p == "ask" else []
+    d = server(tmp_path, make_bundle(asb))
+    try:
+        tool(d, "spawn", name="pair", assignments=[dict(name=p, prompt=p) for p in ("ask", "slow")], timeout_s=2)
+        page = wait_ready(d, ["pair"], all=True)[0]
+        assert page["status"] == "needs_input" and page["question"] == "Color?"
+        other = wait_ready(d, ["pair"])[0]
+        assert other["batch_outcome"]["status"] == "partial_failure"
+        final = tool(d, "result", name="ask")["structuredContent"]
+        assert final["status"] == "needs_input" and final["question"] == "Color?" and not final["error_code"]
+    finally:
+        tool(d, "close", name="pair", discard_unread=True)
+        d.close()
+
+
+def test_retry_limit_and_normal_failed_turn(tmp_path, monkeypatch):
+    folder, row = record(tmp_path)
+    n = []
+
+    def broken(_, data, prompt):
+        n.append(prompt)
+        data["thread"] = "fixture"
+        return "nonzero exit"
+
+    monkeypatch.setattr(fleet, "attempt", broken)
+    fleet.supervise(folder)
+    assert n == ["go", fleet.NOTE]
+    assert fleet.load(folder)["status"] == "nonzero exit"
+    fleet.event(row, {"type": "turn.failed"}, 1)
+    assert row["terminal"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ordinary text",
+        "Would [[NEEDS_INPUT]] work?",
+        '"[[NEEDS_INPUT]] Color?"',
+        "> [[NEEDS_INPUT]] Color?",
+        "~~~\n[[NEEDS_INPUT]] Color?\n~~~",
+        "    [[NEEDS_INPUT]] Color?",
+        "[[NEEDS_IN",
+        "[[NEEDS_INPUT]]",
+        "[[NEEDS_INPUT]] ",
+        "[[NEEDS_INPUT]] Color?\nMore",
+        "Before\n[[NEEDS_INPUT]] Color?",
+        "[[NEEDS_INPUT]]Color?",
+    ],
+)
+def test_question_requires_whole_unquoted_final_line(text):
+    from dot_bridge.agents import _question
+
+    assert _question(text, {}) is None
+    assert _question("[[NEEDS_INPUT]] Color?", {"partial": True}) is None

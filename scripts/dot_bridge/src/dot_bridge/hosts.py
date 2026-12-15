@@ -466,3 +466,36 @@ def install_skill(home, target, directory, dry_run, *, uninstall=False, detach_l
         documents=rows,
         **info,
     )
+
+
+def claude_env(origin: str, *, api_key: str, model: str) -> dict[str, str]:
+    """Private overrides for a clean Claude child environment. Never log or persist this mapping."""
+    from urllib.parse import urlsplit
+
+    try:
+        url = urlsplit(origin)
+        port = url.port
+    except ValueError:
+        raise ValidationError("Invalid Claude gateway origin.") from None
+    if (
+        not re.fullmatch(r"https?://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]+)?/?", origin)
+        or not url.hostname
+        or port == 0
+        or (url.scheme == "http" and url.hostname not in ("localhost", "127.0.0.1", "::1"))
+    ):
+        raise ValidationError("Use a gateway origin without /v1. Plain HTTP requires loopback.")
+    if (
+        not isinstance(api_key, str)
+        or not re.fullmatch(r"[!-~]+", api_key)
+        or not isinstance(model, str)
+        or not re.fullmatch(r"[a-zA-Z0-9_.+/~@-]{1,160}", model)
+    ):
+        raise ValidationError("Supply a gateway key and an explicit model or profile alias.")
+    return {
+        "ANTHROPIC_BASE_URL": origin.rstrip("/"),
+        "ANTHROPIC_API_KEY": api_key,
+        "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+    }

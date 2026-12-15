@@ -1,0 +1,636 @@
+# SPDX-License-Identifier: 0BSD
+"""Conversation-level media tests, with scripted Dot transport only."""
+
+import base64
+import copy
+import io
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+from provider_harness import Harness
+from test_worker_plane import FakeAsb, FakeBackend, done, make_pool, tool_req
+
+from dot_bridge import provider_bridge as bridge
+from dot_bridge.artifacts import ArtifactStore
+from dot_bridge.asb import TurnEvent
+from dot_bridge.errors import BridgeError, ValidationError
+from dot_bridge.profiles import resolve_profile
+from dot_bridge.replay import Receipt
+from dot_bridge.responses import ChatEncoder, ResponseHistory, ResponsesEncoder, Turn
+
+MODEL = "gpt-6.3-astra"
+
+
+def png(color="blue"):
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 9), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def picture(color="blue", detail="high"):
+    data = base64.b64encode(png(color)).decode()
+    return {"type": "input_image", "image_url": "data:image/png;base64," + data, "detail": detail}
+
+
+def msg(*content, role="user"):
+    return {"role": role, "content": list(content)}
+
+
+def result(call, *content, **kwargs):
+    return {"type": "function_call_output", "output": list(content), "call_id": call, **kwargs}
+
+
+def parse(items, files=None, wire="responses", **kw):
+    return bridge.parse_request(
+        {"input": items, "model": MODEL, **kw},
+        {"thread-id": "thread"},
+        wire=wire,
+        defaults=bridge.RequestDefaults(),
+        files=files,
+    )
+
+
+def flat(parts):
+    return "".join(p.text if p.kind == "text" else "<image>" for p in parts)
+
+
+def chat(image):
+    source = {"url": image["image_url"], "detail": image["detail"]}
+    return bridge.chat_to_responses({"messages": [msg("before", {"type": "image_url", "image_url": source}, "after")]})[
+        "input"
+    ]
+
+
+def test_chat_prefix_digest_detail_and_boundaries():
+    items = chat(picture())
+    req = parse(items, wire="chat")
+    assert req.has_media
+    first = bridge.item_hash(req.items[0])
+    assert first == bridge.item_hash(msg("before", picture(), "after"))
+    assert first == bridge.item_hash(copy.deepcopy(req).items[0])
+    assert first != bridge.item_hash(chat(picture("red"))[0])
+    assert first != bridge.item_hash(chat(picture(detail="low"))[0])
+    assert first != bridge.item_hash(msg("before", "after", picture()))
+    assert first != bridge.item_hash(msg("before", picture(), "after", role="assistant"))
+    assert "base64" not in json.dumps(bridge.normalize_item(items[0]))
+    parts = bridge.render_turn(req.items)
+    assert flat(parts) == "before<image>after"
+    assert parts[1].data == png() and parts[1].detail == "high"
+    assert bridge.render_item(items[0])[1] == parts
+
+
+def test_scoped_input_canonical_and_expiry():
+    store = ArtifactStore()
+    try:
+        files = store.scope("user", "member")
+        file = files.put(png())
+        items = [msg({"type": "input_file", "file_id": file.id})]
+        req = parse(items, files)
+        assert bridge.item_hash(req.items[0]) == bridge.item_hash(msg(picture(detail="auto")))
+        assert file.id not in json.dumps(req.items)
+        with pytest.raises(ValidationError):
+            parse(items, store.scope("user", "other"))
+        files.delete(file.id)
+        with pytest.raises(ValidationError):
+            parse(items, files)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"type": "localImage", "path": "not-readable"},
+        {"type": "input_image", "image_url": "file:///x"},
+        {"type": "resource", "resource": {"blob": "abc"}},
+        {"type": "input_image", "image_url": "data:image/png;base64,bad", "text": "mask"},
+        {"type": "unknown", "blob": "secret"},
+        {"type": "input_file", "file_id": "unresolved"},
+    ],
+)
+def test_unknown_sources_and_room_never_fall_through_to_json(raw):
+    for entry in [raw, msg(raw), result("c", raw)]:
+        with pytest.raises(ValidationError):
+            parse([entry])
+        with pytest.raises(ValidationError):
+            Turn.prepare({"input": [entry]}, ResponseHistory(), ("p",), {})
+
+
+def test_no_room_attachment_leak_and_parallel_hook():
+    history = ResponseHistory()
+    for entry in (msg(picture()), result("x", picture()), {"type": "image_generation_call", "result": "ABC"}):
+        with pytest.raises(ValidationError):
+            Turn.prepare({"input": [entry]}, history, ("p",), {})
+        with pytest.raises(ValidationError):
+            history.save(("p",), "r", [entry])
+    body = {"input": "test", "tools": [{"type": "function", "name": "f", "parameters": {"type": "object"}}]}
+    turn = Turn.prepare(body, history, ("p",), {})
+    assert "reminder" in json.loads(turn.prompt.splitlines()[-1])
+    reply = json.dumps({"request": turn.request, "calls": [{"tool": "f", "arguments": {}}] * 2})
+    calls = turn.outputs(reply, "m")
+    assert len({i["call_id"] for i in calls}) == 2
+    with pytest.raises(BridgeError):
+        turn.output(reply, "m")
+    with pytest.raises(BridgeError):
+        Turn.prepare(dict(body, parallel_tool_calls=False), history, ("p",), {}, nonce=turn.request).outputs(reply, "m")
+    with pytest.raises(ValidationError):
+        Turn.prepare(dict(body, parallel_tool_calls=1), history, ("p",), {})
+
+
+def test_parallel_truncation_recovery_and_media_roles():
+    calls = [{"type": "function_call", "name": "read", "arguments": "{}", "call_id": k} for k in "ab"]
+    results = [result("a", "left", picture(), "right"), result("b", "tail", is_error=True)]
+    parts = bridge.render_transcript(["obsolete", *calls, *results, "now"], reason="history", max_chars=50)
+    text = flat(parts)
+    assert "obsolete" not in text and text.count("(call a)") == text.count("(call b)") == 2
+    assert "left<image>right" in text and "[tool error (call b)]" in text
+    assert [(p.role, p.call_id) for p in parts if p.kind == "image"] == [("tool", "a")]
+    recovery = bridge.render_recovery(results, [msg("new", picture())], {"a": calls[0]})
+    assert "left<image>right" in flat(recovery) and flat(recovery).endswith("new<image>")
+    assert "base64" not in flat(recovery)
+    assert len(bridge.render_turn([result("a", "x" * 90000)])) > 90000
+
+
+def test_pause_keeps_tool_and_added_media_together():
+    class Live:
+        def submit_tool_output(self, rid, body, *, success):
+            received.append((rid, body, success))
+
+    received = []
+    binding = bridge.Binding("k", "header", "s", calls={"a": "1", "b": "2"})
+    outputs = parse([result("b", "B"), result("a", "x", picture(), "y", is_error=True)]).items
+    bridge.WorkerBridge._continue(binding, Live(), [*outputs, msg("more", picture("green"))])
+    assert received[0] == ("2", "B", True)
+    rid, parts, ok = received[1]
+    assert rid == "1" and not ok and not binding.calls
+    assert flat(parts).startswith("x<image>y") and flat(parts).endswith("more<image>")
+    assert [p.call_id for p in parts if p.kind == "image"] == ["a", None]
+
+
+def test_restored_responses_prefix_and_media_edit(tmp_path):
+    h = Harness(tmp_path)
+    h.asb.script = lambda t, u, _: [done(t, u)]
+    headers = {"thread-id": "image-test"}
+
+    def post(items):
+        r = h.post("/v1/responses", {"model": MODEL, "input": items}, headers)
+        assert r.status_code == 200
+        return h.asb.added[-1]["text"]
+
+    try:
+        original = msg("question", picture())
+        assert flat(post([original])) == "question<image>"
+        h.restart()
+        assert post([original, "more"]) == "more"
+        edited = post([msg("question", picture("red")), "more", "latest"])
+        assert 'reason="new_generation"' in flat(edited)
+        assert [p.data for p in edited if p.kind == "image"] == [png("red")]
+        assert len(h.asb.forks) == 2
+        records = list((h.home / ".dot_bridge" / "bindings").glob("*.json"))
+        assert len(records) == 1
+        content = records[0].read_text()
+        assert "base64" not in content and json.loads(content)["hash_version"] == 2
+    finally:
+        h.stop()
+
+
+def test_restart_and_mixed_tool_reply_over_real_driver(tmp_path):
+    h = Harness(tmp_path)
+    h.asb.script = lambda t, u, _: [tool_req(t, u, "rid", "picture", {})]
+    got = []
+
+    def receive(tid, rid, *, content_items, success):
+        got.append((rid, content_items, success))
+        h.asb.feed(tid).put(done(tid, h.asb.added[0]["turn"]))
+        return {}
+
+    h.asb.respond_server_request = receive
+    body = {
+        "model": MODEL,
+        "input": ["start"],
+        "tools": [{"type": "function", "name": "picture", "parameters": {"type": "object"}}],
+    }
+    headers = {"thread-id": "tooltest", "Idempotency-Key": "initial"}
+    try:
+        r = h.post("/v1/responses", body, headers)
+        call = r.json()["output"][-1]
+        h.restart()
+        attach = h.asb.attach
+
+        def replay(tid, **kw):
+            yield from h.asb.script(tid, h.asb.added[0]["turn"], "")
+            yield from attach(tid, **kw)
+
+        h.asb.attach = replay
+        body["input"] += [call, result(call["call_id"], "before", picture(), "after", is_error=True)]
+        headers["Idempotency-Key"] = "next"
+        r = h.post("/v1/responses", body, headers)
+        assert r.status_code == 200 and len(h.asb.added) == 1
+        assert got == [
+            (
+                "rid",
+                [
+                    {"inputText": {"text": "before"}},
+                    {"inputImage": {"imageUrl": picture()["image_url"]}},
+                    {"inputText": {"text": "after"}},
+                ],
+                False,
+            )
+        ]
+    finally:
+        h.stop()
+
+
+def test_images_stream_once_and_close_open_text():
+    store = ArtifactStore()
+    try:
+        files = store.scope("p", "a")
+        file = files.put(png(), purpose="generated")
+        item = {"id": "ig_test", "status": "completed", "artifact": file.metadata()}
+        enc = ResponsesEncoder("resp_test", "m", files=files)
+        events = enc.text("m", "before") + enc.image_generation(item)
+        assert enc.image_generation(item) == []
+        events += enc.text("n", "after")
+        end, body = enc.completed({})
+        events += end
+        assert body["output_text"] == "beforeafter"
+        assert [payload["item"] for kind, payload in events if kind == "response.output_item.done"] == body["output"]
+        assert [payload["output_index"] for kind, payload in events if kind == "response.output_item.done"] == [0, 1, 2]
+        image = body["output"][1]
+        assert image["type"] == "image_generation_call" and base64.b64decode(image["result"]) == png()
+        assert flat(bridge.render_turn(parse([image]).items)) == "[assistant]\n<image>"
+        with pytest.raises(BridgeError):
+            ChatEncoder("chat", "m").image_generation(item)
+        chat = ChatEncoder("chat", "m", artifacts=True)
+        chunks = chat.image_generation(item)
+        assert chat.image_generation(item) == []
+        refs = chat.result({})["choices"][0]["message"]["artifacts"]
+        assert refs == chunks[0]["choices"][0]["delta"]["artifacts"] == [{"file_id": file.id}]
+        assert "base64" not in json.dumps(chunks)
+        with pytest.raises(ValidationError):
+            ResponsesEncoder("resp", "m", files=store.scope("p", "b")).image_generation(item)
+    finally:
+        store.close()
+
+
+def test_preheader_image_blocks_false_capacity_retry():
+    image = TurnEvent(type="image_generation", data={"id": "ig_1"})
+    queue = [image, image, TurnEvent(type="failed", code="dot_worker_limit")]
+
+    def events(timeout):
+        while queue:
+            yield queue.pop(0)
+
+    session = SimpleNamespace()
+    handle = SimpleNamespace(session=session, events=events, status="failed", error_code="dot_worker_limit")
+    ex = bridge.Exchange(
+        None,
+        None,
+        bridge.Binding("k", "header", "s"),
+        parse(["input"]),
+        handle,
+        mode="new_turn",
+        binding_kind="header",
+        hashes=[],
+        requested_effort=None,
+    )
+    ex.prime(0)
+    assert ex.early_failure() is None
+    assert [o.kind for o in ex.stream(1)] == ["image_generation", "end"]
+
+
+def test_spare_winner_retains_receipt_and_physical_key(tmp_path):
+    asb = FakeAsb()
+    asb.script = lambda t, u, _: [done(t, u)]
+    pool = make_pool(tmp_path, FakeBackend(), asb, source_originators=("orbit_cca", "orbit_cca_web"))
+    owner = bridge.WorkerBridge(lambda *_: pool, janitor=False)
+    profile = resolve_profile(codex_home=tmp_path)
+    req = parse([msg("inspect", picture())])
+    req.receipt = Receipt(tmp_path / "receipt.json")
+
+    def start(req, **kwargs):
+        return owner.open(profile, None, req, principal_id="p", plane="worker", **kwargs)
+
+    try:
+        with pytest.raises(BridgeError):
+            start(req, resume_only=True)
+        primary = start(req)
+        assert primary.fresh
+        pool.spares_target = 1
+        pool._refill(req.context_window, req.model)
+        pool.spares_target = 0
+        key = "gw1:hedge:" + "f" * 32
+        spare = primary.open_spare(key, deadline=time.monotonic() + 12, cancel=threading.Event())
+        assert spare and spare.session.key == key
+        assert asb.added[0]["text"] == asb.added[1]["text"]
+        assert req.receipt.data["turn_id"] == primary.handle.turn_id
+        primary.adopt_spare(spare)
+        assert req.receipt.data["turn_id"] == spare.handle.turn_id
+        assert list(spare.stream(1))[-1].status == "completed"
+        spare.close()
+        assert not primary.binding.lock.locked()
+        pool.release(primary.session.key, binding=primary.session.binding())
+        restored = bridge.BindingStore(tmp_path / ".dot_bridge" / "bindings").get(primary.binding.key)
+        assert restored.worker_key == key
+        following = start(parse([*req.items, "more"]))
+        try:
+            assert following.session.key == key and asb.added[-1]["text"] == "more"
+            list(following.stream(1))
+        finally:
+            following.close()
+    finally:
+        pool.close()
+        owner.close()
+
+
+def test_tool_and_user_images_interleaved():
+    seen = []
+    live = SimpleNamespace(submit_tool_output=lambda rid, data, success: seen.append((rid, flat(data))))
+    binding = bridge.Binding("k", "header", "scope", calls={"a": "1", "b": "2"})
+    delta = parse(
+        [msg("one", picture()), result("a", "two", picture()), msg("three", picture()), result("b", "four", picture())]
+    ).items
+    bridge.WorkerBridge._continue(binding, live, delta)
+    assert [rid for rid, _ in seen] == ["1", "2"]
+    for text in ["".join(s for _, s in seen), flat(bridge.render_recovery(delta, [], {}))]:
+        ordered = [text.index(n + "<image>") for n in ("one", "two", "three", "four")]
+        assert ordered == sorted(ordered)
+
+
+def test_mixed_instructions_and_assistant_are_not_lost():
+    req = parse([msg("first", picture(), "last", role="developer"), msg("reply", picture(), role="assistant"), "new"])
+    assert req.instructions == "first\nlast"
+    assert "base64" not in bridge.developer_instructions(req)
+    text = flat(bridge.render_transcript(req.items, reason="history"))
+    assert "[developer]\nfirst<image>last" in text
+    assert "[assistant]\nreply<image>" in text
+
+
+def test_hash_migration_requires_complete_replay(tmp_path):
+    h = Harness(tmp_path)
+    headers = {"thread-id": "legacy"}
+    path = "/v1/responses"
+    body = {"input": ["original"], "model": MODEL}
+    try:
+        first = h.post(path, body, headers).json()["id"]
+        h.stop()
+        record = next((h.home / ".dot_bridge" / "bindings").glob("*.json"))
+        stored = json.loads(record.read_text())
+        stored.pop("hash_version")
+        record.write_text(json.dumps(stored))
+        h.start()
+        assert h.post(path, dict(body, input=["new"], previous_response_id=first), headers).status_code == 400
+        assert h.post(path, dict(body, input=["original", "new"]), headers).status_code == 200
+        assert "new_generation" in h.asb.added[-1]["text"]
+        assert json.loads(record.read_text())["hash_version"] == 2
+    finally:
+        h.stop()
+
+
+@pytest.mark.parametrize("status,proven", [(429, True), (None, False), (503, False)])
+def test_pool_only_rotates_on_proven_rejection(tmp_path, status, proven):
+    from dot_bridge.errors import UsageLimitExceededError
+    from dot_bridge.pool import AdmissionError
+    from dot_bridge.worker_plane import DotWorkerLimitError
+
+    asb = FakeAsb()
+    asb.add_error = UsageLimitExceededError("quota", status_code=status, retry_after=4)
+    pool = make_pool(tmp_path, FakeBackend(), asb, source_originators=("orbit_cca", "orbit_cca_web"))
+    owner = bridge.WorkerBridge(lambda *_: pool, janitor=False)
+    req = parse(["one"])
+    req.receipt = Receipt(tmp_path / "receipt.json")
+    try:
+        with pytest.raises(AdmissionError if proven else DotWorkerLimitError) as caught:
+            owner.open(
+                resolve_profile(codex_home=tmp_path), None, req, principal_id="p", plane="worker", pool_admission=True
+            )
+        assert caught.value.retry_after == 4
+        if proven:
+            assert caught.value.submission == "rejected" and not caught.value.output_seen and not req.receipt.data
+        else:
+            assert req.receipt.data["state"] == "submitting"
+    finally:
+        pool.close()
+        owner.close()
+
+
+def test_generation_through_exchange_and_chat_replay(tmp_path):
+    from test_worker_plane import notif
+
+    asb = FakeAsb()
+    pool = make_pool(tmp_path, FakeBackend(), asb, source_originators=("orbit_cca", "orbit_cca_web"))
+    owner = bridge.WorkerBridge(lambda *_: pool, janitor=False)
+    store = ArtifactStore()
+    files = store.scope("p", "account")
+    profile = resolve_profile(codex_home=tmp_path)
+
+    def script(t, u, text):
+        image = {"id": "ig_1", "status": "completed", "result": base64.b64encode(png()).decode()}
+        ev = notif("itemCompleted", threadId=t, turnId=u, item={"imageGeneration": image})
+        return [ev, ev, done(t, u)]
+
+    asb.script = script
+    try:
+        req = parse(["start"], files)
+        ex = owner.open(profile, None, req, principal_id="p", plane="worker")
+        try:
+            ex.prime(1)
+            outs = [o for o in ex.stream(2) if o.kind != "keepalive"]
+            assert [o.kind for o in outs] == ["image_generation", "end"]
+            assert "result" not in outs[0].item
+            wire = ResponsesEncoder(ex.response_id, MODEL, files=files)
+            wire.image_generation(outs[0].item)
+            image = wire.completed({})[1]["output"][0]
+            chat = ChatEncoder("chat", MODEL, artifacts=True)
+            chat.image_generation(outs[0].item)
+            assistant = chat.result({})["choices"][0]["message"]
+        finally:
+            ex.close()
+        assert bridge.WorkerBridge._is_echo(ex.binding, parse([image]).items[0])
+        body = bridge.chat_to_responses({"model": MODEL, "messages": [msg("start"), assistant, msg("now")]})
+        follow = bridge.parse_request(
+            body,
+            {"thread-id": "thread", "x-dot-bridge-artifacts": "references"},
+            wire="chat",
+            defaults=bridge.RequestDefaults(),
+            files=files,
+        )
+        assert follow.artifacts and follow.has_media
+        asb.script = lambda t, u, _: [done(t, u)]
+        second = owner.open(profile, None, follow, principal_id="p", plane="worker")
+        try:
+            assert asb.added[-1]["text"] == "now"
+            list(second.stream(1))
+        finally:
+            second.close()
+    finally:
+        pool.close()
+        owner.close()
+        store.close()
+
+
+@pytest.mark.parametrize("wire", ["chat", "responses"])
+def test_image_edit_and_previous_response_delta(tmp_path, wire):
+    h = Harness(tmp_path)
+    h.asb.script = lambda t, u, _: [done(t, u)]
+    try:
+        headers = {"thread-id": "edit"}
+
+        def post(color, detail):
+            image = picture(color, detail)
+            if wire == "chat":
+                path = "/v1/chat/completions"
+                body = {
+                    "messages": [
+                        msg(
+                            "inspect", {"type": "image_url", "image_url": {"url": image["image_url"], "detail": detail}}
+                        )
+                    ]
+                }
+            else:
+                path = "/v1/responses"
+                body = {"input": [msg("inspect", image)]}
+            r = h.post(path, dict(body, model=MODEL), headers)
+            assert r.status_code == 200
+            return r.json()["id"]
+
+        post("blue", "low")
+        post("blue", "high")
+        latest = post("green", "high")
+        assert len(h.asb.forks) == 3
+        assert "new_generation" in flat(h.asb.added[-1]["text"])
+        if wire == "responses":
+            r = h.post(
+                "/v1/responses",
+                dict(model=MODEL, previous_response_id=latest, input=[msg("next", picture("red"))]),
+                headers,
+            )
+            assert r.status_code == 200
+            assert len(h.asb.forks) == 3 and flat(h.asb.added[-1]["text"]) == "next<image>"
+    finally:
+        h.stop()
+
+
+def test_chat_media_across_roles_and_negotiation():
+    source = {"type": "image_url", "image_url": {"url": picture()["image_url"], "detail": "high"}}
+    body = bridge.chat_to_responses(
+        {
+            "model": MODEL,
+            "messages": [
+                msg("first", source, role="assistant"),
+                dict(msg("output", source, role="tool"), tool_call_id="call", is_error=True),
+            ],
+            "room_attachments": {"file_ids": ["test"]},
+            "project_id": "p",
+        }
+    )
+    assert body["project_id"] == "p" and body["room_attachments"]["file_ids"] == ["test"]
+    req = parse(body["input"], wire="chat")
+    assert not req.artifacts
+    text = flat(bridge.render_turn(req.items))
+    assert text == "[assistant]\nfirst<image>\n\n[tool error (call call)]\noutput<image>"
+    with pytest.raises(ValidationError):
+        bridge.parse_request(body, {"x-dot-bridge-artifacts": "inline"}, wire="chat", defaults=bridge.RequestDefaults())
+
+
+def test_budget_shared_by_message_and_tool_result(monkeypatch):
+    from dot_bridge import media
+
+    monkeypatch.setattr(media, "MAX_PARTS", 1)
+    with pytest.raises(media.MediaError) as error:
+        parse([msg(picture()), result("x", picture())])
+    assert error.value.status_code == 413
+
+
+def test_no_implicit_generation_or_raw_room_blobs():
+    with pytest.raises(ValidationError):
+        parse(["draw"], tools=[{"type": "image_generation"}])
+    for block in [{"type": "opaque", "data": "unsafe"}, {"type": "unknown", "payload": [picture()["image_url"]]}]:
+        with pytest.raises(ValidationError):
+            bridge.render_turn([block])
+        with pytest.raises(ValidationError):
+            Turn.prepare({"input": [block]}, ResponseHistory(), ("room",), {})
+
+
+def test_recovered_receipt_rejects_changed_media(tmp_path):
+    asb = FakeAsb()
+    asb.script = lambda t, u, _: [done(t, u)]
+    pool = make_pool(tmp_path, FakeBackend(), asb, source_originators=("orbit_cca", "orbit_cca_web"))
+    owner = bridge.WorkerBridge(lambda *_: pool, janitor=False)
+    profile = resolve_profile(codex_home=tmp_path)
+    req = parse([msg(picture())])
+    req.receipt = Receipt(tmp_path / "receipt.json")
+    try:
+        ex = owner.open(profile, None, req, principal_id="p", plane="worker")
+        try:
+            list(ex.stream(2))
+        finally:
+            ex.close()
+        changed = parse([msg(picture("red"))])
+        changed.receipt = req.receipt
+        with pytest.raises(BridgeError) as caught:
+            owner.open(profile, None, changed, principal_id="p", plane="worker", resume_only=True)
+        assert caught.value.code == "conversation_conflict"
+        assert len(asb.added) == 1
+    finally:
+        pool.close()
+        owner.close()
+
+
+def test_first_output_race_uses_real_handoff_and_isolated_fork(tmp_path):
+    from test_worker_plane import notif
+
+    from dot_bridge import hedge
+    from dot_bridge.analytics import AnalyticsLedger
+
+    ledger = AnalyticsLedger(tmp_path)
+    ledger.record_turn(profile="local", account="member", plane="worker", status="completed", first_output_ms=3000)
+    asb = FakeAsb()
+    pool = make_pool(tmp_path, FakeBackend(), asb, source_originators=("orbit_cca", "orbit_cca_web"))
+    owner = bridge.WorkerBridge(lambda *_: pool, janitor=False)
+    profile = resolve_profile(codex_home=tmp_path)
+    req = parse([msg("inspect", picture())])
+    req.receipt = Receipt(tmp_path / "receipt.json")
+
+    def script(t, u, _):
+        if len(asb.added) == 1:
+            return []
+        return [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="ok", itemId="m"), done(t, u)]
+
+    asb.script = script
+    try:
+        primary = owner.open(profile, None, req, principal_id="p", plane="worker")
+        pool.spares_target = 1
+        pool._refill(req.context_window, req.model)
+        pool.spares_target = 0
+        started = time.monotonic()
+        race = hedge.prepare(
+            primary,
+            ledger=ledger,
+            profile=profile.name,
+            account="member",
+            seconds=0.05,
+            started=started,
+            deadline=started + 10,
+        )
+        try:
+            race.prime(0)
+            assert race.early_failure() is None
+            assert hedge.race_headers(race)
+            assert [e.kind for e in race.stream(1) if e.kind != "keepalive"] == ["text", "end"]
+        finally:
+            race.close()
+        assert len(asb.added) == 2
+        assert asb.added[0]["text"] == asb.added[1]["text"]
+        assert not primary.binding.lock.locked()
+        assert primary.session.thread_id in asb.archived
+        assert race.session.key == primary.binding.worker_key
+        assert req.receipt.data["turn_id"] == asb.added[1]["turn"]
+        pool.release(race.session.key, binding=race.session.binding())
+    finally:
+        pool.close()
+        owner.close()

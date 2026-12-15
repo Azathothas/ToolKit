@@ -346,6 +346,14 @@ FILES = {
         "H/dot_bridge_refresh.lock", "Setup and client", "auth", "Refresh coordination"
     ),
     "D/refresh-last.json": FileFamily("D/refresh-last.json", "Setup and client", "auth", "Refresh report"),
+    "D/circuit-*.json": FileFamily("D/circuit-*.json", "Setup and client", "upstream", "Open circuit expiry"),
+    "D/replay/*": FileFamily("D/replay/*", "Setup and client", "replay", "Private Responses receipts and locks"),
+    "D/dot_worker_limit.json": FileFamily(
+        "D/dot_worker_limit.json", "Setup and client", "dot_limits", "Structured worker retry hint"
+    ),
+    "D/orbit_daily_limit.json": FileFamily(
+        "D/orbit_daily_limit.json", "Setup and client", "dot_limits", "Private Dot daily notice"
+    ),
     "D/upstream-last.json": FileFamily("D/upstream-last.json", "Setup and client", "upstream", "Failure summary"),
     "H/models_cache.json": FileFamily(
         "H/models_cache.json", "Setup and client", "catalog contract", "Codex model cache"
@@ -558,6 +566,21 @@ FILES = {
     "D/agents/export-{hash}.lock": FileFamily(
         "D/agents/export-{hash}.lock", "Workers and cloud", "agents", "Export serialization"
     ),
+    "D/fleet/{name}/state.json": FileFamily(
+        "D/fleet/{name}/state.json", "Fleet", "fleet", "Private session, activity and watchdog state"
+    ),
+    "D/fleet/{name}/*.lock": FileFamily("D/fleet/{name}/*.lock", "Fleet", "fleet", "Submission and supervisor leases"),
+    "OUT/progress-NAME.md": FileFamily("OUT/progress-NAME.md", "Fleet", "fleet", "Worker checkpoints under --out"),
+    "OUT/last-NAME.md": FileFamily("OUT/last-NAME.md", "Fleet", "fleet", "Latest Codex report under --out"),
+    "D/fleet/{name}/stop": FileFamily("D/fleet/{name}/stop", "Fleet", "fleet", "Supervisor stop request"),
+    "D/hedge-cleanup/*.json": FileFamily(
+        "D/hedge-cleanup/*.json", "Workers and cloud", "hedge", "Private archive receipts"
+    ),
+    "D/dot-pools.json": FileFamily("D/dot-pools.json", "Gateway", "profiles", "Optional pool membership and consent"),
+    "D/pools/*/affinity.sqlite3*": FileFamily(
+        "D/pools/*/affinity.sqlite3*", "Gateway", "affinity", "Private routing state and journals"
+    ),
+    "D/pools/*/*.lock": FileFamily("D/pools/*/*.lock", "Gateway", "pool", "Conversation and probe locks"),
     "D/workers/registry.json": FileFamily(
         "D/workers/registry.json", "Workers and cloud", "worker_plane", "Worker registry"
     ),
@@ -609,6 +632,12 @@ FILES = {
         "D/cloud-config.lock", "Workers and cloud", "cloud_worker_env", "Publication lock"
     ),
     "D/env/audit.jsonl": FileFamily("D/env/audit.jsonl", "Workers and cloud", "env_access", "Direct access ledger"),
+    "D/env/leases.json": FileFamily(
+        "D/env/leases.json", "Workers and cloud", "env_access", "Private handles, lifecycle and cleanup confirmations"
+    ),
+    "D/env/leases.json.lock": FileFamily(
+        "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
+    ),
     "D/env/audit.lock": FileFamily("D/env/audit.lock", "Workers and cloud", "env_access", "Audit lock"),
     "{remote-parent}/.dot_bridge-partial.*": FileFamily(
         "{remote-parent}/.dot_bridge-partial.*", "Workers and cloud", "env_access", "Push/write staging"
@@ -780,6 +809,28 @@ FILES = {
     ),
 }
 FAILURES = {
+    "artifacts_not_negotiated": Failure("other", "responses", "Set x-dot-bridge-artifacts to references for Chat."),
+    "image_generation_failed": Failure(
+        "other", "result_recovery", "Verify inline bytes and file scope. Try a client tool or managed render."
+    ),
+    "invalid_media": Failure("other", "media", "Check encoding and format or convert the attachment locally."),
+    "unsupported_media": Failure("other", "media", "Check encoding and format or convert the attachment locally."),
+    "media_busy": Failure("other", "media", "Wait for a free decoder and retry."),
+    "media_url_refused": Failure("other", "media", "Use inline data or a file reference."),
+    "media_too_large": Failure("other", "media", "Submit smaller attachments."),
+    "media_timeout": Failure("other", "media", "Check encoding and format or convert the attachment locally."),
+    "media_unavailable": Failure("other", "media", "Check encoding and format or convert the attachment locally."),
+    "file_auth_required": Failure("other", "artifacts", "Authenticate before using files."),
+    "file_not_found": Failure("other", "artifacts", "Upload the file again in the same scope."),
+    "file_purpose": Failure("other", "artifacts", "Use user_data or vision for images."),
+    "file_store_full": Failure("other", "artifacts", "Delete unused files or wait for expiry."),
+    "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
+    "pool_unavailable": Failure("other", "pool", "Check member capacity and retry after the indicated delay."),
+    "pool_replay_required": Failure(
+        "other", "pool", "Send the full history and portable media without previous_response_id."
+    ),
+    "pool_uncertain": Failure("other", "pool", "Retry the same request to reattach."),
+    "echo_error": Failure("other", "echo", "Check the selected offline fixture."),
     "admission_denied": Failure("other", "asb", "Verify the selected profile and its permissions."),
     "admission_rejected": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
     "admission_unknown": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
@@ -880,6 +931,7 @@ FAILURES = {
     "inherited_history": Failure(
         "diagnostic / outcome", "worker_plane", "Discard the fork. Check the seed source and its inherited turns."
     ),
+    "upstream_unavailable": Failure("other", "upstream", "Retry after the circuit cools down. Check doctor."),
     "insufficient_quota": Failure(
         "other", "http_server", "Check pending work and retry only after the indicated delay."
     ),
@@ -901,7 +953,7 @@ FAILURES = {
         "other", "http_server", "Correct the input or enable the required server feature."
     ),
     "invalid_response": Failure("other", "asb", "Correct the input or enable the required server feature."),
-    "invalid_tool_call": Failure("other", "responses", "Correct the input or enable the required server feature."),
+    "invalid_tool_call": Failure("other", "room_protocol", "Check nonce, names, arguments, schema and batch size."),
     "length_required": Failure("other", "http_server", "Send a Content-Length for the complete JSON request."),
     "local_io": Failure("other", "env_access", "Inspect the redacted cause and operation status before retrying."),
     "lookup_failed": Failure(

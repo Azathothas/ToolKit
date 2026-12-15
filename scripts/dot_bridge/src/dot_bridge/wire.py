@@ -203,6 +203,10 @@ _SPECS: dict[str, _Spec] = {
         {
             name: name
             for name in (
+                "IMAGE_DETAIL_AUTO",
+                "IMAGE_DETAIL_LOW",
+                "IMAGE_DETAIL_HIGH",
+                "IMAGE_DETAIL_ORIGINAL",
                 "SANDBOX_MODE_READ_ONLY",
                 "SANDBOX_MODE_DANGER_FULL_ACCESS",
                 "ASK_FOR_APPROVAL_STRING_ON_REQUEST",
@@ -215,6 +219,18 @@ _SPECS: dict[str, _Spec] = {
                 "ADD_USER_MESSAGE_REQUEST_MODE_QUEUE",
                 "ADD_USER_MESSAGE_REQUEST_MODE_START_IF_IDLE",
             )
+        },
+    ),
+    "asb.media_fields": _Spec(
+        "fixed",
+        {
+            "image": "image",
+            "url": "url",
+            "detail": "detail",
+            "tool_image": "inputImage",
+            "tool_url": "imageUrl",
+            "generation": "imageGeneration",
+            "generation_call": "imageGenerationCall",
         },
     ),
     "asb.add_user_message_fields": _Spec(

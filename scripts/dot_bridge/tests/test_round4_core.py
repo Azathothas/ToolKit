@@ -281,7 +281,8 @@ def test_rejected_followup_excludes_stale_settings_and_usage(dispatcher, monkeyp
     monkeypatch.setattr(session, "start_turn", Mock(side_effect=BridgeError("rejected", code="admission_refused")))
     tool(d, "send", name="pair", message="followup")
     page = wait_ready(d, ["pair"], verbose=True, all=True)[0]
-    assert page["status"] == "completed"
+    assert page["status"] == page["error_code"] == "partial_failure"
+    assert [(m["name"], m["error_code"]) for m in page["failed_members"]] == [("a", "admission_refused")]
     info = page["settings"]["confirmed"]["a"]
     assert info["error_code"] == "admission_refused" and "model_accepted" not in info and "model" not in info
     assert page["usage"]["total_tokens"] == 0

@@ -67,6 +67,16 @@ def stage_write(write, env_id, path, data, timeout):
         phase = "file"
     write(env_id, path, data, staging_step(phase, timeout))
     upload.check_deadline()
+    if path != marker:
+        # The ready marker is the commit point. Read from the same verified
+        # target before publishing it, inside the original per-file deadline.
+        from .cloud_env import EnvService
+
+        service = EnvService(upload.session.pool.asb)
+        actual = service.read_file(env_id, path, timeout=min(timeout, upload.check_deadline()))
+        if actual != data:
+            raise BridgeError("Input file verification failed.", code="input_upload_failed")
+        upload.check_deadline()
 
 
 class StagingPool:
@@ -168,6 +178,38 @@ class _UploadSession:
             raise BridgeError("Upload cancelled.", code="cancelled")
         return remaining
 
+    def _wait_for_transport(self):
+        """Probe the verified container with a read. Never retry a write or switch targets."""
+        from .cloud_env import EnvService
+        from .input_files import MANAGED_ROOT
+
+        pool = self.session.pool
+        service = EnvService(pool.asb)
+        delay = 0.1
+        while True:
+            self.check_deadline()
+            try:
+                target = self.target or pool._managed_target(self.session)
+                if target:
+                    status = service.status(target, timeout=min(10, self.check_deadline()))
+                    if status.get("status") == "connected" and status.get("phase") == "running":
+                        _, since, limit = self.step
+                        self.step = ("workspace transport", since, limit)
+                        service.read_directory(target, MANAGED_ROOT)
+                        self.check_deadline()
+                        return
+            except BridgeError as exc:
+                if exc.code not in (
+                    "cloud_env_connecting",
+                    "cloud_env_offline",
+                    "timeout_error",
+                    "asb_rpc_error",
+                    "backend_error",
+                ):
+                    raise
+            self.cancel.wait(min(delay, self.check_deadline()))
+            delay = min(2, delay * 2)
+
     def upload_files(self, files, *, timeout_s, marker, cancel_event):
         start = time.monotonic()
         self.cancel_upload = cancel_event
@@ -182,8 +224,10 @@ class _UploadSession:
             _current.set(self)
             try:
                 with request_deadline(start + budget, cancel=self.cancel):
+                    if self.staging.turn == 1:
+                        self._wait_for_transport()
                     outcome = self.session.upload_files(
-                        files, timeout_s=budget, marker=marker, cancel_event=self.cancel
+                        files, timeout_s=self.deadline - time.monotonic(), marker=marker, cancel_event=self.cancel
                     )
                     self.check_deadline()
                     result.set_result(outcome)

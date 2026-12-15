@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import wire
 from .asb import RPC_METHODS, TURN_STATUSES, AsbInvalidArgumentError
 from .backend import BACKEND_PATHS, ROOM_PATHS
 from .errors import BridgeError, RpcUnavailableError, ThreadNotFoundError
@@ -484,6 +485,7 @@ def _known_values() -> dict[str, frozenset[str]]:
         "thread_source": frozenset(ROOT_THREAD_SOURCES) | {"aeon_child"},
         "thread_status": frozenset({"idle", "active", "notLoaded", "systemError"}),
         "turn_status": frozenset(TURN_STATUSES) | TURN_STATUS_CLASSES,
+        "image_generation": frozenset({"completed_inline", "failure", "in_progress", "generating"}),
         "environment_kind": frozenset({"user", "openai_cloud"}),
         "environment_status": frozenset({"connected", "disconnected", "offline"}),
     }
@@ -495,6 +497,25 @@ def _value(raw: Any) -> str | None:
     if isinstance(raw, str) and _VALUE_RE.match(raw) and not _ID_LIKE_RE.search(raw):
         return raw
     return None
+
+
+def _generation_shape(item):
+    if not isinstance(item, dict):
+        return None
+    name = wire.table("asb.media_fields")["generation"]
+    if name not in item:
+        return None
+    value = item[name]
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
+        return "unknown_shape"
+    status = value.get("status")
+    if value.get("failure") is not None or status == "failed":
+        return "failure"
+    if status in ("in_progress", "generating"):
+        return status
+    if status == "completed":
+        return "completed_inline" if isinstance(value.get("result"), str) and value["result"] else "missing_inline"
+    return "unknown_status"
 
 
 def _collect_values(clients: Any, reads: int = 3) -> dict[str, list[str]]:
@@ -527,6 +548,17 @@ def _collect_values(clients: Any, reads: int = 3) -> dict[str, list[str]]:
             for turn in data.get("values") or turns.get("turns") or []:
                 if isinstance(turn, dict):
                     add("turn_status", turn.get("status"))
+                    # Passive shape probe only. Never request generation or record result,
+                    # prompt, path, failure contents, or an arbitrary upstream status.
+                    items = turn.get("items")
+                    if isinstance(items, dict):
+                        items = items.get("values")
+                    if isinstance(items, list):
+                        for entry in items:
+                            if isinstance(entry, dict):
+                                shape = _generation_shape(entry.get("item", entry))
+                                if shape:
+                                    add("image_generation", shape)
     for row in _computer_rows(clients):
         add("environment_kind", row.get("kind"))
         add("environment_status", row.get("status"))

@@ -31,6 +31,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -1166,6 +1167,12 @@ class TailnetWorkers:
             (self.config.ssh and Path(self.config.ssh).with_name("scp" + Path(self.config.ssh).suffix)) if scp else None
         )
         binary = str(tool) if tool else (self.config.ssh or shutil.which("scp" if scp else "ssh"))
+        if os.name == "nt" and not self.config.ssh:
+            # MSYS ssh reinterprets quotes in Windows paths. Keep ssh and scp on the same native client.
+            native = Path(bridge_env.get("SystemRoot", r"C:\Windows")) / "System32" / "OpenSSH"
+            executable = native / ("scp.exe" if scp else "ssh.exe")
+            if executable.is_file():
+                binary = str(executable)
         if not binary:
             raise TailnetUnavailable("ssh_missing", "No OpenSSH client on this PC.")
         kh = self.home / ".dot_bridge" / "tailnet"

@@ -5,17 +5,17 @@ that reads this and acts on it is reading what was true last time.
 
 ---
 
-## 2026-12-15 Bridge and profile record
+## 2026-12-15 Bridge recovery, media and cloud record
 
 | Area | Before | At verification |
 | --- | --- | --- |
-| Elapsed | Windows probe at 07:09:19 UTC | 11 min 42 s to the 07:21:01 UTC record count |
-| Work | One record pass | One complete, zero deferred or failed. Eight new entries closed and 15 open. |
-| Commits | Working tree on `main` | No commit, staging, push or deployment by this pass |
-| Changes | Five files with prior edits | 1,132 lines added and 93 removed relative to the starting files |
-| Size | 395,599 LF lines across 923 non-ignored files | 396,638 lines, net +1,039 |
-| Gate | 25/25 passed | 25/25 passed. Documentation coverage 100% with 587 examples. |
-| Python | Three full runs in `TOOL-66` | Each passed 2,215 and skipped 16. One later slot check failed once and passed on rerun. |
-| PowerShell | Reconciliation reported 37 Pester passes | 37/37 passed. The profile suite passed 79 and skipped five live cases. |
+| Elapsed | Windows probe at 10:41:14 UTC | 10 min 6 s to the 10:51:20 UTC record count |
+| Work | One record pass | One complete, zero deferred or failed. Closed 15 entries and filed five open items. |
+| Commits | Working tree on `main` | No staging, commit, push or deployment by this pass |
+| Changes | Five unchanged record files | 657 lines added and 85 removed across the five files |
+| Size | 414,707 LF lines across 953 non-ignored files | 415,279 lines, net +572 |
+| Gate | 25/25 passed | 25/25 passed. Documentation coverage reached 100% with 632 examples. |
+| Python | Three full integration runs in `TOOL-79` | Each passed 2,741 and skipped 16. The record pass reran 14 focused suites with 526 passes. |
+| PowerShell and shell | Integration checks in `TOOL-79` | Pester passed 37/37. ShellCheck 0.9.0 and 0.11.0 each passed 67 scripts. |
 | Cost | Local checks | Cost and bandwidth unmeasured |
-| Health | 304 entries, 17 open | 327 entries, 32 open. Dirty tree. Live acceptance, rollout and public tag verification remain open. |
+| Health | 327 entries, 32 open | 333 entries, 23 open. Dirty tree. Review, live trials and public installation remain open. |

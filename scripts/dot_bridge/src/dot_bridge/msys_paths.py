@@ -44,6 +44,7 @@ LOCAL_PATH_DESTS = frozenset(
         "codex_home",
         "dest",
         "from_file",
+        "fleet_file",
         "log_dir",
         "log_file",
         "out",

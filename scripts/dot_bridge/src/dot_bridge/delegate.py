@@ -27,9 +27,9 @@ import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
@@ -40,6 +40,7 @@ from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_labe
 from .credits import require_codex_credits
 from .errors import FORBIDDEN_MESSAGES, BridgeError, DelegationError, ValidationError, redact_text
 from .registry import process as bridge_env
+from .room_protocol import RoomUploads, correction_candidate, verify_correction
 from .upstream import request_deadline
 from .ws import (
     DotsWsClient,
@@ -50,6 +51,9 @@ from .ws import (
     settle_room,
     wait_for_room_turn,
 )
+
+if TYPE_CHECKING:
+    from .responses import Turn
 
 log = logging.getLogger("dot_bridge.room")
 
@@ -82,6 +86,7 @@ PUBLIC_ERROR_TEXT: dict[str, str] = {
     "auth_error": "The ChatGPT login is missing or expired. Run `codex login`.",
     "room_busy": "The Dot room is busy with another turn. Retry after it finishes.",
     "room_send_uncertain": "The room message could not be confirmed. Retry with the same idempotency key.",
+    "invalid_tool_call": "Invalid client tool request.",
     "internal_error": "The delegation failed unexpectedly. Retry, and check the bridge log if it repeats.",
 }
 _SAFE_MESSAGE_ERRORS = ("validation_error", "delegation_error")
@@ -347,6 +352,17 @@ class RoomAccounting:
             record(**dict(fields, status=status, error_code=error_code))
 
 
+@dataclass
+class CorrectionCost:
+    prompt_tokens: int = 0
+    reply_tokens: int = 0
+
+    def usage(self, prompt: str, reply: str) -> dict[str, int]:
+        sent = estimate_tokens(prompt) + self.prompt_tokens
+        received = estimate_tokens(reply) + self.reply_tokens
+        return {"input_tokens": sent, "output_tokens": received, "total_tokens": sent + received}
+
+
 def send_room_message(
     backend: DotsBackendClient,
     *,
@@ -355,6 +371,9 @@ def send_room_message(
     text: str,
     token: str,
     keyed: bool,
+    room_uploads: RoomUploads | None = None,
+    project_id: str | None = None,
+    pin_room: bool = False,
     deadline: float | None = None,
     cancel_event: threading.Event | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -397,9 +416,21 @@ def send_room_message(
     if keyed and (existing := lookup()):
         return existing, request_id, True
 
+    # Resolve the whole manifest after admission, before the first transfer.
+    # A reconciled retry skips uploading. An uncertain post reuses the exact same IDs.
+    options = {}
+    if room_uploads is not None:
+        attachments = []
+        for artifact in room_uploads.resolve(room_id, project_id):
+            check_time()
+            attachments.append(backend.upload_room_attachment(dot_id, room_id, artifact))
+        options["attachments"] = attachments
+    if pin_room or room_uploads is not None:
+        options["expected_room_id"] = room_id
+
     def post():
         check_time()
-        return backend.send_message(text, dot_name=dot_id, idempotency_token=token)
+        return backend.send_message(text, dot_name=dot_id, idempotency_token=token, **options)
 
     try:
         sent = post()
@@ -446,11 +477,14 @@ def run_room_turn(
     timing: TurnTiming | None = None,
     use_live: bool = True,
     on_sent: Callable[[str], None] | None = None,
+    protocol: Turn | None = None,
+    room_uploads: RoomUploads | None = None,
+    project_id: str | None = None,
+    correction_cost: CorrectionCost | None = None,
 ) -> RoomTurnResult:
-    """One serialized Dot room turn: lock, settle, post once, wait for that turn's complete reply.
+    """Serialize a room turn and at most one protocol correction under one lock and deadline.
 
-    Raises RoomBusyError (retryable) when the room is not free in time, CancelledError when cancelled before
-    the post. After the post every outcome is a RoomTurnResult.
+    Return only the last correlated reply. A corrected call must match the original.
     """
     if priority not in ROOM_PRIORITIES:
         raise ValidationError(f"priority must be one of {ROOM_PRIORITIES}.")
@@ -465,6 +499,9 @@ def run_room_turn(
     )
     home = getattr(getattr(backend, "auth", None), "codex_home", None)
     abandoned = AbandonedRegistry(home if isinstance(home, Path) else None)
+    if room_uploads is not None:
+        room_uploads.resolve(room_id, project_id)
+        idempotency_key = room_uploads.bind_key(idempotency_key)
     token = room_idempotency_token(room_id, idempotency_key)
     with (
         room_turn_lock(
@@ -473,7 +510,8 @@ def run_room_turn(
         request_deadline(deadline, cancel=cancel_event),
     ):
         watcher = RoomLiveWatcher(backend, room_id, ws_client=ws_client).start() if use_live else None
-        try:
+
+        def exchange(prompt: str, post_token: str, *, correcting: RoomTurnResult | None = None) -> RoomTurnResult:
             pending = abandoned.get(room_id)
             pre_turns, pre_known, busy = settle_room(
                 watcher,
@@ -513,9 +551,12 @@ def run_room_turn(
                     backend,
                     dot_id=str(dot_obj.get("id") or ""),
                     room_id=room_id,
-                    text=text,
-                    token=token,
+                    text=prompt,
+                    token=post_token,
                     keyed=idempotency_key is not None,
+                    project_id=project_id,
+                    room_uploads=room_uploads if correcting is None else None,
+                    pin_room=protocol is not None,
                     deadline=deadline,
                     cancel_event=cancel_event,
                 )
@@ -523,7 +564,7 @@ def run_room_turn(
                     abandoned.clear(room_id)
                 if on_sent is not None:
                     on_sent(message_id)
-                ignore = frozenset({pending.turn_hash} if pending and pending.turn_hash else ())
+                ignore = frozenset(turn.turn_hash for turn in (pending, correcting) if turn and turn.turn_hash)
                 result = wait_for_room_turn(
                     backend,
                     dot=dot_obj,
@@ -539,7 +580,7 @@ def run_room_turn(
                     on_progress=on_progress,
                 )
             except RoomSendUncertainError:
-                record_unresolved(message_id or token)
+                record_unresolved(message_id or post_token)
                 raise
             except Exception as exc:
                 if message_id is None:
@@ -560,6 +601,57 @@ def run_room_turn(
             if result.status in ("cancelled", "timeout"):
                 record_unresolved(message_id, result.turn_hash)
             return result
+
+        try:
+            first = exchange(text, token)
+            if protocol is None or first.status != "completed" or not first.complete or first.server_notice:
+                return first
+            # A stable transport ID for keyed retries. Keep the protocol nonce unchanged.
+            correction_id = str(uuid.uuid5(uuid.UUID(token), "room-json-correction"))
+            if first.reconciled and protocol.tools and len(first.messages) > 1:
+                # The REST cursor after a reconciled send includes *both* replies.
+                # Split only at a proven correction post, never by scanning for JSON.
+                prior = backend.find_message_by_request_id(room_id, correction_id)
+                if prior and prior.get("id"):
+                    before = set()
+                    for row in backend.read_all_after(room_id, first.message_id, deadline=deadline):
+                        if row.get("id") == prior["id"]:
+                            break
+                        if row.get("id"):
+                            before.add(row["id"])
+                    else:
+                        raise BridgeError("Unconfirmed room correction.", code="invalid_tool_call")
+                    first = replace(first, messages=[m for m in first.messages if m.get("id") in before])
+                    if not first.messages:
+                        raise BridgeError("Missing initial room reply.", code="invalid_tool_call")
+            calls = correction_candidate(first.text, protocol)
+            if calls is None:
+                return first
+            label = f"[Project: {project_id}]\n" if project_id else ""
+            prompt = (
+                label + "Resend the same client calls with valid JSON punctuation only. "
+                "Do not change names, arguments, order or request ID. Return only the JSON object.\n"
+                + json.dumps(
+                    {
+                        "correction_id": correction_id,
+                        "reminder": "Return one corrected tool JSON object.",
+                        "request": protocol.request,
+                    },
+                    separators=(",", ":"),
+                )
+            )
+            if correction_cost is not None:
+                correction_cost.prompt_tokens = estimate_tokens(prompt)
+                correction_cost.reply_tokens = estimate_tokens(first.text)
+            second = exchange(prompt, correction_id, correcting=first)
+            if second.status == "completed" and second.complete:
+                try:
+                    verify_correction(second.text, calls, protocol)
+                except BridgeError:
+                    if correction_cost is not None:
+                        correction_cost.reply_tokens += estimate_tokens(second.text)
+                    raise
+            return second
         finally:
             if watcher is not None:
                 watcher.close()
@@ -873,6 +965,8 @@ class DelegationManager:
         idempotency_key: str | None = None,
         response_id: str | None = None,
         room_accounting: RoomAccounting | None = None,
+        protocol: Turn | None = None,
+        room_uploads: RoomUploads | None = None,
         priority: str = "interactive",
         lock_timeout: float | None = None,
     ) -> dict[str, Any]:
@@ -887,6 +981,8 @@ class DelegationManager:
             raise ValidationError("task is required for delegation.")
         if mode not in ("subagent", "room"):
             raise ValidationError(f"Unsupported delegation mode {mode!r}; expected 'room' or 'subagent'.")
+        if room_uploads is not None and mode != "room":
+            raise ValidationError("Room attachments require explicit room mode.")
         if mode == "subagent":
             require_codex_credits(self.allow_codex_credits, "Delegation mode 'subagent'")
         else:
@@ -908,6 +1004,11 @@ class DelegationManager:
             resolved_room_target = self._check_room_cycle(dot, effective_source)
 
         key = (resolved_room_target[1], str(idempotency_key)) if (resolved_room_target and idempotency_key) else None
+        if room_uploads is not None:
+            assert resolved_room_target is not None
+            room_uploads.resolve(resolved_room_target[1], None)
+            if key is not None:
+                key = (key[0], room_uploads.bind_key(key[1]))
         if key is not None:
             with self._lock:
                 prior = self._records.get(self._by_key.get(key, ""))
@@ -1029,6 +1130,8 @@ class DelegationManager:
                         priority=priority,
                         lock_timeout=lock_timeout,
                         room_accounting=room_accounting,
+                        protocol=protocol,
+                        room_uploads=room_uploads,
                     )
             except Exception as exc:
                 with self._lock:
@@ -1177,6 +1280,8 @@ class DelegationManager:
         priority: str = "interactive",
         lock_timeout: float | None = None,
         room_accounting: RoomAccounting | None = None,
+        protocol: Turn | None = None,
+        room_uploads: RoomUploads | None = None,
     ) -> str:
         dot_display = dot_display_label(dot_obj)
         started = time.monotonic()
@@ -1187,6 +1292,7 @@ class DelegationManager:
             with self._lock:
                 rec.message_id = message_id
 
+        correction_cost = CorrectionCost()
         try:
             result = run_room_turn(
                 self.backend,
@@ -1202,6 +1308,9 @@ class DelegationManager:
                 ws_client=self.ws_client,
                 timing=self.room_timing,
                 on_sent=_sent,
+                protocol=protocol,
+                room_uploads=room_uploads,
+                correction_cost=correction_cost,
             )
         except CancelledError:
             self._record_turn(
@@ -1220,13 +1329,13 @@ class DelegationManager:
                 model=f"dot:{dot_display}",
                 status="failed",
                 error_code=exc.code,
+                usage=correction_cost.usage(rec.task, "") if correction_cost.reply_tokens else None,
+                estimated_tokens=True,
                 wall_ms=int((time.monotonic() - started) * 1000),
             )
             raise
         reply_text = result.text
-        in_est = estimate_tokens(rec.task)
-        out_est = estimate_tokens(reply_text)
-        usage_est = {"input_tokens": in_est, "output_tokens": out_est, "total_tokens": in_est + out_est}
+        usage_est = correction_cost.usage(rec.task, reply_text)
         with self._lock:
             if rec.done_event.is_set():
                 return rec.status
@@ -1245,6 +1354,10 @@ class DelegationManager:
             elif final_status == "failed":
                 rec.error_code = result.error_code or "room_turn_failed"
                 rec.error = ROOM_RESULT_TEXT.get(rec.error_code, "The Dot turn did not complete.")
+        if result is not None and result.server_notice == "orbit_daily_limit":
+            from .dot_limits import remember
+
+            remember(getattr(self.ledger, "codex_home", None), result.server_notice, result.text)
         fields = dict(
             profile=self.profile_name,
             plane="room",

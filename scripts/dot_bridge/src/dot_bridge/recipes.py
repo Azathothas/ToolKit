@@ -100,6 +100,12 @@ OWNERS = {
             "project archive": "project archive alpha",
             "project gc": "project gc",
             "watch": "watch",
+            "fleet": "fleet list",
+            "fleet run": "fleet run docs --brief brief.md",
+            "fleet send": "fleet send docs --message next.md",
+            "fleet list": "fleet list",
+            "fleet watch": "fleet watch docs",
+            "fleet stop": "fleet stop docs",
             "doctor": "doctor",
             "contract": "contract",
             "acceptance": "acceptance",
@@ -121,9 +127,12 @@ OWNERS = {
             "Manage cloud workers and snapshots. Join, inspect or "
             "leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
         ),
-        "tools": ["env_exec", "env_read", "env_write", "env_status"],
+        "tools": ["env_exec", "env_read", "env_write", "env_status", "env_start", "env_stop"],
         "examples": {
             "env": "env --help",
+            "env start": "env start",
+            "env stop": "env stop --worker HANDLE",
+            "env gc": "env gc",
             "env status": "env status --worker NAME",
             "env info": "env info --worker NAME",
             "env exec": "env exec --worker NAME -- hostname",
@@ -214,6 +223,8 @@ ARGUMENTS = {
     "env_exec": dict(worker="review", argv=["hostname"]),
     "env_read": dict(worker="review", path="/workspace/in"),
     "env_write": dict(worker="review", path="/workspace/in", text="data"),
+    "env_start": dict(draft=False),
+    "env_stop": dict(worker="HANDLE"),
     "env_status": dict(worker="review"),
 }
 
@@ -319,3 +330,57 @@ Use `cg_profile validate` before changes and `cg_profile doctor` after setup.
 Save a backup before editing. Use `cg_profile restore` to list recovery points.
 """,
 }
+
+
+GUIDES["dot-bridge-operator"] += """
+## Fleet sessions
+
+Run `dot_bridge fleet run docs --brief brief.md` with an approved profile.
+Use `dot_bridge fleet watch docs` for progress. Read the checkpoint before resuming.
+Send a file with `dot_bridge fleet send docs --message next.md`.
+Fleet passes the contents on stdin. Use `dot_bridge fleet stop docs` for cleanup.
+
+## Gateway clients and routing
+
+Set ANTHROPIC_BASE_URL to the origin and supply ANTHROPIC_API_KEY privately.
+Use POST /v1/messages with an offered model or explicit alias. Count with /v1/messages/count_tokens.
+Upload a vision image at /v1/files. Pass its file_id to Responses input_image.
+Request Chat references with x-dot-bridge-artifacts set to references. Delete files after use.
+
+A direct room_attachments upload persists in the selected room. Verify the room and project.
+Downloads may use signed oaiusercontent.com subdomains. Dot may change the image encoding.
+One punctuation repair can cost a second room message. Only execute approved client tools.
+
+Use --dot-pool with explicit sharing consent in .dot_bridge/dot-pools.json.
+Pin exact unbound principals. Check x-dot-bridge-profile-failover and Retry-After.
+Keep the dot_bridge provider. Resend complete history only when requested for migration.
+
+--hedge-first-output can double Dot usage during degradation.
+Check x-dot-bridge-hedged and analytics grouped by account, pool or surface.
+Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
+
+Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
+Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedicated local credentials.
+Expect route echo and billing none. Never register an executable fixture action.
+"""
+
+GUIDES["dot-bridge-cloud"] += """
+## Compute without model calls
+
+Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket from Dot models.
+Substitute the returned worker for HANDLE. Verify running state before exec.
+For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
+Always finish with `dot_bridge env stop --worker HANDLE` and check for deletion.
+
+Only the full destructive set exposes env_start and env_stop.
+Doctor and env gc retire every recorded draft, even an active draft.
+Export named outputs before release and check the SHA-256 digest. Restore via files.
+"""
+
+GUIDES["dot-bridge-remote"] += """
+## Claude Code as a Messages client
+
+Give a clean child ANTHROPIC_BASE_URL without /v1 and ANTHROPIC_API_KEY from private storage.
+Pin ANTHROPIC_MODEL to a gateway model or configured alias. Keep credentials out of MCP settings.
+Use /v1/messages for images and tool replies. Test the wire offline before sending private content.
+"""

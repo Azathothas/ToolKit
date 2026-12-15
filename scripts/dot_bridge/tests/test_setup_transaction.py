@@ -126,6 +126,7 @@ def test_s04_provider_migration_without_port(tmp_path, monkeypatch, custom_cwd):
     assert config.read_text() == original
     assert "provider auth" in install_mcp.setup_profile(tmp_path)["changes"]
     auth.update(command=install_mcp.launcher_command(), cwd=str(cwd if custom_cwd else install_mcp.project_root()))
+    provider.update(stream_idle_timeout_ms=90000, stream_max_retries=6)
     assert tomllib.loads(config.read_text())["model_providers"]["dot_bridge"] == provider
     assert install_mcp.setup_profile(tmp_path)["status"] == "no change"
 

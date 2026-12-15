@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 327  open 32  blocked 0  done 295
+total 333  open 23  blocked 0  done 310
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
-| P0 | 0 | 0 | 11 | 11 |
-| P1 | 8 | 0 | 102 | 110 |
-| P2 | 17 | 0 | 143 | 160 |
+| P0 | 0 | 0 | 12 | 12 |
+| P1 | 5 | 0 | 107 | 112 |
+| P2 | 11 | 0 | 152 | 163 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **32** | **0** | **295** | **327** |
+| **all** | **23** | **0** | **310** | **333** |
 
 ---
 
@@ -142,21 +142,27 @@ total 327  open 32  blocked 0  done 295
 | TOOL-64 | P1 | M | done | Count usage once and retain partial measurements | [`tooling.md`](tooling.md) |
 | TOOL-65 | P1 | M | done | Preview profile setup and restrict install to the selected profile | [`tooling.md`](tooling.md) |
 | TOOL-66 | P0 | XL | done | Close the 54 wave 1 findings across the bridge and profile | [`tooling.md`](tooling.md) |
-| TOOL-67 | P1 | XL | open | Recover interrupted requests and report Dot limits accurately (RES) | [`tooling.md`](tooling.md) |
-| TOOL-68 | P2 | L | open | Support worker questions, steering and local `fleet` commands (F13) | [`tooling.md`](tooling.md) |
-| TOOL-69 | P1 | L | open | Validate multimedia and scope uploaded files (A) | [`tooling.md`](tooling.md) |
-| TOOL-70 | P1 | L | open | Carry media through worker turns and recover generated images (B) | [`tooling.md`](tooling.md) |
-| TOOL-71 | P1 | L | open | Transfer binary MCP inputs and capture managed outputs (C) | [`tooling.md`](tooling.md) |
-| TOOL-72 | P1 | L | open | Preserve media in Chat and Responses history and output (D) | [`tooling.md`](tooling.md) |
-| TOOL-73 | P2 | L | open | Translate Anthropic Messages and token counts (E) | [`tooling.md`](tooling.md) |
-| TOOL-74 | P2 | L | open | Keep conversation affinity in an opt-in Dot account pool (F) | [`tooling.md`](tooling.md) |
-| TOOL-75 | P2 | L | open | Attribute usage and hedge slow first output on request (G) | [`tooling.md`](tooling.md) |
-| TOOL-76 | P2 | M | open | Validate room tool batches and explicit attachments (H) | [`tooling.md`](tooling.md) |
-| TOOL-77 | P2 | M | open | Exercise clients offline with an echo plane (I) | [`tooling.md`](tooling.md) |
-| TOOL-78 | P2 | M | open | Report credential age and offer idle refresh (J) | [`tooling.md`](tooling.md) |
-| TOOL-79 | P2 | L | open | Integrate the media routes and verify installed references (K) | [`tooling.md`](tooling.md) |
-| TOOL-80 | P2 | M | open | Show cloud release state and preserve checkpoints before slot reuse | [`tooling.md`](tooling.md) |
+| TOOL-67 | P1 | XL | done | Recover interrupted requests and report Dot limits accurately (RES) | [`tooling.md`](tooling.md) |
+| TOOL-68 | P2 | L | done | Support worker questions, steering and local `fleet` commands (F13) | [`tooling.md`](tooling.md) |
+| TOOL-69 | P1 | L | done | Validate multimedia and scope uploaded files (A) | [`tooling.md`](tooling.md) |
+| TOOL-70 | P1 | L | done | Carry media through worker turns and recover generated images (B) | [`tooling.md`](tooling.md) |
+| TOOL-71 | P1 | L | done | Transfer binary MCP inputs and capture managed outputs (C) | [`tooling.md`](tooling.md) |
+| TOOL-72 | P1 | L | done | Preserve media in Chat and Responses history and output (D) | [`tooling.md`](tooling.md) |
+| TOOL-73 | P2 | L | done | Translate Anthropic Messages and token counts (E) | [`tooling.md`](tooling.md) |
+| TOOL-74 | P2 | L | done | Keep conversation affinity in an opt-in Dot account pool (F) | [`tooling.md`](tooling.md) |
+| TOOL-75 | P2 | L | done | Attribute usage and hedge slow first output on request (G) | [`tooling.md`](tooling.md) |
+| TOOL-76 | P2 | M | done | Validate room tool batches and explicit attachments (H) | [`tooling.md`](tooling.md) |
+| TOOL-77 | P2 | M | done | Exercise clients offline with an echo plane (I) | [`tooling.md`](tooling.md) |
+| TOOL-78 | P2 | M | done | Report credential age and offer idle refresh (J) | [`tooling.md`](tooling.md) |
+| TOOL-79 | P2 | L | done | Integrate the media routes and verify installed references (K) | [`tooling.md`](tooling.md) |
+| TOOL-80 | P2 | M | done | Show cloud release state and preserve checkpoints before slot reuse | [`tooling.md`](tooling.md) |
 | TOOL-81 | P2 | M | open | Verify a public bridge release tag from a clean container | [`tooling.md`](tooling.md) |
+| TOOL-82 | P0 | L | done | Report partial batches and guard exports, close and cold uploads (QA2fix) | [`tooling.md`](tooling.md) |
+| TOOL-83 | P2 | L | open | Review the integrated bridge twice per scope | [`tooling.md`](tooling.md) |
+| TOOL-84 | P1 | M | open | Restore proxy and certificate settings in managed SSH sessions | [`tooling.md`](tooling.md) |
+| TOOL-85 | P1 | S | open | Refresh and verify the named cloud worker configuration | [`tooling.md`](tooling.md) |
+| TOOL-86 | P2 | L | open | Package the managed VM keeper and verify recovery | [`tooling.md`](tooling.md) |
+| TOOL-87 | P2 | M | open | Repeat the blind MCP client trial on the reviewed build (round 3) | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

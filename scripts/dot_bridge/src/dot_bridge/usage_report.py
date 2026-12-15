@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from .analytics import (
+    ATTEMPT_GROUPS,
     AnalyticsLedger,
     _aggregate_bucket,
     _parse_since_ts,
@@ -42,6 +43,7 @@ from .usage_sources import (
     ScanStats,
     UsageIndex,
     UsageRecord,
+    _int,
     discover_claude_dirs,
     read_bridge,
     read_claude,
@@ -61,7 +63,7 @@ from .usage_table import (
 )
 
 USAGE_SCHEMA_VERSION = 1
-GROUP_BY_CHOICES = ("model", "day", "month", "session", "source", "route", "profile")
+GROUP_BY_CHOICES = ("model", "day", "month", "session", "source", "route", "profile", *ATTEMPT_GROUPS)
 SOURCE_CHOICES = ("codex", "bridge", "claude", "all")
 DEFAULT_WINDOW = "30d"
 DEFAULT_SESSION_LIMIT = 25
@@ -72,7 +74,7 @@ CONVENTIONS = {
     "input": "uncached input tokens (OpenAI input_tokens minus cached and cache-write tokens)",
     "cache_read": "Measured cache reads only. Null when unknown. Unclassified input stays in input.",
     "estimated_tokens": "Room estimates round prompt and reply characters up separately after dividing by four.",
-    "requests": "Usage records, not a count of client turns or model calls.",
+    "requests": "Usage records for selected attempts. Losing attempts add cost and tokens only. Probes are separate.",
     "cache_create": "cache-write tokens (Anthropic cache_creation_input_tokens, OpenAI cache_write_input_tokens)",
     "output": "output tokens, including reasoning",
     "total": "input + output + cache_create + cache_read",
@@ -253,7 +255,36 @@ class Group:
         }
 
 
+@dataclass(slots=True)
+class _AttemptUsage(UsageRecord):
+    account: str = ""
+    pool: str = ""
+    surface: str = ""
+
+    def to_dict(self):
+        return {key: getattr(self, key) for key in (*UsageRecord.__slots__, *ATTEMPT_GROUPS)}
+
+
+def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]]):
+    # read_bridge emits a normalized record in ledger order for each row
+    # with counters. Keep its pricing and cache rules, including for losers.
+    metered = (
+        row
+        for row in rows
+        if _int(row.get("input_tokens")) or _int(row.get("output_tokens")) or row.get("total_tokens")
+    )
+    for rec, row in zip(records, metered, strict=True):
+        if row.get("probe"):
+            continue
+        if row.get("winner") is False:
+            rec = replace(rec, requests=0, response_key="")
+        yield _AttemptUsage(**rec.to_dict(), **{key: row.get(key) or "" for key in ATTEMPT_GROUPS})
+
+
 def group_key(rec: UsageRecord, by: str, tz: dt.tzinfo) -> tuple[str, str]:
+    if by in ATTEMPT_GROUPS:
+        value = getattr(rec, by, "") or "unknown"
+        return value, value
     if by in ("day", "month"):
         parsed = _parse_ts(rec.ts)
         local = parsed.astimezone(tz) if parsed else None
@@ -637,7 +668,7 @@ def collect(
             recs, bstats = read_bridge(home.codex_home, home.profile)
             scopes.append({"home": str(home.codex_home), **bstats.scope})
             ledger_rows.extend(row for row in bstats.ledger_rows if _in_window(row.get("ts"), since, until))
-            for rec in recs:
+            for rec in _attempt_usage(recs, bstats.ledger_rows):
                 match = rollouts.pop((rec.profile, rec.response_key), None) if rec.profile == home.profile else None
                 if match is not None:
                     # Price the ledger counters as a unit, retaining rollout attribution.
@@ -665,6 +696,9 @@ def collect(
             warnings.append(
                 f"Ledger conflicts: kept the first terminal for each identity, ignored {conflicts} conflicting rows."
             )
+        winners = sum(scope.get("conflicting_winners", 0) for scope in scopes)
+        if winners:
+            warnings.append(f"Counted {winners} extra winner claims as usage only.")
         if ambiguous:
             warnings.append(f"Possible legacy overlap: kept {ambiguous} ledger rows without response digests.")
         out_sources["bridge"] = {
@@ -674,6 +708,7 @@ def collect(
             "estimated_rows": estimated,
             "scope": scopes,
             "activity": {k: v for k, v in _aggregate_bucket(ledger_rows).items() if k != "server_notices"},
+            "probe_tokens": sum(_int(r.get("total_tokens")) for r in ledger_rows if r.get("probe")),
         }
     if "codex" in sources:
         out_sources["codex"]["homes"] = [str(h.codex_home) for h in homes]
@@ -957,6 +992,8 @@ def _scope_header(home, scope):
             f" | duplicate terminals {scope['duplicate_terminals']}"
             f" | conflicts {scope['conflicting_terminals']} (first terminal retained)"
         )
+    if scope.get("conflicting_winners"):
+        header += f" | extra winner claims {scope['conflicting_winners']} (usage only)"
     return header
 
 
@@ -967,6 +1004,8 @@ def _activity(totals):
         f"{calls if calls is not None else 'unknown'} model calls, {totals['completed']} completions"
     ]
     statuses = totals["statuses"]
+    if totals.get("attempts"):
+        parts.append(f"Physical attempts {totals['attempts']}, including {totals['loser_tokens']:,} tokens on losers.")
     parts.append("Statuses  " + (", ".join(f"{k} {v}" for k, v in sorted(statuses.items())) or "none"))
     parts.append(
         "Latency p50 / p95  "
@@ -989,7 +1028,7 @@ def render_analytics(records: list[dict[str, Any]], group_by: str | None, style:
     """Human table over the bridge ledger: per route (plane) by default, or per --group-by key."""
     failures = failure_summary(records)
     totals = _aggregate_bucket(records)
-    records = [r for r in records if r.get("status") != "refused"]
+    records = [r for r in records if not r.get("probe") and (r.get("status") != "refused" or r.get("usage_known"))]
     key_name = group_by or "plane"
     buckets: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
@@ -1038,7 +1077,7 @@ def render_analytics(records: list[dict[str, Any]], group_by: str | None, style:
     parts.append(_activity(totals))
     codes: dict[str, int] = {}
     for rec in records:
-        if rec.get("status") in ("failed", "error", "timeout", "cancelled"):
+        if rec.get("winner") is not False and rec.get("status") in ("failed", "error", "timeout", "cancelled"):
             code = str(rec.get("error_code") or rec.get("status") or "unknown")
             codes[code] = codes.get(code, 0) + 1
     if codes:

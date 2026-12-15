@@ -52,9 +52,12 @@ MAX_LEDGER_TEXT_LEN = 160
 MAX_LEDGER_READ_BYTES = 16 * 1024 * 1024  # 16 MiB tail window
 MAX_LEDGER_RECORDS = 50_000
 
-ALLOWED_GROUP_BY = frozenset({"model", "project", "profile", "plane", "effort", "day", "host"})
+ATTEMPT_GROUPS = ("account", "pool", "surface")
+ALLOWED_GROUP_BY = frozenset({"model", "project", "profile", "plane", "effort", "day", "host", *ATTEMPT_GROUPS})
+SURFACES = frozenset({"responses", "chat", "messages", "mcp", "cli", "room", "probe"})
+ATTEMPT_REASONS = frozenset({"primary", "hedge", "failover", "retry", "probe"})
 
-TIMINGS = ("queue_ms", "acquire_ms", "fork_ms", "first_event_ms", "run_ms", "close_ms")
+TIMINGS = ("queue_ms", "acquire_ms", "fork_ms", "first_event_ms", "first_output_ms", "run_ms", "close_ms")
 DIAGNOSTICS = frozenset(
     {
         "error_stage",
@@ -77,6 +80,12 @@ DIAGNOSTICS = frozenset(
 ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
     {
         "ts",
+        *ATTEMPT_GROUPS,
+        "logical_request_digest",
+        "attempt_digest",
+        "reason",
+        "winner",
+        "probe",
         "response_digest",
         "measured_input_tokens",
         "model_calls",
@@ -469,6 +478,8 @@ def failure_summary(records):
     stages = collections.Counter()
     causes = collections.Counter()
     for record in records:
+        if record.get("probe") or record.get("winner") is False:
+            continue
         helpers = record.get("helper_diagnostics")
         failures = (
             [h for h in helpers[:8] if isinstance(h, dict) and h.get("error_stage")]
@@ -542,6 +553,9 @@ def record_refusal(profile, tool, arguments, exc):
 
 def _ledger_diagnostic(item, *, emit=True):
     fields = {key: item[key] for key in DIAGNOSTICS if key in item}
+    for key in TIMINGS:
+        if key in fields and (type(fields[key]) is not int or fields[key] < 0):
+            fields.pop(key)
     if "worker" in fields:
         fields["worker"] = worker_label(fields["worker"])
     for key in ("error_detail", "upstream"):
@@ -555,8 +569,11 @@ def _ledger_diagnostic(item, *, emit=True):
             for a in item["prior_attempts"][:2]
         ]
     if emit and fields.get("error_stage"):
-        log.warning(
-            "worker failure correlation_id=%s stage=%s code=%s upstream=%s detail=%s",
+        refusal = fields.get("error_stage") == "validation"
+        log.log(
+            logging.DEBUG if refusal else logging.WARNING,
+            "worker %s correlation_id=%s stage=%s code=%s upstream=%s detail=%s",
+            "refusal" if refusal else "failure",
             fields.get("correlation_id"),
             fields["error_stage"],
             item.get("error_code"),
@@ -601,11 +618,30 @@ def _repair_ledger_tail(fd: int) -> None:
         raise OSError("Could not terminate analytics record")
 
 
+def _digest(kind: str, value: str) -> str:
+    return hashlib.sha256(f"dot_bridge.{kind}.v1\0{value}".encode()).hexdigest() if value else ""
+
+
 def _ledger_identity(row):
+    # Old rows without an attempt are the implicit primary. Include the home-local
+    # profile and account so that member leases can reuse e.g. "primary".
+    profile = str(row.get("profile") or "")
+    logical = row.get("logical_request_digest")
+    attempt = row.get("attempt_digest")
+    if isinstance(logical, str) and logical and isinstance(attempt, str) and attempt:
+        return (
+            profile,
+            str(row.get("account") or ""),
+            str(row.get("pool") or ""),
+            bool(row.get("probe")),
+            logical,
+            attempt,
+        )
     for kind in ("response_digest", "submission_digest"):
         digest = row.get(kind)
         if isinstance(digest, str) and digest.strip():
-            return str(row.get("profile") or ""), kind, digest
+            logical = digest if kind == "response_digest" else _digest("submission", digest)
+            return profile, _digest("account", profile), "", False, logical, _digest("attempt", "primary")
     return None
 
 
@@ -647,6 +683,16 @@ class AnalyticsLedger:
         model_calls: int | None = None,
         turn_ms: int | None = None,
         model_ms: list[int] | None = None,
+        account: str | None = None,
+        pool: str | None = None,
+        surface: str | None = None,
+        logical_request_id: str | None = None,
+        attempt_id: str | None = None,
+        reason: str = "primary",
+        winner: bool = True,
+        probe: bool = False,
+        first_output_ms: int | None = None,
+        first_event_ms: int | None = None,
     ) -> dict[str, Any]:
         """Append one zero-PII telemetry record to analytics.jsonl."""
         if error_code == "unsupported_effort":
@@ -675,7 +721,31 @@ class AnalyticsLedger:
         elif mcw and inp > 0:
             util = round((inp / mcw) * 100.0, 2)
 
+        if surface is None:
+            if submission_id or plane == "agent":
+                surface = "mcp"
+            elif plane == "room":
+                surface = "room"
+            elif response_id:
+                surface = "chat" if response_id.startswith("chatcmpl-") else "responses"
+            else:
+                surface = "cli"
+        probe = bool(probe or surface == "probe" or reason == "probe")
+        logical = response_digest(logical_request_id or response_id or "")
+        if not logical and submission_id:
+            logical = _digest("submission", response_digest(submission_id))
+        if not logical:
+            # Preserve distinct unkeyed legacy writes.
+            logical = _digest("request", attempt_id or secrets.token_hex(16))
         raw_entry: dict[str, Any] = {
+            "account": _digest("account", account or profile or "default"),
+            "pool": _digest("pool", pool or ""),
+            "surface": "probe" if probe else surface if surface in SURFACES else "unknown",
+            "logical_request_digest": logical,
+            "attempt_digest": _digest("attempt", attempt_id or "primary"),
+            "reason": "probe" if probe else reason if reason in ATTEMPT_REASONS else "unknown",
+            "winner": bool(winner and not probe),
+            "probe": probe,
             "ts": ts or _utc_now_iso(),
             "host": _clean_bounded_text(self.host),
             "host_version": _clean_bounded_text(self.host_version),
@@ -734,6 +804,14 @@ class AnalyticsLedger:
                 )
             else:
                 raw_entry.update(_ledger_diagnostic(diagnostics))
+        for key, value in (("first_event_ms", first_event_ms), ("first_output_ms", first_output_ms)):
+            diagnostic = raw_entry.pop(key, None)
+            if value is None:
+                value = diagnostic
+            if type(value) is int and value >= 0:
+                raw_entry[key] = value
+        if error_code == "dot_worker_limit" or server_notice == "orbit_daily_limit":
+            raw_entry["error_detail"] = "dot_worker_limit" if error_code == "dot_worker_limit" else server_notice
         # Strict allowlist filter guarantees zero prompt/reply/PII leakage.
         entry = {k: v for k, v in raw_entry.items() if k in ALLOWED_LEDGER_FIELDS}
         if entry.get("environment") is None:
@@ -786,6 +864,7 @@ class AnalyticsLedger:
             malformed=0,
             duplicate_terminals=0,
             conflicting_terminals=0,
+            conflicting_winners=0,
             since=since,
             first=None,
             last=None,
@@ -844,7 +923,7 @@ class AnalyticsLedger:
             return []
 
         # Resolve persisted events once, before stats or a rollout join can consume them.
-        # One submission can have multiple exchanges. The narrower response identity wins.
+        # An exchange can have multiple attempts. Each has one immutable terminal.
         seen = {}
         rows = []
         for row in ring:
@@ -868,6 +947,27 @@ class AnalyticsLedger:
                 continue
             rows.append(row)
         rows = [row for row in rows if row.get("status") != "started" or seen.get(_ledger_identity(row), row) is row]
+        # A crashed loser can leave "started" behind, or two independent
+        # writers can claim selection. Account for all the work, but expose
+        # only the first selected terminal to stats and rollout matching.
+        winners = {}
+        for row in rows:
+            if row.get("winner") is not True or not row.get("logical_request_digest"):
+                continue
+            key = _ledger_identity(row)
+            if not key:
+                continue
+            scope_key = key[:-1]
+            prior = winners.get(scope_key)
+            if prior is None:
+                winners[scope_key] = row
+            elif prior.get("status") == "started" and row.get("status") != "started":
+                prior["winner"] = False
+                winners[scope_key] = row
+            else:
+                row["winner"] = False
+                if row.get("status") != "started":
+                    scope["conflicting_winners"] += 1
         timestamps = [r["ts"] for r in rows if isinstance(r.get("ts"), str)]
         scope.update(first=min(timestamps, default=None), last=max(timestamps, default=None))
         return rows[-limit:] if limit and limit > 0 else rows
@@ -888,11 +988,14 @@ class AnalyticsLedger:
             "scope": scope,
             "filters": {"since": since, "project": project, "group_by": group_by},
             "totals": _aggregate_bucket(records),
+            "probes": _aggregate_bucket(records, probes=True),
             "failures": failure_summary(records),
         }
         if group_by:
             buckets: dict[str, list[dict[str, Any]]] = {}
             for rec in records:
+                if rec.get("probe"):
+                    continue
                 key = _group_key(rec, group_by)
                 buckets.setdefault(key, []).append(rec)
             summary["groups"] = {k: _aggregate_bucket(v) for k, v in sorted(buckets.items())}
@@ -905,6 +1008,8 @@ class AnalyticsLedger:
         last_notice: str | None = None
         last_notice_ts: str | None = None
         for rec in records:
+            if rec.get("probe"):
+                continue
             if rec.get("is_throttled"):
                 throttled_count += 1
             notice = rec.get("server_notice")
@@ -930,13 +1035,18 @@ def _group_key(rec: dict[str, Any], group_by: str) -> str:
     return str(rec.get(group_by) or "unknown")
 
 
-def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
-    exchanges = [r for r in records if r.get("response_digest")]
-    refusals = sum(r.get("status") == "refused" for r in records)
-    records = [r for r in records if r.get("status") != "refused"]
+def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) -> dict[str, Any]:
+    # Report user outcomes once, but bill every physical attempt with counters,
+    # even when the loser finished or reported usage before a refusal.
+    attempts = [r for r in records if bool(r.get("probe")) == probes]
+    outcomes = [r for r in attempts if probes or r.get("winner") is not False]
+    exchanges = [r for r in outcomes if r.get("response_digest")]
+    refusals = sum(r.get("status") == "refused" for r in outcomes)
+    outcomes = [r for r in outcomes if r.get("status") != "refused"]
+    records = [r for r in attempts if r.get("status") != "refused" or r.get("usage_known")]
     terminal = [
         r
-        for r in records
+        for r in outcomes
         if r.get("status")
         in ("completed", "cancelled", "interrupted", "failed", "timeout", "error", "incomplete", "expired")
     ]
@@ -947,16 +1057,16 @@ def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
     exchange_times = [r.get("wall_ms") for r in exchanges if r.get("status") != "started"]
     model_times = [ms for r in records for ms in r.get("model_ms") or []]
 
-    def latency(samples):
-        values = [ms for ms in samples if isinstance(ms, int) and ms > 0]
+    def latency(samples, *, minimum=1):
+        values = [ms for ms in samples if type(ms) is int and ms >= minimum]
         return {"samples": len(values), "p50_ms": _percentile(values, 50), "p95_ms": _percentile(values, 95)}
 
-    completed = sum(1 for r in records if r.get("status") == "completed")
-    failed = sum(1 for r in records if r.get("status") in ("failed", "error", "timeout"))
-    cancelled = sum(1 for r in records if r.get("status") == "cancelled")
-    failovers = sum(1 for r in records if r.get("failover_from"))
-    throttled = sum(1 for r in records if r.get("is_throttled"))
-    estimated = sum(1 for r in records if r.get("estimated_tokens"))
+    completed = sum(1 for r in outcomes if r.get("status") == "completed")
+    failed = sum(1 for r in outcomes if r.get("status") in ("failed", "error", "timeout"))
+    cancelled = sum(1 for r in outcomes if r.get("status") == "cancelled")
+    failovers = sum(1 for r in outcomes if r.get("failover_from") or r.get("reason") == "failover")
+    throttled = sum(1 for r in outcomes if r.get("is_throttled"))
+    estimated = sum(1 for r in outcomes if r.get("estimated_tokens"))
 
     inp = sum(int(r.get("input_tokens") or 0) for r in records)
     real_inp = sum(int(r.get("measured_input_tokens", r.get("input_tokens")) or 0) for r in measured)
@@ -988,11 +1098,16 @@ def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "turns": turns,
-        "statuses": dict(collections.Counter(str(r.get("status") or "unknown") for r in records))
+        "attempts": len(attempts),
+        "attempt_statuses": dict(collections.Counter(str(r.get("status") or "unknown") for r in attempts)),
+        "loser_tokens": sum(
+            int(r.get("total_tokens") or 0) for r in records if not probes and r.get("winner") is False
+        ),
+        "statuses": dict(collections.Counter(str(r.get("status") or "unknown") for r in outcomes))
         | ({"refused": refusals} if refusals else {}),
         "http_exchanges": len(exchanges),
-        "tool_pauses": sum(r.get("status") == "tool_pause" for r in records),
-        "interrupted": sum(r.get("status") == "interrupted" for r in records),
+        "tool_pauses": sum(r.get("status") == "tool_pause" for r in outcomes),
+        "interrupted": sum(r.get("status") == "interrupted" for r in outcomes),
         "model_calls": sum(calls) if calls else None,
         "unknown_model_call_rows": len(records) - len(calls),
         "unknown_usage_rows": sum(
@@ -1001,7 +1116,12 @@ def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "partial_usage_rows": sum(bool(r.get("usage_partial")) for r in records),
         "measured_input_tokens": real_inp,
-        "latency": {"turn": latency(turn_times), "http": latency(exchange_times), "model": latency(model_times)},
+        "latency": {
+            "turn": latency(turn_times),
+            "http": latency(exchange_times),
+            "model": latency(model_times),
+            "first_output": latency((r.get("first_output_ms") for r in records), minimum=0),
+        },
         "refused": refusals,
         "completed": completed,
         "failed": failed,
@@ -1679,8 +1799,11 @@ class QuotaInspector:
         include_flags: bool = False,
     ) -> dict[str, Any]:
         """Full multi-source quota & hidden Dot signals report."""
+        from .dot_limits import snapshot
+
         out: dict[str, Any] = {
             "preflight": self.preflight(use_cache=False),
+            "dot": snapshot(self.ledger.codex_home),
             "dot_hidden_quota_signals": self.ledger.recent_dot_signals(since="24h"),
         }
         try:

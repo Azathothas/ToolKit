@@ -74,6 +74,8 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "dot_project_archive",
         "dot_exec_kill",
         "dot_delegate_cancel",
+        "env_start",
+        "env_stop",
         "env_exec",
         "env_write",
     }
@@ -127,7 +129,16 @@ def _check_agent_fields(tool, args):
         raise ValidationError(f"Got {len(files)} files. Send at most {agent_spec.MAX_INPUT_FILES} files per call.")
     items = [("arguments", args)]
     assignments = args.get("assignments")
-    if isinstance(assignments, list) and len(assignments) <= agent_spec.MAX_ASSIGNMENTS:
+    timeout = args.get("timeout_s")
+    if (
+        tool in ("agent_send", "agent_spawn")
+        and timeout is not None
+        and (type(timeout) not in (int, float) or not 1 <= timeout <= agent_spec.SPAWN_TIMEOUT_MAX_S)
+    ):
+        raise ValidationError(f"timeout_s must be 1 to {agent_spec.SPAWN_TIMEOUT_MAX_S} seconds.")
+    if isinstance(assignments, list):
+        if not 1 <= len(assignments) <= agent_spec.MAX_ASSIGNMENTS:
+            raise ValidationError(f"Provide 1 to {agent_spec.MAX_ASSIGNMENTS} assignments.")
         items.extend((f"assignments[{i}]", a) for i, a in enumerate(assignments) if isinstance(a, dict))
     names = args.get("names")
     if isinstance(names, list) and len(names) <= 32:
@@ -365,7 +376,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 "files": {
                     **properties["files"],
                     "items": INLINE_FILE,
-                    "description": "UTF-8 {path, content} objects only. Use relative paths.",
+                    "description": "Inline UTF-8 or binary objects only. Use relative paths.",
                 },
             }
         tools.append(
@@ -436,6 +447,7 @@ class McpDispatcher:
             raise ValidationError("Expected max_wait_seconds 1..120 and max_result_chars 1..100000.")
         self.team = None
         self._team_lock = threading.Lock()
+        self._standalone = {}
         self._http_teams: dict[tuple[Path, bool, str], AgentTeam] = {}
         self._http_diagnostics: dict[tuple[Path, bool], AgentTeam] = {}
         self._closed = False
@@ -515,6 +527,13 @@ class McpDispatcher:
             teams = list(self._http_teams.values())
             self._http_teams.clear()
             self._http_diagnostics.clear()
+            leases, self._standalone = self._standalone, {}
+        for worker, manager in leases.items():
+            try:
+                manager.stop(worker)
+            except (BridgeError, OSError):
+                # A failed stop remains journaled for doctor / env gc.
+                pass
         for team in teams:
             team.close()
         if self.team:
@@ -766,6 +785,9 @@ class McpDispatcher:
             if self.team:
                 self.team.host = self.client_name
                 self.team.version = self.client_version
+                from .stdio_recovery import identity
+
+                self.team.recovery_identity = identity(self.team.root, self.client_name, params)
         requested = params.get("protocolVersion")
         if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
             negotiated = requested
@@ -861,6 +883,8 @@ class McpDispatcher:
 
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
         progress_token = meta.get("progressToken")
+        if type(progress_token) not in (str, int, float):
+            progress_token = None
         progress_counter = 0.0
         progress_lock = threading.Lock()
 
@@ -873,7 +897,7 @@ class McpDispatcher:
                 payload: dict[str, Any] = {
                     "progressToken": progress_token,
                     "progress": progress_counter,
-                    "message": redact_text(message),
+                    "message": redact_text(message)[:256],
                 }
                 if total is not None:
                     payload["total"] = total
@@ -915,17 +939,46 @@ class McpDispatcher:
                 )
             data = spec.handler(arguments, ctx)
             structured = data if isinstance(data, dict) else {"items": data}
-            if name == "agent_wait" and http_client is not None and emit_notification is not None:
+            if (
+                name == "agent_wait"
+                and emit_notification is not None
+                and (
+                    http_client is not None
+                    or not progress_counter
+                    or any(r.get("status") == "needs_input" for r in structured["ready"])
+                )
+            ):
                 # A fast worker can finish before the first poll. Supply its terminal state
                 # outside the team lock, before the final JSON-RPC result.
                 for row in structured["ready"]:
                     for part in row.get("assignments") or [row]:
                         ctx.emit_progress(1, None, f"{part['name']} {part.get('status', row['status'])}")
+            if name == "agent_wait" and not progress_counter and structured.get("activity"):
+                latest = structured["activity"][-1]
+                ctx.emit_progress(1, None, f"{latest['name']} {latest['kind']} {latest.get('message', '')}")
+            if progress_token is not None and not progress_counter:
+                ctx.emit_progress(1, None, f"{name} {structured.get('status') or 'finished'}")
             if name == "dot_delegate_wait_any" and structured.get("ready"):
                 for worker in structured["report"]["workers"]:
                     if worker["id"] == structured["ready"]["id"]:
                         worker.pop("text_preview", None)
-            return {"content": _answer_content(name, structured), "structuredContent": structured, "isError": False}
+            pages = (
+                structured.get("ready", []) if name == "agent_wait" else [structured] if name == "agent_result" else []
+            )
+            # Normalize legacy rows before constructing the final block list.
+            # The CLI compatibility layer would otherwise rebuild a text-only answer.
+            for page in pages:
+                setup = page.get("environment_setup") or {}
+                if (setup.get("bootstrap") or {}).get("state") == "no_install_script":
+                    setup["bootstrap"] = {"state": "skipped", "reason": "no_install_script"}
+            content = _answer_content(name, structured)
+            if (
+                not arguments.get("offset")
+                and arguments.get("include_text", True)
+                and any(page.get("artifacts") for page in pages)
+            ):
+                content.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
+            return {"content": content, "structuredContent": structured, "isError": False}
         except BridgeError as exc:
             # `error_code` mirrors `code` so refusals and failed turns share one field across backends.
             if name.startswith("env_") and exc.code == "cloud_env_offline":
@@ -933,6 +986,11 @@ class McpDispatcher:
                 exc.retry_after = 5
             err_payload = tool_error(name, exc)
             err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
+            if exc.code in ("partial_failure", "newer_turn_pending"):
+                keys = ("generation_id", "turn", "status", "failed_members", "failed_count", "partial", "pending_turns")
+                err_payload.update({k: exc.details[k] for k in keys if k in exc.details})
+            if name.startswith("env_") and exc.code == "cleanup_pending" and exc.details.get("worker"):
+                err_payload.update(worker=exc.details["worker"])
             if exc.code == "worker_lost":
                 err_payload.update({k: exc.details[k] for k in ("acquisition", "next_call") if k in exc.details})
             if name == "agent_spawn" and self.team is not None:
@@ -1929,7 +1987,18 @@ class McpDispatcher:
                     "project": {"type": "string"},
                     "group_by": {
                         "type": "string",
-                        "enum": ["model", "project", "profile", "plane", "effort", "day", "host"],
+                        "enum": [
+                            "model",
+                            "project",
+                            "profile",
+                            "plane",
+                            "effort",
+                            "day",
+                            "host",
+                            "account",
+                            "pool",
+                            "surface",
+                        ],
                     },
                     "include_history": {"type": "boolean"},
                     "include_breakdown": {"type": "boolean"},
@@ -2018,7 +2087,7 @@ class McpDispatcher:
 ENV_TARGET_PROPS: dict[str, Any] = {
     "worker": {
         "type": "string",
-        "description": "An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.",
+        "description": "An env_start handle, managed agent name, worker key or key-hash prefix.",
     },
     "target": {
         "type": "string",
@@ -2117,7 +2186,46 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 raise
             return {**status, "status": "connecting", "phase": "starting", "retry_after_s": 5}
 
+    def environments(ctx):
+        from .env_access import Environments
+
+        bundle = dispatcher._get_clients(ctx.profile_ctx)
+        return Environments(ctx.profile_ctx.codex_home, bundle.backend, bundle.asb)
+
+    def h_start(args, ctx):
+        manager = environments(ctx)
+        result = manager.start(draft=args.get("draft", False), cancel=ctx.cancel_event)
+        with dispatcher._team_lock:
+            if not dispatcher._closed and not ctx.cancel_event.is_set():
+                dispatcher._standalone[result["worker"]] = manager
+                return result
+        manager.stop(result["worker"])
+        raise BridgeError("Environment startup cancelled.", code="cancelled")
+
+    def h_stop(args, ctx):
+        worker = args["worker"]
+        result = environments(ctx).stop(worker)
+        with dispatcher._team_lock:
+            dispatcher._standalone.pop(worker, None)
+        return result
+
     return [
+        ToolSpec(
+            "env_start",
+            "Start managed compute without a model turn. Use worker on direct calls and env_stop.",
+            {"draft": {"type": "boolean", "description": "Use a threadless draft. Doctor and env gc discard it."}},
+            (),
+            destructive,
+            h_start,
+        ),
+        ToolSpec(
+            "env_stop",
+            "Archive or discard a standalone environment and verify termination.",
+            {"worker": {"type": "string", "pattern": "^env-[a-f0-9]{32}$"}},
+            ("worker",),
+            destructive,
+            h_stop,
+        ),
         ToolSpec(
             "env_exec",
             "Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout "
@@ -2206,6 +2314,32 @@ def _meta_line(row: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def _artifact_content(cache, pages):
+    import base64
+
+    remaining = agent_spec.MAX_INPUT_TOTAL_BYTES
+    for page in pages:
+        for item in page.get("artifacts", []):
+            try:
+                data = cache.read(page, item)
+            except BridgeError:
+                item["unavailable"] = True
+                continue
+            if len(data) > remaining:
+                item["deferred"] = True
+                continue
+            remaining -= len(data)
+            encoded = base64.b64encode(data).decode("ascii")
+            mime = item["mimeType"]
+            if mime.startswith("image/"):
+                yield {"type": "image", "mimeType": mime, "data": encoded}
+            else:
+                yield {
+                    "type": "resource",
+                    "resource": {"uri": "dot-bridge://artifact/" + item["id"], "mimeType": mime, "blob": encoded},
+                }
+
+
 def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str]]:
     """content blocks: the answer text first, then a compact one-line metadata summary per answer."""
     rows: list[dict[str, Any]] = []
@@ -2233,6 +2367,15 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
             f"=== {r.get('name') or r.get('id')} turn {r.get('turn')} ===\n{r['text']}" for r in answered
         )
     meta = "; ".join(f"[{name}] " + _meta_line(r) for r in rows)
+    if name == "agent_wait":
+        questions = [
+            f"{part['name']}: {part['question']}"
+            for row in rows
+            for part in row.get("assignments") or [row]
+            if part.get("question")
+        ]
+        if questions:
+            meta = "needs_input (answer with agent_send) " + " | ".join(questions) + "\n" + meta
     if name == "agent_wait" and structured.get("pending"):
         meta += " pending=" + ", ".join(f"{p['name']} turn {p['turn']}" for p in structured["pending"])
     return [{"type": "text", "text": text}, {"type": "text", "text": meta}]

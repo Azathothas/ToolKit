@@ -30,8 +30,10 @@ import hmac
 import itertools
 import json
 import logging
+import math
 import re
 import secrets
+import select
 import socket
 import sys
 import threading
@@ -39,12 +41,13 @@ import time
 import urllib.parse
 import zlib
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from . import desktop_proxy, wire
+from . import anthropic, artifacts, desktop_proxy, hedge, pool, replay, room_protocol, wire
 from .agents import wait_delivery
 from .analytics import discover_unified_models, estimate_tokens, quota_fields
 from .arguments import TASK, check, check_dot_tier
@@ -69,6 +72,7 @@ from .catalog import (
 )
 from .cloud_env import WORKER_ENVIRONMENT_MODES
 from .credits import billing_of, refuse_codex_fallback, require_codex_credits
+from .dot_limits import snapshot as dot_snapshot
 from .errors import (
     AuthError,
     BridgeError,
@@ -80,13 +84,16 @@ from .errors import (
     redact_text,
 )
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity
+from .media import MediaError
 from .model_aliases import alias_eligible, choices, profile_aliases, project_aliases, resolve_model
-from .profiles import ProfileContext
+from .profiles import ProfileContext, load_dot_pool
 from .provider_bridge import (
     DEFAULT_TRANSCRIPT_WINDOW_SHARE,
     FALLBACK_PLANES,
     PLANES,
     ROUTE_ROOM,
+    Exchange,
+    Out,
     ProviderRequest,
     RequestDefaults,
     WorkerBridge,
@@ -101,6 +108,7 @@ from .responses import ChatEncoder, ResponseHistory, ResponsesEncoder, Turn, out
 from .routes import DISPATCH, TEMPLATES
 from .runtime_env import detect_codex_cli_version
 from .sessions import clamp_timeout, parse_context_window_arg, parse_optional_int, validate_project_id
+from .upstream import circuits, current_deadline
 from .worker_plane import WorkerUnavailable, short_hash
 
 log = logging.getLogger(__name__)
@@ -126,9 +134,8 @@ DEFAULT_MAX_CONCURRENT = 32
 DEFAULT_SOCKET_TIMEOUT = 15.0
 SSE_SOCKET_TIMEOUT = 300.0
 DEFAULT_SSE_KEEPALIVE_SECONDS = 10.0
-# The usage route reports Dot quota reached for this long after a Dot quota refusal (the app may grey
-# out Send while it is reached, so it must expire on its own).
-DOT_LIMIT_HOLD_S = 900.0
+# A recent capacity refusal puts new worker starts through the FIFO. It never disables Send.
+DOT_LIMIT_HOLD_S = 2.0
 SPEND_CACHE_S = 60.0
 # Ledger planes that spend Dot credits (analytics.jsonl `plane`).
 DOT_LEDGER_PLANES = frozenset({"dot_worker", "worker", "room"})
@@ -205,9 +212,12 @@ def _room_text_or_raise(res: dict[str, Any]) -> str:
 
 
 # Codex reads these `response.failed` codes; anything else is retried as a transient failure.
-_CLIENT_ERROR_CODES = {"usage_limit_exceeded": "insufficient_quota", "dot_worker_limit": "insufficient_quota"}
+_CLIENT_ERROR_CODES = {"usage_limit_exceeded": "insufficient_quota"}
 # Turn failures of a worker's environment, by HTTP status (non-streaming responses).
 _ENVIRONMENT_FAILURE_STATUS = {
+    "dot_worker_limit": 503,
+    "rate_limit_exceeded": 503,
+    "upstream_unavailable": 503,
     "cloud_env_busy": 429,
     "cloud_env_expired": 410,
     "cloud_env_offline": 503,
@@ -219,7 +229,9 @@ _ENVIRONMENT_FAILURE_STATUS = {
 }
 
 
-def _client_error_code(code: str | None) -> str:
+def _client_error_code(code: str | None, route: str) -> str:
+    if route != "subagent" and code in ("usage_limit_exceeded", "insufficient_quota"):
+        return "dot_worker_limit"
     return _CLIENT_ERROR_CODES.get(code or "", code or "worker_failed")
 
 
@@ -236,6 +248,8 @@ def _failure_status(code: str) -> int:
 
 def _status_for(exc: BaseException) -> int:
     """One HTTP status per typed error; `_send_bridge_error` and the access log both read it."""
+    if isinstance(exc, (MediaError, pool.PoolError)):
+        return exc.status_code
     if isinstance(exc, _GenerationCancelled):
         return 499
     if isinstance(exc, CodexCreditsDisabledError):
@@ -248,6 +262,8 @@ def _status_for(exc: BaseException) -> int:
         return 403
     if isinstance(exc, ThreadNotFoundError):
         return 404
+    if getattr(exc, "code", None) in ("dot_worker_limit", "rate_limit_exceeded"):
+        return 503
     if isinstance(exc, UsageLimitExceededError):
         return 429
     code = getattr(exc, "code", "")
@@ -305,6 +321,8 @@ class HttpGatewayConfig:
     fallback_plane: str = "none"  # none | room (a fallback never spends Codex credits)
     # Operator opt-in for the subagent plane (Codex credits): default/force plane, header and /mcp tools.
     allow_codex_credits: bool = False
+    dot_pool: str | None = None
+    hedge_first_output: float = 0
     default_dot: str | None = None
     expose_hidden_models: bool = False
     # Keep each model's standard catalog window instead of advertising the max one.
@@ -343,6 +361,32 @@ class HttpGatewayConfig:
     log_requests: bool = False
     log_file: Path | None = None
     allow_unauthenticated_loopback: bool = False
+
+
+def drain_rejected_post(handler: BaseHTTPRequestHandler, length: int | None) -> None:
+    """Deliver the error before closing. Unread upload bytes can reset TCP on Windows."""
+    # The connection is already marked close. Never parse or decompress a rejected body,
+    # and bound both time and bytes even with missing, ambiguous or excessive framing.
+    deadline = time.monotonic() + 0.5
+    # Drain beyond the admission limit too: a 413 with even one unread packet can
+    # reset the socket. The fixed-size buffer and deadline bound discard work.
+    remaining = MAX_CONFIGURABLE_BODY_BYTES
+    if length is not None:
+        remaining = min(remaining, length)
+    try:
+        handler.wfile.flush()
+        handler.request.shutdown(socket.SHUT_WR)
+        while remaining > 0:
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                break
+            handler.request.settimeout(timeout)
+            chunk = handler.rfile.read1(min(remaining, 65536))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+    except OSError:
+        pass  # Timed out or the peer has already disconnected.
 
 
 class SlidingWindowLimiter:
@@ -498,6 +542,9 @@ class _ServerState:
     mcp_ending: set[str] = field(default_factory=set)
     cancel_limiter: SlidingWindowLimiter = field(default_factory=lambda: SlidingWindowLimiter(60))
 
+    files: artifacts.ArtifactStore = field(default_factory=artifacts.ArtifactStore)
+    dot_pool: pool.DotPool | None = None
+    worker_queues: dict = field(default_factory=dict)
     history: ResponseHistory = field(default_factory=ResponseHistory)
     bridge: WorkerBridge | None = None
     catalog: ModelCatalog = field(default_factory=ModelCatalog)
@@ -636,18 +683,13 @@ class _ServerState:
             return write_local_catalog(home, models)
 
     def note_generation(self, entry: dict[str, Any], *, home: Path | None = None) -> None:
-        """Track Dot quota refusals for the usage route: a refusal sets the flag, a served Dot turn clears it."""
+        """Short admission cooldown, independent of the persisted Dot evidence."""
         code = entry.get("error_code")
-        plane = entry.get("plane")
-        if code not in ("dot_worker_limit", "usage_limit_exceeded") and entry.get("path") not in (
-            "/v1/responses",
-            "/v1/chat/completions",
-        ):
+        if code != "dot_worker_limit" and entry.get("plane") != "worker":
             return
         key = (home or self.dispatcher.profile_ctx.codex_home).resolve()
-        dot_plane = entry.get("billing") == "dot" or ("billing" not in entry and plane in ("room", "worker"))
         with self.usage_lock:
-            if code == "dot_worker_limit" or (code == "usage_limit_exceeded" and dot_plane):
+            if code == "dot_worker_limit":
                 self.dot_limit_at[key] = time.monotonic()
             elif (
                 entry.get("billing") == "dot"
@@ -711,13 +753,14 @@ class _ServerState:
         `reached` plus exactly one UTC `month` period with USD amounts as decimal strings.
 
         A null limit is uncapped: the app shows Dot use as unlimited, and its rate-limit read is
-        `ordinaryUsageAllowed: null`, never false, so Send stays enabled. `reached` turns true for
-        DOT_LIMIT_HOLD_S after a Dot quota refusal, until a Dot turn is served again.
+        `ordinaryUsageAllowed: null`, never false, so Send stays enabled. Plane refusals are advisory.
         """
         start, end = month_bounds(time.time() if now is None else now)
         used = self.dot_spend_usd(home, start)
+        dot = dot_snapshot(home)
         return {
-            "reached": self.dot_limited(home),
+            "dot": dot,
+            "reached": dot["verified_block"],
             "usage_periods": [
                 {
                     "period": "month",
@@ -821,13 +864,22 @@ class _ServerState:
 class _SseWriter:
     """Responses SSE frames with a monotonically increasing sequence_number."""
 
-    def __init__(self, handler: Any) -> None:
+    def __init__(self, handler: Any, receipt=None, headers=None) -> None:
         self.handler = handler
+        self.receipt = receipt
+        self.headers = headers
         self.seq = itertools.count()
 
     def emit(self, kind: str, data: dict[str, Any]) -> None:
         payload = {"type": kind, "sequence_number": next(self.seq), **data}
-        self.handler._write_sse(json.dumps(payload), event=kind)
+        encoded = json.dumps(payload)
+        if self.receipt:
+            self.receipt.events.append((kind, encoded))
+            if kind == "response.completed":
+                self.receipt.publish(self.headers)
+            self.receipt.send(self.handler._write_sse, encoded, event=kind)
+        else:
+            self.handler._write_sse(encoded, event=kind)
 
 
 def month_bounds(ts: float) -> tuple[int, int]:
@@ -872,8 +924,12 @@ class GatewayServer(ThreadingHTTPServer):
                 self._reaper.join()
         finally:
             bridge, self.bridge = self.bridge, None
-            if bridge is not None:
-                bridge.close()
+            try:
+                if bridge is not None:
+                    bridge.close()
+            finally:
+                if self.state:
+                    self.state.files.close()
 
 
 def default_pool_factory(config: HttpGatewayConfig) -> Callable[[Any, Any], Any]:
@@ -899,11 +955,37 @@ def default_pool_factory(config: HttpGatewayConfig) -> Callable[[Any, Any], Any]
     return build
 
 
+def _account_id(bundle):
+    auth = getattr(bundle.backend, "auth", None)
+    if auth is None:
+        raise ProfileIsolationError("No authenticated file account.")
+    identity = auth.read(refresh_if_expired=False).account_id
+    if not isinstance(identity, str) or not identity.strip():
+        raise ProfileIsolationError("Missing account identity.")
+    return identity
+
+
 def create_http_server(
     dispatcher: McpDispatcher,
     config: HttpGatewayConfig,
 ) -> ThreadingHTTPServer:
     """Create a hardened ThreadingHTTPServer without starting its serve_forever loop."""
+    if config.hedge_first_output and not all(
+        callable(getattr(Exchange, name, None)) for name in ("open_spare", "adopt_spare")
+    ):
+        raise ValidationError("First-output hedging requires exclusive spare and handoff support.")
+    if not 0 <= config.hedge_first_output < math.inf:
+        raise ValidationError("Invalid hedge delay.")
+    if config.dot_pool is not None:
+        if (
+            config.allow_unauthenticated_loopback
+            or config.allow_codex_credits
+            or config.usage_passthrough
+            or any(p.profile or not p.token_sha256 for p in config.principals)
+        ):
+            raise ProfileIsolationError("Pools require unbound authenticated Dot worker credentials.")
+        pool.check_pool_request({}, {}, plane=config.default_plane, fallback_plane=config.fallback_plane)
+        pool.check_pool_request({}, {}, plane=config.force_plane or "worker")
     principals: dict[str, TokenPrincipal] = {}
     for principal in config.principals:
         digest = principal.token_sha256.lower()
@@ -995,9 +1077,12 @@ def create_http_server(
         ),
     )
 
+    pool_config = load_dot_pool(dispatcher.profile_ctx, config.dot_pool) if config.dot_pool is not None else None
+
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         _access_path: str | None = None
+        _messages: anthropic.MessagesRequest | None = None
 
         def setup(self) -> None:
             self.request.settimeout(state.config.socket_timeout)
@@ -1066,7 +1151,7 @@ def create_http_server(
             self.end_headers()
             self.wfile.write(body)
             if status >= 400 and self.command == "POST" and not self._body_consumed:
-                self._drain_rejected_post()
+                drain_rejected_post(self, self._content_length())
 
         def _content_length(self) -> int | None:
             lengths = self.headers.get_all("Content-Length", [])
@@ -1074,32 +1159,6 @@ def create_http_server(
                 return None
             value = lengths[0].strip()
             return int(value) if re.fullmatch(r"[0-9]{1,18}", value) else None
-
-        def _drain_rejected_post(self) -> None:
-            """Deliver the error before closing. Unread upload bytes can reset TCP on Windows."""
-            # The connection is already marked close. Never parse or decompress a rejected body,
-            # and bound both time and bytes even with missing, ambiguous or excessive framing.
-            deadline = time.monotonic() + 0.5
-            # Drain beyond the admission limit too: a 413 with even one unread packet can
-            # reset the socket. The fixed-size buffer and deadline bound discard work.
-            remaining = MAX_CONFIGURABLE_BODY_BYTES
-            length = self._content_length()
-            if length is not None:
-                remaining = min(remaining, length)
-            try:
-                self.wfile.flush()
-                self.request.shutdown(socket.SHUT_WR)
-                while remaining > 0:
-                    timeout = deadline - time.monotonic()
-                    if timeout <= 0:
-                        break
-                    self.request.settimeout(timeout)
-                    chunk = self.rfile.read1(min(remaining, 65536))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
-            except OSError:
-                pass  # Timed out or the peer has already disconnected.
 
         def _send_error(
             self,
@@ -1120,19 +1179,29 @@ def create_http_server(
                 "type": err_type,
                 "code": err_code or err_type,
             }
+            if self._messages_path():
+                if status in (411, 415, 409):
+                    status = 400
+                elif status in (502, 504):
+                    status = 500
+                elif status == 503 and not isinstance(getattr(self, "_pool_error", None), pool.PoolError):
+                    status = 529
+                self._send_json(status, anthropic.error_response(status, err_obj["message"]), hdrs)
+                return
             self._send_json(status, {"error": err_obj}, hdrs or None)
 
         def _send_bridge_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
+            self._pool_error = exc
             extra = dict(headers or {})
             retry_after = getattr(exc, "retry_after", None)
             if isinstance(retry_after, (int, float)) and retry_after > 0:
-                extra["Retry-After"] = str(max(1, int(retry_after)))
+                extra["Retry-After"] = str(max(1, math.ceil(retry_after)))
             status = _status_for(exc)
             if status == 499:
                 self._send_error(
                     499, str(exc), err_type="cancelled", err_code=exc.code, extra_headers=extra, retryable=False
                 )
-            elif status == 400 or (status == 404 and isinstance(exc, ValidationError)):
+            elif status in (400, 413) or (status == 404 and isinstance(exc, ValidationError)):
                 self._send_error(
                     status,
                     str(exc),
@@ -1182,9 +1251,11 @@ def create_http_server(
                     retryable=False,
                 )
             elif status == 503:
+                if exc.code in ("dot_worker_limit", "rate_limit_exceeded", "upstream_unavailable"):
+                    extra.setdefault("Retry-After", "2")
                 self._send_error(
                     503,
-                    str(exc),
+                    "Dot worker limit reached. Retry shortly." if exc.code == "dot_worker_limit" else str(exc),
                     err_type="server_overloaded",
                     err_code=exc.code,
                     extra_headers=extra or None,
@@ -1210,6 +1281,7 @@ def create_http_server(
             self.end_headers()
 
         def _start_sse(self, extra_headers: dict[str, str] | None = None) -> None:
+            self._stream_started = True
             self.request.settimeout(SSE_SOCKET_TIMEOUT)
             self.close_connection = True
             self.send_response(200)
@@ -1325,12 +1397,26 @@ def create_http_server(
                 return None
             return config.principals[0] if hmac.compare_digest(digest, hash_token(current.access_token)) else None
 
+        def _messages_path(self):
+            return getattr(self, "path", "").partition("?")[0] in ("/v1/messages", "/v1/messages/count_tokens")
+
         def _authenticate(self, *, defer_rate: bool = False) -> TokenPrincipal | None:
-            if not state.config.principals and state.config.allow_unauthenticated_loopback:
+            protected = self._messages_path() or self.path.partition("?")[0].split("/")[:3] == ["", "v1", "files"]
+            if not protected and not state.config.principals and state.config.allow_unauthenticated_loopback:
                 principal = TokenPrincipal(principal_id="loopback-anon", token_sha256="", profile=None)
                 return principal if defer_rate or self._rate_allowed(principal) else None
 
-            auth_hdr = self.headers.get("Authorization") or ""
+            auth = self.headers.get_all("Authorization", [])
+            keys = self.headers.get_all("x-api-key", [])
+            if len(auth) + len(keys) > 1:
+                self._send_error(
+                    401,
+                    "Provide exactly one authentication header.",
+                    err_type="authentication_error",
+                    err_code="invalid_bearer_token",
+                )
+                return None
+            auth_hdr = auth[0] if auth else ("Bearer " + keys[0] if keys and protected else "")
             if not auth_hdr.startswith("Bearer "):
                 self._send_error(
                     401,
@@ -1413,7 +1499,7 @@ def create_http_server(
                 discovered=bound.discovered,
             )
 
-        def _read_json_body(self) -> tuple[bool, Any]:
+        def _read_body(self, cap: int) -> tuple[bool, Any]:
             if self.headers.get("Transfer-Encoding") is not None:
                 self._send_error(
                     400,
@@ -1425,10 +1511,10 @@ def create_http_server(
             if length is None:
                 self._send_error(411, "Valid Content-Length header is required", err_code="length_required")
                 return False, None
-            if length > state.config.max_body_bytes:
+            if length > cap:
                 self._send_error(
                     413,
-                    f"Request body exceeds {state.config.max_body_bytes} bytes",
+                    f"Request body exceeds {cap} bytes",
                     err_code="payload_too_large",
                 )
                 return False, None
@@ -1450,7 +1536,7 @@ def create_http_server(
             content_encoding = (self.headers.get("Content-Encoding") or "").strip()
             if content_encoding and content_encoding.lower() != "identity":
                 try:
-                    raw = _decompress_body_bounded(raw, content_encoding, state.config.max_body_bytes)
+                    raw = _decompress_body_bounded(raw, content_encoding, cap)
                 except ValidationError as exc:
                     status = 413 if "exceeds" in str(exc) else 415
                     self._send_error(
@@ -1463,6 +1549,12 @@ def create_http_server(
                     self._send_error(400, f"Invalid compressed body: {exc}", err_code="invalid_compressed_body")
                     return False, None
             self._last_body_bytes = len(raw)
+            return True, raw
+
+        def _read_json_body(self):
+            ok, raw = self._read_body(state.config.max_body_bytes)
+            if not ok:
+                return False, None
             try:
                 return True, json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
@@ -1513,6 +1605,11 @@ def create_http_server(
                 slot.release()
 
         def parse_request(self) -> bool:
+            self._messages = None
+            self._pool_error = None
+            self._output_items = None
+            self._artifact_account = None
+            self._stream_started = False
             self._started = time.monotonic()
             self._access_path = None
             self._body_consumed = False
@@ -1580,6 +1677,10 @@ def create_http_server(
                 health: dict[str, Any] = {"status": "ok"}
                 if instance:
                     health["instance"] = instance
+                if instance:
+                    health["crash_count"] = activity.snapshot()["crash_count"]
+                if opened := circuits(dispatcher.profile_ctx.codex_home):
+                    health["upstream_circuits"] = opened
                 nonce = self.headers.get("X-Bridge-Challenge", "")
                 if re.fullmatch("[0-9a-f]{64}", nonce) and len(config.principals) == 1:
                     key = bytes.fromhex(config.principals[0].token_sha256)
@@ -1590,7 +1691,7 @@ def create_http_server(
                         health["activity_proof"] = activity_proof(key, instance, nonce, stats)
                 if not challenge and desktop_enabled():
                     health["usage_passthrough"] = True
-                    health["dot_limited"] = state.dot_limited()
+                    health["dot_limited"] = False
                 self._send_json(200, health)
                 return
             if path == TEMPLATES["probe"]:
@@ -1613,6 +1714,14 @@ def create_http_server(
                     err_code="method_not_allowed",
                     extra_headers={"Allow": "POST, DELETE"},
                 )
+                return
+            if path.startswith("/v1/files/"):
+                if principal := self._authenticate():
+                    self._handle_files(principal)
+                return
+            if state.dot_pool and path.startswith("/v1/projects"):
+                if self._authenticate():
+                    self._send_error(403, "Project routing is disabled in pools.")
                 return
             project = TEMPLATES["_handle_v1_project_status"]
             prefix = project.split("{")[0]
@@ -1645,6 +1754,9 @@ def create_http_server(
             principal = self._authenticate()
             if principal is None:
                 return
+            if self.path.startswith("/v1/files/"):
+                self._handle_files(principal)
+                return
             session = self.headers.get("Mcp-Session-Id")
             scope = json.dumps([principal.principal_id, session])
             if (
@@ -1667,6 +1779,9 @@ def create_http_server(
             principal = self._authenticate(defer_rate=handler == "_handle_mcp")
             if principal is None:
                 return
+            if state.dot_pool and path.startswith("/v1/projects"):
+                self._send_error(403, "Project routing is disabled in pools.")
+                return
             if handler == "_handle_mcp":
                 self._handle_mcp(principal, cancel_only=cancel_only)
                 return
@@ -1681,6 +1796,104 @@ def create_http_server(
                     return
             self._access_path = "unknown"
             self._send_error(404, f"Unknown route: {path}", err_type="not_found_error", err_code="route_not_found")
+
+        def _check_pool(self, principal, body):
+            if not state.dot_pool:
+                return
+            if principal.profile or principal.principal_id not in state.dot_pool.config.principals:
+                raise ProfileIsolationError("Principal is not authorized for this pool.")
+            pool.check_pool_request(self.headers, body)
+            if "room_attachments" in body:
+                raise ProfileIsolationError("Room transfers are unavailable in pools.")
+
+        def _file_scope(self, principal, file_id=None):
+            pctx = self._resolve_principal_profile(principal)
+            if not principal.token_sha256:
+                raise MediaError("Authentication required.", code="file_auth_required", status_code=401)
+            if state.dot_pool:
+                members = state.dot_pool.config.members
+                account = (
+                    state.files.account_for(principal.principal_id, file_id)
+                    if file_id is not None
+                    else members[0].account
+                )
+                member = next((m for m in members if m.account == account), None)
+                if not member or self._artifact_account not in (None, account):
+                    raise ProfileIsolationError("Files must share one pool member.")
+                self._artifact_account = account
+                pctx = member.profile
+            bundle = state.dispatcher._get_clients(pctx)
+            identity = _account_id(bundle)
+            if state.dot_pool:
+                member.verify_account(identity)
+            digest = hash_token(identity.strip().casefold())
+            if self._artifact_account not in (None, digest):
+                raise ProfileIsolationError("File account changed during the request.")
+            self._artifact_account = digest
+            return state.files.scope(principal.principal_id, digest)
+
+        def _handle_files(self, principal):
+            path = self.path.partition("?")[0]
+            body = b""
+            try:
+                self._check_pool(principal, {})
+                if self.command == "POST":
+                    ok, body = self._read_body(min(artifacts.MAX_UPLOAD_BYTES, state.config.max_body_bytes))
+                    if not ok:
+                        return
+                file_id = path.split("/")[3] if path.startswith("/v1/files/") else None
+                scope = self._file_scope(principal, file_id)
+                status, mime, data = artifacts.handle_files(
+                    scope, self.command, path, content_type=self.headers.get("Content-Type", ""), body=body
+                )
+            except BridgeError as exc:
+                self._send_bridge_error(exc)
+                return
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if path.endswith("/content"):
+                self.send_header("Content-Disposition", "attachment")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _input_files(self, principal):
+            handler = self
+
+            class Inputs:
+                def resolve(self, key):
+                    return handler._file_scope(principal, key).resolve(key)
+
+                def get(self, key, *, purpose):
+                    return handler._file_scope(principal, key).get(key, purpose=purpose)
+
+            return Inputs() if principal.token_sha256 else None
+
+        def _handle_messages(self, principal):
+            ok, body = self._read_json_body()
+            if not ok:
+                return
+            try:
+                if not isinstance(body, dict):
+                    raise ValidationError("Expected a Messages object.")
+                self._check_pool(principal, body)
+                count = self.path.partition("?")[0].endswith("/count_tokens")
+                request = anthropic.parse_messages(
+                    body,
+                    self.headers,
+                    principal_id=principal.principal_id,
+                    count_only=count,
+                    files=self._input_files(principal),
+                )
+                if count:
+                    self._send_json(200, request.count_tokens())
+                    return
+                self._messages = request
+                self._serve_generation(principal, request.body, wire="messages")
+            except BridgeError as exc:
+                self._send_bridge_error(exc)
 
         def _handle_mcp(self, principal: TokenPrincipal, *, cancel_only: bool = False) -> None:
             ok, body = self._read_json_body()
@@ -1822,7 +2035,7 @@ def create_http_server(
                 snapshot = readiness(
                     home,
                     catalog_age=state.catalog.cache_age(home),
-                    dot_limited=state.dot_limited(home),
+                    dot_limited=False,
                     codex_credits=state.config.allow_codex_credits,
                 )
                 self._send_json(200 if snapshot["ready"] else 503, snapshot)
@@ -1993,6 +2206,7 @@ def create_http_server(
                 )
                 # Strip local server filesystem path from remote HTTP responses.
                 res.pop("ledger_path", None)
+                res["dot"] = dot_snapshot(pctx.codex_home)
                 if self._query_bool(query, "include_history"):
                     try:
                         res["server_plan_limit_history"] = quota_fields(bundle.backend.get_plan_limit_history())
@@ -2196,7 +2410,7 @@ def create_http_server(
 
         def _serve_generation(self, principal: TokenPrincipal, body: dict[str, Any], *, wire: str) -> None:
             started = time.monotonic()
-            path = "/v1/responses" if wire == "responses" else "/v1/chat/completions"
+            path = {"responses": "/v1/responses", "messages": "/v1/messages", "chat": "/v1/chat/completions"}[wire]
             log: dict[str, Any] = {
                 "method": "POST",
                 "path": path,
@@ -2206,7 +2420,18 @@ def create_http_server(
             }
             title = title_shortcut(body) if wire == "responses" else None
             try:
-                req = parse_request(body, self.headers, wire=wire, defaults=state.defaults, title=title)
+                if wire == "responses":
+                    self._check_pool(principal, body)
+                headers = self._messages.headers if self._messages else self.headers
+                req = parse_request(
+                    body, headers, wire=wire, defaults=state.defaults, title=title, files=self._input_files(principal)
+                )
+                if state.dot_pool:
+                    req.files = None
+                if "room_attachments" in body and (
+                    title is not None or (not body.get("project_id") and self._plane_for(req) != "room")
+                ):
+                    raise ValidationError("Attachments require direct room routing.")
                 # parse_request consumes the conventional trailing @cloud. A client may
                 # also append an effort to an already advertised cloud slug.
                 pctx = self._resolve_principal_profile(principal)
@@ -2275,10 +2500,191 @@ def create_http_server(
                 self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
                 self._send_bridge_error(exc)
                 return
+            if state.dot_pool:
+                try:
+                    self._serve_pool(principal, req, log, started, environment.mode, body)
+                except BridgeError as exc:
+                    self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
+                    self._send_bridge_error(exc)
+                return
             if project_id or plane == "room":
                 self._serve_room(principal, body, req, log, started, project_id=project_id)
                 return
-            self._serve_worker(principal, body, req, plane, log, started, row_sets, aliases)
+            key = replay.fingerprint(req, body, self.headers, principal.principal_id, plane)
+            try:
+                home = self._resolve_principal_profile(principal).codex_home
+                with replay.claim(home, key) as receipt:
+                    req.receipt = receipt
+                    if receipt and receipt.data.get("state") == "complete":
+                        receipt.replay(self)
+                        return
+                    self._serve_worker(principal, body, req, plane, log, started, row_sets, aliases)
+            except BridgeError as exc:
+                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
+                self._send_bridge_error(exc)
+
+        def _serve_pool(self, principal, req, log, started, environment, body):
+            router = state.dot_pool
+            response_id = ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
+            deadline = started + config.worker_turn_timeout_s
+            refused = []
+            window = req.context_window
+            # The same key must never replay a different negotiated wire format or output cap.
+            if req.submission_key or req.turn_id:
+                limits = (self._messages.stops, self._messages.thinking) if self._messages else None
+                req.submission_key = hash_token(
+                    json.dumps([req.submission_key, body, req.artifacts, limits], sort_keys=True)
+                )
+
+            def compatible(member, candidate):
+                nonlocal window
+                ctx = member.profile
+                bundle = dispatcher._get_clients(ctx)
+                try:
+                    member.verify_account(_account_id(bundle))
+                    rows = self._catalog_rows(principal, ctx, bundle, candidate.model)
+                    aliases = profile_aliases(ctx.codex_home)
+                    model, effort, size, _ = resolve_model(
+                        aliases, candidate.model, candidate.effort, candidate.context_window
+                    )
+                    if (model, effort, size) != (candidate.model, candidate.effort, candidate.context_window):
+                        return False
+                    if self._model_alias:
+                        requested = self._model_alias.split("->")[0]
+                        resolved = resolve_model(aliases, requested, candidate.effort, candidate.context_window)
+                        if resolved[3] and resolved[:3] != (model, effort, size):
+                            return False
+                    row = self._validate_generation(rows, candidate, aliases)
+                    if not row or (window and window > worker_window(row)):
+                        return False
+                    if window is None:
+                        window = worker_window(row)
+                    return True
+                except (AuthError, ProfileIsolationError, ValidationError):
+                    return False
+
+            def log_refusal(winner):
+                if refused:
+                    ctx, bundle, fields, exc = refused.pop()
+                    self._record_ledger(
+                        ctx,
+                        bundle,
+                        **fields,
+                        status="refused",
+                        error_code=exc.code,
+                        winner=winner,
+                        wall_ms=int((time.monotonic() - started) * 1000),
+                    )
+
+            def submit(attempt, resume=False):
+                nonlocal response_id
+                member = attempt.member
+                ctx = member.profile
+                bundle = dispatcher._get_clients(ctx)
+                member.verify_account(_account_id(bundle))
+                request = attempt.request
+                request.context_window = window
+                if attempt.failover:
+                    from .provider_bridge import render_transcript
+
+                    # A migration may never rely on a trimmed bootstrap transcript.
+                    if render_transcript(
+                        request.items, reason="history", max_chars=state.bridge.transcript_chars(window)
+                    ) != render_transcript(request.items, reason="history", max_chars=1 << 31):
+                        raise ValidationError("The full history does not fit this member's replay budget.")
+                request.files = state.files.scope(principal.principal_id, member.account)
+                if resume:
+                    refused.clear()
+                else:
+                    log_refusal(False)
+                with ExitStack() as claim:
+                    receipt = claim.enter_context(replay.claim(ctx.codex_home, attempt.receipt_key))
+                    request.receipt = receipt
+                    saved = receipt.data
+                    response_id = saved.get("response_id") or response_id
+                    receipt.response_id = response_id
+                    if saved.get("state") == "complete":
+                        claims.enter_context(claim.pop_all())
+                        return receipt
+                    if (resume or saved) and not (saved.get("state") == "active" and saved.get("turn_id")):
+                        raise pool.PoolError("pool_uncertain")
+                    fields = dict(
+                        plane="worker",
+                        model=req.model,
+                        response_id=response_id,
+                        account=member.account,
+                        pool=router.config.id,
+                        surface=req.wire,
+                        attempt_id=member.account,
+                        reason="failover" if attempt.failover else "primary",
+                    )
+                    if not saved:
+                        self._record_ledger(ctx, bundle, **fields, status="started", winner=True)
+                    try:
+                        ex = state.bridge.open(
+                            ctx,
+                            bundle,
+                            request,
+                            principal_id=attempt.principal_id,
+                            plane="worker",
+                            pool_admission=not saved,
+                            resume_only=bool(saved),
+                        )
+                    except BridgeError as exc:
+                        if (
+                            isinstance(exc, pool.AdmissionError)
+                            and exc.submission == "rejected"
+                            and not exc.output_seen
+                        ):
+                            receipt.rejected()
+                        if not saved:
+                            refused.append((ctx, bundle, fields, exc))
+                        raise
+                    claims.enter_context(claim.pop_all())
+                    return ex
+
+            with ExitStack() as claims:
+                claims.callback(log_refusal, True)
+                with router.dispatch(
+                    req,
+                    principal_id=principal.principal_id,
+                    submit=submit,
+                    compatible=compatible,
+                    reattach=lambda attempt: submit(attempt, True),
+                    full_history=not req.previous_response_id,
+                    artifact_account=self._artifact_account,
+                    environment=environment,
+                    pinned_profile=principal.profile,
+                    deadline=deadline,
+                ) as turn:
+                    ex = turn.exchange
+                    if isinstance(ex, replay.Receipt):
+                        items = ex.response_items()
+                        turn.finish(
+                            response_id=ex.data.get("response_id"),
+                            pending=tuple(i["call_id"] for i in items or () if i.get("call_id")),
+                            output_items=items,
+                        )
+                        ex.replay(self)
+                        return
+                    ctx = turn.member.profile
+                    log["_home"] = ctx.codex_home
+                    self._deliver(
+                        ex,
+                        turn.attempt.request,
+                        log,
+                        started,
+                        ctx,
+                        dispatcher._get_clients(ctx),
+                        response_id,
+                        {},
+                        account=turn.member.account,
+                        retry=bool(turn.attempt.failover or ex.mode == "resume" or req.submission_key),
+                        attempt_id=turn.member.account,
+                        turn=turn,
+                    )
+                    if not (req.submission_key or req.turn_id):
+                        turn.attempt.request.receipt.rejected()
 
         def _serve_local_title(self, req: ProviderRequest, title: str, log: dict[str, Any], started: float) -> None:
             enc = ResponsesEncoder(f"resp_{secrets.token_hex(12)}", req.model, reasoning=False)
@@ -2320,6 +2726,14 @@ def create_http_server(
                     raise ValidationError("model is required (or start the gateway with --default-model).")
                 pctx = self._resolve_principal_profile(principal)
                 bundle = state.dispatcher._get_clients(pctx)
+                req.files = None
+                if principal.token_sha256 and getattr(bundle.backend, "auth", None) is not None:
+                    identity = bundle.backend.auth.read(refresh_if_expired=False).account_id
+                    if isinstance(identity, str) and identity.strip():
+                        account = hash_token(identity.strip().casefold())
+                        if self._artifact_account not in (None, account):
+                            raise ProfileIsolationError("File account changed before dispatch.")
+                        req.files = state.files.scope(principal.principal_id, account)
                 if row_sets is None:
                     row_sets = self._catalog_rows(principal, pctx, bundle, req.model)
                 row = self._validate_generation(row_sets, req, aliases)
@@ -2331,9 +2745,20 @@ def create_http_server(
                 return
             fallback: dict[str, str] = {}
             response_id = ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
-            self._record_ledger(pctx, bundle, plane=plane, status="started", model=req.model, response_id=response_id)
+            reattaching = bool(req.receipt and req.receipt.data)
+            if req.receipt:
+                response_id = req.receipt.data.get("response_id") or response_id
+                req.receipt.response_id = response_id
+            attempt_id = "primary"
+            meta = dict(account=pctx.name, surface=req.wire, attempt_id=attempt_id, winner=True)
+            if not reattaching:
+                self._record_ledger(
+                    pctx, bundle, plane=plane, status="started", model=req.model, response_id=response_id, **meta
+                )
 
-            def refused(error):
+            def refused(error, winner=True):
+                if reattaching:
+                    return
                 self._record_ledger(
                     pctx,
                     bundle,
@@ -2341,15 +2766,62 @@ def create_http_server(
                     model=req.model,
                     response_id=response_id,
                     status="refused",
+                    **(meta | dict(winner=winner)),
                     error_code=error.code,
                     wall_ms=int((time.monotonic() - started) * 1000),
                 )
 
+            queue = state.worker_queues.setdefault(pctx.codex_home, replay.WorkerQueue())
+
+            def admit():
+                return state.bridge.open(pctx, bundle, req, principal_id=principal.principal_id, plane=plane)
+
+            wait_until = min(started + min(2.0, state.config.worker_turn_timeout_s), current_deadline() or float("inf"))
+            queued = (
+                plane == "worker"
+                and not reattaching
+                and state.dot_limited(pctx.codex_home)
+                and not any(
+                    item.get("type") in ("function_call_output", "custom_tool_call_output") for item in req.items[-1:]
+                )
+            )
             try:
-                ex = state.bridge.open(pctx, bundle, req, principal_id=principal.principal_id, plane=plane)
+                try:
+                    if queued:
+                        with queue.slot(wait_until, None) as available:
+                            if not available:
+                                from .worker_plane import DotWorkerLimitError
+
+                                raise DotWorkerLimitError("Dot worker limit reached. Retry shortly.", retry_after=2)
+                            ex = admit()
+                    else:
+                        ex = admit()
+                except UsageLimitExceededError as limit:
+                    if (
+                        queued
+                        or reattaching
+                        or limit.code != "dot_worker_limit"
+                        or state.config.fallback_plane != "none"
+                    ):
+                        raise
+                    if limit.retry_after and limit.retry_after > wait_until - time.monotonic():
+                        raise
+                    with queue.slot(wait_until, limit.retry_after) as available:
+                        if not available:
+                            raise
+                        refused(limit, False)
+                        attempt_id = "retry"
+                        meta.update(attempt_id=attempt_id, reason="retry")
+                        ex = admit()
             except (WorkerUnavailable, UsageLimitExceededError) as exc:
                 target = state.config.fallback_plane
-                if target in ("none", plane) or req.cloud_alias or state.bridge.environment_for(req).own_tools:
+                if (
+                    reattaching
+                    or target in ("none", plane)
+                    or req.cloud_alias
+                    or req.has_media
+                    or state.bridge.environment_for(req).own_tools
+                ):
                     self._log_generation(log, started, status=_status_for(exc), error_code=exc.code, route=None)
                     refused(exc)
                     self._send_bridge_error(exc)
@@ -2381,34 +2853,102 @@ def create_http_server(
                 self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
                 self._send_bridge_error(exc)
                 return
+            try:
+                self._deliver(
+                    ex,
+                    req,
+                    log,
+                    started,
+                    pctx,
+                    bundle,
+                    response_id,
+                    fallback,
+                    account=pctx.name,
+                    retry=reattaching or bool(fallback) or attempt_id != "primary",
+                    attempt_id=attempt_id,
+                )
+            finally:
+                queue.released()
+
+        def _disconnected(self):
+            try:
+                return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(
+                    1, socket.MSG_PEEK
+                )
+            except (OSError, ValueError):
+                return True
+
+        def _deliver(
+            self, ex, req, log, started, pctx, bundle, response_id, fallback, *, account, retry, attempt_id, turn=None
+        ):
             status, client_gone, usage = 200, False, {}
+            extra = turn.headers if turn else {}
+            reason = "failover" if turn and turn.attempt.failover else "primary"
             try:
                 # Everything after admission runs under this try: the binding lock is released in close().
                 if ex.mode not in ("continue", "resume"):
                     ex.handle.submitted_at = started
                 ex.response_id = response_id
+                ex = hedge.prepare(
+                    ex,
+                    ledger=getattr(bundle, "ledger", None),
+                    profile=pctx.name,
+                    account=account,
+                    pool=state.dot_pool.config.id if turn else None,
+                    seconds=config.hedge_first_output,
+                    started=started,
+                    deadline=started + config.worker_turn_timeout_s,
+                    disconnected=self._disconnected,
+                    retry=retry,
+                    attempt_id=attempt_id,
+                    reason=reason,
+                )
                 ex.prime(state.config.confirm_wait_seconds)
+                extra.update(hedge.race_headers(ex))
                 early = ex.early_failure()
                 if early is not None:
+                    if req.receipt and early.code == "dot_worker_limit":
+                        req.receipt.rejected()
                     status = _status_for(early)
-                    self._send_bridge_error(early)
+                    self._send_bridge_error(early, extra)
                     return
-                hdrs = ex.headers()
+                hdrs = {**ex.headers(), **extra}
                 hdrs["x-dot-bridge-usage"] = "pending"
                 if fallback:
                     hdrs["x-dot-bridge-fallback-from"] = fallback["fallback_from"]
                     hdrs["x-dot-bridge-fallback-reason"] = fallback["fallback_reason"]
-                if req.wire == "chat":
+                if req.wire == "messages":
+                    usage = self._respond_messages(ex, req, hdrs)
+                elif req.wire == "chat":
                     usage = self._respond_chat(ex, req, hdrs)
                 else:
                     usage = self._respond_responses(ex, req, hdrs)
             except OSError:
                 client_gone, status = True, 499
+            except BridgeError as exc:
+                status = _status_for(exc)
+                client_gone = True
+                if not self._stream_started:
+                    self._send_bridge_error(exc, extra)
+                elif req.wire == "messages":
+                    self._write_sse(json.dumps(anthropic.error_response(status, "Message failed.")), event="error")
+                else:
+                    self._write_sse(
+                        json.dumps({"type": "error", "error": {"message": "Output failed.", "code": exc.code}}),
+                        event="error",
+                    )
             finally:
-                ex.close(client_gone=client_gone)
+                ex.close(client_gone=client_gone and (not req.receipt or req.wire != "responses" or status != 499))
                 if ex.final_status is None and ex.handle.status == "failed":
                     ex.final_status, ex.error_code = "failed", ex.handle.error_code
                 self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
+                if turn:
+                    turn.finish(
+                        response_id=response_id if req.store else None,
+                        pending=tuple(ex.binding.calls),
+                        output_items=self._output_items if status == 200 else None,
+                        error_code=ex.error_code or ("client_disconnected" if client_gone else None),
+                    )
 
         def _finish_worker_log(
             self,
@@ -2427,7 +2967,7 @@ def create_http_server(
             if ex.final_status == "tool_pause" and not usage:
                 fields["usage_pending"] = True
             if status == 200 and not req.stream and ex.error_code:
-                status = _failure_status(_client_error_code(ex.error_code))
+                status = _failure_status(_client_error_code(ex.error_code, ex.route))
             self._log_generation(
                 log, started, status=status, outcome=ex.final_status or "unknown", error_code=ex.error_code, **fields
             )
@@ -2435,6 +2975,7 @@ def create_http_server(
                 pctx,
                 bundle,
                 plane=fields["route"],
+                **hedge.attempt_fields(ex),
                 response_id=ex.response_id,
                 model_calls=ex.model_calls or None,
                 model_ms=ex.model_ms,
@@ -2454,10 +2995,16 @@ def create_http_server(
             )
 
         def _respond_responses(self, ex: Any, req: ProviderRequest, hdrs: dict[str, str]) -> dict[str, Any]:
-            enc = ResponsesEncoder(ex.response_id, req.model, reasoning=state.config.reasoning_summaries)
-            writer = _SseWriter(self) if req.stream else None
+            enc = ResponsesEncoder(
+                ex.response_id, req.model, reasoning=state.config.reasoning_summaries, files=req.files
+            )
+            receipt = getattr(req, "receipt", None)
+            writer = _SseWriter(self, receipt, hdrs) if req.stream else None
             if writer is not None:
-                self._start_sse(hdrs)
+                if receipt:
+                    receipt.send(self._start_sse, hdrs)
+                else:
+                    self._start_sse(hdrs)
                 writer.emit("response.created", {"response": enc.base()})
                 writer.emit("response.in_progress", {"response": enc.base()})
             usage: dict[str, Any] = {}
@@ -2467,7 +3014,10 @@ def create_http_server(
                 events: list[tuple[str, dict[str, Any]]] = []
                 if out.kind == "keepalive":
                     if writer is not None:
-                        self._write_sse_comment("keep-alive")
+                        if receipt:
+                            receipt.send(self._write_sse_comment, "keep-alive")
+                        else:
+                            self._write_sse_comment("keep-alive")
                     continue
                 if out.kind == "text":
                     events = enc.text(out.key, out.text)
@@ -2476,16 +3026,33 @@ def create_http_server(
                     events = enc.reasoning(out.key, out.text)
                 elif out.kind == "tool_call" and out.item is not None:
                     events = enc.tool_call(out.item)
+                elif out.kind == "image_generation":
+                    # Keep only the active turn receipt. Recovery must verify the original image.
+                    if writer:
+                        writer.receipt = None
+                    receipt = None
+                    events = enc.image_generation(out.item)
                 elif out.kind == "end":
                     usage = dict(out.usage)
                     if out.status == "completed":
                         events, result = enc.completed(provider_usage(usage))
+                        if not any(i.get("type") == "image_generation_call" for i in enc.output):
+                            self._output_items = enc.output
                         if not usage:
                             # The completion event and the buffered response share this object.
                             result["usage"] = None
                     else:
-                        code = _client_error_code(out.code)
-                        failed = (code, redact_text(out.message or "The worker turn failed."))
+                        code = _client_error_code(out.code, ex.route)
+                        if code in ("dot_worker_limit", "upstream_unavailable"):
+                            hdrs.setdefault("Retry-After", "2")
+                        failed = (
+                            code,
+                            "Dot worker limit reached. Retry shortly."
+                            if code == "dot_worker_limit"
+                            else redact_text(out.message or "The worker turn failed."),
+                        )
+                        if receipt and code == "dot_worker_limit" and not ex._output_seen:
+                            receipt.rejected()
                         events, result = enc.failed(*failed, provider_usage(usage))
                 if writer is not None:
                     for kind, data in events:
@@ -2502,11 +3069,43 @@ def create_http_server(
                         extra_headers=hdrs,
                     )
                 else:
+                    if receipt:
+                        receipt.publish(hdrs, result)
                     self._send_json(200, result, hdrs)
             return usage
 
+        def _respond_messages(self, ex, req, hdrs):
+            enc = anthropic.MessagesEncoder(self._messages, ex.response_id, reasoning=config.reasoning_summaries)
+            if req.stream:
+                self._start_sse(hdrs)
+            try:
+                for event in enc.events(ex.stream(state.keepalive_seconds())):
+                    if req.stream:
+                        encoded = json.dumps(event)
+                        if req.receipt:
+                            req.receipt.events.append((event["type"], encoded))
+                        self._write_sse(encoded, event=event["type"])
+            finally:
+                if enc.cancel:
+                    ex.binding.hash_version = 0
+                    ex.handle.interrupt()
+            if not req.stream:
+                if enc.error:
+                    status = {"rate_limit_error": 429, "overloaded_error": 529}.get(enc.error["error"]["type"], 500)
+                    if status in (429, 529):
+                        hdrs["Retry-After"] = "2"
+                    self._send_json(status, enc.error, hdrs)
+                else:
+                    hdrs["x-dot-bridge-usage"] = "reported" if enc.usage else "estimated"
+                    self._send_json(200, enc.message, hdrs)
+            if state.dot_pool and not enc.error:
+                self._output_items = enc.output_items
+                if self._output_items is not None:
+                    req.receipt.publish(hdrs, None if req.stream else enc.message, output_items=self._output_items)
+            return enc.usage
+
         def _respond_chat(self, ex: Any, req: ProviderRequest, hdrs: dict[str, str]) -> dict[str, Any]:
-            enc = ChatEncoder(ex.response_id, req.model)
+            enc = ChatEncoder(ex.response_id, req.model, artifacts=req.artifacts)
             include_usage = req.include_usage
             if req.stream:
                 self._start_sse(hdrs)
@@ -2522,21 +3121,40 @@ def create_http_server(
                     chunks = enc.text(out.text)
                 elif out.kind == "tool_call" and out.item is not None:
                     chunks = enc.tool_call(out.item)
+                elif out.kind == "image_generation":
+                    chunks = enc.image_generation(out.item)
                 elif out.kind == "end":
                     usage = dict(out.usage)
                     if out.status == "completed":
+                        if not enc.artifacts and state.dot_pool:
+                            message = enc.result(usage)["choices"][0]["message"]
+                            self._output_items = chat_to_responses({"messages": [message], "model": req.model})["input"]
                         chunks = enc.finish(usage, include_usage=include_usage)
                         if include_usage and not usage:
                             chunks[-1]["usage"] = None
                     else:
-                        failed = (_client_error_code(out.code), redact_text(out.message or "The worker turn failed."))
+                        code = _client_error_code(out.code, ex.route)
+                        if code in ("dot_worker_limit", "upstream_unavailable", "rate_limit_exceeded"):
+                            hdrs.setdefault("Retry-After", "2")
+                        failed = (
+                            code,
+                            "Dot worker limit reached. Retry shortly."
+                            if code == "dot_worker_limit"
+                            else redact_text(out.message or "The worker turn failed."),
+                        )
                 if req.stream:
                     for chunk in chunks:
-                        self._write_sse(json.dumps(chunk))
+                        encoded = json.dumps(chunk)
+                        if req.receipt:
+                            req.receipt.events.append((None, encoded))
+                        self._write_sse(encoded)
             if req.stream:
                 if failed is not None:
                     self._write_sse(json.dumps({"error": {"message": failed[1], "type": failed[0], "code": failed[0]}}))
                 else:
+                    if req.receipt and self._output_items is not None:
+                        req.receipt.events.append((None, "[DONE]"))
+                        req.receipt.publish(hdrs, output_items=self._output_items)
                     self._write_sse("[DONE]")
             elif failed is not None:
                 self._send_error(
@@ -2548,6 +3166,8 @@ def create_http_server(
                 result = enc.result(usage)
                 if not usage:
                     result["usage"] = None
+                if req.receipt and self._output_items is not None:
+                    req.receipt.publish(hdrs, result, output_items=self._output_items)
                 self._send_json(200, result, hdrs)
             return usage
 
@@ -2562,6 +3182,8 @@ def create_http_server(
             log: dict[str, Any],
             response_id: str,
             room_accounting,
+            protocol,
+            room_uploads,
         ) -> tuple[str, str, dict[str, Any]]:
             """One room (or project-session) turn. Returns (text, reported model, usage)."""
             pctx = self._resolve_principal_profile(principal)
@@ -2575,6 +3197,8 @@ def create_http_server(
                     prompt,
                     response_id=response_id,
                     room_accounting=room_accounting,
+                    protocol=protocol,
+                    room_uploads=room_uploads,
                     # Project sessions run in the Dot room (Dot credits); subagent only on an opted-in gateway.
                     plane="subagent" if self._plane_for(req) == "subagent" else "room",
                     dot=dot_target,
@@ -2604,6 +3228,8 @@ def create_http_server(
                 cancel_event=cancel_event,
                 response_id=response_id,
                 room_accounting=room_accounting,
+                protocol=protocol,
+                room_uploads=room_uploads,
                 idempotency_key=room_idempotency_key(req, principal.principal_id),
                 priority="background" if req.helper else "interactive",
             )
@@ -2650,14 +3276,22 @@ def create_http_server(
                 str(profile.codex_home),
                 profile.name,
                 project_id or "",
+                req.model if req.model.startswith("dot:") else state.config.default_dot,
                 req.conv_id if req.conv_source != "cache_key" else "",
                 req.lane,
                 req.agent_name,
             )
             try:
                 # A keyed retry needs the same nonce. Never substitute inside client content.
+                if req.has_media:
+                    raise ValidationError("Use explicit room attachments for persistent storage.")
+                uploads = room_protocol.prepare_uploads(
+                    body, files=req.files, project_id=project_id, plane=log["plane"], fallback=bool(fallback)
+                )
                 nonce = None
                 if not project_id and (key := room_idempotency_key(req, principal.principal_id)):
+                    if uploads:
+                        key = uploads.bind_key(key)
                     nonce = hmac.digest(principal.token_sha256.encode(), key.encode(), "sha256").hex()[:16]
                 turn = Turn.prepare(body, state.history, scope, req.meta, nonce=nonce)
             except ValidationError as exc:
@@ -2683,6 +3317,8 @@ def create_http_server(
                         req,
                         response_id=resp_id,
                         room_accounting=room_accounting,
+                        protocol=turn,
+                        room_uploads=uploads,
                         project_id=project_id,
                         cancel_event=cancel_ev,
                         log=log,
@@ -2727,6 +3363,8 @@ def create_http_server(
                         req,
                         response_id=resp_id,
                         room_accounting=room_accounting,
+                        protocol=turn,
+                        room_uploads=uploads,
                         project_id=None,
                         cancel_event=cancel_ev,
                         log=log,
@@ -2736,7 +3374,8 @@ def create_http_server(
                     return
                 first_ev.set()
                 enc.model = chat.model = label
-                item = turn.output(text, f"msg_{secrets.token_hex(10)}")
+                items = turn.outputs(text, f"msg_{secrets.token_hex(10)}")
+                item = items[0]
                 room_accounting.finish("completed" if item["type"] == "message" else "tool_pause")
                 estimated = log.get("plane") == "room" or bool(usage.get("estimated")) or not usage
                 if not usage:
@@ -2744,20 +3383,37 @@ def create_http_server(
                 hdrs["x-dot-bridge-usage"] = "estimated" if estimated else "reported"
                 if req.wire == "responses":
                     if body.get("store", True):
-                        state.history.save(scope, resp_id, [*turn.items, item])
-                    enc.output.append(item)
+                        state.history.save(scope, resp_id, [*turn.items, *items])
+                    enc.output.extend(items)
                     events, result = enc.completed(provider_usage(usage))
                     if estimated:
                         result["usage"]["estimated"] = True
                     if writer is not None:
-                        for kind, data in output_events(item):
-                            writer.emit(kind, data)
+                        for i, output in enumerate(items):
+                            for kind, data in output_events(output, i):
+                                writer.emit(kind, data)
                         for kind, data in events:
                             writer.emit(kind, data)
                     else:
                         self._send_json(200, result, hdrs)
+                elif req.wire == "messages":
+                    messages = anthropic.MessagesEncoder(self._messages, resp_id, reasoning=False)
+                    outputs = (
+                        [Out("text", text=text)]
+                        if item["type"] == "message"
+                        else [Out("tool_call", item=i) for i in items]
+                    )
+                    for event in messages.events([*outputs, Out("end", status="completed", usage=usage)]):
+                        if writer:
+                            self._write_sse(json.dumps(event), event=event["type"])
+                    if not writer:
+                        self._send_json(500 if messages.error else 200, messages.error or messages.message, hdrs)
                 else:
-                    chunks = chat.tool_call(item) if item["type"] != "message" else chat.text(text)
+                    chunks = (
+                        [chunk for i in items for chunk in chat.tool_call(i)]
+                        if item["type"] != "message"
+                        else chat.text(text)
+                    )
                     if writer is not None:
                         ending = chat.finish(usage, include_usage=req.include_usage)
                         if req.include_usage and estimated:
@@ -2782,9 +3438,11 @@ def create_http_server(
                 message = redact_text(str(exc))
                 try:
                     if req.wire == "responses":
-                        events, _ = enc.failed(_client_error_code(exc.code), message)
+                        events, _ = enc.failed(_client_error_code(exc.code, log["plane"]), message)
                         for kind, data in events:
                             writer.emit(kind, data)
+                    elif req.wire == "messages":
+                        self._write_sse(json.dumps(anthropic.error_response(_status_for(exc), message)), event="error")
                     else:
                         self._write_sse(json.dumps({"error": {"message": message, "type": exc.code, "code": exc.code}}))
                 except OSError:
@@ -2806,8 +3464,9 @@ def create_http_server(
                 self._send_error(400, "Request body must be a JSON object", err_code="invalid_request_error")
                 return
             try:
+                self._check_pool(principal, body)
                 converted = chat_to_responses(body)
-            except ValidationError as exc:
+            except BridgeError as exc:
                 self._send_bridge_error(exc)
                 return
             for key in ("project_id", "stream_options", "service_tier"):
@@ -2824,12 +3483,74 @@ def create_http_server(
                 return
             self._serve_generation(principal, body, wire="responses")
 
+    def probe(member, settings):
+        ctx = member.profile
+        bundle = dispatcher._get_clients(ctx)
+        member.verify_account(_account_id(bundle))
+        request = parse_request(
+            {"model": settings["model"], "input": settings["input"], "reasoning": {"effort": settings["effort"]}},
+            {"thread-id": settings["conv_id"]},
+            wire="responses",
+            defaults=RequestDefaults(),
+        )
+        if state.bridge.environment_for(request).mode != "none":
+            raise ValidationError("Canaries require environment-free Dot workers.")
+        started = time.monotonic()
+        status = "failed"
+        code = None
+        usage = {}
+        try:
+            ex = state.bridge.open(ctx, bundle, request, principal_id="pool-probe", plane="worker")
+            try:
+                for event in ex.stream(state.keepalive_seconds()):
+                    if event.kind == "end":
+                        status, code, usage = event.status, event.code, event.usage
+            finally:
+                ex.close(client_gone=status != "completed")
+            return pool.ProbeResult(status, code)
+        except BridgeError as exc:
+            code = exc.code
+            raise
+        finally:
+            bundle.ledger.record_turn(
+                profile=ctx.name,
+                account=member.account,
+                pool=pool_config.id,
+                plane="dot_worker",
+                surface="probe",
+                probe=True,
+                reason="probe",
+                model=request.model,
+                effort=request.effort,
+                status=status,
+                error_code=code,
+                response_id=secrets.token_hex(12),
+                usage=usage,
+                wall_ms=int((time.monotonic() - started) * 1000),
+            )
+
+    if pool_config:
+        state.dot_pool = pool.DotPool(pool_config, probe=probe)
     server = GatewayServer((config.host, config.port), GatewayHandler)
+    server.gateway_activity = activity if instance else None
     if instance:
         server.drain_requested = activity.begin_drain
     server.bridge = state.bridge
     server.state = state
     state.catalog.on_live = state.sync_local_catalog
+    try:
+        targets = (
+            [(m.profile, m.account) for m in pool_config.members]
+            if pool_config
+            else [(dispatcher.profile_ctx, dispatcher.profile_ctx.name)]
+        )
+        for ctx, account in targets:
+            if isinstance(ctx.codex_home, Path) and (ctx.codex_home / ".dot_bridge" / "hedge-cleanup").is_dir():
+                bundle = dispatcher._get_clients(ctx)
+                hedge.retry_cleanup(bundle.ledger, state.bridge.state(ctx, bundle).pool, account=account)
+    except BaseException:
+        server.server_close()
+        raise
 
     def prime_local_catalog() -> threading.Thread | None:
         """At start: fetch the catalog once in the background, so the managed catalog file is

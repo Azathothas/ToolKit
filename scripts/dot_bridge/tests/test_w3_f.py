@@ -1,0 +1,572 @@
+# SPDX-License-Identifier: 0BSD
+"""Dot pool contracts. No real credentials, workers or gateways."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import auth
+from dot_bridge.errors import AuthError, ProfileIsolationError, ValidationError
+from dot_bridge.pool import AdmissionError, DotPool, PoolError, ProbeResult
+from dot_bridge.profiles import ProfileContext, ProfileInfo, load_dot_pool
+from dot_bridge.provider_bridge import RequestDefaults, parse_request
+
+CONFIG = dict(id="dev", members=["one", "two"], principals=["local", "client"], share_history=True)
+ANSWER = {"type": "message", "role": "assistant", "content": "daily limit reached"}
+CALL = {"type": "function_call", "name": "fetch", "arguments": "{}", "call_id": "c1"}
+RESULT = {"type": "function_call_output", "call_id": "c1", "output": "finished"}
+
+
+@pytest.fixture
+def base(tmp_path, monkeypatch):
+    def fake_credentials(home):
+        return SimpleNamespace(account_id=home.name, claims=SimpleNamespace(chatgpt_account_id=None))
+
+    monkeypatch.setattr(auth, "load_auth_file", fake_credentials)
+    profiles = tuple(ProfileInfo(n, tmp_path / n, aliases=(n + "alias",)) for n in ("one", "two"))
+    for p in profiles:
+        p.codex_home.mkdir()
+    (tmp_path / ".dot_bridge").mkdir()
+    return ProfileContext("gateway", tmp_path, "test", allow_cross_profile=True, discovered=profiles)
+
+
+def configure(base, **changes):
+    path = base.codex_home / ".dot_bridge" / "dot-pools.json"
+    path.write_text(json.dumps([{**CONFIG, **changes}]), encoding="utf-8")
+    return load_dot_pool(base, "dev")
+
+
+@pytest.fixture
+def config(base):
+    return configure(base)
+
+
+def request(conv="conversation", text="original task", **changes):
+    req = parse_request(
+        {
+            "model": "gpt-6.3-astra",
+            "input": text,
+            "context_window": 872000,
+            "instructions": "all instructions",
+            "reasoning": {"effort": "high"},
+        },
+        {"thread-id": conv} if conv else {},
+        wire="responses",
+        defaults=RequestDefaults(),
+    )
+    return replace(req, **changes)
+
+
+def dispatch(pool, req, **kw):
+    default = dict(principal_id="local", compatible=lambda m, r: True, submit=lambda a: a, full_history=True)
+    return pool.dispatch(req, **{**default, **kw})
+
+
+def run(pool, req, *, response="resp", pending=(), output=(ANSWER,), **kw):
+    with dispatch(pool, req, **kw) as turn:
+        turn.finish(response_id=response, pending=pending, output_items=output)
+        return turn
+
+
+def refuse(a):
+    raise AdmissionError("dot_worker_limit", submission="rejected", retry_after=35)
+
+
+def test_operator_guard(base, monkeypatch):
+    assert load_dot_pool(base, None) is None
+    with pytest.raises(ValidationError):
+        load_dot_pool(base, "dev")
+    for bad in [
+        dict(members=["one", "onealias"]),
+        dict(members=["one", "dev"]),
+        dict(members=["missing"]),
+        dict(share_history=1),
+        dict(principals=["*"]),
+        dict(principals=["loopback-anon"]),
+        dict(probe="true"),
+        dict(plane="worker"),
+        dict(members=[]),
+    ]:
+        with pytest.raises((ValidationError, ProfileIsolationError)):
+            configure(base, **bad)
+    first = configure(base)
+    assert first.revision == configure(base, members=["onealias", "two"]).revision
+    for m in first.members:
+        assert not m.profile.allow_cross_profile and m.profile.locked_codex_home == m.profile.codex_home
+        with pytest.raises(ProfileIsolationError):
+            m.profile.resolve_target("one" if m.profile.name == "two" else "two")
+    monkeypatch.setattr(
+        auth,
+        "load_auth_file",
+        lambda _: SimpleNamespace(account_id="same", claims=SimpleNamespace(chatgpt_account_id=None)),
+    )
+    with pytest.raises(ProfileIsolationError):
+        configure(base)
+    base.discovered[0].codex_home.rmdir()
+    with pytest.raises(ProfileIsolationError):
+        configure(base, members=["one"])
+
+
+def test_access_and_compatibility(config):
+    pool = DotPool(config)
+    for req, kw in [
+        (request(), dict(principal_id="stranger")),
+        (request(), dict(pinned_profile="one")),
+        (request(), dict(artifact_account="nonmember")),
+        (request(meta={"profile": "two"}), {}),
+        (request(plane_override="worker"), {}),
+        (request(plane_override="subagent"), {}),
+        (request(model="dot:room"), {}),
+        (request(cloud_alias=True), {}),
+    ]:
+        with pytest.raises(ProfileIsolationError):
+            run(pool, req, submit=lambda _: pytest.fail(), **kw)
+    found = run(pool, request(), compatible=lambda m, r: m.profile.name == "two" and r.context_window == 872000)
+    assert found.member == config.members[1]
+    with pytest.raises(PoolError):
+        run(pool, request(), compatible=lambda m, r: m.profile.name == "one")
+
+
+def test_real_request_replay_after_refusal(config):
+    pool = DotPool(config)
+    initial = request()
+    first = run(pool, initial)
+    image = {"type": "input_image", "image_url": "data:image/png;base64,AQ==", "detail": "high"}
+    items = [
+        *initial.items,
+        ANSWER,
+        CALL,
+        RESULT,
+        {"type": "message", "role": "user", "content": [image], "id": "remote"},
+    ]
+    req = request(
+        items=items, tools=[{"type": "function", "name": "fetch"}], meta={"thread_id": "remote"}, turn_id="id"
+    )
+    calls = []
+
+    def submit(a):
+        calls.append(a)
+        if len(calls) == 1:
+            assert a.request.conv_id == first.attempt.request.conv_id
+            a.request.items.clear()
+            refuse(a)
+        return a
+
+    second = run(pool, req, submit=submit, response="second")
+    assert second.headers == {"x-dot-bridge-profile-failover": "1"}
+    assert [a.member.profile.name for a in calls] == ["one", "two"]
+    assert second.attempt.fresh and second.attempt.request.conv_id != first.attempt.request.conv_id
+    new = second.attempt.request
+    assert new.items[:-1] == items[:-1] and new.items[-1]["content"] == [image]
+    assert "id" not in new.items[-1] and not new.meta and not new.turn_id
+    assert new.instructions == req.instructions and new.tools == req.tools
+    assert new.context_window == 872000 and new.effort == "high"
+    resumed = run(DotPool(config), request(None, previous_response_id="second"), full_history=False)
+    assert resumed.member == second.member and resumed.attempt.request.conv_id == new.conv_id and not resumed.headers
+    data = (config.root / "affinity.sqlite3").read_bytes()
+    for secret in (b"original task", b"daily limit reached", b"base64", b"all instructions", b"second"):
+        assert secret not in data
+
+
+def test_replay_required_then_full_retry(config):
+    pool = DotPool(config)
+    req = request()
+    run(pool, req)
+    with pytest.raises(PoolError, match="complete client"):
+        run(pool, request(None, previous_response_id="resp"), submit=refuse)
+    with pytest.raises(PoolError, match="complete client"):
+        run(pool, request(text="only delta"))
+    replay = request(items=[*req.items, ANSWER, *request(text="next").items])
+    assert run(pool, replay).member == config.members[1]
+
+
+@pytest.mark.parametrize("mode", ["managed", "pending", "file", "orphan", "unresolved"])
+def test_pins_and_incomplete_replay(config, mode):
+    pool = DotPool(config)
+    req = request()
+    options = {}
+    history = [*req.items, ANSWER]
+    if mode == "managed":
+        options["environment"] = "managed"
+    if mode == "file":
+        options["artifact_account"] = config.members[0].account
+    run(pool, req, pending=["c1"] if mode == "pending" else [], **options)
+    if mode == "orphan":
+        history.append(RESULT)
+    if mode == "unresolved":
+        history.append(dict(type="message", role="user", content=[dict(type="input_file", file_id="local")]))
+    attempts = []
+
+    def rejected(a):
+        attempts.append(a.member)
+        refuse(a)
+
+    with pytest.raises(PoolError):
+        run(pool, request(items=history), submit=rejected, **options)
+    assert attempts == [config.members[0]]
+
+
+def test_concurrent_previous_and_isolation(config):
+    p1, p2 = DotPool(config), DotPool(config)
+    run(p1, request(), response="old")
+    for kw in [dict(agent_name="other"), dict(lane="review"), dict(conv_id="other")]:
+        with pytest.raises(PoolError):
+            run(p2, request(previous_response_id="old", **kw))
+    with pytest.raises(PoolError):
+        run(p2, request(previous_response_id="old"), principal_id="client")
+    entered = threading.Event()
+    req = request(None, previous_response_id="old")
+
+    def waiter():
+        entered.set()
+        return run(p2, req, submit=lambda _: pytest.fail("duplicate resume"))
+
+    with ThreadPoolExecutor(1) as executor:
+        with dispatch(p1, req) as turn:
+            future = executor.submit(waiter)
+            assert entered.wait(2) and not future.done()
+            turn.finish(response_id="new", output_items=[ANSWER])
+        with pytest.raises(PoolError):
+            future.result(4)
+    assert run(p2, request(None, previous_response_id="new")).member == turn.member
+
+
+def test_stateless_prefix_and_ambiguity(config):
+    p = DotPool(config)
+    initial = request("a")
+    first = run(p, initial, output=[CALL], pending=["c1"])
+    replay = request(None, items=[*initial.items, CALL, RESULT])
+    assert run(DotPool(config), replay).attempt.request.conv_id == first.attempt.request.conv_id
+    run(p, request("b"))
+    run(p, request("c"))
+    with pytest.raises(PoolError):
+        run(p, request(None, items=[*initial.items, ANSWER, *request(text="more").items]))
+
+
+def test_member_removal(base, config):
+    req = request()
+    run(DotPool(config), req)
+    reduced = DotPool(configure(base, members=["two"]))
+    with pytest.raises(PoolError):
+        run(reduced, request(previous_response_id="resp"))
+    with pytest.raises(PoolError):
+        run(reduced, req, full_history=False)
+    assert run(reduced, request(items=[*req.items, ANSWER, *request(text="more").items])).member.profile.name == "two"
+
+
+def test_ambiguous_restart(config):
+    seen = []
+
+    def timeout(a):
+        seen.append(a)
+        raise TimeoutError
+
+    with pytest.raises(PoolError, match="reattach"):
+        run(DotPool(config), request(), submit=timeout)
+    with pytest.raises(PoolError, match="reattach"):
+        run(DotPool(config), request(text="new task"))
+    turn = run(DotPool(config), request(), submit=lambda _: pytest.fail(), reattach=lambda a: a)
+    assert turn.exchange == seen[0]
+    assert turn.headers == {}
+
+
+@pytest.mark.parametrize(
+    "submission,output,code",
+    [
+        ("rejected", False, "policy_denied"),
+        ("admitted", False, "dot_worker_limit"),
+        ("rejected", True, "dot_worker_limit"),
+        ("unknown", False, "dot_worker_limit"),
+        ("rejected", False, "admission_refused"),
+    ],
+)
+def test_only_positive_typed_quota_can_move(config, submission, output, code):
+    seen = []
+
+    def error(a):
+        seen.append(a)
+        raise AdmissionError(code, submission=submission, output_seen=output)
+
+    with pytest.raises((AdmissionError, PoolError)):
+        run(DotPool(config), request(), submit=error)
+    assert len(seen) == 1
+
+
+def test_auth_quarantine_and_untrusted_prose(config):
+    pool = DotPool(config)
+
+    def bad(a):
+        raise AuthError("dot_worker_limit")
+
+    with pytest.raises(AuthError):
+        run(pool, request(), submit=bad)
+    assert run(DotPool(config), request("b"), submit=lambda a: "dot_worker_limit").member == config.members[1]
+
+
+def test_load_lru_deadline_and_congestion(config):
+    p = DotPool(config, capacity=1, queue_s=0.01)
+    with dispatch(p, request("busy")) as a:
+        with dispatch(p, request("busy2")) as b:
+            assert a.member != b.member
+            with pytest.raises(PoolError):
+                run(p, request("blocked"))
+            b.finish()
+        a.finish()
+    assert run(p, request("fresh")).member == a.member
+    with pytest.raises(PoolError):
+        run(p, request("past"), deadline=time.monotonic() - 1)
+
+
+def test_probe_singleflight_and_sticky_cache(config):
+    config = replace(config, members=config.members[:1], probe=True)
+    started, release = threading.Event(), threading.Event()
+    probes = []
+
+    def probe(m, r):
+        probes.append(r)
+        started.set()
+        assert release.wait(3)
+        return ProbeResult("completed")
+
+    with ThreadPoolExecutor(2) as executor:
+        f1 = executor.submit(run, DotPool(config, probe=probe), request("one"))
+        assert started.wait(2)
+        f2 = executor.submit(run, DotPool(config, probe=probe), request("two"))
+        release.set()
+        assert f1.result(4).member == f2.result(4).member
+    assert len(probes) == 1 and probes[0]["plane"] == "worker" and probes[0]["probe"]
+
+
+def test_repeated_limit_until_completed_canary(config, monkeypatch):
+    config = replace(config, members=config.members[:1], probe=True)
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    probes = []
+
+    def probe(m, r):
+        probes.append(r)
+        if len(probes) < 3:
+            return ProbeResult("failed", "dot_worker_limit")
+        if len(probes) == 3:
+            return ProbeResult("incomplete")
+        return ProbeResult("completed")
+
+    pool = DotPool(config, probe=probe, queue_s=0)
+    for delay in [0, 30, 120, 1500]:
+        now += delay
+        with pytest.raises(PoolError) as info:
+            run(pool, request())
+        assert info.value.status_code == 429
+    assert len(probes) == 3
+    now += 5000
+    run(pool, request())
+    run(pool, request("cached"))
+    assert len(probes) == 4 and len({r["conv_id"] for r in probes}) == 1
+
+
+@pytest.mark.parametrize(
+    "headers, body, kwargs",
+    [
+        ({"X-Dot-Bridge-Profile": "one"}, {}, {}),
+        ({"x-dot-bridge-plane": "worker"}, {}, {}),
+        ({}, {"metadata": {"dot_pool": "another"}}, {}),
+        ({}, {"backend": "codex"}, {}),
+        ({}, {"project_id": "room"}, {}),
+        ({}, {}, {"plane": "subagent"}),
+        ({}, {}, {"fallback_plane": "room"}),
+    ],
+)
+def test_raw_overrides(headers, body, kwargs):
+    from dot_bridge.pool import check_pool_request
+
+    with pytest.raises(ProfileIsolationError):
+        check_pool_request(headers, body, **kwargs)
+
+
+def test_login_change(config):
+    config.members[0].verify_account("one")
+    with pytest.raises(ProfileIsolationError):
+        config.members[0].verify_account("two")
+
+
+def test_failed_reattach_is_not_a_new_refusal(config):
+    seen = []
+
+    def unknown(a):
+        seen.append(a.member)
+        raise AdmissionError("dot_worker_limit")
+
+    with pytest.raises(PoolError, match="reattach"):
+        run(DotPool(config), request(), submit=unknown, reattach=refuse)
+    assert seen == [config.members[0]]
+
+
+def test_terminal_quota_does_not_move_existing_turn(config):
+    pool = DotPool(config, queue_s=0)
+    with dispatch(pool, request()) as t:
+        t.finish(response_id="done", output_items=[ANSWER], error_code="dot_worker_limit", retry_after=120)
+    with pytest.raises(PoolError) as info:
+        run(pool, request(), submit=lambda _: pytest.fail())
+    assert info.value.retry_after >= 119
+    assert run(pool, request("other")).member != t.member
+
+
+def test_identical_stateless_prompts_are_independent(config):
+    pool = DotPool(config)
+    a = run(pool, request(None), response="first")
+    b = run(pool, request(None), response="second")
+    assert a.attempt.request.conv_id != b.attempt.request.conv_id
+    for response, turn in [("first", a), ("second", b)]:
+        c = run(pool, request(None, previous_response_id=response))
+        assert c.attempt.request.conv_id == turn.attempt.request.conv_id
+
+
+def test_expired_and_incomplete_history(base, config, monkeypatch):
+    pool = DotPool(config)
+    run(pool, request(), response="saved")
+    changed = DotPool(configure(base, members=["two"]))
+    with pytest.raises(PoolError):
+        run(changed, request(text="no earlier answer"))
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 86401)
+    with pytest.raises(PoolError):
+        run(pool, request(previous_response_id="saved"))
+    assert run(pool, request()).attempt.fresh
+
+
+def test_repeated_real_refusal_recovery(config, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    config = replace(config, members=config.members[:1])
+    pool = DotPool(config, queue_s=0)
+    for _ in range(2):
+        with pytest.raises(PoolError):
+            run(pool, request(), submit=refuse)
+        now += 5000
+    with pytest.raises(PoolError):
+        run(pool, request(), submit=lambda _: pytest.fail())
+    probes = []
+
+    def ok(m, r):
+        probes.append(r)
+        return ProbeResult("completed")
+
+    enabled = DotPool(replace(config, probe=True), probe=ok)
+    assert run(enabled, request()).member == config.members[0]
+    assert len(probes) == 1
+
+
+def test_queued_congestion(config):
+    pool = DotPool(replace(config, members=config.members[:1]), capacity=1)
+    ready = threading.Event()
+
+    def compatible(m, r):
+        ready.set()
+        return True
+
+    with ThreadPoolExecutor(1) as executor:
+        with dispatch(pool, request()) as t:
+            waiting = executor.submit(run, pool, request("waiting"), compatible=compatible)
+            assert ready.wait(2) and not waiting.done()
+            t.finish()
+        assert waiting.result(3).member == t.member
+
+
+def test_replay_missing_emitted_history_cannot_move(config):
+    pool = DotPool(config)
+    run(pool, request(), output=None)
+    with pytest.raises(PoolError, match="complete client"):
+        run(pool, request(), submit=refuse)
+
+
+def test_pending_call_cannot_be_rehomed_by_changing_prefix(config):
+    p = DotPool(config)
+    first = run(p, request(None), pending=["c1"], output=[CALL])
+    altered = [*request(text="different history").items, CALL, RESULT]
+    for conv in (None, "new-conversation"):
+        with pytest.raises(PoolError, match="complete client"):
+            run(DotPool(config), request(conv, items=altered), submit=lambda _: pytest.fail())
+    assert run(p, request(None, items=[RESULT], previous_response_id="resp")).member == first.member
+    # A closed pause releases the index.
+    assert run(p, request("new-conversation", items=altered)).attempt.fresh
+
+
+def test_concurrent_distinct_conversations_reserve_before_io(config):
+    pool = DotPool(config)
+    together = threading.Barrier(8, timeout=8)
+
+    def submit(a):
+        together.wait()
+        return a
+
+    def job(i):
+        return run(pool, request(f"parallel-{i}"), response=f"r-{i}", submit=submit).member
+
+    with ThreadPoolExecutor(8) as executor:
+        members = list(executor.map(job, range(8)))
+    assert [members.count(m) for m in config.members] == [4, 4]
+
+
+def test_recovered_empty_transport_reply(config):
+    recovered = run(DotPool(config), request(), submit=lambda a: None, reattach=lambda a: a)
+    assert recovered.exchange == recovered.attempt
+    assert recovered.headers == {}
+
+
+def test_quarantine_needs_trusted_identity(config):
+    pool = DotPool(config, queue_s=0)
+    a, b = config.members
+    with dispatch(pool, request()) as turn:
+        assert turn.member == a
+        turn.finish(error_code="reauth_required")
+    with pytest.raises(ProfileIsolationError):
+        pool.reauthenticated(a, "two")
+    with pytest.raises(PoolError):
+        run(pool, request())
+    assert run(pool, request("other")).member == b
+    pool.reauthenticated(a, "one")
+    assert run(pool, request()).member == a
+
+
+def test_replay_claim_never_crosses_members(config):
+    from dot_bridge import replay
+
+    p = DotPool(config)
+    with pytest.raises(ProfileIsolationError):
+        run(p, request(receipt=object()))
+    keys = []
+
+    def submit(a):
+        assert a.request.receipt is None
+        keys.append(a.receipt_key)
+        with replay.claim(a.member.profile.codex_home, a.receipt_key) as receipt:
+            assert not receipt.data
+            a.request.receipt = receipt
+            if not a.failover:
+                receipt.rejected()
+                refuse(a)
+            receipt.save(state="active", turn_id="local-only")
+            raise TimeoutError
+
+    req = request(submission_key="client-idempotency-key")
+    with pytest.raises(PoolError, match="reattach"):
+        run(p, req, submit=submit)
+    assert len(set(keys)) == 2
+
+    def recover(a):
+        assert a.receipt_key == keys[1]
+        with replay.claim(a.member.profile.codex_home, a.receipt_key) as receipt:
+            assert receipt.data == dict(state="active", turn_id="local-only")
+        return a
+
+    found = run(DotPool(config), req, submit=lambda _: pytest.fail(), reattach=recover)
+    assert found.member == config.members[1] and found.headers
+    data = (config.root / "affinity.sqlite3").read_bytes()
+    assert b"local-only" not in data and b"client-idempotency-key" not in data

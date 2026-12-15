@@ -250,31 +250,32 @@ def test_usage_route_is_the_shape_codex_decodes_and_tracks_dot_refusals(tmp_path
         srv.server_close()
 
 
-def test_dot_refusal_sets_reached_until_a_dot_turn_is_served(tmp_path, monkeypatch):
+def test_plane_refusal_is_advisory_until_a_verified_provider_block(tmp_path, monkeypatch):
     from dot_bridge import http_server
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.desktop_usage import dot_snapshot
 
     home = _home(tmp_path, [ROW])
     disp = _make_fake_dispatcher(home)
     srv = create_http_server(disp, HttpGatewayConfig(port=0, principals=parse_token_specs(["tok"])))
     st = srv.state
+    ledger = AnalyticsLedger(home)
     try:
-        assert st.usage_payload(home)["reached"] is False
-        st.emit_access_log(
-            {"path": "/v1/responses", "plane": "worker", "status": 429, "error_code": "dot_worker_limit"}
-        )
-        assert st.usage_payload(home)["reached"] is True
-        monkeypatch.setattr(http_server, "DOT_LIMIT_HOLD_S", 0.0)
-        assert st.usage_payload(home)["reached"] is False
-        monkeypatch.setattr(http_server, "DOT_LIMIT_HOLD_S", 900.0)
-        st.emit_access_log({"path": "/v1/responses", "plane": "room", "error_code": "usage_limit_exceeded"})
-        assert st.usage_payload(home)["reached"] is True
-        st.emit_access_log({"path": "/v1/responses", "plane": "worker", "status": 200})
-        assert st.usage_payload(home)["reached"] is True
-        st.emit_access_log({"path": "/v1/responses", "billing": "dot", "outcome": "completed", "status": 200})
-        assert st.usage_payload(home)["reached"] is False
-        # A Codex-credit refusal is not Dot quota.
-        st.emit_access_log({"path": "/v1/responses", "plane": "subagent", "error_code": "usage_limit_exceeded"})
-        assert st.usage_payload(home)["reached"] is False
+        assert not st.usage_payload(home)["reached"]
+        ledger.record_turn(profile="one", plane="worker", status="refused", error_code="dot_worker_limit")
+        advisory = st.usage_payload(home)
+        assert advisory["reached"] is False and advisory["dot"]["state"] == "refused"
+        ledger.record_turn(profile="one", plane="room", status="completed")
+        assert st.usage_payload(home)["dot"]["planes"]["worker"]["state"] == "refused"
+        ledger.record_turn(profile="one", plane="worker", status="completed")
+        ledger.record_turn(profile="one", plane="subagent", status="failed", error_code="usage_limit_exceeded")
+        assert st.usage_payload(home)["dot"]["state"] == "served"
+        monkeypatch.setattr(http_server, "dot_snapshot", lambda home: {"verified_block": True})
+        blocked = st.usage_payload(home)
+        assert blocked["reached"]
+        signed = dot_snapshot({}, blocked, int(time.time()))
+        assert signed["spend_control"]["reached"] and not signed["rate_limit"]["allowed"]
+        assert signed["rate_limit"]["limit_reached"] and not signed["credits"]["has_credits"]
     finally:
         srv.server_close()
 

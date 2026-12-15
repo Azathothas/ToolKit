@@ -13,7 +13,7 @@ from .doc_examples import bind_profiles, citations, examples
 from .doc_spec import HERE, ROOT, extract
 from .documentation import HINT, stamped
 from .recipes import GUIDES, OWNERS
-from .reference import FEATURES, OUTBOUND
+from .reference import CLIENTS, COMPUTE, FEATURES, OUTBOUND
 from .wire import DEFAULT_WIRE
 
 SKILLS = ROOT / "skills"
@@ -65,6 +65,27 @@ def cli_text(spec, owner=None):
                 "Use `dot_bridge delegate list`, `dot_bridge delegate "
                 "status JOB_ID`, `dot_bridge delegate wait JOB_ID` or `dot_bridge delegate cancel JOB_ID`."
             )
+        if key == "fleet" and owner is None:
+            out.extend(
+                [
+                    "Start from the project directory. Fleet uses the selected Codex home's loopback "
+                    "`dot_bridge` provider and its auth command. No token variable is needed.",
+                    "Use `--account` with a profile or absolute home to change accounts on run or send. "
+                    "The provider name, session home and original working directory stay fixed. "
+                    "Fleet keeps the profile's sandbox and context window. Child input is closed.",
+                    "Repeat the same file revision to check an active or completed submission. "
+                    "Edit the message file before you send another turn.",
+                    "Keep briefs free of credentials. Fleet sends UTF-8 briefs and messages through file-backed stdin. "
+                    "Fleet asks each worker to append checkpoints to `progress-NAME.md`. "
+                    "Codex writes its final answer to `last-NAME.md`. Protect both files.",
+                    "Watch for stalls after 15 minutes without events or 30 minutes on one command. "
+                    "Use `--idle-seconds` and `--command-seconds` to change these limits. "
+                    "Use `fleet stop NAME` to stop the process tree. Nudge with `fleet send NAME --message next.md`.",
+                    "A lost stream, nonzero exit or stall permits up to three resumes with exponential backoff. "
+                    "Set `--retries 0` for manual recovery. A resume requires a recorded session. "
+                    "A normal completion or an explicit stop ends supervision.",
+                ]
+            )
         if key == "workers":
             out.append(
                 "Use `dot_bridge workers probe` to test a fork. Review "
@@ -76,6 +97,7 @@ def cli_text(spec, owner=None):
 def mcp_text(spec, owner=None):
     out = [
         "## Negotiated MCP tools",
+        "Replace HANDLE with the worker value from env_start." if not owner or owner == "dot-bridge-cloud" else "",
         "Use tools/list before calling. Each example shows a tool and "
         "its JSON arguments. Check the result for errors before using its data.",
         "HTTP legacy omits named workers. Full stdio adds supervision "
@@ -179,7 +201,7 @@ def state_text(spec):
     )
 
 
-def network_text(spec):
+def network_text(spec, *, manual=False):
     out = [
         "## HTTP dispatch",
         "Normal routes check Host and Origin. A principal must match "
@@ -215,6 +237,7 @@ def network_text(spec):
         table(
             ["Method", "Path", "Access", "Behavior"], [(r.method, r.path, r.access, r.behavior) for r in spec.routes]
         ),
+        *([CLIENTS, COMPUTE] if manual else []),
         "## Service dependencies",
         table(["Verb", "Endpoint", "Source"], OUTBOUND),
         "## Wire overrides",
@@ -324,7 +347,7 @@ def manuals(spec):
             "index": INDEX,
             "commands": cli_text(spec),
             "mcp": mcp_text(spec),
-            "network": network_text(spec),
+            "network": network_text(spec, manual=True),
             "state": state_text(spec),
         },
     )

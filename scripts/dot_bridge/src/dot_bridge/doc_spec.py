@@ -276,6 +276,13 @@ def listings():
                 registry.inputs.reset(token)
 
 
+def example_arguments(name, args):
+    """Substitute a synthetic env_start receipt for the documented handle."""
+    if name == "env_stop" and args.get("worker") == "HANDLE":
+        return {**args, "worker": "env-" + "0" * 32}
+    return args
+
+
 def tools():
     owners = {k: n for n, item in OWNERS.items() for k in item["tools"]}
     result = {}
@@ -287,7 +294,7 @@ def tools():
             if name not in owners:
                 raise ValueError(f"tools/list: missing skill for {name}")
             tool = result.setdefault(name, Tool(name, owners[name], {}, ARGUMENTS.get(name, {})))
-            check(tool.example, ad["inputSchema"])
+            check(example_arguments(name, tool.example), ad["inputSchema"])
             serialized = json.dumps(ad, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
             tool.variants.setdefault(serialized, set()).add(mode)
     if set(owners) - result.keys():

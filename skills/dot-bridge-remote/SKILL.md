@@ -2,14 +2,14 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=59be3311b7c91d6fd711ced6f868ef6d9db1d9e1b1a978b92ebe61f7aeebad08 -->
+<!-- bridge-sha256: PinnedSha256=effdf2ceae1c52204eaa6ea88667cf1321b66a1f436835cafa6698993b6f1ed4 -->
 
 # dot-bridge-remote
 
 Read this index before choosing a tool. Check tools/list and agent_capabilities when offered. Verify profile, route, fallback, credits, model, effort and file roots. Run operator commands on the gateway host. Workers use their own shell.
-- dot-bridge: Client delegation, agent_spawn, waits, results, recovery and close.
-- dot-bridge-operator: Gateway, room messages, projects, recorder, logs, doctor, usage and acceptance.
-- dot-bridge-cloud: Managed workers, slots, keep-alive, env, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
+- dot-bridge: Delegation, agent_spawn and media. Check progress, needs_input, steering, recovery and close.
+- dot-bridge-operator: Gateway, Messages, pools, hedging and echo. Fleet, rooms, logs, doctor and usage.
+- dot-bridge-cloud: Managed slots, env start, transfers, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
@@ -39,6 +39,12 @@ Run the setup block on the remote host. Compare the printed bundle digest and pr
 The server stamp covers the protocol. Repeat the transfer to check current remote bytes.
 
 Keep credentials out of chat. Stop on a digest mismatch.
+
+## Claude Code as a Messages client
+
+Give a clean child ANTHROPIC_BASE_URL without /v1 and ANTHROPIC_API_KEY from private storage.
+Pin ANTHROPIC_MODEL to a gateway model or configured alias. Keep credentials out of MCP settings.
+Use /v1/messages for images and tool replies. Test the wire offline before sending private content.
 
 ## Command reference
 
@@ -163,7 +169,7 @@ dot_bridge install-provider --port 18426 --dry-run
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
 | `--provider-id` | `provider_id Store arity 1, default 'dot_bridge'` | `Custom model_providers table id.` |
-| `--provider-name` | `provider_name Store arity 1, default 'Dot Bridge'` | `Display name in Codex UI.` |
+| `--provider-name` | `provider_name Store arity 1, default 'Dot Bridge (estimated USD)'` | `Display name in Codex UI.` |
 | `--port` | `port Store/int arity 1, default 18426` | `Local gateway port (default 18426).` |
 | `--provider-base-url` | `provider_base_url Store arity 1, default None` | `Override provider base_url (default http://127.0.0.1:PORT/v1).` |
 | `--local-catalog` | `local_catalog StoreTrue arity 0, default None` | `Insist on the managed model_catalog_json (the default whenever the provider is the default).` |
@@ -237,6 +243,11 @@ dot_bridge serve --token-file FILE
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
+| `--idle-refresh-days` | `idle_refresh_days Store/_positive_days arity 1, default None, group 1 optional` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `idle_refresh_days StoreConst arity 0, default None, group 1 optional` | `Disable idle refresh.` |
+| `--dot-pool` | `dot_pool Store arity 1, default None` | `Use this consented Dot account pool for worker generation.` |
+| `--hedge-first-output` | `hedge_first_output Store/float arity 1, default None` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
+| `--echo-fixture` | `echo_fixture Store arity 1, default None, choices text, tool, media, summary, error, rate-limit, unavailable` | `Fixed offline response for --force-plane echo.` |
 | `--host` | `host Store arity 1, default '127.0.0.1'` | `host` |
 | `--port` | `port Store/int arity 1, default 18426` | `port` |
 | `--token-file` | `token_file Append arity 1, default [], local path` | `File containing newline-separated bearer tokens or sha256:HEX.` |
@@ -248,7 +259,7 @@ dot_bridge serve --token-file FILE
 | `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `Allow dangerous sandbox policies on aeon_child.` |
 | `--rate-limit-per-minute --rate-limit` | `rate_limit Store/int arity 1, default 600` | `Max requests per minute per principal (--rate-limit is the old spelling).` |
 | `--default-plane` | `default_plane Store arity 1, default 'worker', choices worker, room, subagent` | `Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; subagent spends Codex credits and needs --allow-codex-credits).` |
-| `--force-plane` | `force_plane Store arity 1, default None, choices worker, room, subagent` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
+| `--force-plane` | `force_plane Store arity 1, default None, choices worker, room, subagent, echo` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
 | `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.` |
 | `--dots-only` | `dots_only StoreTrue arity 0, default False` | `Same as --force-plane room. A cloud alias or request header takes priority.` |
 | `--fallback-plane` | `fallback_plane Store arity 1, default 'none', choices none, room, subagent` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |

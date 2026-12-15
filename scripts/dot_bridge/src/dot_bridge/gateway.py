@@ -128,6 +128,7 @@ class GatewaySettings:
     allow_codex_credits: bool = False
     usage_passthrough: bool = False
     expose_max_models: bool = True
+    idle_refresh_days: int = 0
 
     def serve_settings(self) -> dict[str, Any]:
         out = asdict(self)
@@ -217,6 +218,7 @@ def gateway_settings(
     worker_spares: Any = None,
     worker_subagents: str | None = None,
     allow_codex_credits: Any = None,
+    idle_refresh_days: int | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[GatewaySettings, list[str]]:
     """Validate settings, filling unset ones from ENV_TRANSLATIONS and ENV_OVERRIDES.
@@ -238,6 +240,8 @@ def gateway_settings(
             opt_in=f"gateway key {GATEWAY_OPT_IN_KEY}: true (dot_bridge gateway --allow-codex-credits)",
         )
     port = _int_setting("port", port, PORT_LIMITS)
+    if idle_refresh_days is not None and (type(idle_refresh_days) is not int or idle_refresh_days < 0):
+        raise ValidationError("Gateway idle_refresh_days must be a positive whole number of days or 0 for off.")
     env = bridge_env if environ is None else environ
     explicit = dict(default_model=default_model, default_context_window=default_context_window, codex_bin=codex_bin)
     for var, name in ENV_TRANSLATIONS.items():
@@ -338,6 +342,7 @@ def gateway_settings(
         usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
         expose_max_models=expose_max_models,
         allow_codex_credits=bool(allow_codex_credits),
+        idle_refresh_days=idle_refresh_days or 0,
         **given,
     )
     return settings, notes
@@ -383,6 +388,8 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
         argv.append("--usage-passthrough")
     if settings.allow_codex_credits:
         argv.append("--allow-codex-credits")
+    if settings.idle_refresh_days:
+        argv += ["--idle-refresh-days", str(settings.idle_refresh_days)]
     return argv
 
 
@@ -458,26 +465,71 @@ def _child(argv: list[str]) -> int:
     # The parent briefly takes the lease to poll for startup.
     with FileLock(str(root / "gateway.owner"), timeout=1):
         stop = root / f"stop-{ns.instance}"
-        done = threading.Event()
-
-        def watch_stop() -> None:
-            while not done.wait(0.25):
-                if stop.exists():
-                    # serve treats KeyboardInterrupt as a clean shutdown and closes its dispatcher.
-                    _thread.interrupt_main()
-                    return
-
-        threading.Thread(target=watch_stop, daemon=True).start()
-        from .cli import main
-
-        os.environ["DOT_BRIDGE_MANAGED_INSTANCE"] = ns.instance
+        # Keep the lease across listener crashes, including the backoff window.
         try:
-            return main(["--codex-home", str(home), "serve", *argv[split + 1 :]])
-        except KeyboardInterrupt:
-            return 0
+            return _supervise(root, ns.instance, argv)
         finally:
-            done.set()
             stop.unlink(missing_ok=True)
+
+
+def _supervise(root, instance, argv):
+    crashes = 0
+    recent = []
+    stop = root / f"stop-{instance}"
+    draining = root / f"gateway-update-{instance}.draining"
+    while not stop.exists() and not draining.exists():
+        cmd = [
+            sys.executable,
+            "-P",
+            "-c",
+            "import sys; from dot_bridge.gateway import _listen; sys.exit(_listen(int(sys.argv[1]), sys.argv[2:]))",
+            str(crashes),
+            *argv,
+        ]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as listener:
+            result = listener.wait()
+        if result == 0 or stop.exists() or draining.exists():
+            return result
+        now = time.monotonic()
+        crashes += 1
+        recent = [stamp for stamp in recent if stamp > now - 60] + [now]
+        if len(recent) >= 5:
+            print("Managed gateway crash loop stopped after five failures in one minute.", file=sys.stderr)
+            return result
+        time.sleep(0.2 * 2 ** (len(recent) - 1))
+    return 0
+
+
+_crashes = 0
+
+
+def _listen(crashes, argv):
+    global _crashes
+    _crashes = crashes
+    split = argv.index("--")
+    home = Path(argv[argv.index("--codex-home") + 1])
+    instance = argv[argv.index("--instance") + 1]
+    stop = home / ".dot_bridge" / f"stop-{instance}"
+
+    def watch_stop():
+        while not stop.exists():
+            time.sleep(0.2)
+        _thread.interrupt_main()
+
+    def watch_lease():
+        # stdin is a private pipe. EOF means the supervisor lost the lease.
+        os.read(0, 1)
+        os._exit(1)
+
+    threading.Thread(target=watch_stop, daemon=True).start()
+    threading.Thread(target=watch_lease, daemon=True).start()
+    from .cli import main
+
+    os.environ["DOT_BRIDGE_MANAGED_INSTANCE"] = instance
+    try:
+        return main(["--codex-home", str(home), "serve", *argv[split + 1 :]])
+    except KeyboardInterrupt:
+        return 0
 
 
 class GatewayActivity:
@@ -524,6 +576,7 @@ class GatewayActivity:
         with self._lock:
             return dict(
                 code_version=self.code_version,
+                crash_count=_crashes,
                 in_flight=self._in_flight,
                 idle_seconds=0.0 if self._in_flight else time.monotonic() - self._last_finished,
             )
@@ -1006,6 +1059,12 @@ def _advisories(settings: GatewaySettings, extra: dict[str, Any], home: Path) ->
     if extra.get("job_breakaway") is False:
         out.append("The caller's job forbids breakaway: closing the terminal that started the gateway ends it.")
     refresh = extra.get("token_refresh") or {}
+    if settings.idle_refresh_days:
+        unit = "day" if settings.idle_refresh_days == 1 else "days"
+        out.append(
+            f"Idle credential refresh is configured for {settings.idle_refresh_days} {unit} of inactivity. "
+            "It skips unknown or clock-skewed ages and stops if sign-in is required."
+        )
     if refresh.get("available") is False:
         out.append(f"No codex binary for token refresh ({refresh.get('error_code')}); expiry will be an outage.")
     if extra.get("token_private") is False:
@@ -1278,6 +1337,8 @@ def manage(
             if proof is None and action == "start":
                 raise BridgeError("Gateway is busy. Retry shortly.", code="gateway_busy")
             out["healthy"] = bool(proof)
+            if isinstance(proof, dict):
+                out["crash_count"] = proof.get("crash_count", 0)
             running_version = record.get("code_version")
             out.update(running_version=running_version, update_pending=running_version != checkout_version)
             if same_endpoint and settings.usage_passthrough and out["healthy"] and wired and running.usage_passthrough:
@@ -1364,7 +1425,10 @@ def manage(
             if _active(root) and _probe(settings.port, token, instance):
                 done = dict(out, running=True, healthy=True, settings_match=True, **extra)
                 done.update(
-                    running_version=checkout_version, update_pending=False, owner_revision=_owner_revision(record)
+                    running_version=checkout_version,
+                    crash_count=0,
+                    update_pending=False,
+                    owner_revision=_owner_revision(record),
                 )
                 if settings.usage_passthrough:
                     done["passthrough_healthy"] = passthrough_health(settings.port, instance)["healthy"]
@@ -1405,6 +1469,26 @@ def _running_settings(record: dict[str, Any], requested: GatewaySettings) -> Gat
         return requested
 
 
+def _positive_days(value: str) -> int:
+    days = int(value)
+    if days <= 0:
+        raise argparse.ArgumentTypeError("Use a positive whole number of days or --no-idle-refresh.")
+    return days
+
+
+def add_idle_refresh_argument(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--idle-refresh-days",
+        metavar="N",
+        type=_positive_days,
+        help="Refresh only after N whole days of inactivity and credential age (default off).",
+    )
+    group.add_argument(
+        "--no-idle-refresh", dest="idle_refresh_days", action="store_const", const=0, help="Disable idle refresh."
+    )
+
+
 def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     """`dot_bridge gateway` options, mirroring the settings cg_profile passes."""
     parser.add_argument("action", choices=("start", "status", "stop", "token", "configure"))
@@ -1433,6 +1517,7 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--max-body-mib", type=int)
     parser.add_argument("--rate-limit-per-minute", type=int)
+    add_idle_refresh_argument(parser)
     parser.add_argument("--default-model")
     parser.add_argument("--default-effort")
     parser.add_argument("--default-context-window", type=int)
@@ -1463,6 +1548,9 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     expected = getattr(args, "expected_owner", None)
+    days = getattr(args, "idle_refresh_days", None)
+    if days is not None and args.action not in ("start", "configure", "status"):
+        raise ValidationError("Idle refresh applies to gateway start, configure or status only.")
     if expected is not None and args.action != "configure":
         raise ValidationError("--expected-owner applies to gateway configure only.")
     if getattr(args, "if_unused", False):
@@ -1486,6 +1574,7 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         default_context_window=args.default_context_window,
         codex_bin=args.codex_bin,
         rotate_token=args.rotate_token,
+        **({"idle_refresh_days": days} if days is not None else {}),
         **({"expected_owner": expected} if expected is not None else {}),
         worker_strategy=args.worker_strategy,
         worker_max=args.worker_max,

@@ -1276,3 +1276,139 @@ def run_acceptance(
         },
         "checks": checks,
     }
+
+
+# --------------------------------------------------------------------------- offline wire doctor
+
+
+def _wire_client(client: str, fixture: str, timeout: float) -> tuple[bool, str]:
+    """A separate private listener and disposable home per installed client."""
+    import base64
+
+    from .echo import FIXTURE_PNG, create_echo_server
+    from .http_server import HttpGatewayConfig, parse_token_specs
+
+    codex = client == "codex-cli"
+    binary = shutil.which("codex" if codex else "claude")
+    if not binary or (os.name == "nt" and Path(binary).suffix.lower() != ".exe"):
+        return False, "Client executable missing from PATH."
+    credential = secrets.token_hex(32)
+    config = HttpGatewayConfig(force_plane="echo", port=0, principals=parse_token_specs([credential]))
+    with (
+        tempfile.TemporaryDirectory(prefix="db-wire-") as scratch,
+        create_echo_server(config, fixture=fixture) as server,
+    ):
+        home = Path(scratch)
+        # Codex refuses to install its helper executables inside the child's TEMP.
+        temp = home / "tmp"
+        temp.mkdir()
+        origin = f"http://127.0.0.1:{server.server_port}"
+        # No inherited provider settings, credentials, MCP configuration or preload hooks.
+        # A client using a proxy for any other origin hits the same non-forwarding listener.
+        allowed = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "COMSPEC", "LANG"}
+        child = {k: v for k, v in bridge_env.items() if k.upper() in allowed}
+        child.update(
+            HOME=scratch,
+            USERPROFILE=scratch,
+            APPDATA=scratch,
+            LOCALAPPDATA=scratch,
+            TEMP=str(temp),
+            TMP=str(temp),
+            TMPDIR=str(temp),
+            HTTP_PROXY=origin,
+            HTTPS_PROXY=origin,
+            ALL_PROXY=origin,
+            NO_PROXY="127.0.0.1",
+            CI="1",
+            DO_NOT_TRACK="1",
+        )
+        if codex:
+            image = home / "fixture.png"
+            image.write_bytes(base64.b64decode(FIXTURE_PNG))
+            child.update(CODEX_HOME=scratch, DOT_BRIDGE_HTTP_TOKEN=credential)
+            provider = (
+                'model_providers.dot_bridge={name="Offline echo",wire_api="responses",'
+                f'base_url="{origin}/v1",env_key="DOT_BRIDGE_HTTP_TOKEN",'
+                "supports_websockets=false,request_max_retries=2,stream_max_retries=2}"
+            )
+            argv = [
+                binary,
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "-c",
+                provider,
+                "-c",
+                'model_provider="dot_bridge"',
+                "-c",
+                "analytics.enabled=false",
+                "-c",
+                "check_for_update_on_startup=false",
+                "-c",
+                "features.code_mode=false",
+                "-m",
+                "gpt-5.4",
+                "-i",
+                str(image),
+                "--",
+                "Offline wire fixture.",
+            ]
+        else:
+            child.update(
+                CLAUDE_CONFIG_DIR=scratch,
+                ANTHROPIC_BASE_URL=origin,
+                ANTHROPIC_API_KEY=credential,
+                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+                DISABLE_AUTOUPDATER="1",
+                DISABLE_TELEMETRY="1",
+            )
+            argv = [
+                binary,
+                "--bare",
+                "-p",
+                "--model",
+                "claude-sonnet-4-6",
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--max-turns",
+                "1",
+                "Offline wire fixture.",
+            ]
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+        thread.start()
+        try:
+            result = subprocess.run(
+                argv,
+                cwd=home,
+                env=child,
+                timeout=timeout,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            # The client can consume the final byte before the handler has
+            # published its receipt. Still require positive delivery evidence.
+            delivered = server.delivered.wait(min(0.5, timeout) if result.returncode == 0 else 0)
+            return result.returncode == 0 and delivered, f"exit={result.returncode} delivered={delivered}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def run_wire_test(*, timeout: float = 60.0) -> dict[str, Any]:
+    """Doctor's standalone offline path. Never run profile discovery or live acceptance."""
+    report = Report()
+    for client, fixture in (("codex-cli", "media"), ("claude-code", "summary")):
+        report.run(client, fixture, lambda c=client, f=fixture: _wire_client(c, f, timeout))
+    return {
+        "ok": all(check.ok for check in report.checks),
+        "route": "echo",
+        "billing": "none",
+        "live": False,
+        "checks": [check.to_dict() for check in report.checks],
+    }

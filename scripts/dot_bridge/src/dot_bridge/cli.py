@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import sys
 import tomllib
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from . import __version__, mcp_stdio, wire
+from . import __version__, wire
 from .acp import AcpAdapter, run_acp_stdio
 from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
@@ -59,7 +61,7 @@ from .install_mcp import (
     install_mcp_for_targets,
     install_provider_for_targets,
 )
-from .mcp_stdio import run_stdio_server
+from .mcp_stdio import McpDispatcher, run_stdio_server
 from .profiles import ProfileContext, discover_profiles, resolve_profile
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
@@ -82,24 +84,6 @@ from .usage_report import (
 )
 from .watch import watch_events
 from .ws import DotsWsClient, wait_for_dot_reply
-
-
-class McpDispatcher(mcp_stdio.McpDispatcher):
-    """Present optional bootstrap skips consistently, including previously saved turns."""
-
-    def _handle_tools_call(self, req_id, params, **kwargs):
-        reply = super()._handle_tools_call(req_id, params, **kwargs)
-        name = params.get("name")
-        if name not in ("agent_wait", "agent_result") or reply.get("isError"):
-            return reply
-        data = reply["structuredContent"]
-        rows = data["ready"] if name == "agent_wait" else [data]
-        for row in rows:
-            setup = row.get("environment_setup") or {}
-            if (setup.get("bootstrap") or {}).get("state") == "no_install_script":
-                setup["bootstrap"] = {"state": "skipped", "reason": "no_install_script"}
-                reply["content"] = mcp_stdio._answer_content(name, data)
-        return reply
 
 
 def _make_global_parent(*, suppress_defaults: bool) -> argparse.ArgumentParser:
@@ -158,6 +142,9 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     def _add(name: str, help_text: str, *, aliases: list[str] | None = None) -> argparse.ArgumentParser:
         return sub.add_parser(name, aliases=aliases or [], help=help_text, parents=[sub_globals])
 
+    from . import fleet
+
+    fleet.add_parser(_add("fleet", "Run and monitor local Codex sessions on Dot credits."), sub_globals)
     _add("version", "Print dot_bridge version.")
     post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
     post.add_argument("--yes", action="store_true", help="Accept a private Codex CLI upgrade.")
@@ -291,7 +278,10 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_an = _add("analytics", "Summarize local zero-PII token, latency, and quota telemetry.", aliases=["stats"])
     p_an.add_argument("--since", help="Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.")
     p_an.add_argument("--project", help="Filter telemetry to one project_id.")
-    p_an.add_argument("--group-by", choices=["model", "project", "profile", "plane", "effort", "day", "host"])
+    p_an.add_argument(
+        "--group-by",
+        choices=["model", "project", "profile", "plane", "effort", "day", "host", "account", "pool", "surface"],
+    )
     p_an.add_argument("--history", action="store_true", help="Attach server plan_limit_history.")
     p_an.add_argument("--breakdown", action="store_true", help="Attach server daily token breakdown.")
     p_an.add_argument("--table", action="store_true", help="Print the human table even when stdout is not a terminal.")
@@ -397,6 +387,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_watch.add_argument("--max-events", type=int)
 
     p_doc = _add("doctor", "Check auth, profile isolation, MCP config, and codex availability.")
+    p_doc.add_argument("--wire-test", action="store_true", help="Exercise installed clients on offline loopback echo.")
     p_doc.add_argument(
         "--probe-mcp", action="store_true", help="Probe the pinned bridge with initialize and tools/list."
     )
@@ -440,6 +431,9 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "Dot's own workspace (--target dot-workspace). Every call is audited locally (env history).",
     )
     envsub = p_envd.add_subparsers(dest="env_verb", required=True)
+    from .env_access import add_env_commands
+
+    add_env_commands(envsub, sub_globals)
     env_target = argparse.ArgumentParser(add_help=False)
     env_target.add_argument(
         "--worker", help="An agent_spawn name, a worker key, or a key-hash prefix from `workers list`."
@@ -771,6 +765,20 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     )
 
     p_serve = _add("serve", "Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.")
+    from .gateway import add_idle_refresh_argument
+
+    add_idle_refresh_argument(p_serve)
+    p_serve.add_argument("--dot-pool", help="Use this consented Dot account pool for worker generation.")
+    p_serve.add_argument(
+        "--hedge-first-output",
+        type=float,
+        help="Race one eligible spare after N silent seconds. Can cost extra Dot usage.",
+    )
+    p_serve.add_argument(
+        "--echo-fixture",
+        choices=["text", "tool", "media", "summary", "error", "rate-limit", "unavailable"],
+        help="Fixed offline response for --force-plane echo.",
+    )
     p_serve.add_argument("--host", default=DEFAULT_BIND_HOST)
     p_serve.add_argument("--port", type=int, default=DEFAULT_BIND_PORT)
     p_serve.add_argument(
@@ -814,7 +822,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     )
     p_serve.add_argument(
         "--force-plane",
-        choices=["worker", "room", "subagent"],
+        choices=["worker", "room", "subagent", "echo"],
         help="Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. "
         "Clients can select the persistent room. Subagent needs --allow-codex-credits.",
     )
@@ -1139,9 +1147,12 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     checks["runtime"]["codex_cli"] = codex_cli_version_info()
     checks["runtime"]["codex_desktop"] = codex_desktop_version_info()
     checks["runtime"]["server_clock"] = clock_skew_report()
+    from .dot_limits import snapshot as dot_snapshot
     from .errors import FORBIDDEN_MESSAGES
-    from .upstream import last_edge_block
+    from .upstream import circuits, last_edge_block
 
+    checks["dot_quota"] = dot_snapshot(pctx.codex_home)
+    checks["upstream_circuits"] = circuits(pctx.codex_home)
     checks["token_refresh_last"] = load_refresh_report(pctx.codex_home)
     if last_edge_block(pctx.codex_home):
         checks["upstream_last_failure"] = "edge_blocked"
@@ -1161,8 +1172,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     try:
         creds = load_auth_file(pctx.codex_home)
         checks["auth"] = creds.to_safe_dict()
-        if creds.last_refresh_days is not None:
-            checks["auth"]["last_refresh_days"] = creds.last_refresh_days
+        advisories.append(creds.last_refresh_advisory)
         if creds.claims.is_expired():
             issues.append("access_token is expired (run `codex login` or let refresh run)")
         days_left = creds.claims.plan_days_remaining()
@@ -1331,6 +1341,11 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     checks["worker_source_discovery"] = discovery
     if discovery["severity"] == "warning" and discovery["source"] == "cache":
         advisories.append(f"Dot worker source cache is {discovery['state']}. Run doctor --live to check discovery.")
+    from .env_access import doctor_cleanup
+
+    checks["environments"] = doctor_cleanup(pctx.codex_home, args)
+    if checks["environments"].get("pending"):
+        issues.append("Environment cleanup pending. Retry dot_bridge env gc.")
     checks["ok"] = len(issues) == 0
     checks["issues"] = issues
     checks["advisories"] = advisories
@@ -1338,7 +1353,12 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
 
 def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: Any) -> int:
-    from .env_access import open_target
+    from .env_access import env_command, open_target
+
+    if args.env_verb in ("start", "stop", "gc"):
+        result = env_command(args, pctx.codex_home, backend, asb)
+        _emit(result, as_json=args.as_json)
+        return int(bool(result.get("pending")))
 
     access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
     verb = args.env_verb
@@ -1449,6 +1469,23 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
+        if args.command == "serve":
+            if args.hedge_first_output is not None and not 0 < args.hedge_first_output < math.inf:
+                raise ValidationError("--hedge-first-output requires positive finite seconds.")
+            if args.force_plane == "echo":
+                from .echo import serve_echo
+
+                return serve_echo(args)
+            if args.echo_fixture:
+                raise ValidationError("--echo-fixture requires --force-plane echo.")
+        if args.command == "doctor" and args.wire_test:
+            if args.live or args.contract or args.probe_worker or args.probe_mcp or args.docs_only:
+                raise ValidationError("Use --wire-test independently of other doctor modes.")
+            from .acceptance import run_wire_test
+
+            report = run_wire_test()
+            _emit(report, as_json=args.as_json)
+            return 0 if report["ok"] else 1
         if args.command == "version":
             from .distribution import version_info
 
@@ -1650,6 +1687,10 @@ def main(argv: list[str] | None = None) -> int:
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
+        if args.command == "fleet":
+            from . import fleet
+
+            return fleet.run(args, pctx.codex_home, _emit)
         if args.command == "remote-mcp":
             from .remote_mcp import instructions, plan
 
@@ -1912,6 +1953,8 @@ def main(argv: list[str] | None = None) -> int:
                 rate_limit_per_min=args.rate_limit,
                 default_plane=args.default_plane,
                 force_plane=force_plane,
+                dot_pool=args.dot_pool,
+                hedge_first_output=args.hedge_first_output or 0,
                 fallback_plane=args.fallback_plane,
                 allow_codex_credits=args.allow_codex_credits,
                 default_dot=args.dot,
@@ -1940,18 +1983,30 @@ def main(argv: list[str] | None = None) -> int:
                 if args.log_file
                 else pctx.codex_home / ".dot_bridge" / "gateway-access.jsonl",
             )
-            server = create_http_server(dispatcher, cfg)
-            # Keeps the managed model_catalog_json (the Desktop picker) in step from the first moment.
-            server.prime_local_catalog()
-            sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{cfg.port}\n")
-            sys.stderr.flush()
-            try:
-                server.serve_forever()
-            except KeyboardInterrupt:
-                pass
-            finally:
-                server.server_close()
-                dispatcher.close()
+            from .idle_refresh import IdleRefresh
+
+            with ExitStack() as stack:
+                stack.callback(dispatcher.close)
+                server = create_http_server(dispatcher, cfg)
+                stack.callback(server.server_close)
+                if args.idle_refresh_days:
+                    pool = server.state.dot_pool
+                    homes = [m.profile.codex_home for m in pool.config.members] if pool else [pctx.codex_home]
+                    for home in homes:
+                        stack.enter_context(
+                            IdleRefresh(
+                                AuthManager(home, allow_direct_refresh=args.allow_direct_refresh),
+                                args.idle_refresh_days,
+                                activity=None if pool else server.gateway_activity,
+                            )
+                        )
+                server.prime_local_catalog()
+                sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
+                sys.stderr.flush()
+                try:
+                    server.serve_forever()
+                except KeyboardInterrupt:
+                    pass
             return 0
 
         if args.command == "cloudenv" and args.cloudenv_verb == "show" and (args.script or args.start_skill):
@@ -2213,6 +2268,9 @@ def main(argv: list[str] | None = None) -> int:
                     project=args.project,
                     group_by=args.group_by,
                 )
+                from .dot_limits import snapshot as dot_snapshot
+
+                summary["dot"] = dot_snapshot(pctx.codex_home)
                 if args.history:
                     try:
                         summary["server_plan_limit_history"] = redact_server_payload(backend.get_plan_limit_history())

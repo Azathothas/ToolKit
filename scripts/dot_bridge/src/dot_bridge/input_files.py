@@ -15,17 +15,16 @@ Delivery depends on the worker:
 * a managed container gets each file written to `/workspace/<relative path>` through EnvironmentService
   WriteFile (binary is fine). On the first turn the container does not exist yet, so the prompt tells the
   worker to wait for `/workspace/.dot-bridge-inputs` (written last, listing the files) before reading them;
-* every other worker (a fork without a container, or backend=codex) is text-only: UTF-8 text files are
-  inlined into the prompt up to MAX_INLINE_TOTAL_BYTES in all; a binary file is refused with
-  `input_file_refused` (inlining it would be lossy and expensive).
+* other workers receive inline UTF-8 and validated ordered media. No URI is fetched.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +42,10 @@ class InputFileError(ResultFileError):
 @dataclass(frozen=True)
 class InputFile:
     path: str  # normalised relative path, "/" separated
-    data: bytes
+    data: bytes = field(repr=False)
+    mime: str | None = None
+    detail: str | None = None
+    kind: str | None = None
 
     @property
     def sha256(self) -> str:
@@ -59,7 +61,12 @@ class InputFile:
             return None
 
     def summary(self) -> dict[str, Any]:
-        return {"path": self.path, "bytes": len(self.data), "sha256": self.sha256}
+        return {
+            "path": self.path,
+            "bytes": len(self.data),
+            "sha256": self.sha256,
+            **{k: v for k, v in (("mime", self.mime), ("detail", self.detail), ("kind", self.kind)) if v is not None},
+        }
 
 
 def _relative(root: Path, raw: Any) -> list[str]:
@@ -98,8 +105,11 @@ def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any) -> list[InputF
     out: list[InputFile] = []
     seen: set[str] = set()
     total = 0
-    for raw in paths:
-        if isinstance(raw, dict):
+    for index, raw in enumerate(paths, 1):
+        mime = detail = kind = None
+        if isinstance(raw, dict) and "content" not in raw:
+            parts, data, mime, detail, kind = _embedded(raw, index)
+        elif isinstance(raw, dict):
             if raw.keys() != {"path", "content"} or not isinstance(raw["content"], str):
                 raise InputFileError("Inline files need exactly path and UTF-8 text content.")
             try:
@@ -134,7 +144,7 @@ def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any) -> list[InputF
         total += len(data)
         if total > spec.MAX_INPUT_TOTAL_BYTES:
             raise InputFileError(f"The input files exceed {spec.MAX_INPUT_TOTAL_BYTES} bytes in all.")
-        out.append(InputFile(name, data))
+        out.append(InputFile(name, data, mime, detail, kind))
     return out
 
 
@@ -167,21 +177,119 @@ def _read_local(base: Path, parts: list[str], identity: os.stat_result) -> bytes
         raise InputFileError(f"Cannot safely read {name!r}.") from exc
 
 
-def check_inline(files: list[InputFile]) -> None:
-    """Workers without a container take text only, within the inline cap."""
+def _embedded(raw, index):
+    from .media import decode_base64
+
+    kind = raw.get("type")
+    detail = raw.get("detail")
+    if kind in ("image", "audio"):
+        if raw.keys() - {"path", "type", "data", "mimeType", "detail"} or not raw.get("mimeType"):
+            raise InputFileError("Expected embedded data and mimeType.")
+        source = raw
+        encoded = raw.get("data")
+    elif kind == "resource":
+        source = raw.get("resource")
+        if (
+            raw.keys() - {"path", "type", "resource", "detail"}
+            or not isinstance(source, dict)
+            or source.keys() - {"uri", "blob", "mimeType"}
+        ):
+            raise InputFileError("Only embedded resource blobs are accepted.")
+        encoded = source.get("blob")
+    elif "type" not in raw and not raw.keys() - {"path", "data_base64", "mimeType", "detail"} and "path" in raw:
+        source = raw
+        encoded = raw.get("data_base64")
+    else:
+        raise InputFileError("Expected path and content or inline binary data.")
+    mime = source.get("mimeType")
+    if mime is not None and (not isinstance(mime, str) or not mime.strip()):
+        raise InputFileError("Invalid MIME type.")
+    if detail is not None and detail not in ("auto", "low", "high", "original"):
+        raise InputFileError("Invalid image detail.")
+    try:
+        parts = check_relative(raw.get("path", f"attachment-{index}"))
+    except ResultFileError as exc:
+        raise InputFileError(str(exc)) from exc
+    return parts, decode_base64(encoded), mime, detail, kind
+
+
+class Transfers(list):
+    """Turn-local plan, including pending follow-ups. Never serialize bytes in agent rows."""
+
+    def __init__(self, files=(), *, outputs=(), parts=()):
+        super().__init__(files)
+        self.outputs = tuple(outputs)
+        self.parts = tuple(parts)
+
+
+def prepare_inputs(files, managed, outputs=()):
+    from .media import MediaBudget, MediaError, normalize_parts, text_part
+
+    if outputs:
+        if not managed:
+            raise InputFileError("outputs requires environment=managed.")
+        # Same path, collision and marker policy as for staging.
+        outputs = [item.path for item in read_inputs(None, [{"path": p, "content": ""} for p in outputs])]
+    budget = MediaBudget()
     total = 0
-    for f in files:
-        if f.text() is None:
-            raise InputFileError(
-                f"{f.path!r} is binary. A worker without a container gets files inlined as text; use "
-                "environment=managed for binary input, or leave the file out."
-            )
-        total += len(f.data)
+    ordered = []
+    delivery = False
+    for item in files:
+        if (
+            item.mime == "application/octet-stream"
+            and managed
+            and not item.detail
+            and item.kind not in ("image", "audio")
+        ):
+            continue
+        if item.mime is None and item.detail is None and item.text() is not None and not item.data.startswith(b"%PDF-"):
+            if not managed:
+                total += len(item.data)
+                ordered.append(text_part(inline_block([item])))
+            continue
+        block = {
+            "type": item.kind if item.kind in ("audio", "image") else "input_file",
+            "data": base64.b64encode(item.data).decode("ascii"),
+        }
+        if item.mime is not None:
+            block["mimeType"] = item.mime
+        if item.detail is not None:
+            block["detail"] = item.detail
+        try:
+            parts = normalize_parts(block, budget=budget)
+        except MediaError as exc:
+            if exc.code == "unsupported_media" and not item.mime and not item.detail:
+                if managed:
+                    continue
+                raise InputFileError("Unsupported binary file. Use environment=managed.") from exc
+            raise
+        if managed:
+            continue
+        if item.mime and item.mime.strip().lower().split(";")[0].strip() == "text/plain":
+            total += len(item.data)
+            ordered.append(text_part(inline_block([item])))
+            continue
+        if any(p.kind == "audio" for p in parts):
+            raise MediaError("Audio transport is unavailable. Use a managed worker.", code="unsupported_media")
+        delivery = True
+        ordered.extend([text_part(f"Input file: {item.path}"), *parts])
     if total > spec.MAX_INLINE_TOTAL_BYTES:
-        raise InputFileError(
-            f"The input files total {total} bytes; a worker without a container takes at most "
-            f"{spec.MAX_INLINE_TOTAL_BYTES} bytes inlined. Use environment=managed for larger input."
-        )
+        raise InputFileError(f"The input files total {total} bytes; maximum {spec.MAX_INLINE_TOTAL_BYTES} inlined.")
+    return Transfers(files, outputs=outputs, parts=ordered if delivery else ())
+
+
+def check_inline(files):
+    prepare_inputs(files, False)
+
+
+def with_inputs(prompt, files):
+    from .media import text_part
+
+    if not files:
+        return prompt
+    if parts := getattr(files, "parts", ()):
+        return [text_part(prompt), *parts]
+    return prompt + "\n\n" + inline_block(files)
 
 
 def inline_block(files: list[InputFile]) -> str:

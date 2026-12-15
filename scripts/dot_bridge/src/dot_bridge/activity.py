@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: 0BSD
+"""Session-local event sequencing, previews and delivery cursors."""
+
+import re
+import threading
+import time
+from collections import deque
+
+from .errors import redact_text
+
+
+def preview(value, limit=100):
+    text = redact_text(" ".join(redact_text(value).split()))
+    text = re.sub(r"[\w-]{24,}", "[redacted]", text)
+    return "".join(c for c in text if c.isprintable())[:limit]
+
+
+class Changes:
+    """One clock per MCP session. Never take team.lock from a publisher."""
+
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.sequence = 0
+
+    def wake(self):
+        with self.condition:
+            self.sequence += 1
+            self.condition.notify_all()
+
+    def wait(self, observed, timeout):
+        with self.condition:
+            self.condition.wait_for(lambda: self.sequence != observed, timeout)
+
+
+class LiveActivity:
+    def __init__(self, changes):
+        self.changes = changes
+        self.events = deque(maxlen=64)
+        self.prefix = {}
+        self.seen = {}
+        self.starts = {}
+        self.tokens = {}
+        self.first = {}
+
+    def add(self, helper, kind, text):
+        if not text:
+            return
+        key = helper, kind
+        with self.changes.condition:
+            now = time.monotonic()
+            if kind == "status" and text == "starting":
+                self.starts[helper] = now
+                self.first[helper] = self.changes.sequence + 1
+                self.tokens.pop(helper, None)
+                for field in ("summary", "output"):
+                    self.prefix.pop((helper, field), None)
+            if kind in ("summary", "output"):
+                previous = self.prefix.get(key, "")
+                # Never retain a suffix without the context identifying credentials.
+                text = previous + text if previous is not None and len(previous) + len(text) <= 512 else None
+                self.prefix[key] = text
+                if self.events and self.events[-1]["name"] == helper and self.events[-1]["kind"] == kind:
+                    self.events.pop()
+            if kind == "usage":
+                self.tokens[helper] = text
+            self.changes.wake()
+            event = dict(
+                cursor=self.changes.sequence,
+                name=helper,
+                kind=kind,
+                elapsed_s=int(now - self.starts.get(helper, now)),
+                message=preview(text) if text and len(text) <= 512 else "active",
+            )
+            if helper in self.tokens:
+                event["tokens"] = int(self.tokens[helper])
+            self.events.append(event)
+
+    def read(self, cursor, helpers):
+        with self.changes.condition:
+            return [
+                e
+                for e in self.events
+                if (not helpers or e["name"] in helpers)
+                and e["cursor"] > (cursor if cursor is not None else self.seen.get(e["name"], 0))
+            ]
+
+    def commit(self, event):
+        name = event["name"]
+        with self.changes.condition:
+            self.seen[name] = max(self.seen.get(name, 0), event["cursor"])
+
+    def since(self, cursor, helpers):
+        events = self.read(cursor, helpers)
+        lines = {}
+        for e in events:
+            if e["cursor"] < self.first.get(e["name"], 0):
+                continue
+            lines.setdefault(e["name"], {})[e["kind"]] = e["message"][:64]
+        messages = []
+        for name, parts in lines.items():
+            last = next(e for e in reversed(events) if e["name"] == name)
+            detail = " | ".join(f"{k} {v}" for k, v in parts.items() if k != "usage")
+            tokens = f", {last['tokens']} tok" if "tokens" in last else ""
+            messages.append(f"{name} {detail} ({last['elapsed_s']}s{tokens})")
+        return events[-1]["cursor"] if events else cursor, messages
+
+
+class Steering:
+    """Per helper and turn. Retirement fences dispatch before a successor can start."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.handle = None
+        self.boundary = threading.Event()
+
+    def bind(self, handle):
+        with self.lock:
+            self.handle = handle
+
+    def send(self, text):
+        from .asb import ADMISSION_OUTCOMES, _scope_id
+
+        with self.lock:
+            handle = self.handle
+            if handle is None or handle.status in ("completed", "failed", "interrupted"):
+                return "ended"
+            session = handle.session
+            try:
+                reply = session.pool.asb.add_user_message(
+                    session.thread_id,
+                    text,
+                    mode="steer",
+                    model=session.requested["model"],
+                    effort=session.requested.get("effort"),
+                    deadline=time.monotonic() + 10,
+                    **session._turn_fields(),
+                )
+                admission = ADMISSION_OUTCOMES.get(str(reply.get("admissionOutcome")))
+                if admission == "refused":
+                    return "refused"
+                if admission == "steered" and _scope_id("turn", reply) in (None, handle.turn_id):
+                    return "steered"
+            except Exception as exc:
+                if getattr(exc, "code", None) in ("rpc_unavailable", "admission_refused", "admission_rejected"):
+                    return "refused"
+                # A lost response may follow admission. Never replay on uncertainty.
+                pass
+            return "unconfirmed"

@@ -44,7 +44,7 @@ from .registry import registered_path
 
 MCP_SERVER_NAME = "dot_bridge"
 DEFAULT_MODEL_PROVIDER_ID = "dot_bridge"
-DEFAULT_MODEL_PROVIDER_NAME = "Dot Bridge"
+DEFAULT_MODEL_PROVIDER_NAME = "Dot Bridge (estimated USD)"
 DEFAULT_MODEL_PROVIDER_ENV_KEY = "DOT_BRIDGE_HTTP_TOKEN"
 # The gateway's usage route, relative to base_url (".../v1"). Codex calls it for account/rateLimits/read
 # when the provider authenticates with its own token (it refuses usage_url otherwise).
@@ -349,7 +349,7 @@ def _bridge_arguments(current: dict[str, Any]) -> tuple[list[str], int]:
     command = current.get("command")
     refusal = "Another command owns this MCP entry. Review config.toml."
     native = launcher_directory(command) or command in ("dot_bridge", "dot_bridge.cmd", "dot_bridge.exe")
-    if native and not args:
+    if (native or command is None) and not args:
         return [], 0
     # Older policy-only tables left the command to setup.
     if args[:3] == ["-P", "-m", "dot_bridge"]:
@@ -504,11 +504,11 @@ def update_codex_config(
             desired = _merge_mcp_entry(current, desired)
             if required is not None:
                 desired["required"] = required
-        elif isinstance(current, dict) and "env" in current:
+        elif isinstance(current, dict) and any(k not in desired or k == "env_vars" for k in current):
             # Explicit installs replace CLI options, but the local environment
             # belongs to the user. Only carry it forward from a bridge entry.
-            _bridge_arguments(current)
-            desired["env"] = current["env"]
+            merged = _merge_mcp_entry(current, desired)
+            desired = {**merged, **desired, "env_vars": merged["env_vars"]}
         changed = current != desired
 
     mcp_changed = changed
@@ -558,7 +558,13 @@ def update_codex_config(
         "dry_run": dry_run,
         "action": "uninstall" if uninstall else "install",
         "backup_path": str(backup_path) if backup_path else None,
-        "entry": None if uninstall or preserve_settings else {k: v for k, v in desired.items() if k != "env"},
+        "entry": None
+        if uninstall or preserve_settings
+        else {
+            k: v
+            for k, v in desired.items()
+            if k in {"command", "args", "env_vars", "required", "tool_timeout_sec", "startup_timeout_sec"}
+        },
     }
 
 
@@ -661,15 +667,19 @@ def _repinned_auth(entry: dict[str, Any], home: Path) -> dict[str, Any] | None:
     return updated
 
 
+PROVIDER_RETRIES = {"request_max_retries": 4, "stream_max_retries": 6, "stream_idle_timeout_ms": 90000}
+
+
 def migrated_provider(config: dict[str, Any], home: Path) -> dict[str, Any] | None:
     """Move only a managed command for this home, leaving routing and credential choices intact."""
     from .desktop import _provider_entry
 
     entry = _provider_entry(config)
     updated = _repinned_auth(entry, home)
-    if updated is None or updated == entry["auth"]:
+    if updated is None:
         return None
-    return dict(entry, auth=updated)
+    migrated = {**PROVIDER_RETRIES, **entry, "auth": updated}
+    return migrated if migrated != entry else None
 
 
 def _setup_local(
@@ -1040,6 +1050,7 @@ def build_model_provider_entry(
         "name": name.strip() or DEFAULT_MODEL_PROVIDER_NAME,
         "base_url": clean_base,
         "model_catalog_url": catalog,
+        **PROVIDER_RETRIES,
         "wire_api": "responses",
         "requires_openai_auth": bool(requires_openai_auth),
         "supports_websockets": bool(supports_websockets),
@@ -1217,6 +1228,9 @@ def update_codex_provider_config(
         public_keys = desired.keys()
         previous = providers_dict.get(pid)
         if isinstance(previous, dict):
+            for key in PROVIDER_RETRIES:
+                if key in previous:
+                    desired[key] = previous[key]
             if "auth" in desired:
                 desired["auth"] = _repinned_auth(previous, resolved_home) or desired["auth"]
             # Keep user options (timeouts, retries, headers) outside the managed auth and routing keys.

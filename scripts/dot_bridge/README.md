@@ -2,9 +2,9 @@
 
 <!-- bridge-docs:begin index -->
 Read this index before choosing a tool. Check tools/list and agent_capabilities when offered. Verify profile, route, fallback, credits, model, effort and file roots. Run operator commands on the gateway host. Workers use their own shell.
-- dot-bridge: Client delegation, agent_spawn, waits, results, recovery and close.
-- dot-bridge-operator: Gateway, room messages, projects, recorder, logs, doctor, usage and acceptance.
-- dot-bridge-cloud: Managed workers, slots, keep-alive, env, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
+- dot-bridge: Delegation, agent_spawn and media. Check progress, needs_input, steering, recovery and close.
+- dot-bridge-operator: Gateway, Messages, pools, hedging and echo. Fleet, rooms, logs, doctor and usage.
+- dot-bridge-cloud: Managed slots, env start, transfers, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 <!-- bridge-docs:end index -->
@@ -308,7 +308,7 @@ For Desktop 26.1209.5187 with bundled Codex 0.177.4, use these checks. See `TOOL
 - Without the relay, signed-in Desktop reads Codex usage. An exhausted account gives `ordinaryUsageAllowed: false` and greys out Send.
 - Codex accepts `usage_url` only when the provider handles authentication. In this mode `account/read` returns no account. The `account/rateLimits/read` call sends `GET <usage_url>` with the provider token.
 - Return a Boolean `reached` and exactly one UTC month in `usage_periods`. Each period needs `period: "month"`, epoch seconds for `period_start` and `period_end`, and `effective_usage_limit: null`. Express `current_usage_amount` as `{"amount":"0.00","unit":"usd"}`. Other formats cause "Invalid monthly usage response from the gateway".
-- The gateway sets `reached` for 15 minutes after a Dot quota refusal. A successful Dot turn clears it sooner. The ledger supplies an API-equivalent estimate, with zero cost for unpriced models. Codex reports `ordinaryUsageAllowed: null`, `limitName: "Dot Bridge"` and `individualLimit` of `unlimited`.
+- Only a verified current provider-wide block can set `reached`. Dot publishes no such signal today. Individual refusals leave Send enabled. The monthly estimate uses API-equivalent USD with zero for unpriced models. The provider label is "Dot Bridge (estimated USD)". The advisory `dot` object never borrows Codex WHAM usage or treats month end as a daily reset.
 - Without `usage_url`, own-token mode makes `account/rateLimits/read` fail ("codex account authentication required").
 - The slider filters efforts through `enabled-reasoning-efforts`. It can label `ultra` as "Max" for eligible signed-in accounts. The catalog alias requests the literal effort `max`.
 - `-c model_providers.X.field=...` overrides fail on provider tables ("provider name must not be empty"). Test configuration variants in a scratch `CODEX_HOME` outside `%TEMP%`.
@@ -432,8 +432,10 @@ dot_bridge remote-mcp TARGET --profile NAME
 2. Run the printed `--prepare` command. It creates or reuses a private token for this home, destination and port.
 3. Use only the new plan. Each plan has its own transfer directory.
 4. Start its agents-only `serve` command in the first local terminal. Keep that terminal open.
-5. In the second terminal, run the transfer and reverse tunnel commands. Keep `ssh -N -R` open.
+5. In the second terminal, run the transfer and reverse tunnel commands. Leave the reconnect loop running.
 6. Run the remote block in the remote shell. Then run `codex exec` there.
+
+SSH checks every 15 seconds and exits after three missed checks or a forwarding failure. Retries back off to 30 seconds. A tailnet SSH name also works with the same loopback forward. Remote setup and the MCP header helper retry briefly. Reconnect MCP after a longer outage.
 
 The tunnel binds loopback at both ends. The remote block verifies the skill digest, gateway challenge, catalog, model and effort.
 It sets `CODEX_HOME` to a dedicated `$HOME/.dot-bridge-remote-PORT-ID` and installs the skill there.
@@ -561,9 +563,11 @@ Only hashes, opaque call ids and tool names persist, under `$CODEX_HOME/.dot_bri
 2. Each worker tool call becomes a client `function_call` or `custom_tool_call` with a fresh call id. Namespaces from Codex `additional_tools` items are kept.
 3. The client runs the tool and sends the `*_call_output`. The bridge routes it by call id to the paused turn, which streams into the next response.
 4. A prefix mismatch (edit, rewind or compaction) starts a new generation with a transcript of the input.
-5. A tool output whose turn is gone, such as after a gateway restart, starts a flagged recovery turn.
+5. After a restart, a saved tool pause uses Attach to verify the outstanding request IDs before sending results. Older bindings without a receipt can need a recovery turn.
 
-Limits: a rebuilt transcript is capped by `--transcript-window-share`, one item is cut at 60,000 characters, and images are replaced by a notice. Room response history lives in memory. Worker requests can recover the latest stored response after a restart by supplying the same explicit conversation header. A cache hint alone cannot select a worker. Set `store=false` to skip it. Reasoning summaries stream as reasoning items.
+Limits: a rebuilt transcript is capped by `--transcript-window-share`, one item is cut at 60,000 characters, and media has separate decode limits. Whole tool pairs stay together.
+
+Room response history lives in memory. Worker requests can recover the latest stored response after a restart by supplying the same explicit conversation header. A cache hint alone cannot select a worker. Set `store=false` to skip it. Reasoning summaries stream as reasoning items.
 
 ### Catalog and `client_version`
 
@@ -596,9 +600,29 @@ Worker and subagent requests use each model's advertised `max_context_window`, w
 
 For ordinary JSON the server checks the `Host` header against an allowlist, rejects browser `Origin` and `Transfer-Encoding` headers, bounds concurrency (32) and rate-limits each principal. Bodies may use bounded `gzip` or `deflate`. The Desktop relay accepts one chunked encoding without a competing length.
 
-Errors use `{"error": {"message", "type", "code"}}` with `X-Request-Id`. A terminal refusal adds `X-Should-Retry: false`. SSE routes send `: keep-alive` comments and cancel the turn when the client disconnects (HTTP 499 in the log).
+Errors use `{"error": {"message", "type", "code"}}` with `X-Request-Id`. Terminal refusals include `X-Should-Retry: false`. Streams send keep-alive comments. An identified worker Responses request continues after a disconnect. Anonymous requests without retry identity retain disconnect cancellation.
 
-Codex reads `response.failed` codes. `usage_limit_exceeded` and `dot_worker_limit` reach it as `insufficient_quota`, and any other code is retried as transient.
+Codex 0.177.4 treats streamed `insufficient_quota` as fatal. The bridge reserves that mapping for Codex usage refusals. Dot worker limits retain `dot_worker_limit`. Before streaming, the gateway can wait up to two seconds for one FIFO admission retry, respecting Retry-After. A remaining refusal gets HTTP 503 and Retry-After. During a stream the failure carries the retryable Dot code.
+
+### Recovery and limits
+
+Provider installers fill missing `request_max_retries = 4`, `stream_max_retries = 6` and `stream_idle_timeout_ms = 90000`. Explicit values, including zero retries, survive reinstall. We tested Codex 0.177.4 on loopback with two request retries and one stream retry. HTTP 503 got six tries. HTTP 429 and idle SSE each got two. The 90-second default leaves room for keep-alives and slow tool starts.
+
+For worker Responses retries, keep the same turn ID, distinct client request ID or `Idempotency-Key`, conversation headers, prompt cache key and body. Use a fresh ID for new work. Session IDs alone cannot distinguish repeated questions. A process lock serializes identical retries.
+
+Private `.dot_bridge/replay/` receipts include tool arguments and response content. Treat them as sensitive. A full replay uses the original response ID and event sequence for one hour. The bridge periodically removes old receipts.
+
+After a crash, the bridge checks the worker generation and turn ID and recovers through ListTurns or Attach. An unconfirmed submission returns a conflict. Inspect the original worker before issuing new work.
+
+The managed lease holder restarts a crashed listener after 0.2 seconds and doubles the delay on repeated failures. Five failures within one minute stop the loop. Check `crash_count` in health and gateway status. Stop and idle update exits stay final.
+
+After three failed upstream operations, that client's affected circuit opens for ten seconds. Check `upstream_circuits` in health or doctor and wait for the reported retry delay. An uncertain mutation needs reconciliation before retry.
+
+Use `dot_bridge quota` for `dot`, or doctor for `checks.dot_quota`. Worker and room evidence is profile-local. A later success clears that plane, and evidence older than a day becomes unknown. Only structured refusals count. Dot notices and retry clocks are informational.
+
+A daily reset estimate requires repeated, tightly bracketed recoveries. No account-wide concurrent cap or percentage has been verified. `local_active_workers` counts active local fork records. The nine-session observation coincided with a daily refusal and cannot establish a cap.
+
+On the tested Astra catalog, `tool_mode=code_mode_only` sends the client dispatcher and `direct` sends individual tools even when both `features.code_mode` and `features.code_mode_host` are toggled. The gateway uses the tool definitions in the request, including developer `additional_tools`. In Code Mode use `local__functions__exec` with JavaScript input and `local__functions__wait` for yielded cells. The outer dispatcher transports client calls. Worker-local execution remains disabled.
 
 ⚠ The room route sends developer instructions, conversation history, client tool definitions and tool results into the Dot's persistent room. See the security section.
 
@@ -636,7 +660,7 @@ Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverI
 | `backend` | `dots` (default, Dot credits) or `codex` (Codex credits). `codex` is refused with `codex_credits_disabled` unless the MCP server was started with `--allow-codex-credits`; the refusal says how to opt in. Both backends take the same arguments and return the same result shape, `error_code` set and paging; on `codex`, `effort_evidence` is `requested`. |
 | `assignments` | 1 to 4 items of `{name, prompt}` with optional `model`, `effort`, `context_window` and `ephemeral` (only `true`; `false` is refused). Each item gets its own worker (on `codex`, its own thread), run in parallel except for managed containers. |
 | `model`, `effort` | Default `gpt-6.3-astra`; without `effort`, use `mcp --default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`, then the model's catalog `default_reasoning_level`, else `medium`. An unknown model or effort is refused at spawn, listing the valid values; with no cached catalog the bridge fetches one first. |
-| `files` | Up to 32 paths under the result root (no `..`, links or junctions) or inline UTF-8 objects with `path` and `content`. A managed worker gets them in `/workspace/<path>` through EnvironmentService WriteFile (8 MiB each, 32 MiB in all; on the first turn the worker waits for `/workspace/.dot-bridge-inputs`). Other workers get text files inlined (256 KiB in all); binary input is refused (`input_file_refused`). Also on `agent_send`. Inline text can persist in the Dot room on fallback. Managed file requests require a fork. Platform uploads work even with `network=false`. Check `staging` in the roster for the current step, elapsed seconds and timeout. Connection has 120 seconds, directory creation, each file and the marker have 30 seconds each, and the total is capped at 210 seconds or the remaining turn budget, whichever is shorter. |
+| `files` | Up to 32 paths under the result root (no `..`, links or junctions) or inline UTF-8 objects with `path` and `content`. A managed worker gets them in `/workspace/<path>` through EnvironmentService WriteFile (8 MiB each, 32 MiB in all; on the first turn the worker waits for `/workspace/.dot-bridge-inputs`). Direct workers accept 256 KiB of inline text and ordered media. Use data_base64 and mimeType for inline binary. Request outputs before managed release. Also on `agent_send`. Inline text can persist in the Dot room on fallback. Managed file requests require a fork. Platform uploads work even with `network=false`. Check `staging` in the roster for the current step, elapsed seconds and timeout. Connection has 120 seconds, directory creation, each file and the marker have 30 seconds each, and the total is capped at 210 seconds or the remaining turn budget, whichever is shorter. |
 | `context_window` | Each Dot worker uses its model's catalog maximum unless you pass a token count or `default` for the standard window. Values below 56000 return `context_window_too_small` because the preamble takes about 33.8k tokens. Auto-compaction starts at 75% of the configured window. |
 | `environment` | `dots` only: `none` (default) or `managed` |
 | `allow_writes` | `managed` only. Without it the whole container file system is read-only. |
@@ -674,6 +698,8 @@ By default, `agent_result save_to=PATH` writes the whole answer. With `offset` o
 For `extract_files=true`, close each `=== FILE: relative/path ===` block with `=== END FILE ===`, or use a closed fence with a path label. The bridge preserves line endings, blank lines and literal fences inside FILE blocks. Incomplete blocks prevent all writes. Each receipt includes a `source_span` with the helper name and character offsets (start inclusive, end exclusive).
 
 Inputs and writes use the first local MCP workspace root. Select another with `root_index` (zero-based in `agent_capabilities.workspace_roots`). Absolute inputs may be inside any listed root. Clients without roots use `mcp --result-root DIR` or the working directory. Absolute output paths, `..`, links and reparse points, `.git` and reserved Windows names are refused (`result_file_refused`); an existing file is kept unless `overwrite=true`. The reply lists each file with `bytes` and `sha256` and omits the text.
+
+After a stdio crash, the next agent call reclaims orphaned workers through the adoption path when the profile, host name and initialization `_meta.sessionId` match. Codex may also supply `CODEX_THREAD_ID`. Only a digest is stored. Without a stable session identifier, inspect `agent_list` and use `agent_adopt` explicitly. A live lease always wins.
 
 An authenticated HTTP session DELETE or one hour of inactivity starts draining the session. A gateway shutdown detaches workers without a container so a new process can resume their history. The janitor archives idle forks that nobody adopts. Managed workers must release the account slot.
 
@@ -719,7 +745,7 @@ Use the [mutation tests](tests/test_docs.py) to check failures.
 
 A `dot_supervise` tool appears on stdio only when `DOT_BRIDGE_WORKSPACE_ROOT` names an existing absolute folder. `dot_start_thread` is onboarding-only on some accounts and may be refused.
 
-On `serve`, `--allowed-file-root` enables local file tools and `--mcp-result-root` enables path-based agent file inputs and server-side result writes. The following tools require `--enable-destructive-tools` when exposed by the full tool set: `env_exec`, `env_write`, `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel` and `dot_exec_kill`.
+On `serve`, `--allowed-file-root` enables local file tools and `--mcp-result-root` enables path-based agent file inputs and server-side result writes. The following tools require `--enable-destructive-tools` when exposed by the full tool set: `env_start`, `env_stop`, `env_exec`, `env_write`, `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel` and `dot_exec_kill`.
 
 ---
 
@@ -1122,14 +1148,15 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | --- | --- |
 | `out_of_credits` | Codex credits are exhausted on an opt-in Codex-credit route. `reset_at` is in the details. The default Dot-credit routes still run. |
 | `codex_credits_disabled` | A Codex-credit route was asked for without `--allow-codex-credits` (gateway key `allowCodexCredits`). HTTP 403. Use a Dot-credit route, or start the process with the opt-in. |
-| `usage_limit_exceeded`, `dot_worker_limit` | Quota refusal. HTTP 429, shown to Codex as `insufficient_quota`. |
+| `usage_limit_exceeded` | Codex usage refusal. Check the Codex windows. |
+| `dot_worker_limit` | Retryable Dot worker refusal. Check the Dot evidence before retrying. |
 | `worker_unavailable` | No worker could be created. Reasons are listed for each strategy. |
 | `worker_lost`, `worker_released` | The worker thread is gone. Spawn again. |
 | `cloud_env_busy` | The account's one container is taken. HTTP 429. Retry after `retry_after_s` (120 s; 60 s after a refused container start). |
 | `network_isolation_unsupported` | `network=false` without a ready, owned, network-disabled offline config (`dot_bridge cloudenv offline create`). |
 | `file_output_disabled` | HTTP `save_to` needs `serve --mcp-result-root DIR`. |
 | `result_file_refused` | Unsafe path, existing file, missing blocks or extraction limit exceeded. |
-| `input_file_refused`, `input_upload_failed` | `files=[...]`: a path outside the result root, a link, a missing or binary file for a worker without a container, or over a cap; or the upload into the container failed. |
+| `input_file_refused`, `input_upload_failed` | `files=[...]`: a path outside the result root, a link, a missing file or unsupported media, or over a cap; or the upload into the container failed. |
 
 The agent tools' full code list, with the message each result shows, is `ERROR_CODES` in `agent_spec.py` and the skill's Errors table (generated from it).
 | `cloud_env_expired` | The container's lease ended. HTTP 410. It cannot be revived. |
@@ -1279,6 +1306,95 @@ dot_bridge --help
 | `--allow-direct-refresh` | `allow_direct_refresh StoreTrue arity 0, default False` | `Allow auth.lock direct OAuth refresh.` |
 | `--base-url` | `base_url Store arity 1, default None` | `Override Plane 1 ChatGPT backend-api URL.` |
 | `--asb-url` | `asb_url Store arity 1, default None` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+
+### fleet
+
+`Run and monitor local Codex sessions on Dot credits.`
+
+```sh
+dot_bridge fleet list
+```
+
+Start from the project directory. Fleet uses the selected Codex home's loopback `dot_bridge` provider and its auth command. No token variable is needed.
+
+Use `--account` with a profile or absolute home to change accounts on run or send. The provider name, session home and original working directory stay fixed. Fleet keeps the profile's sandbox and context window. Child input is closed.
+
+Repeat the same file revision to check an active or completed submission. Edit the message file before you send another turn.
+
+Keep briefs free of credentials. Fleet sends UTF-8 briefs and messages through file-backed stdin. Fleet asks each worker to append checkpoints to `progress-NAME.md`. Codex writes its final answer to `last-NAME.md`. Protect both files.
+
+Watch for stalls after 15 minutes without events or 30 minutes on one command. Use `--idle-seconds` and `--command-seconds` to change these limits. Use `fleet stop NAME` to stop the process tree. Nudge with `fleet send NAME --message next.md`.
+
+A lost stream, nonzero exit or stall permits up to three resumes with exponential backoff. Set `--retries 0` for manual recovery. A resume requires a recorded session. A normal completion or an explicit stop ends supervision.
+
+### fleet run
+
+`Start a named local Codex session on Dot credits.`
+
+```sh
+dot_bridge fleet run docs --brief brief.md
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `name` | `name Store arity 1, default None, required` | `name` |
+| `--brief` | `fleet_file Store/Path arity 1, default None, local path, required` | `UTF-8 instructions.` |
+| `--account` | `account Store arity 1, default None` | `Provider profile or absolute Codex home. Keep the session home.` |
+| `--effort` | `effort Store arity 1, default None, choices xhigh, max` | `Default xhigh, inherited on send.` |
+| `--model` | `model Store arity 1, default None` | `Default gpt-6.3-astra, inherited on send.` |
+| `--out` | `out Store/Path arity 1, default None, local path` | `Checkpoint and report directory. Defaults to the working directory.` |
+| `--idle-seconds` | `idle_seconds Store/int arity 1, default 900` | `Maximum time without a JSON event.` |
+| `--command-seconds` | `command_seconds Store/int arity 1, default 1800` | `Maximum time per command.` |
+| `--retries` | `retries Store/int arity 1, default 3` | `Automatic resumes per submission (0 to 10).` |
+
+### fleet send
+
+`Resume a session with a new message. A stalled attempt stops first.`
+
+```sh
+dot_bridge fleet send docs --message next.md
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `name` | `name Store arity 1, default None, required` | `name` |
+| `--message` | `fleet_file Store/Path arity 1, default None, local path, required` | `UTF-8 instructions.` |
+| `--account` | `account Store arity 1, default None` | `Provider profile or absolute Codex home. Keep the session home.` |
+| `--effort` | `effort Store arity 1, default None, choices xhigh, max` | `Default xhigh, inherited on send.` |
+| `--model` | `model Store arity 1, default None` | `Default gpt-6.3-astra, inherited on send.` |
+
+### fleet list
+
+`Show status, activity, report paths and Dot availability.`
+
+```sh
+dot_bridge fleet list
+```
+
+### fleet watch
+
+`Follow activity and progress checkpoints until the selected sessions finish.`
+
+```sh
+dot_bridge fleet watch docs
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `names` | `names Store arity *, default None` | `names` |
+| `--once` | `once StoreTrue arity 0, default False` | `Show a snapshot and exit.` |
+
+### fleet stop
+
+`Stop the session and all child processes.`
+
+```sh
+dot_bridge fleet stop docs
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `name` | `name Store arity 1, default None, required` | `name` |
 
 ### version
 
@@ -1584,7 +1700,7 @@ dot_bridge usage
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--by` | `by Store arity 1, default None, choices model, day, month, session, source, route, profile` | `Group rows by this key (default: model).` |
+| `--by` | `by Store arity 1, default None, choices model, day, month, session, source, route, profile, account, pool, surface` | `Group rows by this key (default: model).` |
 | `--since` | `since Store arity 1, default None` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until` | `until Store arity 1, default None` | `Window end (exclusive; a date includes that whole local day).` |
 | `--source` | `source Store arity 1, default None, choices codex, bridge, claude, all` | `Sources (default: codex rollouts + bridge ledger).` |
@@ -1639,7 +1755,7 @@ dot_bridge analytics
 | --- | --- | --- |
 | `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
 | `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
-| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host` | `group by` |
+| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface` | `group by` |
 | `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
 | `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
 | `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
@@ -1657,7 +1773,7 @@ dot_bridge stats
 | --- | --- | --- |
 | `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
 | `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
-| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host` | `group by` |
+| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface` | `group by` |
 | `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
 | `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
 | `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
@@ -1836,6 +1952,7 @@ dot_bridge doctor
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
+| `--wire-test` | `wire_test StoreTrue arity 0, default False` | `Exercise installed clients on offline loopback echo.` |
 | `--probe-mcp` | `probe_mcp StoreTrue arity 0, default False` | `Probe the pinned bridge with initialize and tools/list.` |
 | `--claude-config-dir` | `claude_config_dir Append/Path arity 1, default None, local path` | `Claude Code folder to inspect (repeatable).` |
 | `--claude-desktop-dir` | `claude_desktop_dir Store/Path arity 1, default None, local path` | `Chat-tab folder opened by Desktop Edit Config.` |
@@ -1860,6 +1977,38 @@ dot_bridge contract
 
 ```sh
 dot_bridge env --help
+```
+
+### env start
+
+`Start managed compute without a model turn.`
+
+```sh
+dot_bridge env start
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--draft` | `draft StoreTrue arity 0, default False` | `Threadless owned-config draft. Doctor and env gc discard it.` |
+
+### env stop
+
+`Close and verify a standalone environment.`
+
+```sh
+dot_bridge env stop --worker HANDLE
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None, required` | `Handle returned by env start.` |
+
+### env gc
+
+`Discard all local drafts and retry unfinished cleanup.`
+
+```sh
+dot_bridge env gc
 ```
 
 ### env status
@@ -2250,7 +2399,7 @@ dot_bridge install-provider --port 18426 --dry-run
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
 | `--provider-id` | `provider_id Store arity 1, default 'dot_bridge'` | `Custom model_providers table id.` |
-| `--provider-name` | `provider_name Store arity 1, default 'Dot Bridge'` | `Display name in Codex UI.` |
+| `--provider-name` | `provider_name Store arity 1, default 'Dot Bridge (estimated USD)'` | `Display name in Codex UI.` |
 | `--port` | `port Store/int arity 1, default 18426` | `Local gateway port (default 18426).` |
 | `--provider-base-url` | `provider_base_url Store arity 1, default None` | `Override provider base_url (default http://127.0.0.1:PORT/v1).` |
 | `--local-catalog` | `local_catalog StoreTrue arity 0, default None` | `Insist on the managed model_catalog_json (the default whenever the provider is the default).` |
@@ -2352,6 +2501,8 @@ dot_bridge gateway status --owner-only
 | `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default None` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
 | `--max-body-mib` | `max_body_mib Store/int arity 1, default None` | `max body mib` |
 | `--rate-limit-per-minute` | `rate_limit_per_minute Store/int arity 1, default None` | `rate limit per minute` |
+| `--idle-refresh-days` | `idle_refresh_days Store/_positive_days arity 1, default None, group 1 optional` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `idle_refresh_days StoreConst arity 0, default None, group 1 optional` | `Disable idle refresh.` |
 | `--default-model` | `default_model Store arity 1, default None` | `default model` |
 | `--default-effort` | `default_effort Store arity 1, default None` | `default effort` |
 | `--default-context-window` | `default_context_window Store/int arity 1, default None` | `default context window` |
@@ -2419,6 +2570,11 @@ dot_bridge serve --token-file FILE
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
+| `--idle-refresh-days` | `idle_refresh_days Store/_positive_days arity 1, default None, group 1 optional` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `idle_refresh_days StoreConst arity 0, default None, group 1 optional` | `Disable idle refresh.` |
+| `--dot-pool` | `dot_pool Store arity 1, default None` | `Use this consented Dot account pool for worker generation.` |
+| `--hedge-first-output` | `hedge_first_output Store/float arity 1, default None` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
+| `--echo-fixture` | `echo_fixture Store arity 1, default None, choices text, tool, media, summary, error, rate-limit, unavailable` | `Fixed offline response for --force-plane echo.` |
 | `--host` | `host Store arity 1, default '127.0.0.1'` | `host` |
 | `--port` | `port Store/int arity 1, default 18426` | `port` |
 | `--token-file` | `token_file Append arity 1, default [], local path` | `File containing newline-separated bearer tokens or sha256:HEX.` |
@@ -2430,7 +2586,7 @@ dot_bridge serve --token-file FILE
 | `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `Allow dangerous sandbox policies on aeon_child.` |
 | `--rate-limit-per-minute --rate-limit` | `rate_limit Store/int arity 1, default 600` | `Max requests per minute per principal (--rate-limit is the old spelling).` |
 | `--default-plane` | `default_plane Store arity 1, default 'worker', choices worker, room, subagent` | `Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; subagent spends Codex credits and needs --allow-codex-credits).` |
-| `--force-plane` | `force_plane Store arity 1, default None, choices worker, room, subagent` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
+| `--force-plane` | `force_plane Store arity 1, default None, choices worker, room, subagent, echo` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
 | `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.` |
 | `--dots-only` | `dots_only StoreTrue arity 0, default False` | `Same as --force-plane room. A cloud alias or request header takes priority.` |
 | `--fallback-plane` | `fallback_plane Store arity 1, default 'none', choices none, room, subagent` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
@@ -2601,6 +2757,8 @@ dot_bridge exec-recorder
 <!-- bridge-docs:begin mcp -->
 ## Negotiated MCP tools
 
+Replace HANDLE with the worker value from env_start.
+
 Use tools/list before calling. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
 HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
@@ -2627,7 +2785,7 @@ Available with `http/agents, http/agents +credits, http/agents +credits +files, 
 
 ### agent_capabilities
 
-`Credits, models, efforts, limits, fork sources and seeding, cloud configs and managed slot. Null means unknown during refresh. Server effort overrides the catalog default. Reset windows are Codex-only.`
+`Credits, models, efforts, limits, fork sources and managed slot.`
 
 `agent_capabilities({})`
 
@@ -2636,12 +2794,12 @@ Required inputs are `none`.
 Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Credits, models, efforts, limits, fork sources and seeding, cloud configs and managed slot. Null means unknown during refresh. Server effort overrides the catalog default. Reset windows are Codex-only.","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"default":false,"type":"boolean"}},"required":[],"type":"object"},"name":"agent_capabilities"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Credits, models, efforts, limits, fork sources and managed slot.","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"}},"required":[],"type":"object"},"name":"agent_capabilities"}
 ```
 
 ### agent_close
 
-`Stop and archive. Check remote_archive and container.`
+`Stop and drop queued sends. Collect unread results and repeat. Check remote_archive and container.`
 
 `agent_close({"name": "review"})`
 
@@ -2650,7 +2808,7 @@ Required inputs are `name`.
 Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Stop and archive. Check remote_archive and container.","inputSchema":{"additionalProperties":false,"properties":{"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"}},"required":["name"],"type":"object"},"name":"agent_close"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Stop and drop queued sends. Collect unread results and repeat. Check remote_archive and container.","inputSchema":{"additionalProperties":false,"properties":{"discard_unread":{"type":"boolean"},"expected_generation_id":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"}},"required":["name"],"type":"object"},"name":"agent_close"}
 ```
 
 ### agent_list
@@ -2664,12 +2822,12 @@ Required inputs are `none`.
 Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Roster and unread turns. compact=true omits previews.","inputSchema":{"additionalProperties":false,"properties":{"compact":{"default":false,"type":"boolean"}},"required":[],"type":"object"},"name":"agent_list"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Roster and unread turns. compact=true omits previews.","inputSchema":{"additionalProperties":false,"properties":{"compact":{"type":"boolean"}},"required":[],"type":"object"},"name":"agent_list"}
 ```
 
 ### agent_result
 
-`save_to writes full text (including partial timeout output), or a page with offset or limit. extract_files writes entire closed blocks with hashes and source spans. Ask for plain blocks like: === FILE: hello.py === print(1) === END FILE ===`
+`save_to writes full text or a page with positive offset or limit. Pin turn during newer work. extract_files writes closed blocks with hashes and spans. Ask for plain blocks like: === FILE: hello.py === print(1) === END FILE ===`
 
 `agent_result({"name": "review", "offset": 0})`
 
@@ -2678,106 +2836,106 @@ Required inputs are `name`.
 Available with `http/agents, http/agents +credits, http/agents +credits +root, http/agents +root, http/full, http/full +credits, http/full +credits +root, http/full +root`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Page an answer. extract_files requires closed blocks, ignores the page limit and returns path, content, source_span, sha256 and bytes (1 MiB total) for client writes. dest prefixes paths. save_to needs --mcp-result-root (file_output_disabled). Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===","inputSchema":{"additionalProperties":false,"properties":{"dest":{"description":"Relative folder.","minLength":1,"type":"string"},"extract_files":{"default":false,"type":"boolean"},"limit":{"minimum":1,"type":"integer"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"offset":{"minimum":0,"type":"integer"},"overwrite":{"default":false,"type":"boolean"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"save_to":{"minLength":1,"type":"string"},"turn":{"minimum":1,"type":"integer"},"verbose":{"default":false,"description":"Full settings.","type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Page an answer. extract_files requires closed blocks, ignores the page limit and returns path, content, source_span, sha256 and bytes (1 MiB total) for client writes. dest prefixes paths. save_to needs --mcp-result-root (file_output_disabled). Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===","inputSchema":{"additionalProperties":false,"properties":{"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","minLength":1,"type":"string"},"expected_completion_id":{"minLength":1,"type":"string"},"expected_files":{"description":"Exact paths before dest.","items":{"minLength":1,"type":"string"},"minItems":1,"type":"array"},"expected_generation_id":{"minLength":1,"type":"string"},"export_artifacts":{"type":"boolean"},"extract_files":{"type":"boolean"},"last_completed":{"type":"boolean"},"limit":{"minimum":1,"type":"integer"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"offset":{"minimum":0,"type":"integer"},"overwrite":{"type":"boolean"},"root_index":{"minimum":0,"type":"integer"},"save_to":{"minLength":1,"type":"string"},"turn":{"minimum":1,"type":"integer"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
 ```
 
 Available with `http/agents +credits +files, http/agents +credits +root +files, http/agents +files, http/agents +root +files, http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"save_to writes full text (including partial timeout output), or a page with offset or limit. extract_files writes entire closed blocks with hashes and source spans. Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===","inputSchema":{"additionalProperties":false,"properties":{"dest":{"description":"Relative folder.","minLength":1,"type":"string"},"extract_files":{"default":false,"type":"boolean"},"limit":{"minimum":1,"type":"integer"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"offset":{"minimum":0,"type":"integer"},"overwrite":{"default":false,"type":"boolean"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"save_to":{"minLength":1,"type":"string"},"turn":{"minimum":1,"type":"integer"},"verbose":{"default":false,"description":"Full settings.","type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"save_to writes full text or a page with positive offset or limit. Pin turn during newer work. extract_files writes closed blocks with hashes and spans. Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===","inputSchema":{"additionalProperties":false,"properties":{"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","minLength":1,"type":"string"},"expected_completion_id":{"minLength":1,"type":"string"},"expected_files":{"description":"Exact paths before dest.","items":{"minLength":1,"type":"string"},"minItems":1,"type":"array"},"expected_generation_id":{"minLength":1,"type":"string"},"export_artifacts":{"type":"boolean"},"extract_files":{"type":"boolean"},"last_completed":{"type":"boolean"},"limit":{"minimum":1,"type":"integer"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"offset":{"minimum":0,"type":"integer"},"overwrite":{"type":"boolean"},"root_index":{"minimum":0,"type":"integer"},"save_to":{"minLength":1,"type":"string"},"turn":{"minimum":1,"type":"integer"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
 ```
 
 ### agent_send
 
-`Follow up by assignment or whole batch. Turn numbers are batch-wide. interrupt=true replaces queued work.`
+`Answer needs_input. steer guides, interrupt replaces. Retry with request_key.`
 
 `agent_send({"message": "Check the empty case", "name": "review"})`
 
 Required inputs are `name, message`.
 
-Available with `http/agents +credits +files, http/agents +credits +root +files, http/agents +files, http/agents +root +files, http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Follow up by assignment or whole batch. Turn numbers are batch-wide. interrupt=true replaces queued work.","inputSchema":{"additionalProperties":false,"properties":{"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"interrupt":{"default":false,"type":"boolean"},"message":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
-```
-
 Available with `http/agents, http/agents +credits, http/agents +credits +root, http/agents +root, http/full, http/full +credits, http/full +credits +root, http/full +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Follow up by assignment or whole batch. Turn numbers are batch-wide. interrupt=true replaces queued work.","inputSchema":{"additionalProperties":false,"properties":{"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"interrupt":{"default":false,"type":"boolean"},"message":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Answer needs_input. steer guides, interrupt replaces. Retry with request_key.","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"minLength":1,"type":"string"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"interrupt":{"type":"boolean"},"message":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"steer":{"type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
+```
+
+Available with `http/agents +credits +files, http/agents +credits +root +files, http/agents +files, http/agents +root +files, http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Answer needs_input. steer guides, interrupt replaces. Retry with request_key.","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"minLength":1,"type":"string"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"interrupt":{"type":"boolean"},"message":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"steer":{"type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
 ```
 
 ### agent_spawn
 
-`Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.`
+`Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.`
 
 `agent_spawn({"name": "review", "prompt": "Review the parser"})`
 
 Required inputs are `name`.
 
-Available with `http/agents +credits +root +files, http/full +credits +root +files`.
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
-```
-
-Available with `stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman`.
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Local callbacks only.","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
-```
-
-Available with `http/agents +credits +files, http/full +credits +files`.
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
-```
-
 Available with `http/agents +credits +root, http/full +credits +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents +credits, http/full +credits`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
-Available with `http/agents +root +files, http/full +root +files`.
+Available with `http/agents +credits +root +files, http/full +credits +root +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
-Available with `stdio/agents, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+Available with `stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Local callbacks only.","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
-Available with `http/agents +files, http/full +files`.
+Available with `http/agents +credits +files, http/full +credits +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents +root, http/full +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents, http/full`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents +root +files, http/full +root +files`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `stdio/agents, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents +files, http/full +files`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 ### agent_wait
 
-`Collect helpers as they finish. Batch and member waits share a session cursor per completion_id. all=true waits for all or timeout (30 s default cap). Check pending. HTTP SSE: _meta.progressToken.`
+`Collect once per completion_id. Check pending. Answer needs_input via agent_send. activity wakes on events.`
 
 `agent_wait({"names": ["review"], "timeout": 25})`
 
@@ -2786,7 +2944,7 @@ Required inputs are `none`.
 Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Collect helpers as they finish. Batch and member waits share a session cursor per completion_id. all=true waits for all or timeout (30 s default cap). Check pending. HTTP SSE: _meta.progressToken.","inputSchema":{"additionalProperties":false,"properties":{"all":{"default":false,"type":"boolean"},"include_text":{"default":true,"description":"false returns sizes and first line (max 160 chars).","type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"minimum":0,"type":"number"},"verbose":{"default":false,"description":"Full settings.","type":"boolean"}},"required":[],"type":"object"},"name":"agent_wait"}
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Collect once per completion_id. Check pending. Answer needs_input via agent_send. activity wakes on events.","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"minimum":0,"type":"integer"},"include_text":{"default":true,"description":"false returns sizes and first line (max 160 chars).","type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"minimum":0,"type":"number"},"verbose":{"type":"boolean"}},"required":[],"type":"object"},"name":"agent_wait"}
 ```
 
 ### dot_activity
@@ -2814,7 +2972,7 @@ Required inputs are `none`.
 Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Summarize zero-PII local token, cache, context, latency, and quota analytics.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"required":[],"type":"object"},"name":"dot_analytics"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Summarize zero-PII local token, cache, context, latency, and quota analytics.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host","account","pool","surface"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"required":[],"type":"object"},"name":"dot_analytics"}
 ```
 
 ### dot_automation_action
@@ -3390,7 +3548,7 @@ Required inputs are `argv`.
 Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
 ```
 
 ### env_read
@@ -3404,7 +3562,21 @@ Required inputs are `path`.
 Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
+```
+
+### env_start
+
+`Start managed compute without a model turn. Use worker on direct calls and env_stop.`
+
+`env_start({"draft": false})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start managed compute without a model turn. Use worker on direct calls and env_stop.","inputSchema":{"additionalProperties":false,"properties":{"draft":{"description":"Use a threadless draft. Doctor and env gc discard it.","type":"boolean"}},"required":[],"type":"object"},"name":"env_start"}
 ```
 
 ### env_status
@@ -3418,7 +3590,21 @@ Required inputs are `none`.
 Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.","type":"string"}},"required":[],"type":"object"},"name":"env_status"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":[],"type":"object"},"name":"env_status"}
+```
+
+### env_stop
+
+`Archive or discard a standalone environment and verify termination.`
+
+`env_stop({"worker": "HANDLE"})`
+
+Required inputs are `worker`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Archive or discard a standalone environment and verify termination.","inputSchema":{"additionalProperties":false,"properties":{"worker":{"pattern":"^env-[a-f0-9]{32}$","type":"string"}},"required":["worker"],"type":"object"},"name":"env_stop"}
 ```
 
 ### env_write
@@ -3432,7 +3618,7 @@ Required inputs are `path`.
 Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
 ```
 <!-- bridge-docs:end mcp -->
 
@@ -3480,14 +3666,293 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `POST` | `/v1/projects/fanout` | `principal` | `Fanout` |
 | `POST` | `/v1/projects/{id}/turns` | `principal` | `Project turn` |
 | `POST` | `/v1/chat/completions` | `principal` | `Chat JSON or stream` |
+| `POST` | `/v1/files` | `authenticated` | `Upload multipart user_data or vision` |
+| `GET` | `/v1/files/{id}` | `authenticated` | `Scoped metadata` |
+| `GET` | `/v1/files/{id}/content` | `authenticated` | `Download original bytes` |
+| `DELETE` | `/v1/files/{id}` | `authenticated` | `Revoke file` |
+| `POST` | `/v1/messages` | `Bearer or x-api-key` | `Messages JSON or SSE, including ?beta=true` |
+| `POST` | `/v1/messages/count_tokens` | `Bearer or x-api-key` | `Estimated input count, no submission` |
 | `POST` | `/v1/responses` | `principal` | `Responses JSON or stream` |
 | `ANY` | `/backend-api/*` | `Desktop` | `Optional loopback relay before method lookup. Reject CONNECT and upgrades.` |
 | `GET` | `/backend-api/wham/usage` | `Desktop` | `Add the Dot estimate when the signed-in relay is available.` |
+
+## Images, documents and generated files
+
+The default install includes Pillow, pypdfium2 and PyAV. PDF rendering and video decoding increase download and disk
+size.
+
+Send Responses input_image with image_url and detail, or input_file with file_data.
+
+Chat image_url takes an object with url and detail. Use inline data URLs or a scoped file ID.
+
+CLI image input and view_image tool replies preserve order alongside text.
+
+POST multipart file and purpose (user_data or image-only vision) to /v1/files.
+
+Use the returned id in `{"type":"input_image","file_id":"file-ID","detail":"high"}`.
+
+GET metadata at /v1/files/{id}, append /content for bytes and DELETE the metadata URL after use.
+
+Authenticate every time with the same principal and account. Pool uploads use the first configured member and pin that
+input.
+
+Metadata includes a synthetic filename, MIME type, byte length, SHA-256, purpose and creation and expiry times.
+
+Server memory holds 256 files or 128 MiB for one hour at most. Restart clears them.
+
+Deletion cannot recall resolved inputs or upstream copies. Re-upload generated files to use them as new input.
+
+Allow 8 MiB each, 32 MiB and 32 attachments in total before and after conversion, within the HTTP cap.
+
+Multipart overhead has 32 KiB extra. Validate strict base64, actual format and decoded dimensions.
+
+Server paths, URI fetches and opaque binary input are refused. Use explicit managed storage for other formats.
+
+PNG, JPEG, WebP and static GIF allow 8192 pixels per side, 16 MP each and 64 MP total.
+
+Two isolated decoder slots allow 15 seconds and 768 MiB per process.
+
+Only trusted library callers can enable public HTTPS, pinned per hop on 443 with three redirects, ten seconds and no
+proxy or credentials.
+
+UTF-8 text passes directly. PDF conversion includes up to eight pages, 1 MiB of labelled text and PNGs up to 2048
+pixels at most 2x.
+
+MP4 and WebM allow 60 seconds, 1800 frames and one billion decoded pixels.
+
+Conversion discloses up to eight timestamped samples and any mono 16 kHz WAV.
+
+PCM WAV and MP3 allow 120 seconds total. Use managed storage for audio until transport support is verified.
+
+Worker input.values uses image.image.url and detail. Dynamic tool results use inputImage.imageUrl.
+
+Use a client function such as render_chart or a managed render. Native generation requests stay disabled pending route
+and billing evidence.
+
+The passive values.enums probe classifies imageGeneration shapes without testing entitlement. Codex media and
+generation have fixture coverage only.
+
+A verified inline result produces a Responses image_generation_call, including image-only replies.
+
+Streamed items progress through in_progress, generating and completed. Recovery deduplicates turn and item IDs.
+
+The bridge never opens returned host paths. Truncated item history can fail with stream_lost.
+
+Chat requires `x-dot-bridge-artifacts: references` for file_id entries in message.artifacts or delta.artifacts.
+
+Messages returns authenticated download links.
+
+Version 2 bindings hash ordered roles, call IDs, bytes and detail. Changed images break prefix reuse.
+
+Resend complete history without previous_response_id after migration. Trimming keeps tool pairs together.
+
+Bindings retain worker_key and emitted image digests. Generated bytes stay out of persistent receipts.
+
+## Claude Code and Messages
+
+Set ANTHROPIC_BASE_URL to the gateway origin without /v1. Inject ANTHROPIC_API_KEY from private storage into a clean
+child.
+
+Use hosts.claude_env and pin ANTHROPIC_MODEL plus the default Sonnet, Opus and Haiku models.
+
+Keep keys out of arguments, logs and MCP configuration. Remove competing credentials.
+
+Choose an offered model or explicitly map it in .dot_bridge/model-aliases.json, for example
+`{"claude-sonnet-4-6":"gpt-6.3-astra"}`.
+
+Try `claude --bare -p --model claude-sonnet-4-6 --tools Read --allowedTools Read -- "Read a.png"`.
+
+SDK clients use messages.create or messages.stream with positive max_tokens.
+
+POST /v1/messages accepts ?beta=true, one Bearer or x-api-key header and anthropic-version `2023-06-01` or `2026-10-21`.
+
+X-Claude-Code-Session-Id scopes the conversation. POST /v1/messages/count_tokens estimates input without submitting a
+turn.
+
+Estimates use roughly four characters per unit with framing and 1600 per rendered image.
+
+Usage separates uncached input, cache reads and writes, and cumulative output. Missing counts carry estimated=true.
+
+Send text system blocks, images, documents and input_schema tools. Choices are auto, none, any or a named tool.
+
+Preserve parallel IDs, nested tool_result media and is_error. Return every result once. disable_parallel_tool_use
+limits replies to one call.
+
+SSE carries message_start, indexed blocks, text or JSON deltas, message_delta and message_stop. After headers an error
+ends the stream.
+
+The claude-code-20250219 and `interleaved-thinking-2025-05-14` betas cover client tools and display summaries.
+`context-management-2025-06-27` supports only clear_thinking_20251015 with keep=all.
+`effort-2025-11-24` maps output_config.effort. `thinking-token-count-2026-05-13` and cache_control are advisory.
+
+Exact budgets, compaction and unsupported edits fail validation.
+
+Enabled thinking defaults high. Adaptive uses catalog defaults. Omitted display suppresses summaries.
+
+Signed thinking covers only display summaries scoped to principal, model and session. Process signatures expire on
+restart.
+
+Replay verifies then drops them. Stop reasons include end_turn, tool_use, max_tokens and stop_sequence.
+
+Up to 32 stops of 1024 characters apply across chunks. The cap charges one unit per UTF-8 byte and can stop early.
+
+Tool batches remain whole.
+
+## Pool consent and cost
+
+Keep provider dot_bridge. Only `--dot-pool dev` enables the operator file .dot_bridge/dot-pools.json.
+
+An example is `[{"id":"dev","members":["p1","p2"],"principals":["local"],"share_history":true,"probe":false}]`.
+
+Replace local with the exact unbound principal ID. Members need distinct homes and accounts.
+
+Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
+room or fallback.
+
+Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member and
+one second of queuing.
+
+MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
+
+Only proven dot_worker_limit rejection before output permits a switch. Look for x-dot-bridge-profile-failover set to 1.
+
+Honor Retry-After on 429 or 503. Retry uncertainty on the same member. For pool_replay_required send complete paired
+history within 64 MiB.
+
+Private SQLite affinity stores hashes, bindings, generations, pending intent and health. Membership changes invalidate
+aliases.
+
+Idle routes expire after 24 hours or 30 minutes for environments. Authentication failures quarantine the member.
+
+Optional probe=true spends Dot usage on a sticky low-effort canary. Acceptance lasts 420 seconds.
+
+Failures back off from 15 seconds or 420 after repeated quota, up to 3600 plus 20 percent jitter or longer server
+delays.
+
+Repeated quota needs successful probing. No reset time is inferred.
+
+Opt in with `--hedge-first-output 8` only with approval for extra Dot spend.
+
+A slow first output or overload in the previous 20 minutes can enable one race after eight silent seconds.
+
+Only fresh isolated tool-free Dot turns without environment, retry or fallback qualify.
+
+An immediately ready same-account spare shares the deadline. First text or summary wins.
+
+Headers wait for selection. x-dot-bridge-hedged set to 1 marks a race. Disconnect cancels both. Startup retries
+guarded archive receipts.
+
+Use `dot_bridge analytics --group-by surface` or `dot_bridge usage --offline --source bridge --by account`.
+
+The member ledger hashes account, pool, logical request and physical call IDs.
+It records reason, winner and first-event and first-output times.
+
+Totals include loser costs and one selected outcome. Inspect `attempts`, `attempt_statuses`, `loser_tokens` and
+latency.first_output.
+
+Probes are separate. Only winners match rollout responses.
+
+## Room visibility
+
+Only direct authenticated room turns accept
+`"room_attachments":{"room_id":"ROOM","project_id":null,"file_ids":["file-ID"]}`.
+
+Use the exact project ID for projects. Room retention applies even after partial upload failure.
+
+Projects sharing a room share visibility. Attachments do not establish vision support.
+
+Room downloads can use pinned HTTPS subdomains of oaiusercontent.com without credentials, redirects or proxies. Dot
+can re-encode images.
+
+Return one nonce-bound call or a calls array of up to eight independent calls, one with parallelism disabled.
+
+The client executes validated calls. Duplicate keys, stale nonces, invalid schemas and partial batches fail together.
+
+Replies allow a single fence or label, 256 KiB and depth 40. Local references and bounds use 16384 visits per call.
+
+Remote references and regex assertions fail closed. One correlated punctuation correction may cost another persistent
+message under the same deadline.
+
+It preserves intent and nonce with a separate correction ID and no repeat attachments.
+
+## Offline wire checks and credential care
+
+Run `dot_bridge doctor --wire-test --json` for installed Codex and Claude Code in disposable homes.
+
+Try `dot_bridge serve --force-plane echo --port 0 --token-file FILE --echo-fixture summary`.
+
+Use dedicated unbound credentials on loopback, including health. Echo reports route echo and billing none.
+
+It has no profile, live fallback, tools executor, file API or MCP.
+
+Text returns ECHO_OK. Tool accepts only dot_bridge_echo_fixture with empty arguments. Never bind a real action.
+
+Media uses a fixed PNG. Error returns 500. Rate-limit and unavailable return 429 or 503 once per principal before
+success.
+
+Doctor reports last_refresh_days, last_refresh_status and last_refresh_advisory. Age cannot predict sign-in lifetime.
+
+Unknown timestamps or clock skew suppress rotation. Check the clock before retrying.
+
+Use `--idle-refresh-days 7` on serve or managed gateway settings to require seven days of age and observed inactivity.
+
+Default off. Disable with `--no-idle-refresh`. Restart to apply saved settings and restart observation.
+
+Observation covers this process per home. Checks use jitter and locked generation checks, with transient backoff from
+one to 24 hours.
+
+Direct OAuth requires separate permission. Reauthentication stops maintenance until restart. Shutdown waits for issued
+rotations.
+
+
+## Standalone compute and checkpoints
+
+Managed compute has a separate quota bucket from Dot model turns. Availability, price and lifetime are unknown.
+
+Run `dot_bridge env start --json` and use the returned worker handle.
+
+The default verifies a managed Orbit fork without submitting a model turn. No model heartbeat is needed.
+
+Check `dot_bridge env status --worker HANDLE`, then `dot_bridge env exec --worker HANDLE -- echo OK`.
+
+For a background job in the guest use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
+
+Always run `dot_bridge env stop --worker HANDLE` in cleanup and verify termination. Retry cleanup_pending.
+
+The full destructive MCP set offers env_start and env_stop. Dispatcher shutdown retires its handles.
+
+CLI handles survive exit. The --draft option starts a threadless owned configuration without approval or snapshot.
+
+Doctor and `dot_bridge env gc` discard all recorded drafts, including active drafts, and retry pending cleanup.
+
+They preserve active forks. Unrecorded upstream drafts cannot be enumerated.
+
+Request named outputs before release.
+
+```text
+agent_spawn(name="rotate",environment="managed",allow_writes=true,files=["a.png"],
+            outputs=["out.png"],prompt="Rotate a.png clockwise into /workspace/out.png")
+```
+Read native images or resources and the artifacts manifest on page zero of wait or result.
+
+Fetch individual members for deferred batches over 32 MiB. Capture verifies generation, containment and SHA-256 in 512
+KiB chunks.
+
+Use `agent_result(name="rotate",export_artifacts=true,dest="checkpoint")` before close.
+
+Pin expected_generation_id and expected_completion_id. Exports are atomic per file and grouped by assignment.
+
+Restore via files on a fresh spawn. Session memory holds 256 items or 128 MiB for up to one hour.
+
+Compact listings show lifecycle, activity and a five-second release_warning. Released workers reject sends with
+worker_lost.
+
 
 ## Service dependencies
 
 | Verb | Endpoint | Source |
 | --- | --- | --- |
+| `GET` | `HTTPS *.oaiusercontent.com (signed room download, pinned, no credentials)` | `backend.py media.py` |
 | `GET` | `/tbo` | `backend.py wire.py` |
 | `GET` | `/tbo/primary` | `backend.py wire.py` |
 | `GET` | `/tbo/{dot}` | `backend.py wire.py` |
@@ -3550,9 +4015,10 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `asb.add_user_message_fields` | `['approval_policy', 'config', 'developer_instructions', 'environments', 'mode', 'output_schema', 'sandbox_policy', 'summary', 'turn_context', 'turn_trigger']` |
 | `asb.admission_outcomes` | `['ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_DENIED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_QUEUED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_REFUSED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_REJECTED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STARTED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STEERED']` |
 | `asb.base_url` | `https://codex-cloud-backend.chatgpt.com/grpc` |
-| `asb.enums` | `['ADD_USER_MESSAGE_REQUEST_MODE_QUEUE', 'ADD_USER_MESSAGE_REQUEST_MODE_START_IF_IDLE', 'ADD_USER_MESSAGE_REQUEST_MODE_STEER', 'ASK_FOR_APPROVAL_STRING_NEVER', 'ASK_FOR_APPROVAL_STRING_ON_REQUEST', 'REASONING_SUMMARY_STRING2_NONE', 'REASONING_SUMMARY_STRING_AUTO', 'REASONING_SUMMARY_STRING_CONCISE', 'REASONING_SUMMARY_STRING_DETAILED', 'SANDBOX_MODE_DANGER_FULL_ACCESS', 'SANDBOX_MODE_READ_ONLY']` |
+| `asb.enums` | `['ADD_USER_MESSAGE_REQUEST_MODE_QUEUE', 'ADD_USER_MESSAGE_REQUEST_MODE_START_IF_IDLE', 'ADD_USER_MESSAGE_REQUEST_MODE_STEER', 'ASK_FOR_APPROVAL_STRING_NEVER', 'ASK_FOR_APPROVAL_STRING_ON_REQUEST', 'IMAGE_DETAIL_AUTO', 'IMAGE_DETAIL_HIGH', 'IMAGE_DETAIL_LOW', 'IMAGE_DETAIL_ORIGINAL', 'REASONING_SUMMARY_STRING2_NONE', 'REASONING_SUMMARY_STRING_AUTO', 'REASONING_SUMMARY_STRING_CONCISE', 'REASONING_SUMMARY_STRING_DETAILED', 'SANDBOX_MODE_DANGER_FULL_ACCESS', 'SANDBOX_MODE_READ_ONLY']` |
 | `asb.headers` | `['account_id', 'fedramp', 'originator', 'product_sku']` |
 | `asb.ignored_notifications` | `('threadStatusChanged', 'threadEnvironmentConnected', 'turnModerationMetadata', 'mcpServerStartupStatusUpdated', 'serverRequestResolved', 'itemReasoningSummaryPartAdded', 'itemReasoningTextDelta', 'itemCommandExecutionOutputDelta', 'threadSettingsUpdated', 'threadStarted', 'threadNameUpdated', 'accountRateLimitsUpdated', 'turnDiffUpdated', 'turnPlanUpdated', 'itemPlanDelta', 'warning', 'configWarning', 'deprecationNotice', 'guardianWarning', 'hookStarted', 'hookCompleted', 'modelVerification', 'modelSafetyBufferingUpdated', 'threadCompacted')` |
+| `asb.media_fields` | `['detail', 'generation', 'generation_call', 'image', 'tool_image', 'tool_url', 'url']` |
 | `asb.method_prefix` | `/oaiproto.codex_app_server_backend.` |
 | `asb.methods` | `['ADD_USER_MESSAGE', 'ARCHIVE_THREAD', 'ATTACH', 'EXECUTE_COMMAND', 'FORK', 'GET_THREAD_EXECUTION_STATE', 'INTERRUPT_TURN', 'LIST_ITEMS', 'LIST_MODELS', 'LIST_THREADS', 'LIST_TURNS', 'PREWARM', 'READ_ADMISSION_POLICY', 'READ_DIRECTORY', 'READ_ENVIRONMENT_INFO', 'READ_ENVIRONMENT_STATUSES', 'READ_FILE', 'READ_RATE_LIMITS', 'READ_THREAD', 'RESPOND_SERVER_REQUEST', 'RESUME', 'UPDATE_CONFIG', 'UPDATE_THREAD_SETTINGS', 'WRITE_FILE']` |
 | `asb.notifications` | `['error', 'itemAgentMessageDelta', 'itemCompleted', 'itemReasoningSummaryTextDelta', 'itemStarted', 'modelRerouted', 'rawResponseItemCompleted', 'threadArchived', 'threadClosed', 'threadDeleted', 'threadTokenUsageUpdated', 'turnCompleted', 'turnStarted']` |
@@ -3627,6 +4093,15 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 
 | Area | Control | Source |
 | --- | --- | --- |
+| `Gateway` | `Media conversion, Files API and generated artifacts` | `media documents artifacts responses` |
+| `Gateway` | `Claude Code, Messages and estimated counts` | `anthropic hosts` |
+| `Gateway` | `Member consent, routing, replay and canaries` | `profiles pool affinity replay` |
+| `Gateway` | `First-output hedge and physical attempt accounting` | `hedge analytics` |
+| `Gateway` | `Offline echo fixtures and wire tests` | `echo acceptance` |
+| `Gateway` | `Opt-in idle refresh and clock advisories` | `idle_refresh auth gateway` |
+| `Gateway` | `Room batches, correction and scoped attachments` | `room_protocol delegate` |
+| `MCP and worker lifecycle` | `Independent compute, draft cleanup and checkpoints` | `env_access result_files` |
+| `MCP and worker lifecycle` | `Fleet, steering and activity cursors` | `fleet agents` |
 | `Identity and distribution` | `Explicit home, registry or profile` | `cli profiles` |
 | `Identity and distribution` | `Cross-profile permission` | `cli` |
 | `Identity and distribution` | `Direct OAuth fallback` | `cli auth` |
@@ -3961,6 +4436,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
 | `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
+| `D/circuit-*.json` | `Setup and client` | `upstream` | `Open circuit expiry` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
@@ -3969,25 +4445,37 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/delegations/results.lock` | `Sessions and reporting` | `delegate` | `Result update` |
 | `D/delegations/{id}.cancel` | `Sessions and reporting` | `delegate` | `Stop request` |
 | `D/delegations/{id}.json` | `Sessions and reporting` | `cli delegate` | `Background result` |
+| `D/dot-pools.json` | `Gateway` | `profiles` | `Optional pool membership and consent` |
+| `D/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Structured worker retry hint` |
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
+| `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
+| `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
+| `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
+| `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
+| `D/fleet/{name}/stop` | `Fleet` | `fleet` | `Supervisor stop request` |
 | `D/gateway-access.jsonl or --log-file` | `Managed gateway, remote plan and logs` | `cli gateway` | `Request ledger` |
 | `D/gateway-child.log[.1 through .3]` | `Managed gateway, remote plan and logs` | `gateway` | `Rotating child output` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
 | `D/gateway-update-{instance}[.draining]` | `Managed gateway, remote plan and logs` | `gateway` | `Queued replacement` |
 | `D/gateway.lock` | `Managed gateway, remote plan and logs` | `gateway` | `Lifecycle serialization` |
 | `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
+| `D/hedge-cleanup/*.json` | `Workers and cloud` | `hedge` | `Private archive receipts` |
 | `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
 | `D/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Slot and mutex` |
 | `D/managed-token.txt` | `Managed gateway, remote plan and logs` | `gateway` | `Private provider credential` |
 | `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
 | `D/model-aliases.json` | `Setup and client` | `model_aliases` | `Optional alias definitions` |
+| `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Private Dot daily notice` |
+| `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation and probe locks` |
+| `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals` |
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
 | `D/pricing.json` | `Sessions and reporting` | `pricing` | `Pricing override` |
 | `D/quota-preflight.json` | `Sessions and reporting` | `quota_cache` | `Quota cache` |
 | `D/refresh-last.json` | `Setup and client` | `auth` | `Refresh report` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
+| `D/replay/*` | `Setup and client` | `replay` | `Private Responses receipts and locks` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
@@ -4044,6 +4532,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `L/cg_profile.ps1.previous` | `Profile` | `PS` | `Previous launcher` |
 | `L/dot_bridge{,.cmd,.ps1}` | `Setup and client` | `install_mcp` | `Bridge shims` |
 | `L/dot_executor{,.cmd,.ps1}` | `Setup and client` | `install_mcp` | `Recorder shims` |
+| `OUT/last-NAME.md` | `Fleet` | `fleet` | `Latest Codex report under --out` |
+| `OUT/progress-NAME.md` | `Fleet` | `fleet` | `Worker checkpoints under --out` |
 | `P/backups/cg_profiles.{stamp}.{reason}.json` | `Profile` | `PS` | `Most recent 30` |
 | `P/backups/powershell-profile.{stamp}-{id}.ps1` | `Profile` | `PS` | `Shell profile backup` |
 | `P/backups/seed/{stamp-name}*/` | `Profile` | `PS` | `Displaced seed items` |
@@ -4120,6 +4610,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `admission_refused` | `agent_spec` | `The server refused to start the turn. Retry shortly.` |
 | `admission_rejected` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `admission_unknown` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `artifacts_not_negotiated` | `responses` | `Set x-dot-bridge-artifacts to references for Chat.` |
 | `asb_rpc_error` | `agent_spec` | `The worker service returned an error (for example a model the server rejects). Retry once; run dot_bridge doctor if it repeats.` |
 | `auth_error` | `agent_spec` | `Authentication failed. Run dot_bridge doctor and sign in again.` |
 | `backend_error` | `agent_spec` | `The Dot backend returned an error. Retry once; run dot_bridge doctor if it repeats.` |
@@ -4137,6 +4628,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `cloud_env_expired` | `agent_spec` | `The worker's cloud container lease expired; it cannot be revived. Close this worker and spawn again.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
+| `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check agent_wait.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |
 | `context_window_too_small` | `agent_spec` | `That context_window leaves no room above the worker's preamble. Use at least 56000.` |
 | `conversation_conflict` | `provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
@@ -4144,12 +4636,13 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `destructive_tool_disabled` | `agent_spec` | `This server was started without destructive tools.` |
 | `disabled` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `discovery_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
-| `dot_worker_limit` | `agent_spec` | `Dot quota refused this turn. The Dot reset time is unknown. Retry later on Dot credits. agent_capabilities reset windows apply only to Codex credits.` |
+| `dot_worker_limit` | `agent_spec` | `Dot refused this turn at a worker limit. The Dot reset time is unknown. Retry later on Dot credits. agent_capabilities reset windows apply only to Codex credits.` |
 | `dots_declined` | `agent_spec` | `The Dot room refused the fallback request. Retry once, then report.` |
 | `dots_incomplete` | `agent_spec` | `The Dot room returned a partial report. Retry once, then report.` |
 | `dots_room_changed` | `agent_spec` | `The Dot room changed while a report was being recovered. Spawn again.` |
 | `dots_unconfirmed` | `agent_spec` | `The Dot room did not confirm the request. Check agent_list before retrying.` |
 | `duplicate_job` | `mcp_stdio` | `Inspect the redacted cause and operation status before retrying.` |
+| `echo_error` | `echo` | `Check the selected offline fixture.` |
 | `edge_blocked` | `agent_spec` | `Upstream edge challenge. Check egress, VPN and client version before retrying.` |
 | `empty_bearer_token` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `env_bad_response` | `cloud_env env_access` | `Correct the input or enable the required server feature.` |
@@ -4169,7 +4662,11 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `exit_code_missing` | `env_access tailnet_worker` | `Correct the input or enable the required server feature.` |
 | `expired` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
 | `failed` | `sessions` | `Inspect the redacted cause and operation status before retrying.` |
-| `file_output_disabled` | `agent_spec` | `save_to requires serve --mcp-result-root DIR. Use extract_files for client-side files.` |
+| `file_auth_required` | `artifacts` | `Authenticate before using files.` |
+| `file_not_found` | `artifacts` | `Upload the file again in the same scope.` |
+| `file_output_disabled` | `agent_spec` | `save_to and export_artifacts require serve --mcp-result-root DIR. Use extract_files for client-side files.` |
+| `file_purpose` | `artifacts` | `Use user_data or vision for images.` |
+| `file_store_full` | `artifacts` | `Delete unused files or wait for expiry.` |
 | `forbidden` | `agent_spec` | `Access denied. Check permissions and workspace sharing.` |
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |
 | `forbidden_origin` | `http_server` | `Use an authorized native client for the loopback endpoint.` |
@@ -4180,10 +4677,12 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `gateway_start_failed` | `gateway` | `Read the managed child log. Verify the configured port is free.` |
 | `gateway_stop_timeout` | `gateway` | `Check the managed PID and active requests before another stop.` |
 | `gateway_unhealthy` | `gateway` | `Check the selected port, ownership and recent child log.` |
+| `generation_mismatch` | `agent_spec` | `The worker generation changed. Check agent_list.` |
+| `image_generation_failed` | `result_recovery` | `Verify inline bytes and file scope. Try a client tool or managed render.` |
 | `incomplete` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `incomplete_body` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `inherited_history` | `worker_plane` | `Discard the fork. Check the seed source and its inherited turns.` |
-| `input_file_refused` | `agent_spec` | `An input file is outside the result root, a link, missing, binary for a worker without a container, or over the size or count cap. The message says which.` |
+| `input_file_refused` | `agent_spec` | `Check the root, paths, media format and input limits.` |
 | `input_upload_failed` | `agent_spec` | `The input files could not be written into the container. Close and spawn again.` |
 | `inputs_not_ready` | `agent_spec` | `Wait for inputs_ready=true in agent_list before running a command.` |
 | `insufficient_quota` | `http_server` | `Check pending work and retry only after the indicated delay.` |
@@ -4193,31 +4692,43 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `invalid_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_binding` | `provider_bridge` | `Correct the input or enable the required server feature.` |
 | `invalid_compressed_body` | `http_server` | `Correct the input or enable the required server feature.` |
+| `invalid_file_upload` | `artifacts` | `Check multipart fields and file size.` |
 | `invalid_json` | `http_server` | `Correct the input or enable the required server feature.` |
+| `invalid_media` | `agent_spec` | `Check base64, MIME type and decoded file.` |
 | `invalid_read_only_mode` | `exec_recorder` | `Correct the input or enable the required server feature.` |
 | `invalid_registry` | `agent_spec` | `A local worker record is unreadable. It is kept for recovery; use another name.` |
 | `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_response` | `asb` | `Correct the input or enable the required server feature.` |
-| `invalid_tool_call` | `responses` | `Correct the input or enable the required server feature.` |
+| `invalid_tool_call` | `room_protocol` | `Check nonce, names, arguments, schema and batch size.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
 | `lookup_failed` | `capability_cache` | `Inspect the redacted cause and operation status before retrying.` |
+| `media_busy` | `media` | `Wait for a free decoder and retry.` |
+| `media_timeout` | `media` | `Check encoding and format or convert the attachment locally.` |
+| `media_too_large` | `agent_spec` | `Reduce file, pixel or duration totals.` |
+| `media_unavailable` | `media` | `Check encoding and format or convert the attachment locally.` |
+| `media_url_refused` | `media` | `Use inline data or a file reference.` |
 | `method_not_allowed` | `http_server` | `Read the Allow header and select a supported HTTP method.` |
 | `missing_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
 | `missing_host` | `http_server` | `Correct the input or enable the required server feature.` |
 | `model_not_found` | `catalog http_server` | `Read the live catalog for this profile before selecting a model.` |
 | `name_in_use` | `agent_spec` | `That name is taken by a worker or an assignment. Pick another name, or agent_adopt it.` |
 | `network_isolation_unsupported` | `agent_spec` | `The offline config could not be verified. The worker did not start.` |
+| `newer_turn_pending` | `agent_spec` | `Newer work is pending. Specify turn, expected_completion_id or last_completed=true.` |
 | `no_aeon_id` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `no_source` | `worker_plane` | `Check available fork sources and the selected seed policy.` |
 | `not_found` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `not_owner` | `agent_spec` | `Another session owns this worker. Only the owner controls it; agent_adopt after it exits.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
+| `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members and use allow_partial for partial exports.` |
 | `payload_too_large` | `http_server` | `Reduce the encoded and decoded body sizes before retrying.` |
 | `pc_ambiguous` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `pc_root_refused` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `pc_root_required` | `cloud_env` | `Correct the input or enable the required server feature.` |
+| `pool_replay_required` | `pool` | `Send the full history and portable media without previous_response_id.` |
+| `pool_unavailable` | `pool` | `Check member capacity and retry after the indicated delay.` |
+| `pool_uncertain` | `pool` | `Retry the same request to reattach.` |
 | `port_in_use` | `gateway` | `Select an unused loopback port and verify the current owner.` |
 | `pricing_fetch` | `pricing` | `Inspect the redacted cause and operation status before retrying.` |
 | `pricing_invalid` | `pricing` | `Correct the input or enable the required server feature.` |
@@ -4283,13 +4794,16 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `unsupported` | `worker_plane` | `Correct the input or enable the required server feature.` |
 | `unsupported_content_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `unsupported_effort` | `agent_spec` | `That effort is not offered; agent_capabilities lists the valid efforts per model.` |
+| `unsupported_media` | `agent_spec` | `Use managed storage or a client tool for unsupported media.` |
 | `unsupported_server_request` | `asb` | `Correct the input or enable the required server feature.` |
 | `unsupported_service_tier` | `agent_spec` | `Dot routes cannot confirm Fast. Omit service_tier or use default.` |
 | `unsupported_transfer_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `update_config_unavailable` | `agent_spec` | `The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats.` |
+| `upstream_unavailable` | `upstream` | `Retry after the circuit cools down. Check doctor.` |
 | `usage_limit_exceeded` | `agent_spec` | `The Codex quota refused the turn. Use backend=dots or wait for the reset.` |
 | `validation_error` | `agent_spec` | `An argument is invalid; the message names it and lists the valid values.` |
 | `wait_deadline` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
+| `worker_closing` | `agent_spec` | `Close was accepted. Collect outstanding results and repeat agent_close.` |
 | `worker_failed` | `agent_spec` | `The worker failed without a typed reason. Check agent_list and retry once.` |
 | `worker_lost` | `agent_spec` | `The worker's thread is gone and its history cannot continue. Close and spawn again.` |
 | `worker_released` | `agent_spec` | `The worker was released while the turn started. Spawn again.` |

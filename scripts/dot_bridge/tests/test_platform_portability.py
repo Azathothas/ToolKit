@@ -286,7 +286,13 @@ def test_every_path_like_option_is_classified():
     import argparse
     import re
 
-    not_local = {"cwd", "reply_root", "root_only", "path"}  # remote paths, ids, flags; `path` is per command
+    not_local = {
+        "hedge_first_output",
+        "cwd",
+        "reply_root",
+        "root_only",
+        "path",
+    }  # remote paths, ids, flags; `path` is per command
     found: set[str] = set()
 
     def walk(parser: argparse.ArgumentParser) -> None:

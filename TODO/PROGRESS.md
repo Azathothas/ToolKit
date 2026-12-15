@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-15T07:09:19Z (Windows probe)
-baseline        local bridge and profile changes, all 25 checks passed
+session started 2026-12-15T10:41:14Z (Windows probe)
+baseline        integrated bridge and profile references, all 25 checks passed
 head            working tree on main
-entries         total 327  open 32  blocked 0  done 295
-this session    Reconciled the worker, package, documentation and wave 1 record
+entries         total 333  open 23  blocked 0  done 310
+this session    Checked the recovery, media and cloud record against tests and trial reports
 ```
 
 ## Baseline
@@ -25,10 +25,11 @@ The Windows probe and local gate cover the working tree. The suite results come 
 | what | value | read from |
 | --- | --- | --- |
 | the gate | 25/25 passed, no skips | `pwsh -NoProfile -File scripts/common/check-gate.ps1` |
-| `dot_bridge` pytest | 2,215 passed and 16 skipped on each of three consecutive runs | `TOOL-66`, Windows reconciliation |
-| Pester | 37/37 passed | `TOOL-65`, Pester 4.10.1 |
-| profile suite | 79 passed, 5 live cases skipped | `pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1` |
-| manuals and skills | 100% of the declared inventory, 587 examples | `TOOL-60`, `dot_bridge.docs --check` |
+| `dot_bridge` pytest | 2,741 passed and 16 skipped on each of three consecutive runs | `TOOL-79`, Windows integration |
+| Pester | 37/37 passed | `TOOL-79`, profile checks |
+| profile suite | 79 passed, 5 live cases skipped | Earlier run of `pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1` |
+| ShellCheck | 0.9.0 and 0.11.0 each passed 67 tracked scripts | `TOOL-79`, `-s sh` |
+| manuals and skills | 100% coverage of 94 commands, 211 options, 54 tools, 70 variants and 25 routes. 632 examples. | `TOOL-79`, `dot_bridge.docs --check` |
 | mutation rows | 2,161 at `2225272` | `tools/repo/mutations.json` |
 | CI | 20 jobs, 3 of them required; a `wsl-toolkit` push 752 to 780 s, its 12 shards at most 736 s | `gh run view` on the last five runs |
 | the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time | `.githooks/pre-push` |
@@ -55,29 +56,30 @@ The inventory below comes from prior checks. The record pass did not change live
 
 ## This session
 
-- Recorded the self-contained package, generated references, concurrent calls and idle drain.
-- Checked remote authentication, privacy defaults, profile previews, alias selection, refresh and usage against the tests.
-- Matched the 54 findings to the reconciliation results. Updated the independent trials and filed the remaining work.
+- Matched the recovery, conversation, media and cloud changes to their tests and live trials.
+- Ran the focused suites. Corrected the fleet and lifecycle test paths in the record.
+- Recorded the second blind trial fixes and separated the independent retest from release verification.
 
 ## In progress
 
-- `TOOL-55` records an intermittent slot-release failure. The same 111 focused cases passed on rerun.
-- `TOOL-58` records the fresh-copy and blind client trials. Cloud staging failed in the blind trial.
-  Keep experimental passthrough off. Verify the visible Desktop controls on the current build.
-- The Dot limit study found no verified balance or exact reset. Keep worker refusals separate from other credit windows.
-- The public tag, clean installation and final rollout remain open.
+- The dual review and third blind trial remain open. The public tag has no clean installation proof.
+- SSH needed a manual proxy change. The named cloud configuration failed verification.
+  The recovery trial used the base image. The keeper remains a prototype.
+- Worker refusals and daily notices do not establish a Dot balance, a worker cap or an exact reset.
+- Live checks still need two observers, ownership transfer, all three clients and visible Desktop controls.
+  Keep experimental passthrough off. The earlier slot timing failure has no confirmed cause.
 
 ## The work order
 
-1. **Worker integration.** **Closed:** `TOOL-52`, `TOOL-53` and `TOOL-57`.
-2. **Package, documentation and hardening.** **Closed:** `TOOL-59`, `TOOL-60`, `TOOL-61`, `TOOL-62`, `TOOL-63`, `TOOL-64`, `TOOL-65` and `TOOL-66`.
-3. **Resilience and worker interaction.** Start `TOOL-67` and `TOOL-68`. Check recovery with `TOOL-55`.
-4. **Media foundations.** Start `TOOL-69`, `TOOL-73`, `TOOL-74`, `TOOL-75` and `TOOL-77` on independent paths.
-5. **Room protocol and credential care.** Follow resilience with `TOOL-76` and `TOOL-78`.
-6. **Media transport and integration.** Connect `TOOL-70`, `TOOL-71` and `TOOL-72`. Review and reconcile before `TOOL-79`.
-7. **Cloud lifecycle.** Checkpoint before slot reuse in `TOOL-80`. Test both SSH clients.
-8. **Release and rollout.** Verify the public tag in `TOOL-81`. Refresh cloud content, gateways and skills.
-9. **Live acceptance.** Repeat observer, recovery, joint-host and Desktop checks under `TOOL-54`, `TOOL-55`, `TOOL-56` and `TOOL-58`.
+1. **Recovery and worker interaction.** **Closed:** `TOOL-67`, `TOOL-68` and `TOOL-82`.
+2. **Media and clients.** **Closed:** `TOOL-69`, `TOOL-70`, `TOOL-71`, `TOOL-72` and `TOOL-73`.
+3. **Routing, integration and cloud.** **Closed:** `TOOL-74`, `TOOL-75`, `TOOL-76`, `TOOL-77`, `TOOL-78`, `TOOL-79` and `TOOL-80`.
+4. **Independent review.** Run `TOOL-83` on one committed revision. Reconcile findings before release.
+5. **Cloud access.** Fix SSH settings in `TOOL-84`. Verify the named configuration under `TOOL-85` at rollout.
+6. **Release and rollout.** Verify the public tag and clean installation in `TOOL-81`. Refresh gateways and skills.
+7. **Blind trial.** Run `TOOL-87` with the built-in provider. Restore guidance and check the installed copies.
+8. **Live acceptance.** Finish observer, recovery, joint-host and Desktop checks in `TOOL-54`, `TOOL-55`, `TOOL-56` and `TOOL-58`.
+9. **Managed VM.** Package the keeper and verify loss recovery in `TOOL-86`.
 10. **Other bridge checks.** Keep `TOOL-49` and `TOOL-51`. `TOOL-50` retains rest windows, retry budgets and deep health.
 11. **Host environment.** Continue `HOST-05`, then `HOST-06` and `HOST-02`. The data disk is `HOST-04`.
 12. **Package managers and benchmark.** Decide `HOST-08` before `HOST-03`. Then measure `HOST-07`.

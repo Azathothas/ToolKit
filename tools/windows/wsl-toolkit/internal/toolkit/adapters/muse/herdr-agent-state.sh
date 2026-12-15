@@ -375,7 +375,7 @@ main() {
   event=$(field hook_event_name "$payload")
   EVENT=$event
   session=$(field session_id "$payload")
-  [ -n "$event" ] && [ -n "$session" ] || return 0
+  if [ -z "$event" ] || [ -z "$session" ]; then return 0; fi
 
   HERDR=$(herdr_bin)
   [ -n "$HERDR" ] || return 0

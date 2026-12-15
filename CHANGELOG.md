@@ -23,6 +23,81 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-15
 
+### 2026-12-15T10:45:38Z Connect the media routes and refresh the installed references
+
+**Record:** `TOOL-79` in [the tooling record](TODO/tooling.md). Files and Messages use the existing listener guards. The manuals and packaged skills cover the new commands, routes and errors.
+**Deployed:** A temporary listener and local clients passed image trials. No public tag or gateway rollout.
+
+### 2026-12-15T10:45:38Z Show managed slot handoffs and start compute without a model turn
+
+**Record:** `TOOL-80` in [the tooling record](TODO/tooling.md). Clients can see when a worker will release its slot and export checkpoints. Standalone environments support a fork or an owned draft.
+**Deployed:** Temporary environments only. The live checks verified deletion.
+
+### 2026-12-15T10:45:38Z Report credential age and make idle refresh optional
+
+**Record:** `TOOL-78` in [the tooling record](TODO/tooling.md). Unknown dates and clock skew suppress rotation. Refresh checks inactivity again under the home lock.
+**Deployed:** Disposable credentials only. No live rotation.
+
+### 2026-12-15T10:45:38Z Check client protocols on an offline echo listener
+
+**Record:** `TOOL-77` in [the tooling record](TODO/tooling.md). The authenticated loopback route serves scripted replies and retry errors without upstream calls.
+**Deployed:** Two installed clients used temporary listeners. No service rollout.
+
+### 2026-12-15T10:45:38Z Check whole room batches and scope attachments
+
+**Record:** `TOOL-76` in [the tooling record](TODO/tooling.md). A malformed call stops the batch. A syntax repair keeps the original deadline. Uploads require an explicit destination.
+**Deployed:** Live attachment trials only. The correction tests used fixtures.
+
+### 2026-12-15T10:45:38Z Account for both sides of an optional worker race
+
+**Record:** `TOOL-75` in [the tooling record](TODO/tooling.md). Eligible slow requests can use one spare from the same account. Usage retains both costs and counts one answer.
+**Deployed:** Scripted trials only. No paid race.
+
+### 2026-12-15T10:45:38Z Keep conversations bound to their Dot pool member
+
+**Record:** `TOOL-74` in [the tooling record](TODO/tooling.md). Pools require consent to share history. A confirmed refusal before output can move portable work without changing providers.
+**Deployed:** One live acceptance followed a simulated refusal. No pool rollout.
+
+### 2026-12-15T10:45:38Z Serve Messages and token counts
+
+**Record:** `TOOL-73` in [the tooling record](TODO/tooling.md). The gateway handles buffered and streamed tool exchanges. Token estimates need no worker.
+**Deployed:** Temporary client and listener trials only.
+
+### 2026-12-15T10:45:38Z Keep media in conversation history
+
+**Record:** `TOOL-72` in [the tooling record](TODO/tooling.md). Image content and detail affect prefix matching. Replay preserves tool calls and replies together.
+**Deployed:** A live worker read two screenshots through a test adapter. No rollout.
+
+### 2026-12-15T10:45:38Z Capture managed outputs before release
+
+**Record:** `TOOL-71` in [the tooling record](TODO/tooling.md). MCP accepts binary inputs. Capture checks the worker generation and file digest before export.
+**Deployed:** A temporary worker rotated an image and stopped. No rollout.
+
+### 2026-12-15T10:45:38Z Send images on turns and tool replies
+
+**Record:** `TOOL-70` in [the tooling record](TODO/tooling.md). The worker transport keeps parts in order. Recovery checks completed image items before publication.
+**Deployed:** A live worker read two images. Generated output used fixtures.
+
+### 2026-12-15T10:45:38Z Validate media and restrict uploaded files
+
+**Record:** `TOOL-69` in [the tooling record](TODO/tooling.md). Bounded decoders handle documents and video. Files belong to a caller and account and expire.
+**Deployed:** A live worker read a rendered page. No service rollout.
+
+### 2026-12-15T10:45:38Z Report worker activity and support follow-up questions
+
+**Record:** `TOOL-68` in [the tooling record](TODO/tooling.md). Clients can follow progress, answer a question or steer a turn. The local `fleet` commands track stalls and bound automatic resume.
+**Deployed:** A temporary stdio client completed a question and answer. Fleet recovery used simulated processes.
+
+### 2026-12-15T10:45:38Z Expose failed batch members and reject stale saves
+
+**Record:** `TOOL-82` in [the tooling record](TODO/tooling.md). Wait, replay and result agree on partial failures. Close protects unread work. Staging checks readiness before a cold upload.
+**Deployed:** Live checks used temporary workers and checkout sources. No rollout.
+
+### 2026-12-15T10:45:38Z Recover interrupted requests and distinguish worker limits
+
+**Record:** `TOOL-67` in [the tooling record](TODO/tooling.md). Client instructions follow the available tools. Retry receipts protect against duplicate turns. Worker refusals stay separate from daily notices and billing windows.
+**Deployed:** Local process and loopback checks only. No replacement of live gateways.
+
 ### 2026-12-15T07:17:31Z Reconcile all 54 wave 1 findings
 
 **Record:** `TOOL-66` in [the tooling record](TODO/tooling.md). The fixes cover 12 areas. File transfers verify their target. Uncertain submissions cannot trigger automatic replay. Recovery distinguishes drafts from complete answers.

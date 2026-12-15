@@ -144,7 +144,8 @@ def test_wait_during_slow_backend(transport):
     active(team, "lost", orphan=True)
     started = threading.Event()
 
-    def recover(*args):
+    def recover(*args, images):
+        assert images is not None
         started.set()
         time.sleep(1.5)
         return None
@@ -201,7 +202,7 @@ def test_wait_during_result_write(transport, monkeypatch):
         return {"written": []}
 
     monkeypatch.setattr(team, "_save_result", save)
-    saving = submit(tool(1, "result", name="busy", save_to="out.txt"))
+    saving = submit(tool(1, "result", name="busy", turn=1, save_to="out.txt"))
     try:
         assert entered.wait(2)
         poll = submit(tool(2, "wait", names=["busy"], timeout_s=0.1, all=True))

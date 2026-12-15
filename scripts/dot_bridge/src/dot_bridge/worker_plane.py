@@ -21,7 +21,7 @@ import hashlib
 import json
 import logging
 import os
-import random
+import re
 import secrets
 import threading
 import time
@@ -37,6 +37,7 @@ from filelock import FileLock, Timeout
 from websockets.exceptions import WebSocketException
 
 from .analytics import _ensure_private_dir
+from .artifacts import FileScope
 from .asb import (
     CLOUD_BUILTIN_NAMESPACES,
     DEFAULT_APPROVAL_POLICY,
@@ -47,13 +48,17 @@ from .asb import (
     TURN_COMPLETED,
     AsbInvalidArgumentError,
     AsbTurnDriver,
+    Throttled,
     ToolCall,
     TurnEvent,
+    TurnInput,
     WorkerStartup,
     _validate_context_window,
     _validate_effort,
     alias_tool_name,
     auto_compact_limit,
+    check_generation_tool,
+    checked_input,
     classify_turn_error,
     note_drift,
     rejected_before_commit,
@@ -92,7 +97,7 @@ from .errors import (
 from .fileio import atomic_replace
 from .registry import process as bridge_env
 from .sessions import _atomic_write_json
-from .upstream import request_deadline
+from .upstream import backoff, request_deadline, retry_owner
 
 _log = logging.getLogger(__name__)
 
@@ -151,7 +156,8 @@ CONTEXT_RESET_RATIO = 0.6
 SUBAGENT_LIMIT_CONFIG: dict[str, Any] = {"agents": {"max_threads": 1, "max_depth": 1}}
 SUBAGENT_CLIENT_PREAMBLE = (
     "You run without a cloud environment. The client's tools are the only way to read or change files or to "
-    "run commands; never use built-in shell, exec, patch or environment tools. Never use the built-in "
+    "run commands; never execute on the worker itself. "
+    "Dispatcher transport for client calls is allowed. Never use the built-in "
     "collaboration or multi-agent tools (spawn_agent, send_message, wait_agent, followup_task, list_agents, "
     "interrupt_agent). Delegate only through a delegation tool the client provides; otherwise do the work yourself."
 )
@@ -438,6 +444,7 @@ def map_tools(
     skipped: list[str] = []
 
     def one(tool: dict[str, Any], namespace: str | None, server_ns: str | None) -> dict[str, Any] | None:
+        check_generation_tool(tool)
         kind = tool.get("type")
         if kind not in ("function", "custom"):
             skipped.append(str(kind))
@@ -674,6 +681,10 @@ class TurnHandle:
         return self._driver.text
 
     @property
+    def images(self) -> list[dict]:
+        return list(self._driver.generated.images)
+
+    @property
     def text_complete(self) -> bool:
         return self._driver.text_complete
 
@@ -726,7 +737,7 @@ class TurnHandle:
     def pending_tool_calls(self) -> list[ToolCall]:
         return self._driver.pending_tool_calls()
 
-    def submit_tool_output(self, request_id: str, output: str, *, success: bool = True) -> None:
+    def submit_tool_output(self, request_id: str, output: TurnInput, *, success: bool = True) -> None:
         self._driver.submit_tool_output(request_id, output, success=success)
 
     def interrupt(self) -> None:
@@ -734,6 +745,20 @@ class TurnHandle:
 
     def wait(self, timeout: float | None = None) -> str:
         return self._driver.wait(timeout)
+
+
+@contextmanager
+def _spare_budget(deadline, cancel):
+    """The hedge owns the deadline. A failed spare must never start a retry loop."""
+    if deadline is None:
+        yield
+        return
+    token = retry_owner.set(True)
+    try:
+        with request_deadline(deadline, cancel=cancel):
+            yield
+    finally:
+        retry_owner.reset(token)
 
 
 class WorkerSession:
@@ -805,6 +830,7 @@ class WorkerSession:
         self.last_used = pool.monotonic()
         self._lock = threading.Lock()
         self._turn: TurnHandle | None = None
+        self._starting_spare = False
         self._usage_baseline = None
 
     @property
@@ -1025,10 +1051,36 @@ class WorkerSession:
         self.pool.registry.update(self.key_hash, mark)
         return changed
 
+    def recover_existing(self, turn_id, answered=(), *, files: FileScope | None = None):
+        with self._lock:
+            if self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES:
+                if self._turn.turn_id == turn_id:
+                    if self._turn._driver.generated.files != files:
+                        raise BridgeError("Worker file scope changed.", code="worker_lost")
+                    return self._turn
+                raise BridgeError("A different turn is active.", code="busy")
+            driver = AsbTurnDriver(
+                self.pool.asb,
+                self.thread_id,
+                files=files,
+                drift_home=self.pool.home,
+                tool_resolver=self._resolve_tool,
+                tool_deadline_s=self.pool.tool_deadline_s,
+                turn_timeout_s=self.pool.turn_timeout_s,
+                on_finish=self._on_finish,
+            )
+            if self._turn is not None and self._turn.turn_id == turn_id:
+                driver.generated.reuse(self._turn._driver.generated)
+            self._turn = handle = TurnHandle(self, driver)
+        driver.recover_existing(turn_id, answered)
+        return handle
+
     def start_turn(
         self,
-        text: str,
+        text: TurnInput,
         *,
+        files: FileScope | None = None,
+        deadline: float | None = None,
         model: str,
         effort: str | None,
         client_policy: ClientToolPolicy | None = None,
@@ -1038,10 +1090,13 @@ class WorkerSession:
     ) -> TurnHandle:
         if not isinstance(model, str) or not model.strip():
             raise ValidationError("model is required.")
+        text = checked_input(text)
         norm_effort = _validate_effort(effort) if effort is not None else None
         driver = AsbTurnDriver(
             self.pool.asb,
             self.thread_id,
+            deadline=deadline,
+            files=files,
             drift_home=self.pool.home,
             tool_resolver=self._resolve_tool,
             tool_deadline_s=self.pool.tool_deadline_s,
@@ -1060,6 +1115,7 @@ class WorkerSession:
             if self._usage_baseline is not None:
                 driver.meter.baseline = dict(self._usage_baseline)
             self._turn = handle
+            self._starting_spare = False
         self.requested.update(model=model.strip(), effort=norm_effort)
         self.last_used = self.pool.monotonic()
         redundancy: dict[str, Any] = {}
@@ -1076,16 +1132,17 @@ class WorkerSession:
                 fields["developer_instructions"] = developer_instructions or self.turn_instructions
             first_dispatch = self.environment.mode == "managed" and self._mark_provisioning(True)
             try:
-                driver.start(
-                    text,
-                    model=model.strip(),
-                    effort=norm_effort,
-                    output_schema=output_schema,
-                    resume=True,
-                    cancel_event=cancel_event,
-                    **fields,
-                    **redundancy,
-                )
+                with _spare_budget(deadline, cancel_event):
+                    driver.start(
+                        text,
+                        model=model.strip(),
+                        effort=norm_effort,
+                        output_schema=output_schema,
+                        resume=True,
+                        cancel_event=cancel_event,
+                        **fields,
+                        **redundancy,
+                    )
             except BaseException as exc:
                 startup = worker_startup.get()
                 if first_dispatch and (rejected_before_commit(exc) or (startup and startup.submission == "rejected")):
@@ -1093,7 +1150,7 @@ class WorkerSession:
                 raise
         except UsageLimitExceededError as exc:
             self.pool._record(self, status="idle")
-            if self.route != ROUTE_CODEX_PREWARM and not isinstance(exc, DotWorkerLimitError):
+            if self.route != ROUTE_CODEX_PREWARM and not isinstance(exc, (DotWorkerLimitError, Throttled)):
                 raise DotWorkerLimitError(
                     str(exc),
                     method=exc.method,
@@ -1107,12 +1164,24 @@ class WorkerSession:
             self.pool._record(self, status="lost")
             raise
         self.pool._record(self, status="active")
+        # A short refusal can finish while start() is still publishing its handle.
+        if handle.status in TERMINAL_TURN_STATES:
+            self.pool._record(self, status="lost" if handle.error_code == "thread_not_found" else "idle")
         return handle
 
     def _on_finish(self, driver: AsbTurnDriver) -> None:
         """Rebuild `confirmed` for the turn that just ended, from server-side signals only."""
         self._usage_baseline = driver.meter.baseline if driver.status == TURN_COMPLETED and driver.meter.calls else None
         signals = driver.signals
+        if self._map_code(driver.error_code) == "dot_worker_limit":
+            from .dot_limits import remember
+
+            remember(
+                self.pool.home,
+                "dot_worker_limit",
+                getattr(driver.upstream_error, "retry_hint", None) or driver.error_message,
+                structured=getattr(driver.upstream_error, "codex_error_info", None),
+            )
         confirmed: dict[str, Any] = {
             "route": self.route,
             "isolation": self.isolation,
@@ -2074,7 +2143,7 @@ class WorkerPool:
         except (AuthError, UpstreamForbidden, UsageLimitExceededError):
             raise
         except BridgeError as exc:
-            if exc.code in ("worker_unavailable", "turn_timeout"):
+            if exc.code in ("worker_unavailable", "turn_timeout", "upstream_unavailable"):
                 raise
             raise StrategyFailed("Sources could not be listed.", code="discovery_" + exc.code) from exc
         startup = worker_startup.get()
@@ -2212,9 +2281,8 @@ class WorkerPool:
                         continue
                     if not env and transient_rpc(exc):
                         if retries < len(FORK_BACKOFF_S):
-                            jitter = random.uniform(0, 0.25) if startup else 0
-                            delay = max(FORK_BACKOFF_S[retries] + jitter, exc.retry_after or 0)
-                            if delay < startup_timeout(FORK_QUEUE_TIMEOUT_S):
+                            delay = backoff(0, exc.retry_after, base=FORK_BACKOFF_S[retries])
+                            if delay <= 10 and delay < startup_timeout(FORK_QUEUE_TIMEOUT_S):
                                 retries += 1
                                 if startup:
                                     if startup.stop.wait(delay):
@@ -2433,7 +2501,7 @@ class WorkerPool:
                 created = strategy(request)
             except UsageLimitExceededError as exc:
                 self._note_strategy(name, "failed", exc.code, [])
-                if isinstance(exc, DotWorkerLimitError):
+                if isinstance(exc, (DotWorkerLimitError, Throttled)):
                     raise
                 raise DotWorkerLimitError(
                     str(exc),
@@ -2607,15 +2675,14 @@ class WorkerPool:
                 return attempt
             except (AsbInvalidArgumentError, ThreadNotFoundError, RpcUnavailableError, UsageLimitExceededError):
                 raise
-            except AsbRpcError:
-                if attempt >= UPDATE_CONFIG_ATTEMPTS:
+            except AsbRpcError as exc:
+                if retry_owner.get() or attempt >= UPDATE_CONFIG_ATTEMPTS:
                     raise
-                delay = self.update_config_backoff_s * attempt
+                delay = backoff(attempt - 1, exc.retry_after, base=self.update_config_backoff_s)
                 startup = worker_startup.get()
                 if startup:
-                    delay *= random.uniform(1, 1.25)
                     startup.phase("verify", attempt + 1)
-                if delay >= startup_timeout(90):
+                if delay > 10 or delay >= startup_timeout(90):
                     raise
                 time.sleep(delay)
         raise AssertionError("unreachable")
@@ -2821,7 +2888,7 @@ class WorkerPool:
         counted = sum(1 for s in self._sessions.values() if not s.awaiting_tools) + self._reserved
         return counted, len(self._sessions) + self._reserved
 
-    def _reserve_slot(self, key: str) -> None:
+    def _reserve_slot(self, key: str, *, evict=True) -> None:
         with self._lock:
             if key in self._sessions:
                 return
@@ -2829,8 +2896,12 @@ class WorkerPool:
             if counted < self.max_workers and live < self.max_workers * HARD_CAP_FACTOR:
                 self._reserved += 1
                 return
+            if not evict:
+                raise BridgeError("No free worker slot.", code="busy")
             victim, victim_lock = None, None
-            for cand in sorted((s for s in self._sessions.values() if not s.busy), key=lambda s: s.last_used):
+            for cand in sorted(
+                (s for s in self._sessions.values() if not s.busy and not s._starting_spare), key=lambda s: s.last_used
+            ):
                 # Its key lock keeps a concurrent acquire of that key from adopting it mid-archive.
                 cand_lock = self._key_locks.setdefault(cand.key, threading.Lock())
                 if cand_lock.acquire(blocking=False):
@@ -2866,6 +2937,7 @@ class WorkerPool:
         base_instructions: str | None = None,
         environment: EnvironmentSpec | None = None,
         binding: dict[str, Any] | None = None,
+        _spare_for: WorkerSession | None = None,
     ) -> WorkerSession:
         """Bind `key` to a worker. `base_instructions` reach only Prewarm-created threads (forks keep the Dot's).
 
@@ -2899,6 +2971,12 @@ class WorkerPool:
         with self._key_lock(key), self._acquisition_lock(khash):
             with self._lock:
                 session = self._sessions.get(key)
+                if _spare_for is not None and (
+                    self._closing or session is not None or self._sessions.get(_spare_for.key) is not _spare_for
+                ):
+                    raise BridgeError("Spare unavailable.", code="busy")
+            if session is not None and session._starting_spare:
+                raise BridgeError("This spare is reserved.", code="busy")
             if binding is not None:
                 self._check_binding(self._row(khash), binding)
             if session is None and not fresh:
@@ -2957,6 +3035,8 @@ class WorkerPool:
                     return session
             else:
                 previous = self._row(khash)
+                if _spare_for is not None and previous is not None:
+                    raise BridgeError("Spare key already used.", code="busy")
                 generation = int(previous.get("generation") or 0) + 1 if previous else 1
                 if previous and previous.get("status") in ("archiving", "archive_failed"):
                     raise BridgeError("Worker cleanup in progress.", code="busy")
@@ -2976,9 +3056,20 @@ class WorkerPool:
             spare = (
                 self._pop_spare(window) if origin == "fork" and not base_instructions and not env.own_tools else None
             )
+            if _spare_for is not None and (
+                spare is None
+                or spare[0].isolation != "isolated"
+                or not spare[0].archive_on_release
+                or spare[0].strategy not in ("fork", "fork_full")
+                or spare[0].environment_config
+                or spare[0].thread_id == _spare_for.thread_id
+            ):
+                if spare is not None:
+                    self._return_spare(window, spare)
+                raise BridgeError("No matching Dot spare.", code="busy")
             gate = self._managed_gate(khash) if env.mode == "managed" else None
             try:
-                self._reserve_slot(key)
+                self._reserve_slot(key, evict=_spare_for is None)
             except BaseException:
                 if spare is not None:
                     self._return_spare(window, spare)
@@ -2988,6 +3079,8 @@ class WorkerPool:
             try:
                 created = self._lease_spare(spare, specs, developer_instructions) if spare else None
                 if created is None:
+                    if _spare_for is not None:
+                        raise BridgeError("Dot spare unavailable.", code="busy")
                     created = self._create(
                         origin,
                         model=model.strip(),
@@ -3043,6 +3136,7 @@ class WorkerPool:
                 subagents=created.subagents,
                 environment=env,
             )
+            session._starting_spare = _spare_for is not None
             if created.inherited_turns == 0:
                 # Only a freshly verified empty fork has a known zero total.
                 session._usage_baseline = {}
@@ -3128,7 +3222,7 @@ class WorkerPool:
             with self._lock:
                 self._reserved -= 1
                 self._sessions[key] = session
-            if origin == "fork" and created.isolation == "isolated" and not env.own_tools:
+            if _spare_for is None and origin == "fork" and created.isolation == "isolated" and not env.own_tools:
                 self._schedule_refill(window, model.strip())
             return session
 
@@ -3469,6 +3563,45 @@ class WorkerPool:
             # The archive already happened or is recorded as failed for gc; the row heals on next write.
             pass
         return final
+
+    def acquire_spare(
+        self, key: str, *, primary: WorkerSession, deadline: float, cancel: threading.Event
+    ) -> WorkerSession | None:
+        """Consume one warm same-pool fork. Never evict, adopt, refill or create on a miss."""
+        if (
+            not re.fullmatch(r"gw1:hedge:[0-9a-f]{32}", key)
+            or primary.pool is not self
+            or primary.route != ROUTE_DOT_WORKER
+            or primary.strategy not in ("fork", "fork_full")
+            or primary.isolation != "isolated"
+            or primary.environment.mode != "none"
+            or primary.tool_meta
+            or primary.requested.get("base_instructions")
+            or primary.requested.get("skipped_tools")
+            or cancel.is_set()
+            or not time.monotonic() < deadline
+        ):
+            return None
+        try:
+            with _spare_budget(deadline, cancel):
+                session = self.acquire(
+                    key,
+                    model=primary.requested["model"],
+                    effort=primary.requested.get("effort"),
+                    context_window=primary.requested.get("context_window"),
+                    tools=[],
+                    developer_instructions=primary.client_instructions,
+                    fresh=True,
+                    _spare_for=primary,
+                )
+        except BridgeError as exc:
+            if exc.code in ("busy", "cancelled"):
+                return None
+            raise
+        if cancel.is_set() or time.monotonic() >= deadline or self._closing:
+            self.release(key, binding=session.binding())
+            return None
+        return session
 
     def _lease_spare(
         self, spare: tuple[Created, str], specs: list[dict[str, Any]], developer_instructions: str | None

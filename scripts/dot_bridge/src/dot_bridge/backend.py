@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import datetime as dt
 import email.utils
+import hashlib
+import json
 import mimetypes
 import os
-import random
 import re
 import stat
 import tempfile
@@ -25,7 +26,7 @@ import urllib.parse
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -43,7 +44,10 @@ from .runtime_env import (
     make_httpx_client,
     resolve_iana_timezone,
 )
-from .upstream import RetryBudget, check_status, record_failure, request_deadline
+from .upstream import RetryBudget, backoff, check_status, guarded, record_failure, request_deadline, retry_owner
+
+if TYPE_CHECKING:
+    from .artifacts import Artifact
 
 DEFAULT_BASE_URL: str = wire.default_value("backend.base_url")
 DEFAULT_TIMEOUT = 30.0
@@ -516,6 +520,7 @@ class DotsBackendClient:
             headers.update(extra)
         return headers, creds.access_token
 
+    @guarded("rest")
     def request_json(
         self,
         method: str,
@@ -539,6 +544,7 @@ class DotsBackendClient:
         # A room send is reconciled by request_id, never replayed blindly.
         room_send = method.upper() == "POST" and bool(_ROOM_MESSAGES_RE.match(path))
         room_call = path.startswith("/messaging/rooms/")
+        max_retries = 0 if retry_owner.get() else self.max_retries
         attempt = 0
 
         while True:
@@ -555,7 +561,7 @@ class DotsBackendClient:
                     files=files,
                     headers=headers,
                     timeout=budget.remaining(),
-                    **({"follow_redirects": False} if (starting_thread or room_send) else {}),
+                    **({"follow_redirects": False} if (starting_thread or room_send or files is not None) else {}),
                 )
             except httpx.HTTPError as exc:
                 if starting_thread:
@@ -569,7 +575,7 @@ class DotsBackendClient:
                     error = BackendError(f"{method} {shown} timed out ({type(exc).__name__}).", status_code=504)
                 else:
                     error = BackendError(f"Could not reach ChatGPT ({method} {shown}): {type(exc).__name__}")
-                if attempt >= self.max_retries:
+                if attempt >= max_retries:
                     if error.status_code == 504 and budget.first:
                         raise budget.first from exc
                     raise error from exc
@@ -628,7 +634,7 @@ class DotsBackendClient:
                         status_code=resp.status_code,
                         retry_after=retry_after,
                     )
-                if starting_thread or attempt >= self.max_retries:
+                if starting_thread or attempt >= max_retries:
                     if resp.status_code in (408, 504) and budget.first:
                         raise budget.first
                     raise error
@@ -665,11 +671,7 @@ class DotsBackendClient:
 
     @staticmethod
     def _backoff_delay(attempt: int, *, retry_after: float | None = None) -> float:
-        if retry_after is not None:
-            return retry_after
-        base = min(float(2**attempt), MAX_BACKOFF_SECONDS)
-        delay = base * (0.7 + random.random() * 0.6)
-        return min(delay, MAX_BACKOFF_SECONDS)
+        return backoff(attempt, retry_after, base=1, cap=MAX_BACKOFF_SECONDS)
 
     # --- Dots (/tbo) ---
 
@@ -973,6 +975,7 @@ class DotsBackendClient:
         reply_to: str | None = None,
         reply_target: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        expected_room_id: str | None = None,
         idempotency_token: str | None = None,
     ) -> dict[str, Any]:
         clean_text = text.strip()
@@ -985,6 +988,8 @@ class DotsBackendClient:
         if not clean_text and not att_list:
             raise ValidationError("Either text or attachments must be provided.")
         dot, room_id = self.resolve_dot(dot_name)
+        if expected_room_id is not None and room_id != expected_room_id:
+            raise ValidationError("Room destination changed before sending.")
         token = idempotency_token.strip() if isinstance(idempotency_token, str) and idempotency_token.strip() else None
         req_id = request_id_for_token(token) if token else str(uuid.uuid4())
         idem = token or req_id
@@ -1127,32 +1132,111 @@ class DotsBackendClient:
             raise ValidationError(f"File exceeds max upload size ({len(raw_bytes)} > {bounded_max} bytes): {src.name}")
         mime_type = mimetypes.guess_type(src.name)[0] or "application/octet-stream"
         dot, room_id = self.resolve_dot(dot_name)
+        return self._upload_bytes(dot, room_id, src.name, raw_bytes, mime_type)
+
+    def upload_room_attachment(self, dot_id: str, room_id: str, artifact: Artifact) -> dict[str, str]:
+        """Upload an already validated snapshot to the pinned room without staging a host file."""
+        dot, current = self.resolve_dot(dot_id)
+        if current != room_id or dot.get("id") != dot_id:
+            raise ValidationError("Room attachment destination changed before upload.")
+        receipt = self._upload_bytes(dot, room_id, artifact.metadata()["filename"], artifact.data, artifact.mime)
+        return receipt["attachment"]
+
+    def _upload_bytes(self, dot: dict, room_id: str, filename: str, raw_bytes: bytes, mime_type: str) -> dict:
         room_q = urllib.parse.quote(room_id, safe="")
         reserve = self.request_json(
             "POST",
             f"/messaging/rooms/{room_q}/files/uploads",
-            json_body={"filename": src.name, "mime_type": mime_type, "size": len(raw_bytes)},
+            json_body={
+                "upload_id": str(uuid.uuid4()),
+                "name": filename,
+                "mime_type": mime_type,
+                "size": len(raw_bytes),
+                "content_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+            },
         )
+        if not isinstance(reserve, dict) or reserve.get("room_id", room_id) != room_id:
+            raise BackendError("Invalid room upload reservation.")
         upload_id = reserve.get("upload_id") or reserve.get("id")
-        if not upload_id:
+        if not isinstance(upload_id, str) or not upload_id.strip() or upload_id in (".", ".."):
             raise BackendError("File upload reservation did not return upload_id.")
         completed = self.request_json(
             "POST",
             f"/messaging/rooms/{room_q}/files/uploads/{urllib.parse.quote(str(upload_id), safe='')}/complete",
-            files={"file": (src.name, raw_bytes, mime_type)},
+            files={"file": (filename, raw_bytes, mime_type)},
         )
+        if not isinstance(completed, dict) or completed.get("room_id", room_id) != room_id:
+            raise BackendError("Invalid room upload completion.")
         file_id = completed.get("file_id") or completed.get("id") or reserve.get("file_id")
+        if not isinstance(file_id, str) or not file_id.strip():
+            raise BackendError("Room upload did not return a file ID.")
         return {
             "dot": dot.get("display_name"),
             "room_id": room_id,
             "upload_id": upload_id,
             "file_id": file_id,
-            "filename": src.name,
+            "filename": filename,
             "mime_type": mime_type,
             "size": len(raw_bytes),
             "attachment": {"type": "file", "file_id": file_id},
         }
 
+    @staticmethod
+    def _download_asset(metadata: bytes, file_id: str, dest: Path, limit: int, budget: RetryBudget) -> tuple[int, str]:
+        """Fetch a room file receipt without forwarding backend auth, cookies or redirects."""
+        from .media import _PinnedHTTPS
+
+        try:
+            item = json.loads(metadata)
+            if not isinstance(item, dict) or item.get("file_id") != file_id:
+                raise ValueError
+            url = item["download_url"]
+            if not isinstance(url, str) or len(url) > 8192 or "\\" in url or any(ord(c) <= 32 for c in url):
+                raise ValueError
+            target = urllib.parse.urlsplit(url)
+            if (
+                target.scheme != "https"
+                or target.port not in (443, None)
+                or target.username is not None
+                or not target.hostname
+                or not target.hostname.endswith(".oaiusercontent.com")
+                or target.fragment
+                or "%" in target.netloc
+            ):
+                raise ValueError
+            conn = _PinnedHTTPS(target.hostname, budget.deadline)
+            try:
+                path = target.path or "/"
+                if target.query:
+                    path += "?" + target.query
+                conn.request("GET", path, headers={"Accept-Encoding": "identity"})
+                with conn.getresponse() as response:
+                    if response.status != 200 or response.getheader("Content-Encoding", "identity") != "identity":
+                        raise BackendError("Room file unavailable.", status_code=response.status)
+                    if response.length is not None and response.length > limit:
+                        raise ValidationError("Remote file exceeds max download size.")
+                    written = 0
+                    with dest.open("wb") as stream:
+                        while True:
+                            budget.remaining()
+                            chunk = response.read1(min(65536, limit - written + 1))
+                            if not chunk:
+                                if response.length:
+                                    raise BackendError("Room file download incomplete.")
+                                return written, response.getheader("Content-Type", "application/octet-stream")
+                            written += len(chunk)
+                            if written > limit:
+                                raise ValidationError("Remote file exceeds max download size.")
+                            stream.write(chunk)
+            finally:
+                conn.finish()
+        except (ValidationError, BackendError):
+            raise
+        except Exception:
+            # Transport exceptions may contain signed query parameters.
+            raise BackendError("Invalid or unavailable room download.") from None
+
+    @guarded("download")
     def download_file(
         self,
         file_id: str,
@@ -1184,57 +1268,78 @@ class DotsBackendClient:
         tmp_path = Path(tmp_name)
         budget = RetryBudget(self.timeout, None)
         refreshed = False
+        max_retries = 0 if retry_owner.get() else self.max_retries
         attempt = 0
 
         try:
             while True:
                 with request_deadline(budget.deadline):
                     headers, used_token = self._headers(content_type=None, extra={"Accept": "*/*"})
-                with self._client.stream("GET", url, headers=headers, timeout=budget.remaining()) as resp:
-                    check_status(self.auth, resp)
-                    if resp.status_code == 401 and not refreshed:
-                        refreshed = True
-                        with request_deadline(budget.deadline):
-                            self.auth.refresh(previous_access_token=used_token)
-                        continue
-                    if resp.status_code in (408, 429, 500, 502, 503, 504) and attempt < self.max_retries:
-                        retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-                        error = BackendError(
-                            f"File download failed with HTTP {resp.status_code}",
-                            status_code=resp.status_code,
-                            retry_after=retry_after,
-                        )
-                        budget.retry(error, self._backoff_delay(attempt, retry_after=retry_after), self._sleep)
-                        attempt += 1
-                        continue
-                    if resp.status_code != 200:
-                        raise BackendError(
-                            f"File download failed with HTTP {resp.status_code}",
-                            status_code=resp.status_code,
-                        )
-                    content_len = resp.headers.get("Content-Length")
-                    if content_len and content_len.isdigit() and int(content_len) > bounded_max:
-                        raise ValidationError(
-                            f"Remote file exceeds max download size ({content_len} > {bounded_max} bytes)."
-                        )
-                    written = 0
-                    with tmp_path.open("wb") as out_f:
-                        for chunk in resp.iter_bytes(chunk_size=65536):
-                            written += len(chunk)
-                            if written > bounded_max:
+                try:
+                    with self._client.stream(
+                        "GET", url, headers=headers, timeout=budget.remaining(), follow_redirects=False
+                    ) as resp:
+                        check_status(self.auth, resp)
+                        if resp.status_code == 401 and not refreshed:
+                            refreshed = True
+                            with request_deadline(budget.deadline):
+                                self.auth.refresh(previous_access_token=used_token)
+                            continue
+                        if resp.status_code in (408, 429, 500, 502, 503, 504) and attempt < max_retries:
+                            retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+                            error = BackendError(
+                                f"File download failed with HTTP {resp.status_code}",
+                                status_code=resp.status_code,
+                                retry_after=retry_after,
+                            )
+                            budget.retry(error, self._backoff_delay(attempt, retry_after=retry_after), self._sleep)
+                            attempt += 1
+                            continue
+                        if resp.status_code != 200:
+                            raise BackendError(
+                                f"File download failed with HTTP {resp.status_code}",
+                                status_code=resp.status_code,
+                            )
+                        content_type = resp.headers.get("Content-Type", "")
+                        if content_type.partition(";")[0].strip().lower() == "application/json":
+                            metadata = bytearray()
+                            for chunk in resp.iter_bytes(chunk_size=65536):
+                                if len(metadata) + len(chunk) > 65536:
+                                    raise BackendError("Oversized room file metadata.")
+                                metadata.extend(chunk)
+                            written, content_type = self._download_asset(
+                                bytes(metadata), file_id, tmp_path, bounded_max, budget
+                            )
+                        else:
+                            content_len = resp.headers.get("Content-Length")
+                            if content_len and content_len.isdigit() and int(content_len) > bounded_max:
                                 raise ValidationError(
-                                    f"Download aborted: exceeded max download size ({bounded_max} bytes)."
+                                    f"Remote file exceeds max download size ({content_len} > {bounded_max} bytes)."
                                 )
-                            out_f.write(chunk)
-                    atomic_replace(tmp_path, dest)
-                    return {
-                        "dot": dot.get("display_name"),
-                        "room_id": room_id,
-                        "file_id": file_id,
-                        "path": str(dest),
-                        "bytes": written,
-                        "content_type": resp.headers.get("Content-Type"),
-                    }
+                            written = 0
+                            with tmp_path.open("wb") as out_f:
+                                for chunk in resp.iter_bytes(chunk_size=65536):
+                                    written += len(chunk)
+                                    if written > bounded_max:
+                                        raise ValidationError(
+                                            f"Download aborted: exceeded max download size ({bounded_max} bytes)."
+                                        )
+                                    out_f.write(chunk)
+                        atomic_replace(tmp_path, dest)
+                        return {
+                            "dot": dot.get("display_name"),
+                            "room_id": room_id,
+                            "file_id": file_id,
+                            "path": str(dest),
+                            "bytes": written,
+                            "content_type": content_type,
+                        }
+                except httpx.TransportError as exc:
+                    error = BackendError("Download stream interrupted.", status_code=504)
+                    if attempt >= max_retries:
+                        raise error from exc
+                    budget.retry(error, backoff(attempt), self._sleep)
+                    attempt += 1
         finally:
             if tmp_path.exists():
                 try:
