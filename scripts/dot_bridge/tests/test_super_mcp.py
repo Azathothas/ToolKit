@@ -46,6 +46,7 @@ def rig(tmp_path, monkeypatch):
     r.root.mkdir()
     r.ctx = SimpleNamespace(
         active=SimpleNamespace(name="work", codex_home=r.home),
+        codex_home=r.home,
         allow_cross_profile=False,
     )
     r.state = {
@@ -79,6 +80,7 @@ def rig(tmp_path, monkeypatch):
     )
     r.d = mcp.McpDispatcher(
         r.ctx,
+        tool_set="full",
         allowed_file_root=r.root,
         stdio_supervise=True,
     )
@@ -89,7 +91,7 @@ def rig(tmp_path, monkeypatch):
 def test_stdio_registration_and_execution(rig, monkeypatch, mode):
     r = rig
     root = r.root if mode == "explicit" else None
-    d = mcp.McpDispatcher(r.ctx, allowed_file_root=root)
+    d = mcp.McpDispatcher(r.ctx, tool_set="full", allowed_file_root=root)
     assert NAME not in d._tools
     original_tools = d._tools
     if mode == "env":
@@ -137,8 +139,8 @@ def test_stdio_registration_and_execution(rig, monkeypatch, mode):
 def test_transport_isolation_and_invocation_gates(rig, monkeypatch):
     r = rig
     monkeypatch.setenv("DOT_BRIDGE_WORKSPACE_ROOT", str(r.root))
-    http = mcp.McpDispatcher(r.ctx, allowed_file_root=r.root)
-    unrooted = mcp.McpDispatcher(r.ctx, stdio_supervise=True)
+    http = mcp.McpDispatcher(r.ctx, tool_set="full", allowed_file_root=r.root)
+    unrooted = mcp.McpDispatcher(r.ctx, tool_set="full", stdio_supervise=True)
     for d, override in ((http, None), (unrooted, None), (r.d, r.ctx)):
         assert NAME not in listed(d.handle_message(LIST, profile_override=override))
         reply = d.handle_message(request(RUN), profile_override=override)

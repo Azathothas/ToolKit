@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: 0BSD
+"""Drift mutations use real readers and isolated client homes."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from dot_bridge import agent_spec, cli, doc_spec, docs, documentation
+from dot_bridge.doc_audit import audit, python_references, script_references
+from dot_bridge.doc_examples import bind_profiles, citations, examples, validate_call
+from dot_bridge.errors import ValidationError
+from dot_bridge.mcp_stdio import McpDispatcher
+from dot_bridge.profiles import ProfileContext
+
+
+@pytest.fixture(scope="module")
+def spec():
+    return doc_spec.extract()
+
+
+def test_reference_bytes_and_coverage():
+    assert docs.run().startswith("Bridge coverage 100%")
+
+
+def test_unregistered_flag(monkeypatch, spec):
+    from dataclasses import replace
+
+    original = cli._build_parser
+
+    def changed():
+        parser = original()
+        branches = dict((name, child) for name, child, _ in doc_spec.walk(parser))
+        branches["tailnet ssh"].add_argument("--undocumented")
+        return parser
+
+    monkeypatch.setattr(cli, "_build_parser", changed)
+    with pytest.raises(ValueError, match="tailnet ssh.*undocumented"):
+        audit(replace(spec, cli=doc_spec.commands()))
+
+
+def test_new_mcp_tool(monkeypatch):
+    original = doc_spec.listings
+
+    def changed():
+        mode, ads = next(original())
+        yield mode, [*ads, {"name": "agent_undocumented"}]
+
+    monkeypatch.setattr(doc_spec, "listings", changed)
+    with pytest.raises(ValueError, match="missing skill for agent_undocumented"):
+        doc_spec.tools()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import os as o; o.getenv('NEW')",
+        "from os import environ as foo; foo['NEW']",
+        "values=os.environ; values.pop('NEW')",
+        "'NEW' in os.environ",
+        "bridge_env.get('UNLISTED_DOCS_INPUT')",
+    ],
+)
+def test_environment_bypass(code):
+    with pytest.raises((ValueError, KeyError), match="nregistered environment"):
+        python_references(code)
+
+
+@pytest.mark.parametrize(
+    ("suffix", "code"), [(".sh", "echo $NEW_KEY"), (".ps1", "$env:NEW_KEY"), (".cmd", "echo %NEW_KEY%")]
+)
+def test_script_input_changes_surface(suffix, code):
+    assert "NEW_KEY" in script_references(code, suffix)
+
+
+@pytest.mark.parametrize("change", ["duplicate", "orphan", "nested", "missing", "unknown"])
+def test_marker_structure(change):
+    a = "<!-- bridge-docs:begin mcp -->\n"
+    z = "<!-- bridge-docs:end mcp -->\n"
+    damaged = {
+        "duplicate": (a + z) * 2,
+        "orphan": z,
+        "nested": a + a + z + z,
+        "missing": a,
+        "unknown": (a + z).replace("mcp", "new"),
+    }
+    with pytest.raises(ValueError, match="marker"):
+        docs.sections(damaged[change], {"mcp": "body"})
+
+
+def test_manual_edit_and_deleted_skill_line(tmp_path, spec):
+    path = tmp_path / "README.md"
+    damaged = "<!-- bridge-docs:begin mcp -->\nhand edit\n<!-- bridge-docs:end mcp -->\n"
+    path.write_bytes(damaged.encode())
+    with pytest.raises(ValueError, match="Stale generated"):
+        docs.compare(path, docs.sections(damaged, {"mcp": "actual"}))
+    skill = dict(docs.skills(spec))[docs.SKILLS / "dot-bridge-cloud/SKILL.md"]
+    copy = tmp_path / "SKILL.md"
+    copy.write_bytes(skill.replace("dot_bridge tailnet ssh --worker NAME -- hostname\n", "").encode())
+    with pytest.raises(ValueError, match="SKILL.md"):
+        docs.compare(copy, skill)
+
+
+@pytest.mark.parametrize("text", ["[missing](absent.py)", "`scripts/dot_bridge/absent.py`", "`absent.ps1`"])
+def test_missing_citation(text):
+    with pytest.raises(ValueError, match="Missing path"):
+        citations(docs.BRIDGE / "README.md", text)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        "tailnet scp --worker test -- a b",
+        "gateway start --owner-only",
+        "project run x review --plane subagent --workspace read --allow-codex-credits --workspace-root /work",
+        "workers close",
+        "tailnet ssh --worker test --bad-flag",
+    ],
+)
+def test_bad_examples(spec, argv):
+    with pytest.raises(ValueError):
+        examples(f"```sh\ndot_bridge {argv}\n```\n", spec, set())
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "agent_result(extract_files=true)",
+        "dot_delegate(wait=false)",
+        "agent_send(name='x',message='test',partial=true)",
+    ],
+)
+def test_mcp_example_schema(spec, call):
+    with pytest.raises(ValidationError):
+        validate_call(call, spec)
+
+
+def test_profile_binds_without_dispatch():
+    bind_profiles({"cg_profile demo -DryRun", "cg_profile install -Profile alpha,beta -WhatIf"})
+    with pytest.raises(ValueError, match="Profile example"):
+        bind_profiles({"cg_profile list -Profile demo"})
+
+
+@pytest.mark.parametrize("wait", [1, 30, 31, 120, 121])
+def test_effective_wait(tmp_path, wait):
+    ctx = ProfileContext("docs", tmp_path, "docs")
+    if wait == 121:
+        with pytest.raises(ValidationError):
+            McpDispatcher(ctx, max_wait_seconds=wait)
+        return
+    server = McpDispatcher(ctx, max_wait_seconds=wait)
+    assert server.team.max_wait == min(wait, 30)
+    assert docs.INDEX in agent_spec.server_instructions(allow_codex_credits=False, max_wait=wait, page_chars=6000)
+    server.close()
+
+
+def test_legacy_conflicts_and_idempotence(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    documentation.refresh(home, preview=True)
+    assert not home.exists()
+    home.mkdir()
+    hint = home / "AGENTS.md"
+    prefix = b"\xef\xbb\xbfuser\r\n"
+    hint.write_bytes(prefix + documentation.LEGACY_HINT.replace("\n", "\r\n").encode() + b"end\r\n")
+    documentation.refresh(home)
+    assert hint.read_bytes().startswith(prefix) and hint.read_bytes().endswith(b"end\r\n")
+    key = "skills/dot-bridge/SKILL.md"
+    path = home / key
+    before = path.stat().st_mtime_ns
+    assert all(row["action"] == "none" for row in documentation.refresh(home).values())
+    assert path.stat().st_mtime_ns == before
+    newer = documentation.bundle()
+    newer[key] = documentation.stamped("---\nname: dot-bridge\n---\nNew body\n")
+    monkeypatch.setattr(documentation, "bundle", lambda target: newer)
+    assert documentation.inspect_docs(home)[key]["status"] == "stale"
+    documentation.refresh(home)
+    assert path.read_text() == newer[key]
+    path.write_text(path.read_text() + "mine")
+    assert documentation.refresh(home)[key]["status"] == "modified"
+    assert path.read_text().endswith("mine")
+    hint.write_text("<!-- dot_bridge:begin -->\n")
+    assert "malformed" in documentation.refresh(home)["AGENTS.md"]["problem"]
+
+
+def test_retry_interrupted_install(tmp_path, monkeypatch):
+    original = Path.replace
+
+    def fail(self, target):
+        if target.name == "docs.json":
+            raise OSError("interruption")
+        return original(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail)
+        with pytest.raises(ValidationError, match="interruption"):
+            documentation.refresh(tmp_path)
+    assert (tmp_path / ".dot_bridge/docs.pending").exists()
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(documentation.refresh, [tmp_path] * 3))
+    assert not (tmp_path / ".dot_bridge/docs.pending").exists()
+    assert len(json.loads((tmp_path / ".dot_bridge/docs.json").read_bytes())) == 6
+    assert all(r["status"] == "current" for r in documentation.inspect_docs(tmp_path).values())
+
+
+@pytest.mark.parametrize("target", ["codex", "agents", "claude-code"])
+def test_legacy_targets_upgrade_without_touching_other_homes(tmp_path, target, monkeypatch):
+    import hashlib
+
+    root = tmp_path / target
+    key = "skills/dot-bridge/SKILL.md"
+    dest = root / key
+    dest.parent.mkdir(parents=True)
+    old = "recognized legacy version\n"
+    dest.write_bytes(old.replace("\n", "\r\n").encode())
+    monkeypatch.setattr(documentation, "LEGACY", (hashlib.sha256(old.encode()).hexdigest(),))
+    assert documentation.inspect_docs(root, target)[key]["status"] == "stale"
+    assert documentation.refresh(root, target, preview=True)[key]["action"] == "replace"
+    assert dest.read_text() == old
+    documentation.refresh(root, target)
+    assert all(v["status"] == "current" for v in documentation.inspect_docs(root, target).values())
+    assert len(list(root.glob("skills/*/SKILL.md"))) == 5
+    assert list(tmp_path.iterdir()) == [root]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        'class Refusal:\n    code="new_code"',
+        'return {"nested":{"error_code":"unlisted" if wrong else "invalid_argument"}}',
+        'Path("another-state.json").write_text(data)',
+    ],
+)
+def test_unregistered_emission_or_path(monkeypatch, spec, change):
+    from dot_bridge import doc_audit
+
+    original = Path.read_text
+
+    def mutated(path, *args, **kwargs):
+        text = original(path, *args, **kwargs)
+        if path == doc_audit.HERE / "profiles.py":
+            return text + "\n" + change + "\n"
+        return text
+
+    monkeypatch.setattr(Path, "read_text", mutated)
+    with pytest.raises(ValueError, match="profiles.py"):
+        audit(spec)

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import socket
-import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -104,15 +103,15 @@ def test_auth_prefers_codex_app_server_refresh_before_direct_oauth(
 
     calls: list[list[str]] = []
 
-    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        calls.append(cmd)
-        assert kwargs["env"]["CODEX_HOME"] == str(home)
-        assert "account/read" in kwargs["input_text"]
+    def fake_rpc(argv: list[str], *, env: dict[str, str], requests: list[dict[str, Any]], timeout: float):
+        calls.append(argv)
+        assert env["CODEX_HOME"] == str(home)
+        assert [r.get("method") for r in requests] == ["initialize", "initialized", "account/read"]
         # Simulate codex app-server updating auth.json with fresh JWT.
         write_auth_json(home, account_id="acct-exp", exp=int(time.time() + 3600))
-        return subprocess.CompletedProcess(cmd, 0, stdout='{"id":2,"result":{}}\n', stderr="")
+        return {1: {"id": 1, "result": {}}, 2: {"id": 2, "result": {"account": {"type": "chatgpt"}}}}
 
-    monkeypatch.setattr("dot_bridge.auth.run_subprocess_tree_safe", fake_run)
+    monkeypatch.setattr("dot_bridge.auth.run_app_server_rpc", fake_rpc)
     mgr = AuthManager(home, codex_bin="fake-codex", allow_direct_refresh=False)
     refreshed = mgr.read(refresh_if_expired=True)
     assert len(calls) == 1
@@ -125,10 +124,10 @@ def test_auth_refuses_direct_oauth_when_codex_present_without_opt_in(
     home = tmp_path / "codex_no_direct"
     write_auth_json(home, account_id="acct-exp", exp=int(time.time() - 300))
 
-    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="failed")
+    def fake_rpc(argv: list[str], **kwargs: Any) -> dict[Any, Any]:
+        raise AuthError("codex app-server exited before answering account/read.", code="refresh_app_server_exited")
 
-    monkeypatch.setattr("dot_bridge.auth.run_subprocess_tree_safe", fake_run)
+    monkeypatch.setattr("dot_bridge.auth.run_app_server_rpc", fake_rpc)
     mgr = AuthManager(home, codex_bin="fake-codex", allow_direct_refresh=False)
     with pytest.raises(AuthError, match="allow-direct-refresh"):
         mgr.read(refresh_if_expired=True)

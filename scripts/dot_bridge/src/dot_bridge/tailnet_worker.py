@@ -1,0 +1,1257 @@
+# SPDX-License-Identifier: 0BSD
+"""Opt-in tailnet nodes for managed-container Dot workers (`agent_spawn ... environment=managed tailnet=true`,
+`dot_bridge tailnet join --worker KEY`).
+
+Lifecycle, all driven from this PC through agent-free EnvironmentService calls (no model turn sees a key):
+
+1. probe + install: the pinned tailbridge standalone (commit + sha256) installs a rootless, ephemeral,
+   userspace node under `$HOME/.dtn` with `--no-login`. It runs under `setsid -w`: the platform kills the
+   session of each ExecuteCommand about 1-2 minutes after it returns, so a daemon left in that session
+   dies (measured 2026-12-14; the killed processes stay as zombies because PID 1 never reaps).
+2. stock DERP over WebSocket: the egress proxy passes only WebSocket upgrades (`Upgrade: DERP` gets 426),
+   so `TS_DEBUG_DERP_WS_CLIENT=true` (tailbridge `--derp-ws-stock` when the pinned copy has it).
+3. rootless Tailscale SSH: the sandbox gives the process an empty supplementary group list while the
+   account database lists the primary group, and an unprivileged incubator may not call setgroups; an
+   `id -Gz` helper reports the real process groups (tailbridge does this itself when the pin has it).
+4. mint: a single-use, ephemeral, pre-authorized key for one tag, from an OAuth client whose secret file
+   is configured explicitly (`--tailscale-oauth-file` / `DOT_BRIDGE_TS_OAUTH_FILE`; there is no default).
+5. inject + join: EnvironmentService/WriteFile into a private directory, `tailscale up --auth-key=file:`,
+   the key file is removed in the same command (and by a detached timer if that command is cut short).
+6. health: the node reports Running with exactly the tag; this PC sees it online.
+7. teardown (close, gc, `tailnet leave`): logout + stop in the container, then the API deletes the device
+   and the bridge verifies a 404, no tagged device with that node id, and this PC no longer listing it.
+8. reaper: tagged devices offline for a while and not held by a live worker of this profile are deleted.
+
+Persisted state (the worker registry row's `tailnet` field) holds hashes only: no key, secret, tailnet
+name, address, node id or hostname is printed, logged or stored.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import secrets
+import shutil
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from filelock import FileLock, Timeout
+
+from .analytics import _ensure_private_dir
+from .cloud_env import EnvService
+from .errors import BridgeError, ValidationError, redact_text
+from .registry import process as bridge_env
+from .worker_plane import ACTIVE_STATES, WorkerRegistry
+
+TAG_DEFAULT = "tag:dot-cloud-workers"
+# PodUtils/pods b91b501: the head of PRs #14 and #15 (sealed-runner supervision under setsid, the rootless
+# SSH groups helper, --derp-ws-stock, cloud --auth-key-file), the `tailbridge` row of
+# cloud_worker/pins.tsv. Override both with DOT_BRIDGE_TAILBRIDGE_COMMIT and DOT_BRIDGE_TAILBRIDGE_SHA256.
+TAILBRIDGE_PINNED_REF = "b91b50123aabc66d5d3cee8f389f3b93fb571560"
+TAILBRIDGE_PINNED_SHA256 = "7a09bf9eb0848f5422499078823dfa15423090af9eb5c5fdba271bd6ce911f75"
+# PodUtils/pods main c8deb01 (v0.4.0-beta.25 / tailscale-ws-1.106.5.6), the `tailbridge-fallback` row: used
+# only when the primary cannot be fetched or verified; the bridge then adds its own workarounds (the DERP
+# WebSocket knob and the id helper). The join reports which pin it used.
+TAILBRIDGE_FALLBACK_PINNED_REF = "c8deb01374efc59e34ea66dbe5e7d4c2468f494e"
+TAILBRIDGE_FALLBACK_PINNED_SHA256 = "1fb93072b6bac3c9372dd7c5461f8588ac1534f86ad78d1da53bf68be46ed686"
+TAILBRIDGE_URL = "https://raw.githubusercontent.com/PodUtils/pods/{commit}/scripts/tailbridge"
+# Use stock Tailscale control unless the operator explicitly selects a relay.
+CONTROL_RELAY_DEFAULT = None
+API_BASE = "https://api.tailscale.com/api/v2"
+KEY_EXPIRY_S = 300
+JOIN_TIMEOUT_MS = 240_000
+INSTALL_TIMEOUT_MS = 420_000
+HEALTH_WAIT_S = 60.0
+# The reaper leaves a tagged device alone while it is this young or was seen this recently.
+REAP_GRACE_S = 600.0
+HASH_LEN = 16
+WINDOWS_CLI = r"C:\Program Files\Tailscale\tailscale.exe"
+STATES = ("joining", "joined", "failed", "left", "leave_unverified")
+# Reads of the node's status before an idempotent join decides the node is stale; a read that keeps
+# failing leaves the node alone (unknown is never treated as stale).
+STATUS_ATTEMPTS = 3
+STATUS_RETRY_S = 2.0
+# Join and leave for one worker are serialized by a per-worker file lock. A join holds it for the whole
+# install; a leave waits this long, then records a leave request that the join honours when it ends.
+JOIN_LOCK_WAIT_S = 5.0
+LEAVE_LOCK_WAIT_S = 15.0
+# Attempts to find the node this join created in the API listing (control may list it a moment late).
+OWNERSHIP_ATTEMPTS = 3
+
+# --- typed errors ---
+
+
+class TailnetUnavailable(BridgeError):
+    """Tailnet is not possible here (configuration, environment or egress); `details.reason` says why."""
+
+    code = "tailnet_unavailable"
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message or f"Tailnet unavailable: {reason}.", details={"reason": reason})
+        self.reason = reason
+
+
+class TailnetJoinFailed(BridgeError):
+    code = "tailnet_join_failed"
+
+    def __init__(self, step: str, message: str | None = None) -> None:
+        super().__init__(message or f"Tailnet join failed at step {step}.", details={"step": step})
+        self.step = step
+
+
+class TailnetLeaveUnverified(BridgeError):
+    code = "tailnet_leave_unverified"
+
+
+def sha(value: str, n: int = HASH_LEN) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:n]
+
+
+def _now_iso() -> str:
+    return dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z")
+
+
+def _parse_iso(value: Any) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+# --- configuration ---
+
+
+@dataclass(frozen=True)
+class TailnetConfig:
+    oauth_file: Path | None = None
+    tag: str = TAG_DEFAULT
+    tailbridge_commit: str = TAILBRIDGE_PINNED_REF
+    tailbridge_sha256: str = TAILBRIDGE_PINNED_SHA256
+    # None (or equal to the primary) disables the fallback.
+    fallback_commit: str | None = TAILBRIDGE_FALLBACK_PINNED_REF
+    fallback_sha256: str | None = TAILBRIDGE_FALLBACK_PINNED_SHA256
+    control_relay: str | None = CONTROL_RELAY_DEFAULT
+    tailscale_cli: str | None = None
+    ssh: str | None = None
+    derp_ws_stock: bool = True
+    key_expiry_s: int = KEY_EXPIRY_S
+
+    def __post_init__(self) -> None:
+        if not self.tag.startswith("tag:") or not all(c.isalnum() or c == "-" for c in self.tag[4:]):
+            raise ValidationError("The tailnet tag must look like tag:name.")
+        if len(self.tailbridge_commit) != 40 or not all(c in "0123456789abcdef" for c in self.tailbridge_commit):
+            raise ValidationError("DOT_BRIDGE_TAILBRIDGE_COMMIT must be a full 40-hex commit.")
+        if len(self.tailbridge_sha256) != 64 or not all(c in "0123456789abcdef" for c in self.tailbridge_sha256):
+            raise ValidationError("DOT_BRIDGE_TAILBRIDGE_SHA256 must be 64 lowercase hex characters.")
+        if bool(self.fallback_commit) != bool(self.fallback_sha256) or (
+            self.fallback_commit
+            and (
+                len(self.fallback_commit) != 40
+                or len(self.fallback_sha256 or "") != 64
+                or not all(c in "0123456789abcdef" for c in self.fallback_commit + (self.fallback_sha256 or ""))
+            )
+        ):
+            raise ValidationError("The tailbridge fallback pin needs a 40-hex commit and a 64-hex sha256.")
+        if self.control_relay and not self.control_relay.startswith("https://"):
+            raise ValidationError("The control relay must be an https:// URL.")
+        if not 60 <= int(self.key_expiry_s) <= 600:
+            raise ValidationError("The key expiry must be 60..600 seconds.")
+
+    @classmethod
+    def from_env(cls, oauth_file: str | Path | None = None, environ: dict[str, str] | None = None) -> TailnetConfig:
+        env = bridge_env if environ is None else environ
+        commit, digest = env.get("DOT_BRIDGE_TAILBRIDGE_COMMIT"), env.get("DOT_BRIDGE_TAILBRIDGE_SHA256")
+        if bool(commit) != bool(digest):
+            raise ValidationError("Set DOT_BRIDGE_TAILBRIDGE_COMMIT and DOT_BRIDGE_TAILBRIDGE_SHA256 together.")
+        relay = env.get("DOT_BRIDGE_TS_CONTROL_RELAY")
+        if relay is None and environ is None:
+            path = Path.home() / ".config" / "dot_bridge" / "control-relay"
+            try:
+                relay = path.read_text(encoding="utf-8-sig")
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise ValidationError("Cannot read the configured tailnet control relay.") from exc
+        relay = (relay or "").strip()
+        source = oauth_file or env.get("DOT_BRIDGE_TS_OAUTH_FILE") or None
+        return cls(
+            oauth_file=Path(source).expanduser() if source else None,
+            tag=env.get("DOT_BRIDGE_TS_TAG") or TAG_DEFAULT,
+            tailbridge_commit=(commit or TAILBRIDGE_PINNED_REF).lower(),
+            tailbridge_sha256=(digest or TAILBRIDGE_PINNED_SHA256).lower(),
+            control_relay=None if relay.lower() in ("", "off", "none") else relay,
+            tailscale_cli=env.get("DOT_BRIDGE_TAILSCALE_CLI") or None,
+            ssh=env.get("DOT_BRIDGE_SSH") or None,
+            derp_ws_stock=env.get("DOT_BRIDGE_TS_DERP_WS_STOCK", "1").strip().lower() not in ("0", "false", "off"),
+        )
+
+    @property
+    def tailbridge_url(self) -> str:
+        return TAILBRIDGE_URL.format(commit=self.tailbridge_commit)
+
+    @property
+    def fallback(self) -> tuple[str, str, str] | None:
+        """(commit, url, sha256) of the fallback pin, or None when there is none."""
+        if not self.fallback_commit or not self.fallback_sha256 or self.fallback_commit == self.tailbridge_commit:
+            return None
+        return self.fallback_commit, TAILBRIDGE_URL.format(commit=self.fallback_commit), self.fallback_sha256
+
+    def credentials(self) -> tuple[str, str]:
+        """(client_id, client_secret) from `key=value` lines. Never echoed; reasons only."""
+        if self.oauth_file is None:
+            raise TailnetUnavailable(
+                "oauth_file_not_configured",
+                "Tailnet unavailable: no OAuth client file. Pass --tailscale-oauth-file or set "
+                "DOT_BRIDGE_TS_OAUTH_FILE (client_id= and client_secret= lines).",
+            )
+        try:
+            raw = self.oauth_file.read_bytes()
+        except OSError:
+            raise TailnetUnavailable("oauth_file_unreadable") from None
+        try:
+            text = raw.decode("utf-8-sig")  # a BOM from Notepad is fine
+        except UnicodeDecodeError:
+            raise TailnetUnavailable(
+                "oauth_file_not_utf8", "Tailnet unavailable: the OAuth client file must be UTF-8 text."
+            ) from None
+        pairs = {
+            k.strip(): v
+            for k, v in (line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#"))
+        }
+        cid, secret = pairs.get("client_id", "").strip(), pairs.get("client_secret", "").strip()
+        if not cid or not secret:
+            raise TailnetUnavailable("oauth_file_invalid")
+        return cid, secret
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "oauth_file_configured": self.oauth_file is not None,
+            "tag": self.tag,
+            "tailbridge": {
+                "commit": self.tailbridge_commit[:12],
+                "sha256": self.tailbridge_sha256[:12],
+                "fallback": self.fallback[0][:12] if self.fallback else None,
+            },
+            # Whether a relay is set, never its address: a relay host can name the operator or the tailnet.
+            "control_relay_configured": bool(self.control_relay),
+            "derp_ws_stock": self.derp_ws_stock,
+            "key_expiry_s": self.key_expiry_s,
+        }
+
+
+# --- Tailscale API (OAuth client) ---
+
+Opener = Callable[..., Any]
+
+
+class TailscaleApi:
+    """The few API calls the lifecycle needs. Errors carry method, route and status only: never a body,
+    a key, a device id or the bearer token."""
+
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        *,
+        opener: Opener | None = None,
+        base: str = API_BASE,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._cid, self._secret = client_id, client_secret
+        self._open = opener or urllib.request.urlopen
+        self.base = base.rstrip("/")
+        self.clock = clock
+        self._bearer: str | None = None
+        self._bearer_until = 0.0
+
+    def _request(self, method: str, path: str, route: str, *, body: Any = None, form: bool = False, auth=True):
+        headers: dict[str, str] = {"Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = urllib.parse.urlencode(body).encode() if form else json.dumps(body).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
+        if auth:
+            headers["Authorization"] = "Bearer " + self._token()
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
+        try:
+            with self._open(req, timeout=30) as res:
+                raw = res.read() or b"{}"
+                return int(getattr(res, "status", 200)), json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            return int(exc.code), {}
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise TailnetUnavailable(
+                "api_unreachable", f"Tailscale API {method} {route}: {type(exc).__name__}."
+            ) from None
+
+    def _token(self) -> str:
+        if self._bearer and self.clock() < self._bearer_until:
+            return self._bearer
+        status, data = self._request(
+            "POST",
+            "/oauth/token",
+            "/oauth/token",
+            body={"client_id": self._cid, "client_secret": self._secret, "grant_type": "client_credentials"},
+            form=True,
+            auth=False,
+        )
+        token = data.get("access_token") if isinstance(data, dict) else None
+        if status != 200 or not isinstance(token, str) or not token:
+            raise TailnetUnavailable("oauth_rejected", f"Tailscale OAuth token exchange returned {status}.")
+        self._bearer = token
+        self._bearer_until = self.clock() + max(60.0, float(data.get("expires_in") or 3600) - 120.0)
+        return token
+
+    def mint_key(self, tag: str, *, expiry_s: int, description: str) -> tuple[str, str]:
+        """(key id, key): single-use, ephemeral, pre-authorized, tagged. The key lives in memory only."""
+        body = {
+            "capabilities": {
+                "devices": {"create": {"reusable": False, "ephemeral": True, "preauthorized": True, "tags": [tag]}}
+            },
+            "expirySeconds": int(expiry_s),
+            "description": description,
+        }
+        status, data = self._request("POST", "/tailnet/-/keys", "/tailnet/-/keys", body=body)
+        key, kid = (data.get("key"), data.get("id")) if isinstance(data, dict) else (None, None)
+        if status != 200 or not isinstance(key, str) or not key.startswith("tskey-"):
+            raise TailnetJoinFailed("mint", f"Tailscale key mint returned {status}.")
+        return str(kid or ""), key
+
+    def revoke_key(self, key_id: str) -> int:
+        if not key_id:
+            return 0
+        return self._request("DELETE", "/tailnet/-/keys/" + urllib.parse.quote(key_id), "/tailnet/-/keys/{id}")[0]
+
+    def delete_device(self, node_id: str) -> int:
+        return self._request("DELETE", "/device/" + urllib.parse.quote(node_id), "/device/{id}")[0]
+
+    def device_status(self, node_id: str) -> int:
+        return self._request("GET", "/device/" + urllib.parse.quote(node_id), "/device/{id}")[0]
+
+    def tagged_devices(self, tag: str) -> list[dict[str, Any]]:
+        status, data = self._request("GET", "/tailnet/-/devices?fields=all", "/tailnet/-/devices")
+        if status != 200:
+            raise TailnetUnavailable("api_devices", f"Tailscale device listing returned {status}.")
+        rows = data.get("devices") if isinstance(data, dict) else None
+        return [d for d in rows or [] if isinstance(d, dict) and tag in (d.get("tags") or [])]
+
+
+# --- this PC's Tailscale client ---
+
+
+class PcTailscale:
+    """Admin-side checks through this PC's own Tailscale CLI. Read-only: it never changes settings."""
+
+    def __init__(self, cli: str | None = None, *, runner: Callable[..., Any] = subprocess.run) -> None:
+        self.cli = cli or shutil.which("tailscale") or (WINDOWS_CLI if Path(WINDOWS_CLI).exists() else None)
+        self.run = runner
+
+    def status(self) -> dict[str, Any]:
+        if not self.cli:
+            raise TailnetUnavailable("pc_tailscale_missing", "Tailnet unavailable: no Tailscale CLI on this PC.")
+        try:
+            # UTF-8 explicitly: the Windows ANSI code page cannot decode non-ASCII peer names.
+            res = self.run(
+                [self.cli, "status", "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            data = json.loads(res.stdout or "{}")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            raise TailnetUnavailable("pc_tailscale_unreadable") from None
+        if not isinstance(data, dict) or data.get("BackendState") != "Running":
+            raise TailnetUnavailable("pc_tailscale_not_running")
+        return data
+
+    def peer(self, node_sha: str) -> dict[str, Any] | None:
+        for peer in (self.status().get("Peer") or {}).values():
+            if isinstance(peer, dict) and isinstance(peer.get("ID"), str) and sha(peer["ID"]) == node_sha:
+                return peer
+        return None
+
+    def ping(self, addr: str) -> bool:
+        try:
+            res = self.run(
+                [self.cli, "ping", "--until-direct=false", "-c", "5", "--timeout", "10s", addr],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return "pong from" in (res.stdout or "")
+
+
+def peer_addr(peer: dict[str, Any]) -> str | None:
+    for ip in peer.get("TailscaleIPs") or []:
+        if isinstance(ip, str) and "." in ip:
+            return ip
+    return None
+
+
+# --- container scripts (parameters travel as argv, never interpolated) ---
+
+ID_HELPER = r"""# dot_bridge: report this process' real supplementary groups to Tailscale SSH (rootless incubator).
+if [ "${1:-}" = -Gz ] && [ "$#" -le 2 ]; then
+    case ${2-$DTN_USER} in
+        "$DTN_USER"|"$DTN_UID")
+            sed -n 's/^Groups:[[:space:]]*//p' /proc/self/status | tr -s ' \t' '\n\n' | sed '/^$/d' | tr '\n' '\000'
+            exit 0;;
+    esac
+fi
+[ -z "${DTN_ID_HELPER:-}" ] || exit 2
+DTN_ID_HELPER=1; export DTN_ID_HELPER
+d=$(CDPATH='' cd -P "$(dirname "$0")" && pwd) || exit 2
+PATH=${PATH#"$d:"}
+exec id "$@"
+"""
+
+INSTALL_SCRIPT = r"""set -u
+url=$1; digest=$2; host=$3; tag=$4; relay=$5; stock=$6; furl=${7:-}; fdigest=${8:-}
+p=$HOME/.dtn; k=$HOME/.dtn-k; tb=$HOME/.dtn-tailbridge
+umask 077
+echo "HOME_DIR=$HOME"
+for c in curl sha256sum setsid sed tr mktemp; do
+    command -v "$c" >/dev/null 2>&1 || { echo "REASON=missing_$c"; exit 3; }
+done
+[ -r /proc/self/status ] || { echo REASON=no_proc; exit 3; }
+code=$(curl -sS -m 25 -o /dev/null -w '%{http_code}' 'https://controlplane.tailscale.com/key?v=130' 2>/dev/null)
+[ "$code" = 200 ] || { echo "REASON=control_unreachable_$code"; exit 3; }
+mkdir -p "$k" && chmod 700 "$k" || { echo REASON=key_dir; exit 3; }
+has() { [ -f "$tb" ] && echo "$1  $tb" | sha256sum -c >/dev/null 2>&1; }
+fetch() {  # url digest: download and verify under a private name, or fail with the step that failed
+    part=$(mktemp "$tb.part.XXXXXXXX") || { echo download; return 1; }
+    curl -fsSL --max-time 120 -o "$part" "$1" || { rm -f "$part"; echo download; return 1; }
+    echo "$2  $part" | sha256sum -c >/dev/null 2>&1 || { rm -f "$part"; echo checksum; return 1; }
+    mv -f "$part" "$tb"
+}
+pin=primary
+if ! has "$digest"; then
+    if ! step=$(fetch "$url" "$digest"); then
+        [ -n "$furl" ] || { echo "STEP=$step"; exit 4; }
+        echo "PRIMARY_FAILED=$step"
+        pin=fallback
+        if ! has "$fdigest"; then
+            step=$(fetch "$furl" "$fdigest") || { echo "STEP=$step"; exit 4; }
+        fi
+    fi
+fi
+echo "PIN=$pin"
+native_stock=0; grep -q -- '--derp-ws-stock' "$tb" && native_stock=1
+native_ids=0; grep -q 'TAILBRIDGE_ID_HELPER' "$tb" && native_ids=1
+set -- cloud install --ephemeral --persistence none --no-login --prefix "$p" --hostname "$host" --tags "$tag"
+[ -z "$relay" ] || set -- "$@" --control-relay "$relay"
+[ "$stock" = 1 ] && [ "$native_stock" = 1 ] && set -- "$@" --derp-ws-stock
+# A new session: the platform ends the session of each command after it returns.
+setsid -w sh "$tb" "$@" > "$k/install.log" 2>&1 || {
+    echo STEP=install; tail -n 2 "$k/install.log" | cut -c1-160 | sed 's/^/LOG=/'; exit 5; }
+changed=0
+knob='export TS_DEBUG_DERP_WS_CLIENT=true'
+if [ "$stock" = 1 ] && [ "$native_stock" = 0 ] && ! grep -qx "$knob" "$p/environment.sh"; then
+    echo "$knob" >> "$p/environment.sh"; changed=1
+fi
+if [ "$native_ids" = 0 ]; then
+    mkdir -p "$p/ssh-user-bin"
+    { printf "#!/bin/sh\nDTN_USER='%s'\nDTN_UID='%s'\n" "$(id -un)" "$(id -u)"; cat "$k/id-helper"; } \
+        > "$p/ssh-user-bin/id"
+    chmod 700 "$p/ssh-user-bin/id"; changed=1
+fi
+rm -f "$k/id-helper"
+if [ "$changed" = 1 ]; then
+    setsid -w sh "$tb" cloud stop --prefix "$p" >/dev/null 2>&1
+    setsid -w sh "$tb" cloud start --prefix "$p" >/dev/null 2>&1 || { echo STEP=start; exit 6; }
+fi
+echo "STATE=$(sh "$tb" cloud status --prefix "$p" 2>/dev/null | sed -n 's/^backend=//p')"
+echo "NATIVE=stock:$native_stock,ids:$native_ids"
+"""
+
+JOIN_SCRIPT = r"""set -u
+host=$1; tag=$2
+p=$HOME/.dtn; k=$HOME/.dtn-k/key
+# If this command is cut short, the key file still goes.
+setsid sh -c 'sleep 200; rm -f "$1"' _ "$k" >/dev/null 2>&1 < /dev/null &
+chmod 600 "$k" 2>/dev/null
+"$p/bin/tailscale" up --auth-key="file:$k" --hostname="$host" --advertise-tags="$tag" --ssh \
+    --accept-dns=false --accept-routes=false --timeout=120s > "$HOME/.dtn-k/up.log" 2>&1
+rc=$?
+rm -f "$k"
+if [ -e "$k" ]; then echo KEYFILE=present; else echo KEYFILE=removed; fi
+echo "UP=$rc"
+[ "$rc" = 0 ] || tail -n 2 "$HOME/.dtn-k/up.log" | cut -c1-200 | sed 's/^/ERR=/'
+rm -f "$HOME/.dtn-k/up.log"
+echo STATUS_JSON
+"$p/bin/tailscale" status --json --peers=false 2>/dev/null
+"""
+
+STATUS_SCRIPT = r"""p=$HOME/.dtn
+[ -x "$p/bin/tailscale" ] || { echo NO_NODE; exit 0; }
+echo STATUS_JSON
+timeout 15 "$p/bin/tailscale" status --json --peers=false 2>/dev/null
+"""
+
+LEAVE_SCRIPT = r"""p=$HOME/.dtn; tb=$HOME/.dtn-tailbridge
+if [ -x "$p/bin/tailscale" ]; then timeout 20 "$p/bin/tailscale" logout >/dev/null 2>&1; echo "LOGOUT=$?"; fi
+if [ -f "$tb" ]; then setsid -w sh "$tb" cloud stop --prefix "$p" >/dev/null 2>&1; echo "STOP=$?"; fi
+rm -rf "$HOME/.dtn-k"
+echo DONE
+"""
+
+
+def _lines(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" in line and line.split("=", 1)[0].isupper():
+            key, value = line.split("=", 1)
+            out.setdefault(key, value)
+    return out
+
+
+def _status_json(text: str) -> dict[str, Any] | None:
+    _, sep, rest = text.partition("STATUS_JSON")
+    if not sep:
+        return None
+    try:
+        data = json.loads(rest.strip() or "null")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _self_facts(status: dict[str, Any] | None) -> dict[str, Any]:
+    me = (status or {}).get("Self") if isinstance((status or {}).get("Self"), dict) else {}
+    return {
+        "backend": (status or {}).get("BackendState"),
+        "node_id": me.get("ID") if isinstance(me.get("ID"), str) else None,
+        "tags": list(me.get("Tags") or []),
+        "ephemeral": status.get("Ephemeral") if isinstance(status, dict) else None,
+    }
+
+
+def safe_view(t: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The registry's tailnet record with nothing that names the node."""
+    if not isinstance(t, dict):
+        return None
+    out = {
+        k: t.get(k)
+        for k in (
+            "status",
+            "tag",
+            "joined_at",
+            "left_at",
+            "error_code",
+            "reason",
+            "tailbridge",
+            "tailbridge_pin",
+            "primary_failed",
+            "derp",
+            "pc_online",
+            "verified_gone",
+            "pc_check",
+        )
+        if t.get(k) is not None
+    }
+    if t.get("node_sha"):
+        out["node"] = str(t["node_sha"])[:12]
+    return out
+
+
+def _device_id(dev: dict[str, Any]) -> str | None:
+    node_id = dev.get("nodeId") or dev.get("id")
+    return node_id if isinstance(node_id, str) and node_id else None
+
+
+def _owned(dev: dict[str, Any], node_sha: str | None, host_sha: str | None) -> bool:
+    """A device is this record's node when its node id hashes to the recorded one and, when a hostname
+    hash was recorded, its hostname does too. With no node id (a join whose response was lost) the
+    hostname, a fresh random name per join, identifies it alone."""
+    host = dev.get("hostname")
+    host_ok = isinstance(host, str) and bool(host_sha) and sha(host) == host_sha
+    if node_sha:
+        node_id = _device_id(dev)
+        return node_id is not None and sha(node_id) == node_sha and (not host_sha or host_ok)
+    return host_ok
+
+
+# --- lifecycle ---
+
+
+def verified_environment_id(asb: Any, backend: Any, thread_id: str) -> str | None:
+    """The worker's managed container, verified against the account's computers so a tailnet key is never
+    written to, nor a join script run on, the PC relay or the Dot workspace. None while no environment exists."""
+    from .env_access import managed_environment_id
+
+    try:
+        return managed_environment_id(asb, backend, thread_id)
+    except BridgeError as exc:
+        if exc.code in ("environment_unverified", "environment_unsupported"):
+            raise TailnetUnavailable(exc.code, "Tailnet refused: " + str(exc)) from None
+        raise
+
+
+class TailnetWorkers:
+    """One profile's tailnet lifecycle. `api_factory` and `pc` are seams for offline tests."""
+
+    def __init__(
+        self,
+        home: Path,
+        asb: Any,
+        config: TailnetConfig,
+        *,
+        api_factory: Callable[[TailnetConfig], TailscaleApi] | None = None,
+        pc: PcTailscale | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.time,
+        backend: Any = None,
+    ) -> None:
+        self.home = home
+        self.asb = asb
+        self.backend = backend
+        self.config = config
+        self.env = EnvService(asb)
+        self.registry = WorkerRegistry(home / ".dot_bridge" / "workers")
+        self._api_factory = api_factory or (lambda cfg: TailscaleApi(*cfg.credentials()))
+        self._api: TailscaleApi | None = None
+        self.pc = pc or PcTailscale(config.tailscale_cli)
+        self.sleep = sleep
+        self.clock = clock
+
+    @property
+    def api(self) -> TailscaleApi:
+        if self._api is None:
+            self._api = self._api_factory(self.config)
+        return self._api
+
+    # registry
+
+    def _row(self, khash: str) -> dict[str, Any] | None:
+        with self.registry.lock:
+            return self.registry.load().get(khash)
+
+    def _set(self, khash: str, **fields: Any) -> dict[str, Any] | None:
+        def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
+            if row is None:
+                return None
+            current = dict(row.get("tailnet") or {})
+            current.update({k: v for k, v in fields.items()})
+            row["tailnet"] = {k: v for k, v in current.items() if v is not None}
+            return row
+
+        row = self.registry.update(khash, apply)
+        return (row or {}).get("tailnet")
+
+    def _worker_lock(self, khash: str) -> FileLock:
+        """Serializes join and leave of one worker, across threads and processes."""
+        root = self.home / ".dot_bridge" / "tailnet" / "locks"
+        _ensure_private_dir(root)
+        return FileLock(str(root / (sha(khash, 32) + ".lock")))
+
+    def _exec(self, env_id: str, script: str, *args: str, timeout_ms: int = 120_000) -> tuple[int, str]:
+        res = self.env.execute(env_id, ["sh", "-c", script, "dtn", *args], cwd="/tmp", timeout_ms=timeout_ms)
+        if res["exit_code"] is None:
+            raise BridgeError("The container reported no exit code.", code="exit_code_missing")
+        return int(res["exit_code"]), str(res["stdout"])
+
+    def _audit(self, verb: str, env_id: str, t0: float, ok: bool, code: str | None = None) -> None:
+        from .env_access import AuditLog
+
+        row: dict[str, Any] = {
+            "verb": verb,
+            "target_kind": "worker",
+            "target": sha(env_id, 12),
+            "ok": ok,
+            "duration_ms": int((self.clock() - t0) * 1000),
+        }
+        if code:
+            row["error_code"] = code
+        try:
+            AuditLog(self.home).record(row)
+        except (OSError, BridgeError):
+            pass
+
+    def env_for(self, khash: str) -> str:
+        row = self._row(khash)
+        if row is None:
+            raise BridgeError("Unknown worker.", code="unknown_id")
+        if (row.get("environment") or {}).get("mode") != "managed":
+            raise TailnetUnavailable("not_managed", "Tailnet needs a managed-container worker (environment=managed).")
+        if row.get("status") not in ACTIVE_STATES or not isinstance(row.get("thread_id"), str):
+            raise TailnetUnavailable("worker_closed", "That worker is closed; its container stopped with it.")
+        env_id = verified_environment_id(self.asb, self.backend, row["thread_id"])
+        if env_id is None:
+            raise TailnetUnavailable("container_not_ready", "The container starts on the worker's first turn.")
+        return env_id
+
+    def _env_or_none(self, khash: str) -> str | None:
+        try:
+            return self.env_for(khash)
+        except (BridgeError, OSError):
+            return None
+
+    # join
+
+    def join(self, khash: str, env_id: str | None = None) -> dict[str, Any]:
+        """Install, mint, inject, join and check. Idempotent for a healthy node."""
+        self.config.credentials()
+        lock = self._worker_lock(khash)
+        try:
+            lock.acquire(timeout=JOIN_LOCK_WAIT_S)
+        except Timeout:
+            raise TailnetUnavailable("busy", "Another tailnet join or leave for this worker is running.") from None
+        try:
+            try:
+                view = self._join_locked(khash, env_id)
+            finally:
+                left = self._honour_leave_request(khash, env_id)
+            return left if left is not None else view
+        finally:
+            lock.release()
+
+    def _honour_leave_request(self, khash: str, env_id: str | None) -> dict[str, Any] | None:
+        """A leave that arrived while a join held the worker is carried out before the lock is released,
+        so the row never claims a node that is being torn down. Returns the resulting view."""
+        if not ((self._row(khash) or {}).get("tailnet") or {}).get("leave_requested"):
+            return None
+        try:
+            res = self._leave_locked(khash, env_id or self._env_or_none(khash), strict=False)
+        except (BridgeError, OSError):
+            return None
+        return res.get("tailnet") or {}
+
+    def _join_locked(self, khash: str, env_id: str | None) -> dict[str, Any]:
+        env_id = env_id or self.env_for(khash)
+        current = (self._row(khash) or {}).get("tailnet") or {}
+        if current.get("status") == "joined" and current.get("node_sha"):
+            facts = self.remote_facts(env_id, attempts=STATUS_ATTEMPTS)
+            if not facts["known"]:
+                # A failed status read says nothing about the node: it is never deleted on that basis.
+                raise TailnetUnavailable(
+                    "node_status_unknown",
+                    "Tailnet join skipped: the node's status could not be read, so the existing node was left "
+                    "alone. Retry, or run `dot_bridge tailnet leave` first.",
+                )
+            if (
+                facts.get("backend") == "Running"
+                and facts.get("node_id")
+                and sha(facts["node_id"]) == current["node_sha"]
+            ):
+                return safe_view(current) or {}
+            # The container reports the recorded node stopped, logged out or gone: remove it before a new join.
+            self._delete_node(current)
+        t0 = self.clock()
+        host = "dot-" + secrets.token_hex(4)
+        # The hostname hash is recorded before anything is minted, so a join whose response is lost can
+        # still be found and removed by leave or the reaper.
+        self._set(
+            khash,
+            status="joining",
+            error_code=None,
+            reason=None,
+            tag=self.config.tag,
+            left_at=None,
+            node_sha=None,
+            host_sha=sha(host),
+            verified_gone=None,
+            pc_check=None,
+            pc_online=None,
+        )
+        try:
+            view = self._join(khash, env_id, host)
+        except BridgeError as exc:
+            reason = getattr(exc, "reason", None) or getattr(exc, "step", None)
+            self._set(khash, status="failed", error_code=exc.code, reason=reason)
+            self._audit("tailnet_join", env_id, t0, False, exc.code)
+            raise
+        self._audit("tailnet_join", env_id, t0, True)
+        return view
+
+    def _join(self, khash: str, env_id: str, host: str) -> dict[str, Any]:
+        cfg = self.config
+        self.env.write_file(env_id, "/tmp/.dtn-id-helper", ID_HELPER.encode())
+        code, out = self._exec(
+            env_id,
+            'mkdir -p "$HOME/.dtn-k" && chmod 700 "$HOME/.dtn-k" && mv -f /tmp/.dtn-id-helper "$HOME/.dtn-k/id-helper"',
+        )
+        if code != 0:
+            raise TailnetJoinFailed("stage")
+        fallback = cfg.fallback
+        code, out = self._exec(
+            env_id,
+            INSTALL_SCRIPT,
+            cfg.tailbridge_url,
+            cfg.tailbridge_sha256,
+            host,
+            cfg.tag,
+            cfg.control_relay or "",
+            "1" if cfg.derp_ws_stock else "0",
+            *((fallback[1], fallback[2]) if fallback else ()),
+            timeout_ms=INSTALL_TIMEOUT_MS,
+        )
+        facts = _lines(out)
+        pin = "fallback" if facts.get("PIN") == "fallback" and fallback else "primary"
+        used_commit = fallback[0] if pin == "fallback" and fallback else cfg.tailbridge_commit
+        if code == 3:
+            raise TailnetUnavailable(facts.get("REASON", "environment"))
+        if code != 0 or "HOME_DIR" not in facts:
+            raise TailnetJoinFailed(facts.get("STEP", "install"))
+        home_dir = facts["HOME_DIR"]
+        if not home_dir.startswith("/") or any(ord(c) < 32 for c in home_dir):
+            raise TailnetJoinFailed("install", "The container reported an unusable home directory.")
+        key_id, key = self.api.mint_key(cfg.tag, expiry_s=cfg.key_expiry_s, description="dot_bridge " + khash[:8])
+        consumed = False
+        node_id: str | None = None
+        try:
+            self.env.write_file(env_id, home_dir + "/.dtn-k/key", key.encode("ascii"))
+            key = ""
+            code, out = self._exec(env_id, JOIN_SCRIPT, host, cfg.tag, timeout_ms=JOIN_TIMEOUT_MS)
+            lines = _lines(out)
+            consumed = lines.get("UP") == "0"
+            me = _self_facts(_status_json(out))
+            node_id = me["node_id"]
+            if lines.get("KEYFILE") != "removed":
+                raise TailnetJoinFailed("key_cleanup", "The key file could not be confirmed removed.")
+            if not consumed:
+                raise TailnetJoinFailed("up", "tailscale up failed: " + redact_text(lines.get("ERR", "no detail")))
+            if me["backend"] != "Running" or me["tags"] != [cfg.tag] or not node_id:
+                raise TailnetJoinFailed("verify", "The node is not Running with exactly the expected tag.")
+            # The node id comes from the container, which is not trusted: it is recorded only once the API
+            # lists a tagged device with that id AND this join's fresh hostname.
+            if not self._confirm_owned(node_id, host, cfg.tag):
+                raise TailnetJoinFailed("verify", "The API does not list the node this join created.")
+        except BaseException:
+            key = ""
+            if not consumed:
+                try:
+                    self.api.revoke_key(key_id)
+                except BridgeError:
+                    pass
+            try:
+                self._exec(env_id, LEAVE_SCRIPT, timeout_ms=60_000)
+            except BridgeError:
+                pass
+            # Remove only what this join created: devices carrying its fresh hostname. A node id the
+            # container reported is never used to choose a device to delete.
+            try:
+                self._delete_node({"host_sha": sha(host), "tag": cfg.tag})
+            except BridgeError:
+                pass
+            raise
+        node_sha = sha(node_id)
+        online = self._wait_online(node_sha)
+        derp = "websocket" if cfg.derp_ws_stock else "stock"
+        t = self._set(
+            khash,
+            status="joined",
+            node_sha=node_sha,
+            host_sha=sha(host),
+            tag=cfg.tag,
+            joined_at=_now_iso(),
+            tailbridge=used_commit[:12],
+            tailbridge_pin=pin,
+            **(
+                {"primary_failed": facts["PRIMARY_FAILED"][:40]}
+                if pin == "fallback" and facts.get("PRIMARY_FAILED")
+                else {}
+            ),
+            derp=derp,
+            pc_online=online,
+            # The node joined, but this PC did not see it online or could not ping it: said, not hidden.
+            reason=None if online else "pc_health_check_failed",
+            verified_gone=None,
+        )
+        return safe_view(t) or {}
+
+    def _confirm_owned(self, node_id: str, host: str, tag: str) -> bool:
+        for attempt in range(OWNERSHIP_ATTEMPTS):
+            for dev in self.api.tagged_devices(tag):
+                if _device_id(dev) == node_id:
+                    return dev.get("hostname") == host
+            if attempt + 1 < OWNERSHIP_ATTEMPTS:
+                self.sleep(STATUS_RETRY_S)
+        return False
+
+    def _wait_online(self, node_sha: str) -> bool:
+        end = self.clock() + HEALTH_WAIT_S
+        while True:
+            try:
+                peer = self.pc.peer(node_sha)
+            except TailnetUnavailable:
+                return False
+            if peer and peer.get("Online"):
+                addr = peer_addr(peer)
+                return bool(addr) and self.pc.ping(addr)
+            if self.clock() >= end:
+                return False
+            self.sleep(5.0)
+
+    def remote_facts(self, env_id: str, *, attempts: int = 1) -> dict[str, Any]:
+        """The container's own report of its node. `known` is False when the status could not be read
+        (exec failure, no status JSON): unknown, never "stopped"."""
+        for attempt in range(max(1, attempts)):
+            try:
+                _, out = self._exec(env_id, STATUS_SCRIPT, timeout_ms=60_000)
+            except BridgeError:
+                out = None
+            if out is not None:
+                if "NO_NODE" in out.split():
+                    return {"backend": "NoNode", "node_id": None, "tags": [], "ephemeral": None, "known": True}
+                status = _status_json(out)
+                if status is not None and isinstance(status.get("BackendState"), str):
+                    return {**_self_facts(status), "known": True}
+            if attempt + 1 < attempts:
+                self.sleep(STATUS_RETRY_S)
+        return {"backend": None, "node_id": None, "tags": [], "ephemeral": None, "known": False}
+
+    # leave
+
+    def _delete_node(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Delete the tagged devices that are this record's node (see `_owned`), under the tag stored on
+        the record; verify a 404 and absence. `verified_gone` is None when nothing identifies the node."""
+        node_sha, host_sha = record.get("node_sha"), record.get("host_sha")
+        if not node_sha and not host_sha:
+            return {"deleted": 0, "verified_gone": None}
+        tag = record.get("tag") or self.config.tag
+        deleted, gone = 0, True
+        for dev in self.api.tagged_devices(tag):
+            if not _owned(dev, node_sha, host_sha):
+                continue
+            node_id = _device_id(dev)
+            if node_id is None:
+                gone = False
+                continue
+            status = self.api.delete_device(node_id)
+            deleted += status in (200, 204)
+            gone = gone and self.api.device_status(node_id) == 404
+        still = [d for d in self.api.tagged_devices(tag) if _owned(d, node_sha, host_sha)]
+        return {"deleted": deleted, "verified_gone": gone and not still}
+
+    def _pc_check(self, t: dict[str, Any]) -> str:
+        """absent, present, or unavailable (this PC's Tailscale could not be read)."""
+        node_sha, host_sha = t.get("node_sha"), t.get("host_sha")
+        try:
+            peers = (self.pc.status().get("Peer") or {}).values()
+        except TailnetUnavailable:
+            return "unavailable"
+        for peer in peers:
+            if not isinstance(peer, dict):
+                continue
+            pid, phost = peer.get("ID"), peer.get("HostName")
+            if node_sha and isinstance(pid, str) and sha(pid) == node_sha:
+                return "present"
+            if host_sha and isinstance(phost, str) and sha(phost) == host_sha:
+                return "present"
+        return "absent"
+
+    def leave(self, khash: str, env_id: str | None = None, *, strict: bool = True) -> dict[str, Any]:
+        """Logout and stop in the container (if reachable), then delete through the API and verify."""
+        lock = self._worker_lock(khash)
+        try:
+            lock.acquire(timeout=LEAVE_LOCK_WAIT_S)
+        except Timeout:
+            # A join holds this worker. It carries out the leave when it finishes; until then nothing
+            # is claimed as gone.
+            view = self._set(khash, leave_requested=True)
+            if strict:
+                raise TailnetLeaveUnverified(
+                    "A tailnet join for this worker is still running; it leaves the tailnet when it ends.",
+                    details={"reason": "join_in_progress"},
+                ) from None
+            return {"tailnet": safe_view(view), "left": False, "verified_gone": False, "reason": "join_in_progress"}
+        try:
+            return self._leave_locked(khash, env_id, strict=strict)
+        finally:
+            lock.release()
+
+    def _leave_locked(self, khash: str, env_id: str | None, *, strict: bool) -> dict[str, Any]:
+        row = self._row(khash) or {}
+        t = row.get("tailnet") or {}
+        if t.get("status") not in ("joined", "joining", "failed", "leave_unverified"):
+            if t.get("leave_requested"):
+                self._set(khash, leave_requested=None)
+            return {"tailnet": safe_view(t), "left": False, "verified_gone": True, "note": "not joined"}
+        t0 = self.clock()
+        in_container = False
+        if env_id:
+            try:
+                code, out = self._exec(env_id, LEAVE_SCRIPT, timeout_ms=90_000)
+                in_container = code == 0 and "DONE" in out
+            except BridgeError:
+                in_container = False
+        verified, reason, pc_check = False, None, None
+        try:
+            api = self._delete_node(t)
+            if api["verified_gone"] is None:
+                reason = "node_unknown"  # nothing on the record identifies the node: never certified gone
+            else:
+                pc_check = self._pc_check(t)
+                if pc_check == "present":
+                    reason = "pc_still_lists_node"
+                elif not api["verified_gone"]:
+                    reason = "api_still_lists_node"
+                elif pc_check == "unavailable" and strict:
+                    reason = "pc_check_unavailable"
+                else:
+                    verified = True
+        except TailnetUnavailable as exc:
+            reason = exc.reason
+        status = "left" if verified else "leave_unverified"
+        view = self._set(
+            khash,
+            status=status,
+            left_at=_now_iso(),
+            verified_gone=verified,
+            reason=reason,
+            pc_online=None,
+            pc_check=pc_check,
+            leave_requested=None,
+        )
+        if env_id:
+            self._audit("tailnet_leave", env_id, t0, verified, None if verified else "tailnet_leave_unverified")
+        if not verified and strict:
+            raise TailnetLeaveUnverified(
+                f"Tailnet node removal is unverified ({reason or 'api'}); `dot_bridge tailnet reap` retries.",
+                details={"reason": reason or "api"},
+            )
+        return {"tailnet": safe_view(view), "left": in_container, "verified_gone": verified}
+
+    # status
+
+    def status(self, khash: str | None = None, *, live: bool = False) -> dict[str, Any]:
+        with self.registry.lock:
+            rows = self.registry.load()
+        out = []
+        for h, row in sorted(rows.items(), key=lambda kv: str(kv[1].get("created_at") or "")):
+            if khash and h != khash:
+                continue
+            if not isinstance(row.get("tailnet"), dict):
+                continue
+            item: dict[str, Any] = {
+                "key": h[:12],
+                "worker_status": row.get("status"),
+                **(safe_view(row["tailnet"]) or {}),
+            }
+            if live and row["tailnet"].get("status") == "joined" and row.get("status") in ACTIVE_STATES:
+                item["live"] = self._live(h, row)
+            out.append(item)
+        return {"config": self.config.public(), "workers": out, "count": len(out)}
+
+    def _live(self, khash: str, row: dict[str, Any]) -> dict[str, Any]:
+        node_sha = row["tailnet"].get("node_sha")
+        live: dict[str, Any] = {}
+        try:
+            facts = self.remote_facts(self.env_for(khash))
+            live["node_backend"] = facts.get("backend")
+            live["node_matches"] = bool(facts.get("node_id")) and sha(facts["node_id"]) == node_sha
+        except BridgeError as exc:
+            live["node_backend"] = None
+            live["node_error"] = exc.code
+        try:
+            peer = self.pc.peer(node_sha) if node_sha else None
+            live["pc_sees_node"] = peer is not None
+            live["pc_online"] = bool(peer and peer.get("Online"))
+            addr = peer_addr(peer) if peer else None
+            live["ping"] = bool(addr) and self.pc.ping(addr)
+        except TailnetUnavailable as exc:
+            live["pc_error"] = exc.reason
+        return live
+
+    # reaper
+
+    def reap(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """Delete tagged devices that no live worker of this profile holds and that have been offline
+        for REAP_GRACE_S; retry unverified leaves. Counts only, no identifiers."""
+        with self.registry.lock:
+            rows = self.registry.load()
+        held_nodes: set[str] = set()
+        held_hosts: set[str] = set()
+        for r in rows.values():
+            t = r.get("tailnet") if isinstance(r.get("tailnet"), dict) else None
+            if t and t.get("status") in ("joined", "joining") and r.get("status") in ACTIVE_STATES:
+                if t.get("node_sha"):
+                    held_nodes.add(t["node_sha"])
+                if t.get("host_sha"):
+                    held_hosts.add(t["host_sha"])
+        now = self.clock()
+        out = {"tagged": 0, "held": 0, "recent_or_online": 0, "deleted": 0, "failed": 0, "dry_run": dry_run}
+        for dev in self.api.tagged_devices(self.config.tag):
+            out["tagged"] += 1
+            node_id = _device_id(dev)
+            if node_id is None:
+                continue
+            host = dev.get("hostname")
+            if sha(node_id) in held_nodes or (isinstance(host, str) and sha(host) in held_hosts):
+                out["held"] += 1
+                continue
+            seen = _parse_iso(dev.get("lastSeen")) or 0.0
+            created = _parse_iso(dev.get("created")) or 0.0
+            if dev.get("connectedToControl") or now - max(seen, created) < REAP_GRACE_S:
+                out["recent_or_online"] += 1
+                continue
+            if dry_run:
+                out["deleted"] += 1
+                continue
+            status = self.api.delete_device(node_id)
+            ok = status in (200, 204, 404) and self.api.device_status(node_id) == 404
+            out["deleted" if ok else "failed"] += 1
+        # Rows whose node left the tailnet (closed workers, verified absent under the row's own tag) are
+        # marked, but only if the row is still the one that was read: a concurrent re-join wins.
+        if not dry_run:
+            listings: dict[str, list[dict[str, Any]]] = {}
+            for h, row in rows.items():
+                t = row.get("tailnet") if isinstance(row.get("tailnet"), dict) else None
+                if not t or t.get("status") != "leave_unverified" or not (t.get("node_sha") or t.get("host_sha")):
+                    continue
+                tag = t.get("tag") or self.config.tag
+                if tag not in listings:
+                    listings[tag] = self.api.tagged_devices(tag)
+                if any(_owned(d, t.get("node_sha"), t.get("host_sha")) for d in listings[tag]):
+                    continue
+                self._mark_left_if_unchanged(h, t)
+        return out
+
+    def _mark_left_if_unchanged(self, khash: str, seen: dict[str, Any]) -> None:
+        lock = self._worker_lock(khash)
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            return  # a join or leave is running for this worker; the next reap looks again
+        try:
+
+            def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
+                t = (row or {}).get("tailnet") if isinstance((row or {}).get("tailnet"), dict) else None
+                if (
+                    row is None
+                    or t is None
+                    or t.get("status") != "leave_unverified"
+                    or t.get("node_sha") != seen.get("node_sha")
+                    or t.get("host_sha") != seen.get("host_sha")
+                ):
+                    return row
+                row["tailnet"] = {
+                    k: v
+                    for k, v in {**t, "status": "left", "verified_gone": True, "reason": None}.items()
+                    if v is not None
+                }
+                return row
+
+            self.registry.update(khash, apply)
+        finally:
+            lock.release()
+
+    # direct SSH (address resolved in memory, never printed)
+
+    def ssh_argv(self, khash: str, extra: list[str], *, scp: bool = False) -> list[str]:
+        t = (self._row(khash) or {}).get("tailnet") or {}
+        if t.get("status") != "joined" or not t.get("node_sha"):
+            raise TailnetUnavailable("not_joined", "That worker has no joined tailnet node.")
+        peer = self.pc.peer(t["node_sha"])
+        addr = peer_addr(peer) if peer else None
+        if not addr:
+            raise TailnetUnavailable("node_not_visible", "This PC does not see the worker's node.")
+        tool = (
+            (self.config.ssh and Path(self.config.ssh).with_name("scp" + Path(self.config.ssh).suffix)) if scp else None
+        )
+        binary = str(tool) if tool else (self.config.ssh or shutil.which("scp" if scp else "ssh"))
+        if not binary:
+            raise TailnetUnavailable("ssh_missing", "No OpenSSH client on this PC.")
+        kh = self.home / ".dot_bridge" / "tailnet"
+        _ensure_private_dir(kh)
+        known_hosts = (kh / ("known_hosts_" + t["node_sha"])).as_posix()
+        if '"' in known_hosts:
+            raise ValidationError("The profile path contains a double quote; ssh cannot pin the host key there.")
+        opts = [
+            # Quoted: ssh splits an option value on whitespace, and expands % tokens.
+            "-o",
+            'UserKnownHostsFile="' + known_hosts.replace("%", "%%") + '"',
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            # The address never lands in known_hosts (an alias, hashed) or in ssh's own notices.
+            "-o",
+            "HostKeyAlias=dot-worker-" + str(t["node_sha"])[:12],
+            "-o",
+            "HashKnownHosts=yes",
+            "-o",
+            "CheckHostIP=no",
+            "-o",
+            "LogLevel=ERROR",
+        ]
+        if scp:
+            args = [("agent@" + addr + ":" + a[1:]) if a.startswith(":") else a for a in extra]
+            if not any(a.startswith("agent@") for a in args):
+                raise ValidationError("Name the remote side as :/path (for example :/workspace/file).")
+            return [binary, *opts, *args]
+        return [binary, *opts, "agent@" + addr, *extra]
+
+
+def join_agent_worker(pool: Any, key: str, config: TailnetConfig | None = None) -> dict[str, Any]:
+    """agent_spawn hook: join the worker bound to `key` after its first turn provisioned the container."""
+    from .worker_plane import key_hash
+
+    session = pool.get(key)
+    khash = key_hash(key)
+    if session is None:
+        raise TailnetUnavailable("worker_not_bound")
+    backend = getattr(pool, "backend", None)
+    env_id = verified_environment_id(pool.asb, backend, session.thread_id)
+    if env_id is None:
+        raise TailnetUnavailable("container_not_ready")
+    workers = TailnetWorkers(pool.home, pool.asb, config or TailnetConfig.from_env(), backend=backend)
+    return workers.join(khash, env_id)
+
+
+def leave_before_archive(pool: Any, khash: str, env_id: str | None) -> dict[str, Any] | None:
+    """worker_plane hook (close, gc): leave the tailnet before the container stops. Never raises; a failed
+    or unverified leave is recorded on the row (`leave_unverified`) for the reaper."""
+    try:
+        with pool.registry.lock:
+            row = pool.registry.load().get(khash) or {}
+        t = row.get("tailnet") if isinstance(row.get("tailnet"), dict) else None
+        if not t or t.get("status") not in ("joined", "joining", "failed", "leave_unverified"):
+            return None
+        if env_id is None and row.get("status") in ACTIVE_STATES and isinstance(row.get("thread_id"), str):
+            try:
+                env_id = verified_environment_id(pool.asb, getattr(pool, "backend", None), row["thread_id"])
+            except (BridgeError, OSError):
+                env_id = None
+        workers = TailnetWorkers(pool.home, pool.asb, TailnetConfig.from_env(), backend=getattr(pool, "backend", None))
+        return workers.leave(khash, env_id, strict=False)
+    except (BridgeError, OSError, ValueError) as exc:
+        code = exc.code if isinstance(exc, BridgeError) else type(exc).__name__
+        try:
+            pool.registry.update(
+                khash,
+                lambda r: (
+                    {**r, "tailnet": {**(r.get("tailnet") or {}), "status": "leave_unverified", "reason": code}}
+                    if r
+                    else r
+                ),
+            )
+        except (BridgeError, OSError):
+            pass
+        return {"tailnet": {"status": "leave_unverified", "reason": code}, "verified_gone": False}
+
+
+def registry_view(pool: Any, key: str) -> dict[str, Any] | None:
+    """The safe tailnet view of a worker key's registry row (agent_close and agent views)."""
+    from .worker_plane import key_hash
+
+    try:
+        with pool.registry.lock:
+            row = pool.registry.load().get(key_hash(key)) or {}
+    except (BridgeError, OSError):
+        return None
+    return safe_view(row.get("tailnet"))

@@ -14,20 +14,27 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import sys
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import CancelledError
-from dataclasses import dataclass
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import __version__
-from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models
-from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient
+from . import __version__, agent_spec
+from .agents import INLINE_FILE, NAME, AgentTeam, wait_delivery
+from .agents import specs as agent_specs
+from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models, quota_fields, record_refusal
+from .arguments import TASK, WINDOW, check
+from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_context_window
 from .auth import AuthManager
 from .backend import DEFAULT_MAX_DOWNLOAD_BYTES, DotsBackendClient, dot_display_label
+from .capabilities import INDEX
+from .catalog import cached_models
 from .delegate import DEFAULT_DELEGATE_TIMEOUT, DelegationManager
 from .errors import BridgeError, ValidationError, redact_text
 from .exec_recorder import default_exec_log_dir
@@ -38,6 +45,8 @@ from .exec_store import (
     summarize_agents,
 )
 from .profiles import ProfileContext
+from .redaction import protect_tool, tool_error
+from .registry import process as bridge_env
 from .sessions import (
     DEFAULT_PROJECT_TIMEOUT,
     MAX_PROJECT_TIMEOUT,
@@ -52,6 +61,8 @@ from .ws import DotsWsClient, wait_for_dot_reply
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+STDIO_WORKERS = 16
+STDIO_WAIT_WORKERS = 8
 
 DESTRUCTIVE_GATED_TOOLS = frozenset(
     {
@@ -62,14 +73,26 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "dot_project_reset",
         "dot_project_archive",
         "dot_exec_kill",
+        "dot_delegate_cancel",
+        "env_exec",
+        "env_write",
     }
 )
+# agent_close and agent_send(interrupt) act only on the caller's own workers (ownership is enforced), so a
+# remote client can always clean up after itself; they are not gated.
 
 SERVER_INSTRUCTIONS = (
-    "dot_bridge connects your Codex session to ChatGPT Dots (Plane 1 persistent rooms, files, "
-    "elicitations, computers, automations, runtime) and isolated aeon_child subagents (Plane 2). "
-    "Use dot_delegate with mode='subagent' for parallel isolated work, or dot_send + dot_read "
-    "to converse with a persistent Dot room."
+    INDEX
+    + "\n"
+    + (
+        "Dot credits are the default: dot_delegate and dot_project_run use the Dot room (mode/plane room) unless "
+        "told otherwise. mode='subagent' and plane='subagent' spend Codex credits and are refused unless this "
+        "server was started with --allow-codex-credits; Codex credits are never a fallback. On such a server, for "
+        "parallel isolated work start dot_delegate(task='Check inputs', "
+        "mode='subagent', wait=false), then call dot_delegate_wait_any "
+        "with the IDs and a timeout, and read dot_delegate_status. Each one-shot worker has no follow-up. Use "
+        "dot_delegate_cancel to stop it."
+    )
 )
 
 DOT_PROP = {"type": "string", "description": "Dot display name or id. Defaults to the primary Dot."}
@@ -79,15 +102,53 @@ PROFILE_PROP = {
 }
 
 
+PLANE_PROP = {
+    "type": "string",
+    "enum": ["room", "subagent"],
+    "default": "room",
+    "description": "room uses Dot credits by default. subagent requires Codex credit opt-in.",
+}
+
 WORKSPACE_PROP = {
     "type": "string",
     "enum": list(WORKSPACE_MODES),
     "default": "off",
     "description": (
-        "Enable local project workspace callbacks for ephemeral subagent turns without fallback "
-        "or cross-profile access. Fanout uses the same mode for every task, each requiring ephemeral=true."
+        "Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. "
+        "Fanout uses one mode for all tasks, each requiring ephemeral=true."
     ),
 }
+
+
+def _check_agent_fields(tool, args):
+    """Give corrective messages before the generic schema check loses the constraint."""
+    files = args.get("files")
+    if isinstance(files, list) and len(files) > agent_spec.MAX_INPUT_FILES:
+        raise ValidationError(f"Got {len(files)} files. Send at most {agent_spec.MAX_INPUT_FILES} files per call.")
+    items = [("arguments", args)]
+    assignments = args.get("assignments")
+    if isinstance(assignments, list) and len(assignments) <= agent_spec.MAX_ASSIGNMENTS:
+        items.extend((f"assignments[{i}]", a) for i, a in enumerate(assignments) if isinstance(a, dict))
+    names = args.get("names")
+    if isinstance(names, list) and len(names) <= 32:
+        items.extend((f"names[{i}]", {"name": n}) for i, n in enumerate(names))
+    for location, item in items:
+        if "name" in item and (not isinstance(item["name"], str) or not re.fullmatch(NAME["pattern"], item["name"])):
+            raise ValidationError(
+                f"Invalid worker name in {location}. Use 1-64 ASCII letters, digits, dots, underscores or hyphens. "
+                "Start with a letter or digit, for example worker-1."
+            )
+        for key in ("prompt", "message"):
+            if key in item and isinstance(item[key], str) and not item[key].strip():
+                raise ValidationError(f"{location}.{key} must contain non-blank text. Describe the task.")
+        if tool == "agent_spawn" and args.get("backend", agent_spec.DEFAULT_BACKEND) == "dots":
+            window = item.get("context_window", "default")
+            minimum = agent_spec.DOTS_CONTEXT_WINDOW_MIN
+            if window != "default" and (type(window) is not int or window < minimum):
+                raise ValidationError(
+                    f"{location}.context_window for Dot must be an integer of at least {minimum} or 'default'.",
+                    code="context_window_too_small" if type(window) is int else "validation_error",
+                )
 
 
 def _delegate_wait_any(
@@ -132,7 +193,7 @@ def _delegate_wait_any(
     }
 
 
-def _workspace_options(args: dict[str, Any]) -> tuple[Path | None, str]:
+def _workspace_options(args: dict[str, Any], ctx: CallContext, allowed_root: Path | None) -> tuple[Path | None, str]:
     mode = args.get("workspace", "off")
     if mode == "off":
         return None, "off"
@@ -140,9 +201,22 @@ def _workspace_options(args: dict[str, Any]) -> tuple[Path | None, str]:
         raise ValidationError("workspace must be 'off', 'read' or 'write'.")
     if args.get("profile") or args.get("allow_cross_profile"):
         raise ValidationError("Workspace access disallows profile overrides and cross-profile access.")
-    base = Path(os.environ.get("DOT_BRIDGE_WORKSPACE_ROOT", ""))
+    base = Path(bridge_env.get("DOT_BRIDGE_WORKSPACE_ROOT", ""))
     if not base.is_absolute():
         raise ValidationError("DOT_BRIDGE_WORKSPACE_ROOT must be set to an absolute path.")
+    if ctx.http_client is not None:
+        from .sessions import validate_project_id
+        from .workspace_path import checked_path
+
+        if mode != "read" or allowed_root is None:
+            raise ValidationError("HTTP workspace access requires read mode and --allowed-file-root.")
+        try:
+            for task in args.get("tasks", [args]):
+                pid = validate_project_id(task["project_id"])
+                project = checked_path(base, pid, directory=True)
+                project.relative_to(allowed_root)
+        except (KeyError, TypeError, OSError, ValueError) as exc:
+            raise ValidationError("Each project must be inside the allowed file root.") from exc
     return base, mode
 
 
@@ -205,10 +279,32 @@ class ToolSpec:
 @dataclass
 class CallContext:
     request_id: str | None
-    progress_token: str | int | None
+    progress_token: str | int | float | None
     cancel_event: threading.Event
     emit_progress: Callable[[float, float | None, str], None]
     profile_ctx: ProfileContext
+    # Only stdio has no HTTP identity. Anonymous HTTP clients still use HTTP file policy.
+    http_client: tuple[str, str] | None = None
+    scope: str = ""
+    received_at: float | None = None
+
+
+@dataclass
+class _ToolRequest:
+    key: str
+    workers: set[tuple[str, str]]
+    received_at: float = field(default_factory=time.monotonic)
+    cancel: threading.Event = field(default_factory=threading.Event)
+
+
+def client_identity(info: Any) -> tuple[str, str]:
+    """Bound untrusted MCP labels before retaining them in sessions and worker records."""
+
+    def label(key: str, size: int) -> str:
+        value = info.get(key) if isinstance(info, dict) else None
+        return " ".join(redact_text(value).split())[:size] if isinstance(value, str) else ""
+
+    return label("name", 80) or "unknown", label("version", 48)
 
 
 @dataclass
@@ -238,6 +334,80 @@ class _ProfileClients:
             )
 
 
+def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, supervise: bool) -> dict[str, Any]:
+    """Build the wire listing without opening a profile or running a handler."""
+    tools = []
+    for spec in specs:
+        if spec.name == "dot_supervise" and not supervise:
+            continue
+        description = spec.description
+        properties = spec.properties
+        if http and spec.name in ("agent_spawn", "dot_project_run", "dot_project_fanout"):
+            properties = dict(properties)
+            if not workspace:
+                properties.pop("workspace_root", None)
+                properties["workspace"] = {
+                    "type": "string",
+                    "enum": ["off"],
+                    "description": "Server workspace disabled.",
+                }
+            else:
+                properties["workspace"] = {
+                    **properties["workspace"],
+                    "enum": ["off", "read"],
+                    "description": "Codex only. Read within --allowed-file-root.",
+                }
+        if remote_files and spec.name == "agent_result":
+            description = agent_spec.REMOTE_RESULT_DESCRIPTION
+        if remote_files and spec.name in ("agent_spawn", "agent_send"):
+            properties = {
+                **properties,
+                "files": {
+                    **properties["files"],
+                    "items": INLINE_FILE,
+                    "description": "UTF-8 {path, content} objects only. Use relative paths.",
+                },
+            }
+        tools.append(
+            {
+                "name": spec.name,
+                "description": description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": list(spec.required),
+                    "additionalProperties": False,
+                },
+                "annotations": {
+                    **spec.annotations,
+                    **(
+                        {
+                            "readOnlyHint": True,
+                            "destructiveHint": False,
+                            "openWorldHint": False,
+                            "idempotentHint": True,
+                        }
+                        if remote_files and spec.name == "agent_result"
+                        else {}
+                    ),
+                    **(
+                        {"openWorldHint": False}
+                        if spec.name.startswith("dot_exec_")
+                        or spec.name
+                        in (
+                            "dot_project_list",
+                            "dot_project_status",
+                            "dot_delegate_status",
+                            "dot_delegate_wait_any",
+                        )
+                        else {}
+                    ),
+                },
+            }
+        )
+    return {"tools": tools}
+
+
 class McpDispatcher:
     """Shared MCP JSON-RPC dispatcher for stdio and Streamable-HTTP transports."""
 
@@ -252,8 +422,38 @@ class McpDispatcher:
         stdio_supervise: bool = False,
         enable_destructive_tools: bool = True,
         allow_danger_sandbox: bool = False,
+        tool_set: str = "agents",
+        max_wait_seconds: int = agent_spec.DEFAULT_WAIT_S,
+        max_result_chars: int = 6000,
+        allow_workspace_write: bool = False,
         client_factory: Callable[[ProfileContext], _ProfileClients] | None = None,
+        allow_codex_credits: bool = False,
+        result_root: Path | None = None,
+        default_effort: str | None = None,
+        fork_seed: str | None = None,
     ) -> None:
+        if not 1 <= max_wait_seconds <= agent_spec.WAIT_CAP_LIMIT_S or not 1 <= max_result_chars <= 100000:
+            raise ValidationError("Expected max_wait_seconds 1..120 and max_result_chars 1..100000.")
+        self.team = None
+        self._team_lock = threading.Lock()
+        self._http_teams: dict[tuple[Path, bool, str], AgentTeam] = {}
+        self._http_diagnostics: dict[tuple[Path, bool], AgentTeam] = {}
+        self._closed = False
+        self.tool_set = tool_set
+        # Server-level opt-in for Codex credits (credits.py): agent_spawn backend=codex, dot_delegate
+        # mode=subagent and project plane=subagent. Never a per-call argument.
+        self.allow_codex_credits = bool(allow_codex_credits)
+        if tool_set in ("agents", "full"):
+            self._team_options = dict(
+                max_wait=max_wait_seconds,
+                max_chars=max_result_chars,
+                allow_write=allow_workspace_write,
+                allow_codex_credits=allow_codex_credits,
+                result_root=result_root,
+                default_effort=default_effort,
+                fork_seed=fork_seed,
+            )
+            self.team = AgentTeam(profile_ctx.codex_home, lambda: self._get_clients(profile_ctx), **self._team_options)
         self.profile_ctx = profile_ctx
         self.allow_direct_refresh = allow_direct_refresh
         self.base_url = base_url
@@ -266,45 +466,65 @@ class McpDispatcher:
         self._client_factory = client_factory
         self._clients_lock = threading.Lock()
         self._clients_by_home: dict[str, _ProfileClients] = {}
-        self._inflight_lock = threading.Lock()
+        self._inflight_lock = threading.Condition()
         self._inflight: dict[str, threading.Event] = {}
+        self._worker_queues: dict[tuple[str, str], list[str]] = {}
+        self._batch_spawns: dict[str, tuple[tuple[str, str], set[tuple[str, str]]]] = {}
         self._tools: dict[str, ToolSpec] = self._build_tools()
 
     def cancel_all_inflight(self) -> None:
         with self._inflight_lock:
-            events = list(self._inflight.values())
-        for ev in events:
-            ev.set()
+            for event in self._inflight.values():
+                event.set()
+            self._inflight_lock.notify_all()
         with self._clients_lock:
             bundles = list(self._clients_by_home.values())
         for bundle in bundles:
+            if self.tool_set == "full":
+                bundle.delegates.drain()
             bundle.delegates.cancel_all()
 
+    def _agent_team(self, ctx: CallContext, *, inspect_only: bool = False) -> AgentTeam:
+        assert self.team is not None
+        if ctx.http_client is None:
+            return self.team
+        profile = ctx.profile_ctx
+        key = (profile.codex_home, profile.allow_cross_profile, ctx.scope)
+        with self._team_lock:
+            if self._closed:
+                raise BridgeError("Dispatcher closed.", code="closed")
+            team = self._http_teams.get(key)
+            if team is None and inspect_only:
+                team = self._http_diagnostics.get(key[:2])
+            if team is None:
+                options = {**self._team_options, "result_root": self.team.result_root}
+                team = AgentTeam(profile.codex_home, lambda: self._get_clients(profile), **options)
+                team.pool_factory = self.team.pool_factory
+                team.http = True
+                if inspect_only:
+                    self._http_diagnostics[key[:2]] = team
+                else:
+                    self._http_teams[key] = team
+            team.http_workspace_root = self.allowed_file_root
+            team.result_root = self.team.result_root
+            return team
+
     def close(self) -> None:
+        with self._team_lock:
+            self._closed = True
+            teams = list(self._http_teams.values())
+            self._http_teams.clear()
+            self._http_diagnostics.clear()
+        for team in teams:
+            team.close()
+        if self.team:
+            self.team.close()
         self.cancel_all_inflight()
         with self._clients_lock:
             for bundle in self._clients_by_home.values():
                 bundle.backend.close()
                 bundle.asb.close()
             self._clients_by_home.clear()
-
-    def _find_alternate_profiles(
-        self,
-        ctx: ProfileContext,
-    ) -> list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]]:
-        if not ctx.allow_cross_profile:
-            return []
-        alts: list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]] = []
-        for prof in ctx.discovered:
-            if prof.name == ctx.name or not prof.codex_home.is_dir():
-                continue
-            try:
-                bundle = self._get_clients(ctx, prof.name)
-                assert bundle.quota is not None
-                alts.append((prof.name, bundle.backend, bundle.asb, bundle.quota))
-            except BridgeError:
-                continue
-        return alts
 
     def _get_clients(self, ctx: ProfileContext, requested_profile: str | None = None) -> _ProfileClients:
         target = ctx.resolve_target(requested_profile)
@@ -336,8 +556,9 @@ class McpDispatcher:
                         ws_client=ws,
                         ledger=ledger,
                         quota=quota,
-                        alternate_profile_finder=lambda t=target: self._find_alternate_profiles(t),
                     )
+                    # Efforts and windows of the profile's cached catalog become acceptable at once.
+                    cached_models(target.codex_home)
                     bundle = _ProfileClients(
                         backend=backend,
                         asb=asb,
@@ -348,26 +569,121 @@ class McpDispatcher:
                         quota=quota,
                         sessions=sessions,
                     )
+                # The server's Codex-credit opt-in governs every manager it hands out.
+                for manager in (getattr(bundle, "delegates", None), getattr(bundle, "sessions", None)):
+                    if manager is not None:
+                        manager.allow_codex_credits = self.allow_codex_credits
+                if self.tool_set == "full":
+                    bundle.delegates.results_root = target.codex_home / ".dot_bridge" / "delegations"
+                if bundle.ledger is not None:
+                    bundle.ledger.host = getattr(self, "client_name", None)
+                    bundle.ledger.host_version = getattr(self, "client_version", None)
                 self._clients_by_home[key] = bundle
             return bundle
 
-    def cancel_request(self, request_id: Any) -> None:
-        key = str(request_id)
+    @staticmethod
+    def _request_key(request_id: Any, scope: str) -> str:
+        if type(request_id) not in (str, int):
+            raise ValidationError("Request ID must be a string or integer.")
+        if not scope and isinstance(request_id, int):
+            return str(request_id)
+        return json.dumps([scope, request_id], separators=(",", ":"))
+
+    def cancel_request(
+        self, request_id: Any, scope: str = "", *, allowance: Callable[[], tuple[bool, int]] | None = None
+    ) -> int | None:
+        """Return None for no live call, zero on cancellation or the rate-limit delay."""
+        # IDs can be reused once an RPC returns. Never look up detached jobs by RPC ID.
+        if type(request_id) not in (int, str):
+            return None
+        key = self._request_key(request_id, scope)
         with self._inflight_lock:
             ev = self._inflight.get(key)
-        if ev is not None:
+            if ev is None or ev.is_set():
+                return None
+            if allowance:
+                allowed, retry = allowance()
+                if not allowed:
+                    return retry
             ev.set()
-        with self._clients_lock:
-            bundles = list(self._clients_by_home.values())
-        for bundle in bundles:
-            bundle.delegates.cancel_by_request(key)
+            self._inflight_lock.notify_all()
+            return 0
+
+    def admit_tool(self, req_id: Any, params: dict[str, Any], scope: str) -> _ToolRequest:
+        """Reserve the ID and worker order before reading more input or starting an HTTP stream."""
+        key = self._request_key(req_id, scope)
+        workers = set()
+        primary = None
+        args = params.get("arguments")
+        if isinstance(args, dict) and params.get("name") in (
+            "agent_spawn",
+            "agent_send",
+            "agent_adopt",
+            "agent_close",
+            "agent_result",
+        ):
+            if isinstance(args.get("name"), str):
+                primary = (scope, args["name"])
+                workers.add(primary)
+            if params["name"] == "agent_spawn" and isinstance(args.get("assignments"), list):
+                for item in args["assignments"][: agent_spec.MAX_ASSIGNMENTS]:
+                    if isinstance(item, dict) and isinstance(item.get("name"), str):
+                        workers.add((scope, item["name"]))
+        request = _ToolRequest(key, workers)
+        with self._inflight_lock:
+            if key in self._inflight:
+                raise ValidationError("Duplicate active request ID.")
+            if primary:
+                if params["name"] == "agent_spawn" and len(workers) > 1:
+                    self._batch_spawns[key] = (primary, workers.copy())
+                # A pipelined spawn may not have published the batch yet. Expand
+                # parent operations only, so sibling sends can still overlap.
+                for batch, members in self._batch_spawns.values():
+                    if batch == primary:
+                        workers.update(members)
+                with self._team_lock:
+                    team = (
+                        self.team
+                        if not scope
+                        else next((team for k, team in self._http_teams.items() if k[2] == scope), None)
+                    )
+                    if team is not None:
+                        workers.update((scope, n) for n in team.batch_members.get(primary[1], ()))
+            self._inflight[key] = request.cancel
+            for worker in workers:
+                self._worker_queues.setdefault(worker, []).append(key)
+        return request
+
+    def _await_turn(self, request: _ToolRequest) -> None:
+        with self._inflight_lock:
+            self._inflight_lock.wait_for(
+                lambda: (
+                    request.cancel.is_set() or all(self._worker_queues[w][0] == request.key for w in request.workers)
+                )
+            )
+            if request.cancel.is_set():
+                raise CancelledError
+
+    def finish_tool(self, request: _ToolRequest) -> None:
+        with self._inflight_lock:
+            del self._inflight[request.key]
+            self._batch_spawns.pop(request.key, None)
+            for worker in request.workers:
+                queue = self._worker_queues[worker]
+                queue.remove(request.key)
+                if not queue:
+                    del self._worker_queues[worker]
+            self._inflight_lock.notify_all()
 
     def handle_message(
         self,
         msg: Any,
         *,
+        scope: str = "",
         profile_override: ProfileContext | None = None,
         emit_notification: Callable[[dict[str, Any]], None] | None = None,
+        http_client: tuple[str, str] | None = None,
+        admitted: _ToolRequest | None = None,
     ) -> dict[str, Any] | None:
         """Process one parsed JSON-RPC message. Returns response dict, or None for notifications."""
         if not isinstance(msg, dict) or msg.get("jsonrpc") not in (None, "2.0"):
@@ -393,32 +709,63 @@ class McpDispatcher:
             if method == "notifications/cancelled":
                 target_id = params.get("requestId")
                 if target_id is not None:
-                    self.cancel_request(target_id)
+                    self.cancel_request(target_id, scope)
             return None
 
+        if (profile_override is not None or scope) and http_client is None:
+            http_client = ("unknown", "")
         try:
             if method == "initialize":
-                result = self._handle_initialize(params)
+                result = self._handle_initialize(params, http=http_client is not None or bool(scope))
             elif method == "ping":
                 result = {}
+            elif method == "resources/list":
+                result = {"resources": []}
+            elif method == "resources/templates/list":
+                result = {"resourceTemplates": []}
             elif method == "tools/list":
-                result = self._handle_tools_list(profile_override)
-            elif method == "tools/call":
-                result = self._handle_tools_call(
-                    req_id,
-                    params,
-                    profile_override=profile_override,
-                    emit_notification=emit_notification,
+                result = self._handle_tools_list(
+                    profile_override or (self.profile_ctx if http_client is not None else None)
                 )
+            elif method == "tools/call":
+                request = admitted or self.admit_tool(req_id, params, scope)
+                try:
+                    self._await_turn(request)
+                    with wait_delivery() as delivered:
+                        result = self._handle_tools_call(
+                            request,
+                            params,
+                            profile_override=profile_override,
+                            emit_notification=emit_notification,
+                            http_client=http_client,
+                            scope=scope,
+                        )
+                        if not result.get("isError"):
+                            delivered()
+                except ValidationError as exc:
+                    record_refusal(
+                        profile_override or self.profile_ctx, params.get("name"), params.get("arguments"), exc
+                    )
+                    raise
+                finally:
+                    self.finish_tool(request)
             else:
                 return _rpc_error(req_id, -32601, f"Method not found: {method}")
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
+        except CancelledError:
+            return _rpc_error(req_id, -32800, "Request cancelled by client.")
         except ValidationError as exc:
             return _rpc_error(req_id, -32602, str(exc))
-        except Exception as exc:
-            return _rpc_error(req_id, -32603, redact_text(f"Internal error: {exc}"))
+        except Exception:
+            return _rpc_error(req_id, -32603, "Internal error. Check the operation status before retrying.")
 
-    def _handle_initialize(self, params: dict[str, Any]) -> dict[str, Any]:
+    def _handle_initialize(self, params: dict[str, Any], *, http: bool = False) -> dict[str, Any]:
+        info = params.get("clientInfo")
+        if not http and isinstance(info, dict):
+            self.client_name, self.client_version = client_identity(info)
+            if self.team:
+                self.team.host = self.client_name
+                self.team.version = self.client_version
         requested = params.get("protocolVersion")
         if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
             negotiated = requested
@@ -427,8 +774,19 @@ class McpDispatcher:
         return {
             "protocolVersion": negotiated,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "dot-bridge", "version": __version__},
-            "instructions": SERVER_INSTRUCTIONS,
+            "serverInfo": {
+                "name": "dot-bridge",
+                "version": __version__,
+                **({"server_version": self.team.version_info()["server_version"]} if self.team else {}),
+            },
+            "instructions": SERVER_INSTRUCTIONS
+            if not self.team
+            else agent_spec.server_instructions(
+                allow_codex_credits=self.allow_codex_credits,
+                max_wait=self.team.max_wait,
+                page_chars=self.team.max_chars,
+                remote_files=http and self.team.result_root is None,
+            ),
         }
 
     def _supervise_enabled(self, profile_override: ProfileContext | None = None) -> bool:
@@ -442,32 +800,24 @@ class McpDispatcher:
         return True
 
     def _handle_tools_list(self, profile_override: ProfileContext | None = None) -> dict[str, Any]:
-        tools = []
-        for spec in self._tools.values():
-            if spec.name == "dot_supervise" and not self._supervise_enabled(profile_override):
-                continue
-            tools.append(
-                {
-                    "name": spec.name,
-                    "description": spec.description,
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": spec.properties,
-                        "required": list(spec.required),
-                        **({"additionalProperties": False} if spec.name == "dot_supervise" else {}),
-                    },
-                    "annotations": dict(spec.annotations),
-                }
-            )
-        return {"tools": tools}
+        http = profile_override is not None
+        return advertisements(
+            self._tools.values(),
+            http=http,
+            workspace=self.allowed_file_root is not None,
+            remote_files=http and self.team is not None and self.team.result_root is None,
+            supervise=self._supervise_enabled(profile_override),
+        )
 
     def _handle_tools_call(
         self,
-        req_id: Any,
+        request: _ToolRequest,
         params: dict[str, Any],
         *,
         profile_override: ProfileContext | None,
         emit_notification: Callable[[dict[str, Any]], None] | None,
+        http_client: tuple[str, str] | None = None,
+        scope: str = "",
     ) -> dict[str, Any]:
         name = params.get("name")
         if name == "dot_supervise" and not self._supervise_enabled(profile_override):
@@ -480,7 +830,7 @@ class McpDispatcher:
         if not isinstance(arguments, dict):
             raise ValidationError("tools/call arguments must be a JSON object.")
 
-        if name in DESTRUCTIVE_GATED_TOOLS and not self.enable_destructive_tools:
+        if (name in DESTRUCTIVE_GATED_TOOLS) and not self.enable_destructive_tools:
             return {
                 "content": [
                     {
@@ -491,6 +841,7 @@ class McpDispatcher:
                 "structuredContent": {
                     "error": f"Tool {name!r} is disabled on this server.",
                     "code": "destructive_tool_disabled",
+                    "error_code": "destructive_tool_disabled",
                 },
                 "isError": True,
             }
@@ -510,53 +861,98 @@ class McpDispatcher:
 
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
         progress_token = meta.get("progressToken")
-        req_key = str(req_id)
-        cancel_ev = threading.Event()
-        with self._inflight_lock:
-            self._inflight[req_key] = cancel_ev
-
         progress_counter = 0.0
+        progress_lock = threading.Lock()
 
         def _emit_progress(progress: float, total: float | None, message: str) -> None:
             nonlocal progress_counter
             if emit_notification is None or progress_token is None:
                 return
-            progress_counter = max(progress_counter + 1.0, progress)
-            payload: dict[str, Any] = {
-                "progressToken": progress_token,
-                "progress": progress_counter,
-                "message": redact_text(message),
-            }
-            if total is not None:
-                payload["total"] = total
-            emit_notification({"jsonrpc": "2.0", "method": "notifications/progress", "params": payload})
+            with progress_lock:
+                progress_counter = max(progress_counter + 1.0, progress)
+                payload: dict[str, Any] = {
+                    "progressToken": progress_token,
+                    "progress": progress_counter,
+                    "message": redact_text(message),
+                }
+                if total is not None:
+                    payload["total"] = total
+                emit_notification({"jsonrpc": "2.0", "method": "notifications/progress", "params": payload})
 
         ctx = CallContext(
-            request_id=req_key,
+            request_id=request.key,
             progress_token=progress_token,
-            cancel_event=cancel_ev,
+            cancel_event=request.cancel,
             emit_progress=_emit_progress,
             profile_ctx=profile_override or self.profile_ctx,
+            http_client=http_client,
+            scope=scope,
+            received_at=request.received_at,
         )
 
         try:
+            if name == "agent_wait" and "timeout_s" in arguments:
+                arguments = dict(arguments)
+                seconds = arguments.pop("timeout_s")
+                if "timeout" in arguments and arguments["timeout"] != seconds:
+                    raise ValidationError("Conflicting wait timeouts.")
+                arguments["timeout"] = seconds
+            if name == "agent_spawn" and "timeout" in arguments:
+                arguments = dict(arguments)
+                legacy = arguments.pop("timeout")
+                if "timeout_s" in arguments and arguments["timeout_s"] != legacy:
+                    raise ValidationError("Conflicting timeouts. Use timeout_s in seconds.")
+                arguments["timeout_s"] = legacy
+            if name.startswith("agent_"):
+                _check_agent_fields(name, arguments)
+            check(arguments, {"type": "object", "properties": spec.properties, "additionalProperties": False})
+            if name == "dot_delegate" and arguments.get("mode", "room") == "subagent" and "dot" in arguments:
+                raise ValidationError("dot applies only to room mode.")
+            if name == "dot_delegate" and arguments.get("mode", "room") == "room" and "ephemeral" in arguments:
+                raise ValidationError(
+                    "A room retains messages. Ephemeral work needs mode=subagent (Codex credits, opt-in "
+                    "--allow-codex-credits)."
+                )
             data = spec.handler(arguments, ctx)
             structured = data if isinstance(data, dict) else {"items": data}
-            return {
-                "content": [{"type": "text", "text": json.dumps(structured, ensure_ascii=False, indent=2)}],
-                "structuredContent": structured,
-                "isError": False,
-            }
+            if name == "agent_wait" and http_client is not None and emit_notification is not None:
+                # A fast worker can finish before the first poll. Supply its terminal state
+                # outside the team lock, before the final JSON-RPC result.
+                for row in structured["ready"]:
+                    for part in row.get("assignments") or [row]:
+                        ctx.emit_progress(1, None, f"{part['name']} {part.get('status', row['status'])}")
+            if name == "dot_delegate_wait_any" and structured.get("ready"):
+                for worker in structured["report"]["workers"]:
+                    if worker["id"] == structured["ready"]["id"]:
+                        worker.pop("text_preview", None)
+            return {"content": _answer_content(name, structured), "structuredContent": structured, "isError": False}
         except BridgeError as exc:
-            err_payload = {"error": str(exc), "code": exc.code}
+            # `error_code` mirrors `code` so refusals and failed turns share one field across backends.
+            if name.startswith("env_") and exc.code == "cloud_env_offline":
+                exc = BridgeError(agent_spec.error_text(exc.code), code="cloud_env_connecting")
+                exc.retry_after = 5
+            err_payload = tool_error(name, exc)
+            err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
+            if exc.code == "worker_lost":
+                err_payload.update({k: exc.details[k] for k in ("acquisition", "next_call") if k in exc.details})
+            if name == "agent_spawn" and self.team is not None:
+                self._agent_team(ctx).advise_spawn(err_payload)
+            if exc.code == "out_of_credits":
+                err_payload.update(reset_at=exc.details.get("reset_at"))
+            if exc.code == "cloud_env_busy" and exc.details.get("holder"):
+                err_payload.update(holder=exc.details["holder"], holder_worker=exc.details.get("worker"))
+            text = err_payload["error"]
+            if "status_code" in err_payload:
+                text = f"HTTP {err_payload['status_code']} ({err_payload['code']}). {text}"
+            if "retry_after_s" in err_payload:
+                text += f" Wait at least {err_payload['retry_after_s']} seconds before retrying."
+            if "advisory" in err_payload:
+                text += "\n" + err_payload["advisory"]
             return {
-                "content": [{"type": "text", "text": str(exc)}],
+                "content": [{"type": "text", "text": text}],
                 "structuredContent": err_payload,
                 "isError": True,
             }
-        finally:
-            with self._inflight_lock:
-                self._inflight.pop(req_key, None)
 
     def _require_file_root(self, tool_name: str) -> Path:
         if self.allowed_file_root is None:
@@ -565,7 +961,16 @@ class McpDispatcher:
             )
         return self.allowed_file_root
 
+    def _env_tools(self, ro: dict[str, Any], destructive: dict[str, Any]) -> list[ToolSpec]:
+        return _env_tool_specs(self, ro, destructive)
+
     def _build_tools(self) -> dict[str, ToolSpec]:
+        def agent_call(action, args, ctx):
+            return self._agent_team(ctx, inspect_only=action == "capabilities").call(action, args, ctx)
+
+        named = agent_specs(ToolSpec, agent_call, allow_codex_credits=self.allow_codex_credits) if self.team else []
+        if self.tool_set == "agents":
+            return {spec.name: spec for spec in named}
         ro = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
         write_safe = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
         write_idem = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
@@ -778,23 +1183,25 @@ class McpDispatcher:
 
         def h_dot_usage(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
-            usage = b.backend.get_usage()
+            usage = quota_fields(b.backend.get_usage())
             out: dict[str, Any] = dict(usage) if isinstance(usage, dict) else {"usage": usage}
             if bool(args.get("include_credits")):
                 try:
-                    out["reset_credits"] = b.backend.get_rate_limit_reset_credits()
+                    out["reset_credits"] = quota_fields(b.backend.get_rate_limit_reset_credits())
                 except BridgeError as exc:
-                    out["reset_credits_error"] = str(exc)
+                    out["reset_credits_error"] = exc.code
             if bool(args.get("include_history")):
                 try:
-                    out["plan_limit_history"] = b.backend.get_plan_limit_history()
+                    out["plan_limit_history"] = quota_fields(b.backend.get_plan_limit_history())
                 except BridgeError as exc:
-                    out["plan_limit_history_error"] = str(exc)
+                    out["plan_limit_history_error"] = exc.code
             if bool(args.get("include_breakdown")):
                 try:
-                    out["daily_token_breakdown"] = b.backend.get_daily_workspace_user_token_usage_breakdown()
+                    out["daily_token_breakdown"] = quota_fields(
+                        b.backend.get_daily_workspace_user_token_usage_breakdown()
+                    )
                 except BridgeError as exc:
-                    out["daily_token_breakdown_error"] = str(exc)
+                    out["daily_token_breakdown_error"] = exc.code
             return out
 
         def h_dot_models(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
@@ -809,8 +1216,8 @@ class McpDispatcher:
             b = _bundle(args, ctx)
             timeout = _as_float(args.get("timeout"), "timeout", default=DEFAULT_DELEGATE_TIMEOUT, minimum=1.0)
             cw = parse_context_window_arg(args.get("context_window"), field_name="context_window")
-            if isinstance(cw, int) and not (32_000 <= cw <= 872_000):
-                raise ValidationError("context_window must be between 32000 and 872000 (or 'default').")
+            if isinstance(cw, int):
+                _validate_context_window(cw)
             step = [0.0]
 
             def _prog(msg: str, _meta: dict[str, Any]) -> None:
@@ -819,8 +1226,10 @@ class McpDispatcher:
 
             return b.delegates.delegate(
                 str(args["task"]),
+                name=args.get("name"),
+                queue_timeout=args.get("queue_timeout"),
                 dot=args.get("dot"),
-                mode=str(args.get("mode") or "subagent"),
+                mode=str(args.get("mode") or "room"),
                 wait=bool(args.get("wait", True)),
                 model=args.get("model"),
                 effort=args.get("effort") or None,
@@ -831,8 +1240,8 @@ class McpDispatcher:
                 sandbox_mode=DEFAULT_SANDBOX_MODE,
                 approval_policy=DEFAULT_APPROVAL_POLICY,
                 allow_danger_sandbox=self.allow_danger_sandbox,
-                on_progress=_prog,
-                cancel_event=ctx.cancel_event,
+                on_progress=_prog if args.get("wait", True) else None,
+                cancel_event=ctx.cancel_event if args.get("wait", True) else None,
             )
 
         def h_dot_delegate_status(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
@@ -847,14 +1256,31 @@ class McpDispatcher:
 
         def h_dot_delegate_wait_any(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
-            return _delegate_wait_any(b.delegates, args, ctx.cancel_event)
+            valid, unknown = [], []
+            for worker_id in dict.fromkeys(args["ids"]):
+                try:
+                    b.delegates.status(worker_id)
+                except BridgeError:
+                    unknown.append(worker_id)
+                else:
+                    valid.append(worker_id)
+            if not valid:
+                raise ValidationError("Unknown IDs. Check the delegation IDs.", code="unknown_id")
+            out = _delegate_wait_any(b.delegates, {**args, "ids": valid}, ctx.cancel_event)
+            out["unknown"] = unknown
+            if self.tool_set == "full":
+                roster = b.delegates.recent()
+                if set(valid).issubset(r["id"] for r in roster):
+                    out["report"] = team_report(roster)
+                    out["report"]["workers"] = roster
+            return out
 
         def h_dot_delegate_cancel(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
             return b.delegates.cancel(str(args["id"]))
 
         def h_dot_project_run(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
-            workspace_base, workspace = _workspace_options(args)
+            workspace_base, workspace = _workspace_options(args, ctx, self.allowed_file_root)
             if workspace != "off" and args.get("ephemeral") is not True:
                 raise ValidationError("Workspace access requires ephemeral=true.")
             b = _bundle(args, ctx)
@@ -867,8 +1293,8 @@ class McpDispatcher:
                 maximum=MAX_PROJECT_TIMEOUT,
             )
             cw = parse_context_window_arg(args.get("context_window"), field_name="context_window")
-            if isinstance(cw, int) and not (32_000 <= cw <= 872_000):
-                raise ValidationError("context_window must be between 32000 and 872000 (or 'default').")
+            if isinstance(cw, int):
+                _validate_context_window(cw)
             step = [0.0]
 
             def _prog(msg: str, _meta: dict[str, Any]) -> None:
@@ -880,7 +1306,7 @@ class McpDispatcher:
                 str(args["prompt"]),
                 workspace_base=workspace_base,
                 workspace=workspace,
-                plane=str(args.get("plane") or "subagent"),
+                plane=str(args.get("plane") or "room"),
                 dot=args.get("dot"),
                 model=args.get("model"),
                 effort=args.get("effort"),
@@ -915,6 +1341,11 @@ class McpDispatcher:
                         execute(_bundle(args, ctx).sessions, s, save, ctx.cancel_event)
                     return {
                         "job_id": s["job_id"],
+                        **(
+                            {"test_execution": "tests not run"}
+                            if args["action"] == "run" and bridge_env.get("DOT_BRIDGE_PODMAN") != "1"
+                            else {}
+                        ),
                         "phase": s["phase"],
                         "round": s["round"],
                         "pending": len(s["pending"]),
@@ -939,8 +1370,17 @@ class McpDispatcher:
             except CancelledError:
                 raise
             except BlockingIOError:
-                raise ValidationError("dot_supervise job is busy.") from None
-            except ValueError:
+                raise ValidationError("Job busy. Retry after the current run.", code="busy") from None
+            except ValueError as exc:
+                message = str(exc)
+                if message == "Unknown job":
+                    raise ValidationError("Unknown job. Check the job ID.", code="unknown_id") from None
+                if message == "Job already exists":
+                    raise ValidationError("Job already exists. Use resume.", code="duplicate_job") from None
+                if message == "Missing or unsafe directory":
+                    raise ValidationError(
+                        "Check the workspace root and project directories.", code="workspace_missing"
+                    ) from None
                 raise ValidationError("Invalid dot_supervise arguments, checkpoint or protocol.") from None
             except Exception:
                 raise RuntimeError("dot_supervise execution failed.") from None
@@ -952,7 +1392,8 @@ class McpDispatcher:
                     "dot_supervise",
                     "Run a supervised job with an objective and 1-4 explicit worker project IDs, "
                     "resume an unfinished job, or inspect status without execution. "
-                    "Workers write only to isolated scratch workspaces. No automatic merges.",
+                    "Workers write only to isolated scratch workspaces. No automatic merges. "
+                    + ("Tests available." if bridge_env.get("DOT_BRIDGE_PODMAN") == "1" else "Tests unavailable."),
                     {
                         "action": {"type": "string", "enum": ["run", "resume", "status"]},
                         "job_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"},
@@ -972,7 +1413,7 @@ class McpDispatcher:
             )
 
         def h_dot_project_fanout(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
-            workspace_base, workspace = _workspace_options(args)
+            workspace_base, workspace = _workspace_options(args, ctx, self.allowed_file_root)
             b = _bundle(args, ctx)
             assert b.sessions is not None
             tasks = args.get("tasks")
@@ -991,10 +1432,11 @@ class McpDispatcher:
                 workspace_base=workspace_base,
                 workspace=workspace,
                 max_workers=max_workers,
-                default_plane=str(args.get("plane") or "subagent"),
+                default_plane=str(args.get("plane") or "room"),
                 default_model=args.get("model"),
                 default_effort=args.get("effort"),
                 default_fallback_plane=str(args.get("fallback_plane") or "none"),
+                on_phase=lambda pid, phase: ctx.emit_progress(1, None, f"{pid} {phase}"),
                 allow_cross_profile=bool(args.get("allow_cross_profile", False))
                 and ctx.profile_ctx.allow_cross_profile,
                 timeout=timeout,
@@ -1039,14 +1481,16 @@ class McpDispatcher:
             )
             if bool(args.get("include_history")):
                 try:
-                    out["plan_limit_history"] = b.backend.get_plan_limit_history()
+                    out["plan_limit_history"] = quota_fields(b.backend.get_plan_limit_history())
                 except BridgeError as exc:
-                    out["plan_limit_history_error"] = str(exc)
+                    out["plan_limit_history_error"] = exc.code
             if bool(args.get("include_breakdown")):
                 try:
-                    out["daily_token_breakdown"] = b.backend.get_daily_workspace_user_token_usage_breakdown()
+                    out["daily_token_breakdown"] = quota_fields(
+                        b.backend.get_daily_workspace_user_token_usage_breakdown()
+                    )
                 except BridgeError as exc:
-                    out["daily_token_breakdown_error"] = str(exc)
+                    out["daily_token_breakdown_error"] = exc.code
             return out
 
         def h_dot_quota(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
@@ -1079,11 +1523,13 @@ class McpDispatcher:
             )
 
         def h_dot_exec_kill(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
-            ctx.profile_ctx.resolve_target(args.get("profile"))
+            # log_dir lets the kill reach the live proxy's control endpoint first (protocol-level
+            # process/terminate); the process-tree scan still runs as the fallback.
             return find_and_kill_dot_processes(
                 str(args["thread_id"]),
                 tool_call_id=args.get("tool_call_id"),
                 dry_run=bool(args.get("dry_run", False)),
+                log_dir=_exec_log_dir(args, ctx),
             )
 
         specs = [
@@ -1273,7 +1719,8 @@ class McpDispatcher:
                     "profile": PROFILE_PROP,
                 },
                 ("action",),
-                write_idem,
+                # Worst case: a pause may stop work in progress, which resume need not restore.
+                destructive,
                 h_dot_runtime_action,
             ),
             ToolSpec(
@@ -1341,18 +1788,18 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_delegate",
-                (
-                    "Delegate a task to an isolated aeon_child subagent (mode='subagent') "
-                    "or a persistent Dot room (mode='room')."
-                ),
+                "Delegate to the persistent Dot room (default) or an isolated subagent (Codex credit opt-in).",
                 {
-                    "task": {"type": "string"},
+                    "task": {"type": "string", "minLength": 1},
+                    "name": {"type": "string", "minLength": 1},
+                    "ephemeral": {"type": "boolean", "const": True},
+                    "queue_timeout": {"type": "number", "minimum": 0, "maximum": 120},
                     "dot": DOT_PROP,
-                    "mode": {"type": "string", "enum": ["subagent", "room"]},
-                    "wait": {"type": "boolean"},
+                    "mode": {"type": "string", "enum": ["room", "subagent"], "default": "room"},
+                    "wait": {"type": "boolean", "default": True},
                     "model": {"type": "string"},
                     "effort": {"type": "string"},
-                    "context_window": {"type": "integer"},
+                    "context_window": WINDOW,
                     "service_tier": {"type": "string"},
                     "timeout": {"type": "number"},
                     "profile": PROFILE_PROP,
@@ -1365,8 +1812,8 @@ class McpDispatcher:
                 "dot_delegate_status",
                 "Poll or wait for the status of an active or completed delegation.",
                 {
-                    "id": {"type": "string"},
-                    "wait": {"type": "boolean"},
+                    "id": {"type": "string", "minLength": 1},
+                    "wait": {"type": "boolean", "default": False},
                     "timeout": {"type": "number"},
                     "profile": PROFILE_PROP,
                 },
@@ -1376,7 +1823,7 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_delegate_wait_any",
-                "Wait for the first terminal delegation and report the team's current status.",
+                "Poll in input order by default. Wait up to 120 seconds. Repeat with remaining IDs for more answers.",
                 {
                     "ids": {
                         "type": "array",
@@ -1402,17 +1849,17 @@ class McpDispatcher:
             *supervise_tools,
             ToolSpec(
                 "dot_project_run",
-                "Run a strictly isolated persistent multi-turn project session.",
+                "Run a project in a shared Dot room or a subagent session.",
                 {
                     "workspace": WORKSPACE_PROP,
                     "project_id": {"type": "string"},
                     "prompt": {"type": "string"},
-                    "plane": {"type": "string", "enum": ["subagent", "room"]},
+                    "plane": PLANE_PROP,
                     "dot": DOT_PROP,
                     "model": {"type": "string"},
                     "effort": {"type": "string"},
                     "service_tier": {"type": "string"},
-                    "context_window": {"type": "integer"},
+                    "context_window": WINDOW,
                     "ephemeral": {"type": "boolean"},
                     "fallback_plane": {"type": "string", "enum": ["none", "room"]},
                     "allow_cross_profile": {"type": "boolean"},
@@ -1425,12 +1872,12 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_project_fanout",
-                "Execute isolated turns across multiple projects in parallel.",
+                "Execute turns across multiple projects in parallel.",
                 {
                     "workspace": WORKSPACE_PROP,
-                    "tasks": {"type": "array", "items": {"type": "object"}},
+                    "tasks": {"type": "array", "items": TASK, "minItems": 1, "maxItems": 32},
                     "max_workers": {"type": "integer"},
-                    "plane": {"type": "string", "enum": ["subagent", "room"]},
+                    "plane": PLANE_PROP,
                     "model": {"type": "string"},
                     "effort": {"type": "string"},
                     "fallback_plane": {"type": "string", "enum": ["none", "room"]},
@@ -1480,7 +1927,10 @@ class McpDispatcher:
                 {
                     "since": {"type": "string"},
                     "project": {"type": "string"},
-                    "group_by": {"type": "string", "enum": ["model", "project", "profile", "plane", "effort", "day"]},
+                    "group_by": {
+                        "type": "string",
+                        "enum": ["model", "project", "profile", "plane", "effort", "day", "host"],
+                    },
                     "include_history": {"type": "boolean"},
                     "include_breakdown": {"type": "boolean"},
                     "profile": PROFILE_PROP,
@@ -1550,11 +2000,278 @@ class McpDispatcher:
                 h_dot_exec_kill,
             ),
         ]
-        return {spec.name: spec for spec in specs}
+        if self.tool_set == "full":
+            specs.extend(self._env_tools(ro, destructive))
+            specs.append(
+                ToolSpec(
+                    "dot_delegate_list",
+                    "List recent one-shot background jobs in this profile.",
+                    {"profile": PROFILE_PROP},
+                    (),
+                    {**ro, "openWorldHint": False},
+                    lambda args, ctx: {"workers": _bundle(args, ctx).delegates.recent()},
+                )
+            )
+        return {spec.name: protect_tool(spec, _bundle) for spec in [*specs, *named]}
+
+
+ENV_TARGET_PROPS: dict[str, Any] = {
+    "worker": {
+        "type": "string",
+        "description": "An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.",
+    },
+    "target": {
+        "type": "string",
+        "enum": ["dot-workspace", "pc"],
+        "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, "
+        "read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 "
+        "recorder, so they are refused.",
+    },
+}
+ENV_CAP_PROP = {"type": "integer", "minimum": 1, "maximum": 8388608, "description": "Bytes returned (default 65536)."}
+
+
+def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
+    from .env_access import _agent_row, open_target
+
+    worker = args.get("worker")
+    if worker and not args.get("target"):
+        row = _agent_row(ctx.profile_ctx.codex_home, worker)
+        if (
+            row
+            and (row.get("environment") or {}).get("mode") == "managed"
+            and row.get("status") in ("queued", "running")
+        ):
+            phase = row.get("phase")
+            if row["status"] == "queued" or phase == "preparing cloud environment" or not row.get("workers"):
+                status = (
+                    "queued"
+                    if row["status"] == "queued"
+                    else "preparing"
+                    if phase == "preparing cloud environment"
+                    else "connecting"
+                )
+                raise BridgeError(
+                    f"The managed worker is {status}. Check agent_list and retry.",
+                    code="environment_not_ready",
+                    details={
+                        "status": status,
+                        "phase": phase or status,
+                        "retry_after_s": row.get("retry_after_s") or 5,
+                    },
+                )
+    bundle = dispatcher._get_clients(ctx.profile_ctx)
+    return open_target(
+        ctx.profile_ctx.codex_home, bundle.backend, bundle.asb, worker=args.get("worker"), target=args.get("target")
+    )
+
+
+def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, Any]) -> list[ToolSpec]:
+    """Agent-free EnvironmentService tools (full tool set only). Every call is audited locally.
+
+    env_exec runs any command and env_write overwrites files, so both are destructive: a client that
+    auto-approves non-destructive tools must still ask before them.
+    """
+
+    def h_exec(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        from .agents import require_inputs_ready
+
+        access = _env_access(dispatcher, args, ctx)
+        require_inputs_ready(access)
+        return access.exec(
+            args.get("argv"),
+            cwd=args.get("cwd"),
+            timeout_ms=args.get("timeout_ms"),
+            output_bytes_cap=args.get("output_bytes_cap"),
+        )
+
+    def h_read(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        return _env_access(dispatcher, args, ctx).read(str(args["path"]), output_bytes_cap=args.get("output_bytes_cap"))
+
+    def h_write(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        import base64
+
+        has_text, has_b64 = isinstance(args.get("text"), str), isinstance(args.get("data_base64"), str)
+        if has_text == has_b64:
+            raise ValidationError("Give exactly one of text or data_base64.")
+        try:
+            data = args["text"].encode("utf-8") if has_text else base64.b64decode(args["data_base64"], validate=True)
+        except ValueError as exc:
+            raise ValidationError("data_base64 is not valid base64.") from exc
+        return _env_access(dispatcher, args, ctx).write(str(args["path"]), data)
+
+    def h_status(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        from .cloud_env import PHASE_STOPPED, connection_status
+
+        status = {}
+        try:
+            access = _env_access(dispatcher, args, ctx)
+            status = connection_status(access.status())
+            if status.get("status") in ("connecting", "disconnected") or status.get("phase") in PHASE_STOPPED:
+                return status
+            return {**status, "info": access.info()}
+        except BridgeError as exc:
+            if exc.code == "environment_not_ready" and exc.details.get("status"):
+                return exc.details
+            if exc.code not in ("cloud_env_offline", "environment_not_ready"):
+                raise
+            return {**status, "status": "connecting", "phase": "starting", "retry_after_s": 5}
+
+    return [
+        ToolSpec(
+            "env_exec",
+            "Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout "
+            "and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's "
+            "workspace.",
+            {
+                **ENV_TARGET_PROPS,
+                "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "cwd": {"type": "string", "description": "Absolute directory (worker default /workspace)."},
+                "timeout_ms": {"type": "integer", "minimum": 1000, "maximum": 600000, "default": 60000},
+                "output_bytes_cap": ENV_CAP_PROP,
+            },
+            ("argv",),
+            destructive,
+            h_exec,
+        ),
+        ToolSpec(
+            "env_read",
+            "Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).",
+            {**ENV_TARGET_PROPS, "path": {"type": "string"}, "output_bytes_cap": ENV_CAP_PROP},
+            ("path",),
+            ro,
+            h_read,
+        ),
+        ToolSpec(
+            "env_write",
+            "Write one file in a cloud environment (text or data_base64). Written through a partial file, "
+            "verified by sha256, then renamed into place.",
+            {
+                **ENV_TARGET_PROPS,
+                "path": {"type": "string"},
+                "text": {"type": "string"},
+                "data_base64": {"type": "string"},
+            },
+            ("path",),
+            destructive,
+            h_write,
+        ),
+        ToolSpec(
+            "env_status",
+            "Status, phase, shell and working directory of a cloud environment (also target=pc).",
+            dict(ENV_TARGET_PROPS),
+            (),
+            ro,
+            h_status,
+        ),
+    ]
+
+
+# Tools whose result carries worker text: (field holder kind). Some MCP clients (Claude Code) show
+# structuredContent instead of content, so the answer stays in BOTH: `text` in structuredContent (each
+# ready row keeps its own), and content leads with the answer, then one metadata line.
+_ANSWER_ONE = ("agent_result", "dot_delegate_status", "dot_delegate")
+_ANSWER_ROWS = ("agent_wait", "dot_delegate_wait_any")
+_META_KEYS = (
+    "name",
+    "id",
+    "turn",
+    "batch",
+    "status",
+    "route",
+    "fallback",
+    "error_code",
+    "confirmed",
+    "duration_ms",
+    "total_chars",
+    "completion_id",
+    "partial",
+    "capped_at",
+    "next_offset",
+    "retry_after_s",
+    "setup_warning",
+    "note",
+)
+
+
+def _meta_line(row: dict[str, Any]) -> str:
+    parts = []
+    for key in _META_KEYS:
+        value = row.get(key)
+        if value is None and key != "next_offset":
+            continue
+        if key == "next_offset" and row.get("total_chars") is None:
+            continue
+        parts.append(f"{key}={value if value is not None else 'none'}")
+    return " ".join(parts)
+
+
+def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str]]:
+    """content blocks: the answer text first, then a compact one-line metadata summary per answer."""
+    rows: list[dict[str, Any]] = []
+    if name in _ANSWER_ONE:
+        rows = [structured]
+    elif name in _ANSWER_ROWS:
+        ready = structured.get("ready")
+        rows = [r for r in (ready if isinstance(ready, list) else [ready]) if isinstance(r, dict)]
+    answered = [r for r in rows if isinstance(r.get("text"), str) and r["text"]]
+    if not answered:
+        if name in _ANSWER_ONE and structured.get("written"):
+            files = ", ".join(f"{w['path']} ({w['bytes']} B)" for w in structured["written"][:20])
+            return [
+                {
+                    "type": "text",
+                    "text": f"[{name}] wrote {len(structured['written'])} file(s) under "
+                    f"{structured['result_root']}: {files}\n{_meta_line(structured)}",
+                }
+            ]
+        return [{"type": "text", "text": json.dumps(structured, ensure_ascii=False)}]
+    if len(answered) == 1:
+        text = answered[0]["text"]
+    else:
+        text = "\n\n".join(
+            f"=== {r.get('name') or r.get('id')} turn {r.get('turn')} ===\n{r['text']}" for r in answered
+        )
+    meta = "; ".join(f"[{name}] " + _meta_line(r) for r in rows)
+    if name == "agent_wait" and structured.get("pending"):
+        meta += " pending=" + ", ".join(f"{p['name']} turn {p['turn']}" for p in structured["pending"])
+    return [{"type": "text", "text": text}, {"type": "text", "text": meta}]
 
 
 def _rpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": redact_text(message)}}
+
+
+def _workspace_roots(result: Any) -> tuple[Path, ...]:
+    """Only local, existing directory URIs. Never turn a remote authority into a UNC lookup."""
+    from urllib.parse import unquote, urlsplit
+
+    from .result_files import checked_root
+
+    roots = result.get("roots") if isinstance(result, dict) else None
+    paths = []
+    for item in roots if isinstance(roots, list) else ():
+        uri = item.get("uri") if isinstance(item, dict) else None
+        if not isinstance(uri, str):
+            continue
+        try:
+            parsed = urlsplit(uri)
+            if (
+                parsed.scheme != "file"
+                or parsed.netloc.lower() not in ("", "localhost")
+                or parsed.query
+                or parsed.fragment
+            ):
+                continue
+            raw = unquote(parsed.path, errors="strict")
+            if not raw.startswith("/") or raw.startswith("//") or "\\" in raw or "\x00" in raw:
+                continue
+            path = Path(raw[1:] if os.name == "nt" else raw)
+            if path.is_absolute() and ".." not in path.parts:
+                paths.append(checked_root(path))
+        except (ValueError, OSError, ValidationError, RuntimeError):
+            continue
+    return tuple(dict.fromkeys(paths))
 
 
 def run_stdio_server(
@@ -1581,21 +2298,40 @@ def run_stdio_server(
             pass
 
     write_lock = threading.Lock()
-    workers: list[threading.Thread] = []
+    # Keep observers runnable even when every general worker is in a slow backend.
+    workers = ThreadPoolExecutor(STDIO_WORKERS, thread_name_prefix="mcp-tool")
+    waiters = ThreadPoolExecutor(STDIO_WAIT_WORKERS, thread_name_prefix="mcp-wait")
+    pending = {workers: set(), waiters: set()}
+    supports_roots = False
+    roots_request = None
+    roots_ready = threading.Event()
+    roots_ready.set()
 
     def _send(obj: dict[str, Any]) -> None:
         line = json.dumps(obj, ensure_ascii=False) + "\n"
         with write_lock:
-            out_stream.write(line)
+            written = out_stream.write(line)
+            if isinstance(written, int) and written != len(line):
+                raise OSError("Incomplete MCP response write.")
             out_stream.flush()
 
-    def _run_async(parsed: dict[str, Any]) -> None:
-        reply = dispatcher.handle_message(parsed, emit_notification=_send)
-        if reply is not None:
-            _send(reply)
+    def _run_async(parsed: dict[str, Any], request: _ToolRequest) -> None:
+        params = parsed.get("params")
+        arguments = params.get("arguments") if isinstance(params, dict) else None
+        if isinstance(arguments, dict) and any(k in arguments for k in ("files", "save_to", "extract_files")):
+            end = time.monotonic() + 5
+            while not roots_ready.wait(0.05):
+                if request.cancel.is_set() or time.monotonic() >= end:
+                    break
+        with wait_delivery() as delivered:
+            reply = dispatcher.handle_message(parsed, emit_notification=_send, admitted=request)
+            if reply is not None:
+                _send(reply)
+                if "result" in reply and not reply["result"].get("isError"):
+                    delivered()
 
     # Only the stdio transport opts in. HTTP shares the dispatcher implementation.
-    from os import environ
+    from .registry import process as environ
 
     previous_supervise = dispatcher.stdio_supervise
     previous_supervise_root = dispatcher._supervise_root
@@ -1618,29 +2354,70 @@ def run_stdio_server(
                 _send(_rpc_error(None, -32700, f"Parse error: {exc}"))
                 continue
 
+            if isinstance(parsed, dict) and dispatcher.team is not None:
+                method = parsed.get("method")
+                if method == "initialize":
+                    params = parsed.get("params")
+                    caps = params.get("capabilities") if isinstance(params, dict) else None
+                    supports_roots = isinstance(caps, dict) and isinstance(caps.get("roots"), dict)
+                    if supports_roots:
+                        dispatcher.team.client_roots = ()
+                        roots_ready.clear()
+                elif supports_roots and method in ("notifications/initialized", "notifications/roots/list_changed"):
+                    # Invalidate immediately. Late replies to an earlier list must never restore revoked roots.
+                    dispatcher.team.client_roots = ()
+                    roots_ready.clear()
+                    roots_request = "roots-" + secrets.token_hex(12)
+                    _send({"jsonrpc": "2.0", "id": roots_request, "method": "roots/list", "params": {}})
+                    continue
+                elif method is None and ("result" in parsed or "error" in parsed):
+                    if roots_request and parsed.get("id") == roots_request:
+                        dispatcher.team.client_roots = _workspace_roots(parsed.get("result"))
+                        roots_request = None
+                        roots_ready.set()
+                    continue
+
             # Process notifications (including notifications/cancelled) inline so active tools unblock.
             if isinstance(parsed, dict) and "id" not in parsed:
                 dispatcher.handle_message(parsed, emit_notification=_send)
                 continue
 
-            # Run tools/call in a worker thread so stdin stays responsive to notifications/cancelled.
-            if isinstance(parsed, dict) and parsed.get("method") == "tools/call":
-                t = threading.Thread(target=_run_async, args=(parsed,), daemon=True)
-                workers.append(t)
-                t.start()
-                workers = [w for w in workers if w.is_alive()]
+            if (
+                isinstance(parsed, dict)
+                and parsed.get("method") == "tools/call"
+                and parsed.get("jsonrpc") in (None, "2.0")
+                and isinstance(parsed.get("params", {}), dict)
+            ):
+                params = parsed.get("params", {})
+                pool = waiters if params.get("name") == "agent_wait" else workers
+                # Only this reader mutates pending. Never block it behind a full executor queue:
+                # notifications, root replies and cancellations must still get through.
+                limit = STDIO_WAIT_WORKERS if pool is waiters else 2 * STDIO_WORKERS
+                pending[pool] = {task for task in pending[pool] if not task.done()}
+                if len(pending[pool]) >= limit:
+                    _send(_rpc_error(parsed["id"], -32000, "Server busy. Retry shortly."))
+                    continue
+                try:
+                    request = dispatcher.admit_tool(parsed["id"], params, "")
+                except ValidationError as exc:
+                    _send(_rpc_error(parsed["id"], -32602, str(exc)))
+                    continue
+                try:
+                    pending[pool].add(pool.submit(_run_async, parsed, request))
+                except RuntimeError:
+                    dispatcher.finish_tool(request)
+                    _send(_rpc_error(parsed["id"], -32603, "Cannot schedule tool call."))
             else:
                 reply = dispatcher.handle_message(parsed, emit_notification=_send)
                 if reply is not None:
                     _send(reply)
     finally:
         # Allow normal piped requests to finish before cancelling any still-running work on EOF.
-        for worker in workers:
-            worker.join(timeout=5.0)
-        if any(worker.is_alive() for worker in workers):
+        _, unfinished = wait(pending[workers] | pending[waiters], timeout=5)
+        if unfinished:
             dispatcher.cancel_all_inflight()
-            for worker in workers:
-                worker.join(timeout=2.0)
+        workers.shutdown()
+        waiters.shutdown()
         dispatcher.stdio_supervise = previous_supervise
         dispatcher._supervise_root = previous_supervise_root
         dispatcher._tools = previous_tools

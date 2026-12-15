@@ -1,0 +1,146 @@
+## Get the tool
+
+- Install uv, then run the checkout's `scripts/dot_bridge/dot_bridge.ps1 install` on Windows or `dot_bridge install` elsewhere.
+- Run `dot_bridge --help` for the command reference and `dot_bridge doctor --probe-mcp --json` for a handshake.
+- Pin the home with `--codex-home`. Use `install-mcp --tool-set agents` for the eight worker tools. Check the target with `--dry-run`.
+- Run `install-skill --target codex --force` or `--target claude-code --claude-config-dir DIR --force` to refresh this skill.
+- Restart the host after any MCP or skill change.
+
+## Pick a backend
+
+**Use Dot credits by default.** Only use Codex credits when the user requests them by name.
+
+<!-- agent_spec:begin backends -->
+<!-- agent_spec:end backends -->
+
+Leave `backend` out, or pass `backend="dots"`. Do not switch to `codex` when a Dot worker fails. Codex credits are never a fallback.
+
+Call `agent_capabilities()` once. Check the enabled backends, models, efforts, context windows, limits and managed container slot. Only Codex reports reset windows. The Dot reset time is unknown.
+
+## Spawn
+
+```text
+agent_spawn(name="check", prompt="Give one boundary test for a ten-item limit")
+agent_spawn(name="review", prompt="One short answer each", effort="medium",
+  assignments=[{name:"edge", prompt:"Boundary test for a ten-item limit", effort:"high"},
+               {name:"copy", prompt:"Translate Save to Nepali", model:"gpt-6.2-sol"}])
+agent_spawn(name="build", environment="managed", allow_writes=true,
+  prompt="Create /workspace/hello.py that prints 3, run it, report the output")
+```
+
+A profile with no fork source seeds one once under a profile lock. The default `auto` policy tries `prewarm_orbit`, then the Dot room. Check `agent_capabilities.fork_seed` for the outcome. `mcp --fork-seed` also accepts `prewarm`, `room` and `off`.
+
+`agent_spawn` returns while workers start. Use `agent_list(compact=true)` for a short roster. Collect with `agent_wait`. With `all=true`, a timeout can return answers alongside `pending` turn numbers. Poll until you have collected every accepted turn.
+
+A spawn takes one to four assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble. All workers are ephemeral. Omit `ephemeral` or set it to `true`.
+
+Read a finished assignment while the others run. For example, use `agent_wait(names=["edge"])` or `agent_result(name="edge")`. Use `agent_send(name="edge", message="Check the boundary.")` to follow up with that worker. Send to the spawn name to reach all assignments.
+
+Give each spawn and assignment a unique name. Turn numbers apply to the batch. Keep the assignment name, batch and turn together. For different efforts, the roster shows `effort: mixed` and an `assignments` map.
+
+Without `environment` a Dot worker answers from its own reasoning and runs no tools. Give it all the text it needs, or pass `files`.
+
+**Files in:** `files=["src/core.py", "tests/test_core.py"]` on `agent_spawn` or `agent_send` sends files without pasting them into your context. Paths are relative to the server's result root (no `..`, no links). A managed worker finds them under `/workspace/<same path>` (binary is fine). Every other worker gets text files inlined into its prompt; binary or oversized input is refused with `input_file_refused`.
+
+Local `workspace=off` still permits file transfers. Before `env_exec`, wait for `inputs_ready=true` and a connected `env_status`. Check `setup_warning` even on completed turns.
+
+`backend="codex"` spends Codex credits. It works only on a server started with `--allow-codex-credits`, and only when the user asked for Codex credits.
+
+## Getting the answer
+
+Use `agent_wait(include_text=false)` for status, `total_chars`, `total_bytes` and `first_line` (at most 160 characters). This consumes the inbox entry. Fetch the full answer with `agent_result(name="notes", save_to="notes.md")` before closing.
+
+By default `agent_wait` puts the answer first in both `text` and the content blocks. Use `agent_result` with `offset` for longer answers.
+
+Worker token totals include cached input. Report coordinator totals separately when available. Check `route` and `fallback` on every turn. `verbose=true` adds full `settings` even when saving or extracting files. A batch turn shows each worker after a `=== name ===` line, and `assignments` lists them.
+To keep code out of your context, ask the workers for file blocks and write them straight to disk:
+
+```text
+prompt: "... Emit every file as:\n=== FILE: relative/path.py ===\n<full content>\n=== END FILE ===\nNo other text."
+agent_result(name="build-core", extract_files=true, dest="textstats")   # writes each block, returns paths, sizes, sha256
+agent_result(name="notes", save_to="notes.md")                      # the whole answer to one file
+```
+
+Extraction reads the entire answer, even for a short page. You can enclose all FILE blocks in one Markdown fence or enclose each block separately. The parser also accepts ```` ```lang path=relative/path ```` fences.
+
+The effective window is often 95% of the request. Check `effective_window_percent` and `context_window_evidence` in verbose worker results.
+
+Use the client's permissions for local writes. Keep file contents out of shell logs. Check `agent_capabilities.workspace_roots`. Server writes report `result_root` and default to the first MCP workspace root. Select another with `root_index` (zero-based). Without roots, the server uses `mcp --result-root DIR` or the working directory.
+
+The server refuses absolute output paths, `..`, links, `.git` and reserved names. To replace existing files, pass `overwrite=true`.
+
+## Wait, follow up, close
+
+```text
+agent_wait(names=["review"], timeout=25)
+agent_send(name="review", message="Explain the first finding")
+agent_wait(names=["review"], timeout=25)
+agent_result(name="review", turn=2, offset=0)
+agent_close(name="review")
+agent_list()
+```
+
+- Wait between your own tasks and before you finish. Repeat the wait while work remains. One wait lasts at most 30 s or the lower server limit; a longer `timeout` returns `capped_at_s`.
+- The inbox delivers each completed turn once for each session. Use `next_offset` with `agent_result` for more pages.
+- A follow-up goes to the same worker, which keeps its history. Follow-ups to distinct direct workers can run together. One follow-up can queue per target during a turn; `interrupt=true` stops the turn and replaces a queued follow-up. Interrupting a managed upload releases its container. Check `agent_wait` for a numbered `follow_up: dropped` result if the worker closes or loses its container.
+- A follow-up inherits the spawn's timeout unless it passes `timeout_s`; a timeout returns `turn_timeout`. The response field `partial: true` indicates text is available.
+- `agent_close` archives the remote threads and reports `remote_archive` as `confirmed`, `not_needed` or `failed`. For `remote_archive=pending`, wait for the turn to finish and repeat close. For `cleanup_pending` after archive, follow `retry_advice` after `retry_after_s` seconds. Only `container=stopped` confirms a stop.
+- With `_meta.progressToken`, `agent_wait` reports phases, summary updates, tool names and short output previews about once a second. Live previews stay in the worker's MCP process.
+- Cancelling a wait stops only the observer. Workers keep running.
+- Use a unique `request_key` for a submission, and reuse it only to retry.
+- Only the owner controls a live worker. After the owner's process exits, call `agent_list`, then `agent_adopt` (`agent_close` adopts by itself). Check the last result before you retry work. Sending to a worker you closed says it was closed.
+
+## Cloud containers
+
+`environment="managed"` gives the worker a private Linux container (Debian, user `agent`, `/workspace`) and its own shell and file tools.
+
+| Fact | Value |
+| --- | --- |
+| Containers | One per account. MCP processes share a queue and wait through the cool-down. Check `agent_list` for `assignment_status` and `queue_position`. |
+| Machine | Debian 13, user `agent` (uid 1000), no root, no `sudo`, no `apt`. `pip install` into a venv and `uv` work. On the operator's "dot-bridge cloud worker" configuration the worker also gets `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`; `settings.confirmed.*.environment_config` reports the configuration, or says `fallback: true` for the bare base configuration. |
+| First turn | 50 to 201 s while the container provisions. If the named configuration is stale, the server refuses before queueing. Run `dot_bridge cloudenv update` and retry. |
+| Writes | With `allow_writes=false` the whole file system is read-only (`/workspace`, `/tmp` and `~`), so nothing installs. Use `allow_writes=true` for any build; the bridge then also sets the thread's own sandbox to workspace-write (`environment_config.thread_sandbox`). If `/workspace` still turns read-only mid-turn (seen once during `pip install`), the worker ends with `WRITE_ACCESS_LOST` and the result shows `write_access_lost`. Close and spawn again. |
+| Network | On by default through the proxy. `network=false` uses the offline configuration with networking disabled and a blank installer by default. Overrides can add setup and skills. The server creates it on first use and refuses to run if verification fails. The bridge verifies the disabled network policy at fork time. The platform can still supply `https_proxy` and `GH_TOKEN`. The bridge sets neither. Keep credentials private. File transfers use the platform control service. The bridge does not independently measure egress on each run. `connecting` means the container is still starting. |
+| Assignments | Managed batches run serially, each with a fresh container. |
+| Lifetime | A single worker keeps its container until `agent_close` or another queued job needs the slot. Batch containers close after each assignment. Results remain readable until `agent_close`. |
+| Long tool loops | A loop that fills the window compacts mid-turn. The bridge sets the auto-compact limit to 75% of a configured `context_window`, reports `context` (`requests`, `context_tokens`, `compactions`, `context_reset`, cumulative tokens) on every answer, and after a mid-turn compaction starts the next turn with a client recap (first turn and latest turns, `recap_chars`). Still: repeat essential rules in follow-ups, and have the worker keep state in `/workspace/NOTES.md`. |
+| Tool output | Server-side: each tool output the worker sees is cut to about 4 KB, and many parallel calls come back as one summary. Ask for chunked reads and verifiable proof (a count or checksum), not "I read it all". |
+| Files in | `files=[...]`, written into `/workspace` (on the first turn the worker waits for `/workspace/.dot-bridge-inputs`). Check `staging` in `agent_list` for phase, elapsed seconds and timeout. Connection gets 120 seconds, then 30 seconds per step, up to 210 seconds total within the turn timeout. Do not send secrets. |
+
+Add `tailnet=true` for an operator-managed join after turn 1. Invalid OAuth settings can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet ssh --help` on the operator PC.
+
+## Limits
+
+<!-- agent_spec:begin limits -->
+<!-- agent_spec:end limits -->
+
+## What a result proves
+
+- The first answer includes `settings`. Pass `verbose=true` to include them on later answers. The short form shows `confirmed`, `duration_ms` and `completed_at`. Example with verified effort and an accepted model: `gpt-6.3-astra/high ok window 828400`. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
+- `settings.confirmed` is what the server reported for model, effort and `context_window`. `context_window_mismatch` flags a difference.
+- Read `effort_evidence`. A switch gives `configuration_update`. The worker's initial effort gives `thread_default` without a switch. A previous confirmation can give `unchanged_since_confirmed`. Codex reports only `requested`. Treat `unverified` as unknown.
+- `fork_inherited_turns` is how many turns the worker's thread inherited from its source when it was forked (normally 1). It never changes.
+- `route: dot_coordinator` means no worker could be forked, so the Dot room answered. Its settings are Dot-reported and unverified. Treat it as a fallback and say so.
+- `settings.requested` alone proves nothing about the model that ran.
+
+## Errors
+
+Every failure has an `error_code` (refusals also carry `code`). A failed turn's `error` is the message below, never server text.
+
+<!-- agent_spec:begin errors -->
+<!-- agent_spec:end errors -->
+
+## Version
+
+<!-- agent_spec:begin stamp -->
+<!-- agent_spec:end stamp -->
+
+## Permissions and privacy
+
+Allow `agent_list`, `agent_wait` and `agent_capabilities` as read tools. Review `agent_result` (can overwrite files), `agent_spawn`, `agent_send`, `agent_adopt` and `agent_close`.
+Claude Code names them `mcp__dot_bridge__agent_list` and so on. The installer leaves approval rules unchanged.
+
+Forked workers receive your prompts and any text you send. The Dot room fallback also keeps them in a persistent room that you cannot erase.
+Do not send credentials or secret files. Local records under `$CODEX_HOME/.dot_bridge/agents` hold previews and results until close. Protect them as you protect the workspace.
+
+The full tool set adds `dot_delegate` and `dot_project_run`. Both use the Dot room (Dot credits) by default. `dot_delegate(task="Review the parser", mode="subagent", wait=false, ephemeral=true)` runs one-shot work on Codex credits. It needs a server started with `--allow-codex-credits`. Poll `dot_delegate_wait_any`, and use `dot_delegate_list` to recover IDs. `dot_delegate` cannot use forked Dot workers.

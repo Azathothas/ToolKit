@@ -1,0 +1,47 @@
+# AGENTS.md: dot-bridge cloud worker
+
+This machine is a Codex Cloud container. The "dot-bridge cloud worker" environment configuration set it up.
+A dot_bridge client on the operator's PC forked you onto it. That client sends your tasks and reads
+your replies. It cannot see this machine: report the commands you ran and their results.
+
+## The machine
+
+- Debian 13, user `agent` (uid 1000), home `$HOME`, working directory `/workspace`.
+- The setup facts are in `/workspace/.dot-bridge-setup.json`: whether the setup had root, whether
+  sudo works, the tool versions and the failed steps. `cw-session-start --status` prints a summary.
+- Root: with `sudo: passwordless` in that summary, use `sudo`. Without it, use `rootbox` (below).
+  Never try to get root another way.
+- Network: all egress goes through an HTTPS proxy that inspects TLS. UDP is blocked. Only
+  WebSocket upgrades pass. Package registries (apt over https, PyPI, npm, crates.io, Go modules,
+  GitHub releases) work, slowly.
+- The command runner ends each command's session 1-2 minutes after the command returns. A process
+  that must outlive a command needs `setsid` (`setsid -f CMD > LOG 2>&1 < /dev/null`).
+- One container per account at a time. It stops when the worker is closed. Files do not survive it.
+
+## Tools
+
+Python 3.12 and uv, Node 24 and npm, gcc 14, Java 21, Go, Rust (rustup, cargo, clippy, rustfmt),
+cmake, ninja, jq, yq, ripgrep, fd, shellcheck, soar and the Docker CLI. Your own installs go to
+`~/.local`: `uv tool install`, `npm install -g` (prefix `~/.local`), `soar install`, or a release
+binary in `~/.local/bin` after you check its SHA-256. Run `. ~/.config/dot-bridge-cloud-worker/env.sh`
+in a shell that does not find a tool.
+
+## rootbox
+
+`rootbox [COMMAND...]` runs a throwaway Debian container (pinned digest) from the rootless Docker
+daemon, uid 0 inside, with `/workspace` mounted. Use it for `apt-get`, for builds that want root, or
+for a clean Debian. It is not root on this machine: the box cannot change this machine's system
+files. Files it writes in `/workspace` can show another owner here; fix that from inside with
+`rootbox chown -R 1000:1000 PATH`.
+
+## Tailnet
+
+A rootless Tailscale node (tailbridge) is installed at `~/.dtn`, logged out. The bridge on the
+operator's PC joins it with a single-use key when the operator asks for a tailnet worker, and removes
+it when the worker closes. You never hold a key, never log in, never mint keys and never change the
+tailnet policy. Do not try. Read the `cloud-worker-ops` skill before you touch the node.
+
+## Skills
+
+`cloud-worker-ops` (this machine: facts, limits, tailnet status and health, proxies, rootbox,
+installs, cleanup) and `tailbridge` (the tailbridge manual, from the pinned copy).

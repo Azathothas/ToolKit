@@ -146,6 +146,14 @@ jobs:
       # opt in, and CI opting in the same way a laptop does is what keeps that
       # rule from growing an "unless it is CI" branch. It also means this job
       # would catch a hook that stopped working.
+      - name: prepare the bridge documentation checker
+        shell: pwsh
+        run: |
+          if ($PSVersionTable.PSVersion -lt [version]'7.5') { throw 'PowerShell 7.5 required' }
+          python -m pip install uv==0.12.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv sync --project scripts/dot_bridge --python 3.13 --locked
+
       - name: install the tracked hooks, like any other checkout
         run: git config core.hooksPath .githooks
 
@@ -265,6 +273,14 @@ jobs:
       # what the twin rule existed to keep honest. There is one implementation
       # now, and this runs it through the PowerShell entry point so that path is
       # exercised rather than assumed.
+      - name: prepare the bridge documentation checker
+        shell: pwsh
+        run: |
+          if ($PSVersionTable.PSVersion -lt [version]'7.5') { throw 'PowerShell 7.5 required' }
+          python -m pip install uv==0.12.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv sync --project scripts/dot_bridge --python 3.13 --locked
+
       - name: install the tracked hooks, like any other checkout
         run: git config core.hooksPath .githooks
 

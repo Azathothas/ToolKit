@@ -6,6 +6,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+from .fileio import atomic_replace
+from .registry import process as bridge_env
 from .workspace_path import checked_path
 
 __all__ = ["workspace_tools"]
@@ -94,7 +96,7 @@ def _write(target: Path, text: str):
             stream.write(data)
         if mode is not None:
             os.chmod(tmp, mode)
-        os.replace(tmp, target)
+        atomic_replace(tmp, target)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -104,7 +106,7 @@ def workspace_tools(root: Path, writable: bool):
     if type(writable) is not bool:
         raise TypeError("writable must be a boolean")
     root = checked_path(root, ".", directory=True)
-    exec_enabled = writable and os.environ.get("DOT_BRIDGE_PODMAN") == "1"
+    exec_enabled = writable and bridge_env.get("DOT_BRIDGE_PODMAN") == "1"
 
     specs = [
         _spec(

@@ -37,6 +37,7 @@ type check struct {
 }
 
 var all = []check{
+	{"bridge-docs", "check-bridge-docs/1", checks.BridgeDocs, "bridge and profile references match the runtime"},
 	{"docs", "check-docs/1", checks.Docs, "links resolve, cited paths exist, fenced blocks parse, no orphan page"},
 	{"markers", "check-markers/1", checks.Markers, "only the five allowed characters, and not too many of them"},
 	{"record", "check-record/1", checks.Record, "the work record agrees with itself"},

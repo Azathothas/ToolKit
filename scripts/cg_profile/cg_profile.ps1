@@ -1,4 +1,3 @@
-#Requires -Version 7.5
 <#
 .SYNOPSIS
     Run the ChatGPT/Codex desktop app as several isolated profiles, one per account.
@@ -28,7 +27,7 @@
     folders that the app wrote into its own UserDataDir and CodexHomeDir and has no
     console.
 
-    WINDOWS ONLY, POWERSHELL 7.5 OR LATER. #Requires -Version 7.5 rejects older
+    WINDOWS ONLY, POWERSHELL 7.5 OR LATER. The version check rejects older
     PowerShell with exit 1; on Linux or macOS under PowerShell 7.5+ it exits 2.
     7.5 is the first with ConvertFrom-Json -DateKind; before it, a value shaped
     like a date in the config is read back as a date and the next write corrupts it.
@@ -49,7 +48,7 @@
 .NOTES
     Exit codes: 0 it did it, 1 it refused or found a problem, 2 it could not run.
     Through pwsh -File a list parameter arrives as one string, so -Alias,
-    -RemoveAlias, -UnsetEnv and -Include split their own value on commas.
+    -RemoveAlias, -UnsetEnv, -Profile and -Include split their own value on commas.
 
     SPDX-License-Identifier: 0BSD
 #>
@@ -75,6 +74,7 @@ param(
     [string[]]$AppArgs,
     [ValidateSet('Desktop', 'StartMenu', 'Both')][string]$Location = 'Both',
     [string]$Destination,
+    [Alias('Profile')][string[]]$InstallProfile,
     [string]$FunctionName = 'cgp',
     [string]$AppExe,
     [string]$ConfigPath,
@@ -83,6 +83,7 @@ param(
     [switch]$Force,
     [switch]$DryRun,
     [switch]$NoVerify,
+    [switch]$NoSetup,
     [switch]$Json,
     [switch]$PurgeData,
     [switch]$Remove,
@@ -90,9 +91,16 @@ param(
     [switch]$All,
     [switch]$Register,
     [switch]$AllowElevated,
+    [switch]$SignedIn,
+    [switch]$OwnToken,
+    [switch]$NoRestart,
     [switch]$FromShortcut
 )
 
+if ($PSVersionTable.PSVersion -lt [version]'7.5') {
+    [Console]::Error.WriteLine('cg_profile requires PowerShell 7.5 or later. Run winget install --id Microsoft.PowerShell and open pwsh.')
+    exit 1
+}
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -107,6 +115,8 @@ $script:AppCache = $null
 $script:ConfigFile = $null
 $script:DataDir = $null
 $script:ScriptPath = $PSCommandPath
+$script:BridgeCommand = $env:CG_PROFILE_BRIDGE
+if ($script:BridgeCommand) { Remove-Item Env:CG_PROFILE_BRIDGE -WhatIf:$false }
 $script:Tgt = $Target
 $script:RestArgs = @()
 $script:EnvSettings = [ordered]@{}
@@ -132,9 +142,44 @@ $script:CommandMap = @{
     'discover' = 'discover'; 'adopt' = 'discover'
     'install' = 'install'
     'path' = 'path'
+    'backend' = 'backend'
+    'setup' = 'setup'
     'help' = 'help'; '?' = 'help'
     'version' = 'version'
 }
+$script:CommandSpec = [ordered]@{
+    'list' = @('[-Json]', 'Show profiles and running instances', 'list -Json')
+    'show' = @('PROFILE [-Json]', 'Show folders and account status', 'show demo -Json')
+    'add' = @('[NAME] [-Email E] [-Alias A] [-UserDataDir DIR] [-CodexHomeDir DIR | -ShareCodexHome] [-SetEnv K=V] [-ProfileArgs ARGS] [-Notes TEXT] [-SeedFrom SRC]', 'Register a profile', 'add demo -Email demo@example.org -WhatIf')
+    'set' = @('PROFILE [-Email E] [-Alias A] [-RemoveAlias A] [-SetEnv K=V] [-UnsetEnv K] [-ProfileArgs ARGS] [-Notes TEXT] [-UserDataDir DIR -Force] [-CodexHomeDir DIR | -ShareCodexHome | -IsolateCodexHome]', 'Change profile settings', 'set demo -Notes review -WhatIf')
+    'alias' = @('PROFILE ALIAS... or -Alias A', 'Add shorthand names', 'alias demo blue -WhatIf')
+    'unalias' = @('ALIAS... (search all profiles)', 'Remove aliases across all profiles', 'unalias blue -WhatIf')
+    'rename' = @('OLD NEW', 'Rename the profile and update shortcuts', 'rename demo trial -WhatIf')
+    'remove' = @('PROFILE [-PurgeData [-Force]]', 'Unregister a profile', 'remove trial -WhatIf')
+    'launch' = @('PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]', 'Start the selected desktop instance', 'launch demo -DryRun')
+    'stop' = @('PROFILE [-Force]', 'Close a running instance', 'stop demo -WhatIf')
+    'status' = @('[-Json]', 'List matching processes', 'status -Json')
+    'doctor' = @('', 'Inspect isolation, wiring and installed instructions', 'doctor')
+    'validate' = @('', 'Check configuration', 'validate')
+    'edit' = @('', 'Validate edits before saving', 'edit -WhatIf')
+    'backup' = @('', 'Save a registry snapshot', 'backup -WhatIf')
+    'restore' = @('[N | FILE] (list if omitted)', 'List backups or restore a snapshot', 'restore')
+    'seed' = @('PROFILE [-SeedFrom SRC] [-Include ITEMS] [-Force]', 'Copy selected safe settings', 'seed demo -WhatIf')
+    'shortcut' = @('PROFILE | -All [-Location Desktop|StartMenu|Both] [-Remove] [-Force]', 'Manage launch shortcuts', 'shortcut demo -WhatIf')
+    'discover' = @('[-Register]', 'Find existing profile folders', 'discover')
+    'install' = @('[-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]', 'Install launchers and refresh selected homes', 'install -Profile demo -DryRun')
+    'path' = @('PROFILE [-Json]', 'Show profile folders', 'path demo')
+    'backend' = @('PROFILE [status (default)|dots|codex] [-SignedIn | -OwnToken] [-NoRestart] [-DryRun] [-Json]', 'Inspect or switch the provider', 'backend demo status -Json')
+    'setup' = @('PROFILE [-DryRun] [-Json]', 'Refresh the bridge without launching the app', 'setup demo -DryRun')
+    'help' = @('', 'Show command help', 'help')
+    'version' = @('', 'Show version and schema', 'version')
+}
+$script:GatewayFlags = [ordered]@{
+        fallback = '--fallback'; maxBodyMiB = '--max-body-mib'; rateLimitPerMinute = '--rate-limit-per-minute'
+        defaultModel = '--default-model'; defaultEffort = '--default-effort'; defaultContextWindow = '--default-context-window'
+        workerMax = '--worker-max'; workerSpares = '--worker-spares'; workerSubagents = '--worker-subagents'
+        workerEnvironment = '--worker-environment'
+    }
 $script:ReservedNames = @($script:CommandMap.Keys) + @('all', 'none')
 
 # \z, not $: in .NET, $ also matches before a final line feed, so "name`n" passed.
@@ -155,7 +200,7 @@ $script:ManagedEnv = @(
 
 # Removed from every launch, whatever the config says; a config's scrubEnv adds to it.
 $script:DefaultScrub = @(
-    'CODEX_*', 'OPENAI_*', 'CHATGPT_*', 'OWL_*', 'ELECTRON_*',
+    'CODEX_*', 'OPENAI_*', 'CHATGPT_*', 'OWL_*', 'ELECTRON_*', 'DOT_BRIDGE_HTTP_TOKEN',
     'NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'NODE_PATH', 'SSLKEYLOGFILE'
 )
 
@@ -163,7 +208,23 @@ $script:DefaultScrub = @(
 $script:TopKeys = @('version', 'root', 'envMode', 'scrubEnv', 'env', 'app', 'launch', 'profiles')
 $script:AppKeys = @('exePath', 'extraArgs')
 $script:LaunchKeys = @('verifySeconds', 'via')
-$script:ProfileKeys = @('email', 'aliases', 'userDataDir', 'codexHomeDir', 'shareCodexHome', 'env', 'args', 'notes')
+$script:ProfileKeys = @('email', 'aliases', 'userDataDir', 'codexHomeDir', 'shareCodexHome', 'env', 'args', 'gateway', 'delegateEffort', 'setup', 'notes')
+# A profile's managed dot_bridge gateway. Operator ruling 2026-12-14: Dot credits always, never
+# Codex credits by default. mode defaults to worker (Dot credits); subagent spends Codex credits
+# and needs allowCodexCredits: true; a fallback is never subagent. dots-only is the deprecated
+# name of room.
+$script:GatewayKeys = @('mode', 'port', 'fallback', 'maxBodyMiB', 'rateLimitPerMinute', 'defaultModel', 'defaultEffort', 'defaultContextWindow',
+    'workerStrategy', 'workerMax', 'workerSpares', 'workerSubagents', 'workerEnvironment', 'exposeCloudModels', 'allowCodexCredits',
+    'usagePassthrough', 'exposeMaxModels')
+$script:GatewayModes = @('worker', 'room', 'subagent')
+$script:GatewayDefaultMode = 'worker'
+$script:GatewayFallbacks = @('none', 'room')
+# The worker-plane choices of dot_bridge serve (gateway.py WORKER_* holds the same lists).
+$script:GatewayStrategies = @('prewarm_orbit', 'fork', 'fork_full', 'direct_source', 'worker_tool_create')
+$script:GatewaySubagents = @('client', 'worker')
+$script:GatewayEnvironments = @('none', 'managed')
+$script:GatewayEfforts = @('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent')
+$script:GatewayModelRx = '\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\z'
 
 # Variables Windows synthesizes per logon session; they are not in the registry
 # environment, so a "clean" launch copies them from the current process.
@@ -178,6 +239,7 @@ $script:SessionEnvVars = @(
 # that hold credentials, account identity, locks, databases or session history.
 $script:SeedDefault = @('AGENTS.md', 'skills', 'rules', 'prompts')
 $script:SeedBlocked = @(
+    '.dot_bridge', 'agents', 'supervise', '.npmrc', '.netrc', '_netrc', '.ssh', '.pypirc',
     'auth.json', 'auth.lock', 'auth.json.lock', 'cap_sid', 'installation_id', '.env',
     '.sandbox', '.sandbox-bin', '.sandbox-secrets', '.sandbox_migration', '.tmp', 'tmp',
     '.codex-global-state.json', '.codex-global-state.json.bak', '.codex-global-state.sqlite',
@@ -191,11 +253,11 @@ $script:SeedBlocked = @(
     'state_5.sqlite', 'thread_history_1.sqlite', 'turn_metadata_1.sqlite'
 )
 $script:SeedBlockedPatterns = @(
-    '*.sqlite*', '*.db', '*.db-*', '*.lock', '*.guard',
-    'auth.*', '.auth*', '..auth*', '*auth*.json', '.env.*',
+    '*.sqlite*', '*.db*', '*.lock', '*.guard',
+    'auth.*', '.auth*', '..auth*', '*auth*.json', '.env*',
     '*credential*', '*oauth*', '*token*', '*.key', '*.pem', '*.pfx', '*.p12',
     '.codex-global-state*', '..codex-global-state*',
-    'config.toml.context-backup-*'
+    'config.toml.context-backup-*', 'config.toml.dot_bridge-backup-*', 'id_ed25519*', 'id_rsa*', 'id_ecdsa*', 'id_dsa*'
 )
 
 # Files that identify an existing ChatGPT/Codex Owl/Electron user-data directory.
@@ -267,9 +329,9 @@ function ConvertTo-EnvSettings([object[]]$Values) {
 }
 
 function Format-Secret([string]$Key, [string]$Value) {
-    if ($Key -match '(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|AUTH|COOKIE|BEARER|JWT|PAT$)') { return '<redacted>' }
-    if ($Value -and ($Value -match '://[^/\s:@]+:[^/\s@]+@' -or $Value -match '^(?:sk-|gh[pousr]_|Bearer\s+|eyJ[A-Za-z0-9_-]+\.eyJ)')) { return '<redacted>' }
-    return $Value
+    if ($Key -eq 'ELECTRON_NO_ATTACH_CONSOLE' -and $Value -ceq '1') { return '1' }
+    # Arbitrary environment names can carry passwords, connection strings or signed URLs.
+    return '<redacted>'
 }
 
 #endregion
@@ -681,17 +743,25 @@ function Invoke-WithConfigLock([scriptblock]$__Body) {
     finally { Exit-ConfigLock $__mutex }
 }
 
+# A file name stamp in UTC with its zone (20261214-171109Z): it sorts the same across a DST
+# change or a move between time zones, and says which clock it is.
+function Get-FileStamp([switch]$Milliseconds) {
+    $format = if ($Milliseconds) { "yyyyMMdd-HHmmss-fff'Z'" } else { "yyyyMMdd-HHmmss'Z'" }
+    return [DateTime]::UtcNow.ToString($format, [Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Backup-ConfigFile([string]$Path, [string]$Reason = 'auto') {
     if (-not [IO.File]::Exists($Path)) { return $null }
     [void][IO.Directory]::CreateDirectory($script:BackupDir)
-    $newest = Get-ChildItem -LiteralPath $script:BackupDir -Filter 'cg_profiles.*.json' -File | Sort-Object Name -Descending | Select-Object -First 1
+    # By write time, then name: names from before the UTC stamps hold local time.
+    $newest = Get-ChildItem -LiteralPath $script:BackupDir -Filter 'cg_profiles.*.json' -File | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
     if ($Reason -eq 'auto' -and $newest -and (Get-FileSha256 $newest.FullName) -eq (Get-FileSha256 $Path)) { return $newest.FullName }
-    $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff', [Globalization.CultureInfo]::InvariantCulture)
+    $stamp = Get-FileStamp -Milliseconds
     $dest = [IO.Path]::Combine($script:BackupDir, "cg_profiles.$stamp.$Reason.json")
     [IO.File]::WriteAllBytes($dest, (Read-SharedBytes $Path))
     # Keep the newest 30 backups.
     Get-ChildItem -LiteralPath $script:BackupDir -Filter 'cg_profiles.*.json' -File |
-        Sort-Object Name -Descending | Select-Object -Skip 30 |
+        Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -Skip 30 |
         ForEach-Object { Remove-Contained $_.FullName $script:BackupDir }
     return $dest
 }
@@ -818,6 +888,91 @@ function Write-LaunchLog([string]$Message) {
 #region ---------------------------------------------------------------- validation
 
 function Test-IsInteger($Value) { return ($Value -is [long] -or $Value -is [int]) }
+
+# One message per problem in a profile's gateway object, each starting with the key it
+# concerns; nothing when it is valid. The same limits dot_bridge gateway enforces.
+function Get-GatewayProblem($Gateway) {
+    if ($Gateway -isnot [Collections.IDictionary]) { return ': must be an object with mode and port' }
+    foreach ($k in @($Gateway.Keys)) {
+        if ($script:GatewayKeys -cnotcontains $k) { ".${k}: unknown key (known: $($script:GatewayKeys -join ', '))" }
+    }
+    $mode = if ($Gateway.Contains('mode')) { $Gateway['mode'] } else { $script:GatewayDefaultMode }
+    if ($mode -ceq 'dots-only') { $mode = 'room' }
+    if ($mode -isnot [string] -or $script:GatewayModes -cnotcontains $mode) { '.mode: must be worker, room or subagent' }
+    $codex = $Gateway['allowCodexCredits'] -is [bool] -and $Gateway['allowCodexCredits']
+    if ($Gateway.Contains('allowCodexCredits') -and $Gateway['allowCodexCredits'] -isnot [bool]) { '.allowCodexCredits: must be true or false' }
+    elseif ($mode -ceq 'subagent' -and -not $codex) {
+        '.mode: subagent spends Codex credits; dot_bridge uses Dot credits unless allowCodexCredits is true (worker and room use Dot credits)'
+    }
+    $port = $Gateway['port']
+    if (-not (Test-IsInteger $port) -or $port -lt 1024 -or $port -gt 65535) { '.port: must be an integer from 1024 through 65535' }
+    if ($Gateway.Contains('fallback')) {
+        $f = $Gateway['fallback']
+        if ($f -ceq 'subagent') { '.fallback: subagent is refused: a fallback never spends Codex credits (use none or room)' }
+        elseif ($f -isnot [string] -or $script:GatewayFallbacks -cnotcontains $f) { '.fallback: must be none or room' }
+        elseif ($f -ceq $mode) { '.fallback: must differ from mode' }
+    }
+    foreach ($limit in @(
+            @('maxBodyMiB', 1, 256), @('rateLimitPerMinute', 1, 6000),
+            @('workerMax', 1, 64), @('workerSpares', 0, 4))) {
+        $k = $limit[0]
+        if ($Gateway.Contains($k) -and (-not (Test-IsInteger $Gateway[$k]) -or $Gateway[$k] -lt $limit[1] -or $Gateway[$k] -gt $limit[2])) {
+            ".${k}: must be an integer from $($limit[1]) to $($limit[2])"
+        }
+    }
+    if ($Gateway.Contains('defaultContextWindow') -and (-not (Test-IsInteger $Gateway['defaultContextWindow']) -or $Gateway['defaultContextWindow'] -lt 32000)) {
+        '.defaultContextWindow: must be an integer of at least 32000'
+    }
+    if ($Gateway.Contains('defaultModel') -and ($Gateway['defaultModel'] -isnot [string] -or $Gateway['defaultModel'] -cnotmatch $script:GatewayModelRx)) {
+        '.defaultModel: must be a model slug (letters, digits, . _ : / -)'
+    }
+    if ($Gateway.Contains('defaultEffort') -and ($Gateway['defaultEffort'] -isnot [string] -or $script:GatewayEfforts -cnotcontains $Gateway['defaultEffort'])) {
+        ".defaultEffort: must be one of $($script:GatewayEfforts -join ', ')"
+    }
+    if ($Gateway.Contains('workerStrategy')) {
+        # One name, or a list tried in order; JSON gives a string or an array of strings.
+        $ws = $Gateway['workerStrategy']
+        $shaped = $ws -is [string] -or $ws -is [Collections.IList]
+        $items = @(if ($shaped) { $ws })
+        if (-not $shaped -or -not $items.Count -or @($items | Where-Object { $_ -isnot [string] -or $script:GatewayStrategies -cnotcontains $_ }).Count) {
+            ".workerStrategy: must be one of $($script:GatewayStrategies -join ', '), or a list of them"
+        }
+        elseif (@($items | Select-Object -Unique).Count -ne $items.Count) { '.workerStrategy: names a strategy twice' }
+    }
+    foreach ($choice in @(@('workerSubagents', $script:GatewaySubagents), @('workerEnvironment', $script:GatewayEnvironments))) {
+        $k = $choice[0]
+        if ($Gateway.Contains($k) -and ($Gateway[$k] -isnot [string] -or $choice[1] -cnotcontains $Gateway[$k])) {
+            ".${k}: must be one of $($choice[1] -join ', ')"
+        }
+    }
+    if ($Gateway.Contains('exposeCloudModels') -and $Gateway['exposeCloudModels'] -isnot [bool]) { '.exposeCloudModels: must be true or false' }
+    foreach ($k in 'usagePassthrough', 'exposeMaxModels') {
+        if ($Gateway.Contains($k) -and $Gateway[$k] -isnot [bool]) { ".${k}: must be true or false" }
+    }
+}
+
+# The exact dot_bridge arguments for one gateway action. Settings the profile leaves out
+# are left to dot_bridge's defaults, so the two never disagree about a default.
+function Get-GatewayArgument($View, [string]$Action) {
+    $g = $View.Gateway
+    $mode = if ($g.Contains('mode')) { [string]$g['mode'] } else { $script:GatewayDefaultMode }
+    if ($mode -ceq 'dots-only') { $mode = 'room' }
+    $list = @('--codex-home', $View.EffectiveCodexDir, 'gateway', $Action, '--port', [string]$g['port'], '--mode', $mode)
+    $flags = $script:GatewayFlags
+    foreach ($k in $flags.Keys) {
+        if ($g.Contains($k)) { $list += @($flags[$k], [string]$g[$k]) }
+    }
+    # Repeated in order: the strategies are a ladder, tried first to last.
+    if ($g.Contains('workerStrategy')) { foreach ($s in @($g['workerStrategy'])) { $list += @('--worker-strategy', [string]$s) } }
+    if ($g.Contains('exposeCloudModels') -and $g['exposeCloudModels'] -eq $true) { $list += '--expose-cloud-models' }
+    if ($g.Contains('usagePassthrough')) {
+        if ($g['usagePassthrough']) { $list += '--usage-passthrough' } else { $list += '--no-usage-passthrough' }
+    }
+    if ($g.Contains('exposeMaxModels') -and -not $g['exposeMaxModels']) { $list += '--no-max-models' }
+    # The explicit Codex-credit opt-in; dot_bridge refuses mode subagent without it.
+    if ($g['allowCodexCredits'] -is [bool] -and $g['allowCodexCredits']) { $list += '--allow-codex-credits' }
+    return @($list + '--json')
+}
 
 function Test-StringArray($Value) {
     if ($null -eq $Value -or $Value -is [string] -or $Value -isnot [Collections.IEnumerable]) { return $false }
@@ -961,6 +1116,23 @@ function Test-Config($Cfg) {
             }
         }
         foreach ($m in @(Test-EnvDict $p['env'] "$where.env")) { & $E $m $name }
+        if ($p.Contains('delegateEffort') -and ($p['delegateEffort'] -isnot [string] -or $script:GatewayEfforts -cnotcontains $p['delegateEffort'])) {
+            & $E "${where}.delegateEffort: must be one of $($script:GatewayEfforts -join ', ')" $name
+        }
+        if ($p.Contains('setup') -and ($p['setup'] -isnot [string] -or $p['setup'] -cnotin 'auto', 'off')) {
+            & $E "${where}.setup: must be 'auto' or 'off'" $name
+        }
+        $gateway = $p['gateway']
+        if ($null -ne $gateway) {
+            foreach ($m in @(Get-GatewayProblem $gateway)) { & $E "${where}.gateway$m" $name }
+            if ($gateway -is [Collections.IDictionary] -and $gateway['mode'] -ceq 'dots-only') {
+                & $W "${where}.gateway.mode: 'dots-only' is deprecated; write 'room'" $name
+            }
+            if ($gateway -is [Collections.IDictionary] -and @($gateway['workerStrategy']) -ccontains 'fork_full') {
+                & $W "${where}.gateway.workerStrategy: fork_full still requires empty history or one verified seed turn." $name
+            }
+            if ($p['shareCodexHome'] -eq $true) { & $E "${where}.gateway: requires an isolated Codex home" $name }
+        }
         if ($null -ne $p['notes'] -and $p['notes'] -isnot [string]) { & $E "${where}.notes: must be a string" $name }
         if ($null -ne $p['args']) {
             if (-not (Test-StringArray $p['args'])) { & $E "${where}.args: must be an array of strings" $name }
@@ -1055,7 +1227,12 @@ function Get-ProfileView($Cfg, [string]$Name) {
         UserDataDir       = $udd
         CodexHomeDir      = $chd
         SharesCodexHome   = $share
+        # An alternate registry owns the stock home only when it explicitly includes default.
+        UnmanagedDefault  = $isDefault -and ($ConfigPath -or $env:CG_PROFILES_CONFIG) -and -not $Cfg.profiles.Contains('default')
         EffectiveCodexDir = if ($chd) { $chd } else { [IO.Path]::Combine($HOME, '.codex') }
+        Gateway           = $p['gateway']
+        Setup             = $p['setup'] ?? 'auto'
+        DelegateEffort    = if ($p.Contains('delegateEffort')) { $p['delegateEffort'] } else { 'xhigh' }
         Env               = $envd
         Args              = @(if (Test-StringArray $p['args']) { $p['args'] })
         Notes             = if ($p['notes'] -is [string]) { $p['notes'] } else { $null }
@@ -1834,7 +2011,9 @@ function New-LaunchSpec($Cfg, $View, $App) {
     # executor UUID) instead of reusing Start Menu's web\Codex.
     $appAumid = Get-ObjectProperty $App 'Aumid'
     $appTargetExe = Get-ObjectProperty $App 'TargetExe'
-    $hasCustomEnv = $applied.Count -gt 0 -or $scrubbed.Count -gt 0 -or $Cfg['envMode'] -eq 'inherit' -or ($AllowElevated -and (Test-IsElevated))
+    # Only experimental Desktop API routing needs a gateway-specific environment.
+    $gateway = Get-ObjectProperty $View 'Gateway'
+    $hasCustomEnv = ($gateway -and $gateway['usagePassthrough'] -eq $true) -or $applied.Count -gt 0 -or $scrubbed.Count -gt 0 -or $Cfg['envMode'] -eq 'inherit' -or ($AllowElevated -and (Test-IsElevated))
     $launchExe = $App.Exe
     $launchAumid = $null
     $launchArgv0 = $null
@@ -1861,7 +2040,6 @@ function New-LaunchSpec($Cfg, $View, $App) {
 }
 
 function Show-LaunchSpec($Spec, $View, $App, $Cfg) {
-    $quoted = @($Spec.Args | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
     $aumid = Get-ObjectProperty $Spec 'Aumid'
     $argv0 = Get-ObjectProperty $Spec 'Argv0'
     Write-Line "Profile               : $($View.Name)$(if ($View.Email) { " <$($View.Email)>" })"
@@ -1875,7 +2053,10 @@ function Show-LaunchSpec($Spec, $View, $App, $Cfg) {
             Write-Line "Command argv[0]       : $argv0  (preserves owl-app.ini web\Codex lookup)"
         }
     }
-    Write-Line "Arguments             : $($quoted -join ' ')"
+    Write-Line "Arguments             : $(@($Spec.Args).Count) (values hidden)"
+    if ($View.UserDataDir -and $Spec.Args -ccontains "--user-data-dir=$($View.UserDataDir)") {
+        Write-Line 'Isolation             : --user-data-dir matches profile'
+    }
     Write-Line "CODEX_ELECTRON_USER_DATA_PATH: $(if ($Spec.Env.ContainsKey('CODEX_ELECTRON_USER_DATA_PATH')) { $Spec.Env['CODEX_ELECTRON_USER_DATA_PATH'] } else { '(unset -> app default)' })"
     Write-Line "CODEX_HOME            : $(if ($Spec.Env.ContainsKey('CODEX_HOME')) { $Spec.Env['CODEX_HOME'] } else { '(unset -> ~/.codex)' })"
     Write-Line "Working directory     : $($Spec.WorkingDirectory)"
@@ -2246,11 +2427,232 @@ function Test-IsElevated {
 # in one profile does not stop the others, and a mistake in the shared settings
 # stops them all. Test-Config says which profiles each error concerns.
 function Assert-ConfigUsable($Cfg, [string]$Name) {
+    # Validation enumerates properties with ForEach-Object, which inherits the caller's -WhatIf.
+    $WhatIfPreference = $false
     $t = Test-Config $Cfg
     if (-not $t.Errors.Count) { return }
     $mine = @($t.Issues | Where-Object { $_.Level -eq 'error' -and (-not $_.Profiles.Count -or $_.Profiles -contains $Name) } | ForEach-Object { $_.Message })
     if ($mine.Count) { throw ("The config has problems that affect '$Name' (fix with 'edit' or 'restore'):`n  - " + ($mine -join "`n  - ")) }
     Write-Warn "The config has problems in other profiles; run 'validate'."
+}
+
+function Get-DotBridgeLauncher {
+    if ($script:BridgeCommand) {
+        if (-not [IO.Path]::IsPathFullyQualified($script:BridgeCommand) -or -not [IO.File]::Exists($script:BridgeCommand)) {
+            throw 'The installed dot_bridge command is missing. Reinstall the uv tool.'
+        }
+        return $script:BridgeCommand
+    }
+    # A developer copy in ~/bin has a forwarding shim. A checkout has a sibling project.
+    $launcher = Join-Path $PSScriptRoot 'dot_bridge.ps1'
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { $launcher = Join-Path $PSScriptRoot '../dot_bridge/dot_bridge.ps1' }
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Install dot_bridge beside cg_profile.' }
+    return $launcher
+}
+
+# Runs dot_bridge with --json arguments and returns its parsed answer. A refusal throws
+# "$What failed." with dot_bridge's own words and $Advice.
+function Invoke-DotBridgeJson([string[]]$Arguments, [string]$What, [string]$Advice) {
+    $launcher = Get-DotBridgeLauncher
+    $result = & $launcher @Arguments
+    $code = $LASTEXITCODE
+    $text = (@($result) -join "`n").Trim()
+    if ($code -ne 0) {
+        # dot_bridge --json answers a refusal with {"error", "code"}; pass its words on.
+        $why = try { $text | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        $detail = if ($why -and (Get-ObjectProperty $why 'error')) { " $($why.error) ($($why.code))" } else { '' }
+        throw "$What failed.$detail $Advice"
+    }
+    return ($text | ConvertFrom-Json)
+}
+
+function Invoke-ProfileGateway($View, [string]$Action, [string]$ExpectedOwner) {
+    if (-not $View.Gateway) { return }
+    if (-not $View.IsDefault -and $View.SharesCodexHome) { throw 'Cannot manage a shared gateway.' }
+    $arguments = @(Get-GatewayArgument $View $Action)
+    if ($ExpectedOwner) { $arguments += @('--expected-owner', $ExpectedOwner) }
+    return Invoke-DotBridgeJson $arguments "Profile gateway $Action" 'Check dot_bridge gateway status and install-provider.'
+}
+
+# The words for a backend: dots (Dot credits, through the gateway) or codex (Codex credits).
+function Format-Backend([string]$Backend) {
+    switch ($Backend) {
+        'dots' { return 'dots (Dot credits)' }
+        'codex' { return 'codex (Codex credits)' }
+        { -not $_ } { return 'unknown' }
+        default { return "$Backend (another provider)" }
+    }
+}
+
+# One line for status and doctor: the plane, its fallback, the port and its health.
+function Format-GatewayHealth($Health) {
+    if (-not $Health) { return '' }
+    $fallback = if (Get-ObjectProperty $Health 'fallback') { $Health.fallback } else { 'none' }
+    $state = if ($Health.healthy) { 'healthy' } elseif ($Health.running) { 'UNHEALTHY' } else { 'stopped' }
+    $line = "$($Health.mode) (fallback $fallback) port $($Health.port) $state"
+    if (Get-ObjectProperty $Health 'usage_passthrough') {
+        $line += if (Get-ObjectProperty $Health 'passthrough_healthy') { ', usagePassthrough active' } else { ', usagePassthrough unavailable' }
+    }
+    $settings = Get-ObjectProperty $Health 'settings'
+    if ($settings -and (Get-ObjectProperty $settings 'allow_codex_credits') -eq $true) { $line += ', Codex credits enabled' }
+    if ((Get-ObjectProperty $Health 'settings_match') -eq $false) { $line += ', settings changed: restart to apply' }
+    return $line
+}
+
+# The managed gateway's bearer token, or a refusal that says what to do. A gateway that
+# reported healthy wrote it, so a missing or malformed file means something removed it.
+function Read-GatewayToken($View) {
+    $tokenFile = Join-Path $View.EffectiveCodexDir '.dot_bridge/managed-token.txt'
+    $token = $null
+    try { $token = [IO.File]::ReadAllText($tokenFile).Trim() }
+    catch [IO.IOException], [UnauthorizedAccessException] { $token = $null }
+    if (-not $token -or $token -notmatch '\A[0-9a-f]{64}\z') {
+        throw "The gateway of '$($View.Name)' is healthy but its token file is missing or unreadable ($tokenFile). Stop and start the gateway ('dot_bridge gateway stop', then launch again)."
+    }
+    return $token
+}
+
+# Starts the profile's gateway before its app. A gateway still running with older
+# settings is restarted when no instance of the app uses it, and refused otherwise.
+function Start-ProfileGateway($View, [object[]]$Running, [switch]$SetupFailed) {
+    $status = Invoke-ProfileGateway $View 'status'
+    # 'cg_profile backend PROFILE codex' made the built-in provider the default: Codex credits, no gateway.
+    if ((Get-ObjectProperty $status 'backend') -ceq 'codex') {
+        if ((Get-ObjectProperty $status 'explicit_openai') -ne $true) {
+            throw "Gateway profile '$($View.Name)' has no explicit provider. Run setup or select a backend."
+        }
+        Write-Note "'$($View.Name)' uses the codex backend (Codex credits), so its gateway is not started. 'backend $($View.Name) dots' switches back."
+        return $null
+    }
+    if ($SetupFailed) { throw 'Setup failed. Resolve the profile issue before starting the gateway.' }
+    if ($status.running -and (Get-ObjectProperty $status 'settings_match') -eq $false) {
+        if (@($Running).Count) { throw "The gateway of '$($View.Name)' runs older settings. Restart the profile with -Restart to apply them." }
+        Write-Note "Restarting the gateway of '$($View.Name)' with its new settings."
+        if ($status.port -ne $View.Gateway['port']) {
+            $owner = Get-ObjectProperty $status 'owner_revision'
+            if (-not $owner) { throw 'Missing gateway owner revision. Check gateway status before moving ports.' }
+            [void](Invoke-ProfileGateway $View 'configure' $owner)
+        }
+        else { [void](Invoke-ProfileGateway $View 'stop') }
+    }
+    $health = Invoke-ProfileGateway $View 'start'
+    $mode = if ($View.Gateway.Contains('mode')) { $View.Gateway['mode'] } else { $script:GatewayDefaultMode }
+    if ($mode -ceq 'dots-only') { $mode = 'room' }
+    if (-not $health.healthy -or -not $health.wired -or $health.backend -cne 'dots' -or
+        $health.settings_match -ne $true -or $health.port -ne $View.Gateway['port'] -or $health.mode -cne $mode) {
+        throw 'Gateway is not ready with the requested profile and billing settings.'
+    }
+    return $health
+}
+
+function Set-DesktopApiEnvironment($View, $Health, $Environment) {
+    [void]$Environment.Remove('CODEX_API_BASE_URL')
+    if ((Get-ObjectProperty $Health 'backend') -cne 'dots' -or (Get-ObjectProperty $Health 'auth_mode') -cne 'signed_in') { return }
+    if ($View.Gateway['usagePassthrough'] -ne $true -or $View.Gateway['mode'] -ceq 'subagent') { return }
+    $port = $View.Gateway['port']
+    if ($Health.healthy -and $Health.wired -and $Health.port -eq $port -and
+        (Get-ObjectProperty $Health 'settings_match') -ne $false -and
+        (Get-ObjectProperty $Health 'usage_passthrough') -and (Get-ObjectProperty $Health 'passthrough_healthy')) {
+        $Environment['CODEX_API_BASE_URL'] = "http://127.0.0.1:$port/backend-api"
+    }
+    else { Write-Warn 'Desktop usage passthrough is unavailable. Send follows Codex usage.' }
+}
+
+# A managed child can outlive its registry entry. A leftover file alone is
+# insufficient: ask the bridge for the lease, independent of port and health.
+function Test-UnconfiguredGatewayRecord($View) {
+    if ($View.Gateway -or (Get-ObjectProperty $View 'UnmanagedDefault') -or (-not $View.IsDefault -and $View.SharesCodexHome)) { return $false }
+    return [IO.File]::Exists((Join-Path $View.EffectiveCodexDir '.dot_bridge/managed.json'))
+}
+
+function Get-UnconfiguredGateway($View) {
+    if (-not (Test-UnconfiguredGatewayRecord $View)) { return }
+    $prefix = @('--codex-home', $View.EffectiveCodexDir, 'gateway')
+    $owner = Invoke-DotBridgeJson ($prefix + @('status', '--owner-only', '--json')) 'Gateway check' 'Check the managed gateway record.'
+    if ($owner.running) {
+        $quoted = $View.EffectiveCodexDir.Replace("'", "''")
+        $message = "Managed gateway on port $($owner.port) has no gateway entry."
+        if (Get-ObjectProperty $owner 'in_use') { $message += ' The active provider uses this gateway.' }
+        return "$message Run dot_bridge --codex-home '$quoted' gateway stop --if-unused"
+    }
+}
+
+function Invoke-ProfileSetup {
+    [CmdletBinding(SupportsShouldProcess)]
+    param($View, [switch]$Automatic, [object[]]$Running = @())
+    if (Get-ObjectProperty $View 'UnmanagedDefault') {
+        if ($Automatic) { return }
+        throw 'The alternate registry must include default to manage the stock home.'
+    }
+    if (-not ($Automatic -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess($View.Name, 'Set up dot_bridge'))) { return }
+    if (-not $View.IsDefault -and $View.SharesCodexHome) {
+        if ($Automatic) { Write-Note 'Shared Codex home uses setup from the default profile.'; return }
+        throw 'This profile shares the default Codex home. Use setup default.'
+    }
+    $setupArgs = @('--codex-home', $View.EffectiveCodexDir, 'setup-profile', '--tool-set', 'agents', '--default-effort', $View.DelegateEffort)
+    $configured = $null
+    if ($View.Gateway) {
+        $setupArgs += @('--port', [string]$View.Gateway['port'])
+        if ($View.Gateway['exposeMaxModels'] -eq $false) { $setupArgs += '--no-max-models' }
+        if (-not ($DryRun -or $WhatIfPreference)) {
+            [void](Invoke-DotBridgeJson ($setupArgs + @('--dry-run', '--json')) 'Profile preview' 'Review profile ownership.')
+            $owner = $null
+            if ($Automatic) {
+                $current = Invoke-ProfileGateway $View 'status'
+                if ($current.running -and $current.backend -ceq 'dots' -and $current.port -ne $View.Gateway['port']) {
+                    if ($Running.Count) { throw 'Restart the profile with -Restart to change gateway ports.' }
+                    $owner = Get-ObjectProperty $current 'owner_revision'
+                    if (-not $owner) { throw 'Missing gateway owner revision. Check gateway status before moving ports.' }
+                }
+            }
+            $configured = Invoke-ProfileGateway $View 'configure' $owner
+        }
+    }
+    if ($DryRun -or $WhatIfPreference) { $setupArgs += '--dry-run' }
+    $result = Invoke-DotBridgeJson ($setupArgs + '--json') 'Profile setup' 'Check dot_bridge and the profile configuration.'
+    $gatewayWarning = $null
+    if (Test-UnconfiguredGatewayRecord $View) {
+        $prefix = @('--codex-home', $View.EffectiveCodexDir, 'gateway')
+        if ($DryRun -or $WhatIfPreference -or $result.backend -eq 'dots') {
+            $owner = Invoke-DotBridgeJson ($prefix + @('status', '--owner-only', '--json')) 'Gateway check' 'Check the managed gateway record.'
+            $inUse = $result.backend -eq 'dots' -or (Get-ObjectProperty $owner 'in_use')
+            if ($owner.running -and $inUse) { $gatewayWarning = 'The active provider uses this gateway. Keeping it running.' }
+            $cleanup = $owner.running -and -not $inUse
+        }
+        else {
+            # Observe and compare the owner inside one bridge call. Never send an unconditional stop.
+            $stopArgs = $prefix + @('stop', '--if-unused', '--json')
+            $stop = Invoke-DotBridgeJson $stopArgs 'Gateway cleanup' 'Check the managed gateway record.'
+            $gatewayWarning = Get-ObjectProperty $stop 'warning'
+            $cleanup = $stop.stopped
+        }
+        if ($gatewayWarning) { $result.notices = @($result.notices) + $gatewayWarning }
+        if ($cleanup) {
+            $result.changed = $true
+            $result.changes = @($result.changes) + 'stale gateway'
+            $verb = if ($DryRun -or $WhatIfPreference) { 'Would stop' } else { 'Stopped' }
+            $result.notices = @($result.notices) + "$verb the unused managed gateway for this MCP-only profile."
+        }
+    }
+    if ($configured -and $configured.changed) {
+        $result.changed = $true
+        $result.changes = @($result.changes) + 'gateway settings'
+    }
+    $relay = (Get-ObjectProperty $result 'signed_in') -and $View.Gateway -and
+        $View.Gateway['usagePassthrough'] -eq $true -and $View.Gateway['mode'] -cne 'subagent'
+    $result | Add-Member -NotePropertyName usagePassthrough -NotePropertyValue $relay
+    if ($Json -and -not $Automatic) { $result | ConvertTo-Json -Depth 6; return }
+    $action = if (-not $result.changed) { 'no change' } elseif ($result.dry_run) { 'would update' } else { 'updated' }
+    $mode = if ($View.Gateway) { $result.backend } else { "MCP only, provider unchanged ($($result.backend))" }
+    $summary = "Setup '$($View.Name)' ($mode) $action"
+    if ($result.changed) { $summary += " $($result.changes -join ', ')" }
+    if (-not $Automatic -and $View.Gateway -and $result.backend -eq 'dots') {
+        $summary += ". Configured usagePassthrough $relay, exposeMaxModels $(Get-ObjectProperty $result 'exposeMaxModels')."
+    }
+    Write-Ok $summary
+    foreach ($notice in $result.notices) {
+        if ($notice -eq $gatewayWarning) { Write-Warn $notice } else { Write-Note $notice }
+    }
 }
 
 function Invoke-Launch {
@@ -2292,7 +2694,20 @@ function Invoke-Launch {
     elseif ($Restart) { Write-Note "'$($view.Name)' was not running." }
 
     if (-not $PSCmdlet.ShouldProcess("ChatGPT/Codex profile '$($view.Name)'", 'Launch')) { return }
+    $setupFailed = $false
+    if (-not $NoSetup -and $view.PSObject.Properties['Setup']?.Value -ne 'off') {
+        try { Invoke-ProfileSetup $view -Automatic -Running $running }
+        catch { $setupFailed = $true; Write-Warn "Bridge setup incomplete. $($_.Exception.Message)" }
+    }
     $t0 = [DateTime]::UtcNow
+    $health = $null
+    if ($view.Gateway) {
+        $health = Start-ProfileGateway $view $running -SetupFailed:$setupFailed
+        Set-DesktopApiEnvironment $view $health $spec.Env
+    }
+    if ($health) {
+        Write-Trace "Gateway: $(Format-GatewayHealth $health)"
+    }
     $started = Start-DetachedProcess $spec $Cfg['launch']['via']
     Write-Trace "Started: $($started.Method) (pid $($started.Pid), through pid $($started.Via))"
     Write-LaunchLog "launch profile=$($view.Name) app=$($app.Version) via=$($app.Source) method=$($started.Method) exe=$($spec.Exe)"
@@ -2434,7 +2849,7 @@ function Invoke-Show($Cfg) {
         codexHomeDir      = $v.EffectiveCodexDir
         sharesCodexHome   = $v.SharesCodexHome
         env               = $envShown
-        args              = @($v.Args)
+        argumentCount     = @($v.Args).Count
         notes             = $v.Notes
         running           = @($pids)
         codexServerPids   = @($codexPids)
@@ -2736,7 +3151,7 @@ function Move-ToTrash {
     param([string]$Path, [string]$Label)
     if (-not [IO.Directory]::Exists($Path)) { return }
     $trash = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Path), '.cg-trash')
-    $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    $stamp = Get-FileStamp
     # The folder's own name goes into the destination, then a counter when that is
     # taken, so two folders of one profile moved in the same second never collide.
     $leaf = [IO.Path]::GetFileName($Path)
@@ -2833,12 +3248,15 @@ function Invoke-Status($Cfg) {
     $instances = @(Get-ChatGptInstances)
     $states = Get-ConsoleAttachment @($instances | ForEach-Object { $_.Pid })
     $rows = foreach ($i in $instances) {
-        $owner = @($views | Where-Object { Test-InstanceMatch $i $_ } | ForEach-Object { $_.Name }) | Select-Object -First 1
+        $owner = @($views | Where-Object { Test-InstanceMatch $i $_ }) | Select-Object -First 1
         $c = $states[$i.Pid]
+        $gw = if ($owner -and $owner.Gateway) { Invoke-ProfileGateway $owner 'status' } else { $null }
         [pscustomobject]@{
             Pid          = $i.Pid
+            Gateway      = if (-not $gw) { $null } elseif ($Json) { $gw } else { Format-GatewayHealth $gw }
+            Backend      = if ($gw) { Get-ObjectProperty $gw 'backend' } else { $null }
             CodexServers = @($i.CodexPids) -join ','
-            Profile      = if ($owner) { $owner } else { '(unregistered)' }
+            Profile      = if ($owner) { $owner.Name } else { '(unregistered)' }
             Console      = if (-not $c) { 'unknown (no answer)' } elseif ($c.State -eq 'attached') { "ATTACHED: $(Format-ProcessList $c.Sharing $i.Pid)" } elseif ($c.State -eq 'unknown') { "unknown ($($c.Detail))" } else { $c.State }
             Started      = if ($i.Started) { ([datetime]$i.Started).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) } else { '' }
             UserDataDir  = if ($i.UserDataDir) { Compress-UserPath $i.UserDataDir } else { '(app default)' }
@@ -2860,8 +3278,11 @@ function Invoke-Stop($Cfg) {
     $name = Resolve-ProfileName $Cfg $script:Tgt
     $view = Get-ProfileView $Cfg $name
     $running = @(Get-ChatGptInstances | Where-Object { Test-InstanceMatch $_ $view })
-    if (-not $running.Count) { Write-Note "'$($view.Name)' is not running."; return }
-    [void](Stop-ProfileInstances $view $running)
+    if ($running.Count) {
+        if (-not (Stop-ProfileInstances $view $running)) { return }
+    }
+    else { Write-Note "'$($view.Name)' is not running." }
+    if ($view.Gateway -and -not $WhatIfPreference) { [void](Invoke-ProfileGateway $view 'stop') }
 }
 
 #endregion
@@ -2936,7 +3357,7 @@ function Invoke-Seed {
     foreach ($e in [IO.DirectoryInfo]::new($src).EnumerateFileSystemInfos()) { $onDisk[$e.Name] = $e }
     Write-Line "Seeding '$name' from $(Compress-UserPath $src):"
     if ($PSCmdlet.ShouldProcess($v.CodexHomeDir, 'Create directory')) { [void][IO.Directory]::CreateDirectory($v.CodexHomeDir) }
-    $seedBase = '{0}-{1}' -f $name, [DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff', [Globalization.CultureInfo]::InvariantCulture)
+    $seedBase = '{0}-{1}' -f $name, (Get-FileStamp -Milliseconds)
     $backupRoot = [IO.Path]::Combine($script:BackupDir, 'seed', $seedBase)
     for ($n = 2; [IO.Directory]::Exists($backupRoot); $n++) { $backupRoot = [IO.Path]::Combine($script:BackupDir, 'seed', "$seedBase-$n") }
     foreach ($item in $items) {
@@ -2976,7 +3397,8 @@ function Get-ShortcutPath([string]$Dir, [string]$Name) { return [IO.Path]::Combi
 function Get-ShortcutConfig([string]$Lnk) {
     if (-not [IO.File]::Exists($Lnk)) { return $null }
     try {
-        $argv = @(Split-CommandLine (New-Object -ComObject WScript.Shell).CreateShortcut($Lnk).Arguments)
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($Lnk)
+        $argv = @(Split-CommandLine $shortcut.Arguments)
         if ($argv -notcontains '-FromShortcut') { return $null }
         $fileIdx = -1
         $cfgIdx = -1
@@ -2988,6 +3410,8 @@ function Get-ShortcutConfig([string]$Lnk) {
             $leaf = [IO.Path]::GetFileName($argv[$fileIdx + 1])
             if ($leaf -ine "$($script:ToolName).ps1") { return $null }
         }
+        elseif ([IO.Path]::GetFileName($shortcut.TargetPath) -ine "$($script:ToolName).exe" -or
+                $argv[0] -ine 'launch' -or $cfgIdx -lt 0 -or $cfgIdx + 1 -ge $argv.Count) { return $null }
         return Get-FullPath $(if ($cfgIdx -ge 0 -and $cfgIdx + 1 -lt $argv.Count) { $argv[$cfgIdx + 1] } else { '~/.cg_profiles.json' })
     }
     catch { return $null }
@@ -3049,17 +3473,24 @@ function Set-ProfileShortcut {
             throw "$lnk is not this configuration's shortcut (another configuration launches it, or $($script:ToolName) did not make it), so nothing was written. Remove it yourself, or rename this profile."
         }
     }
-    $pwsh = Get-StablePwshPath
+    $target = Get-StablePwshPath
     $icon = if ($WhatIfPreference) { $App.Exe } else { Get-StableIconPath $App }
     # -ConfigPath always: a shortcut that named no config would follow whatever
     # CG_PROFILES_CONFIG holds when it is clicked.
-    $argText = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File {0} launch {1} -FromShortcut -ConfigPath {2}' -f (Format-CommandLineArg $script:ScriptPath -Always), (Format-CommandLineArg $View.Name -Always), (Format-CommandLineArg $script:ConfigFile -Always)
+    $argText = 'launch {0} -FromShortcut -ConfigPath {1}' -f (Format-CommandLineArg $View.Name -Always), (Format-CommandLineArg $script:ConfigFile -Always)
+    if ($script:BridgeCommand -and [IO.Path]::GetExtension($script:BridgeCommand) -ieq '.exe') {
+        $target = Join-Path ([IO.Path]::GetDirectoryName((Get-DotBridgeLauncher))) 'cg_profile.exe'
+        if (-not [IO.File]::Exists($target)) { throw 'Missing packaged cg_profile command. Reinstall the uv tool.' }
+    }
+    else {
+        $argText = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File {0} {1}' -f (Format-CommandLineArg $script:ScriptPath -Always), $argText
+    }
     $shell = New-Object -ComObject WScript.Shell
     foreach ($lnk in $links) {
         if (-not $PSCmdlet.ShouldProcess($lnk, 'Create or update shortcut')) { continue }
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($lnk))
         $s = $shell.CreateShortcut($lnk)
-        $s.TargetPath = $pwsh
+        $s.TargetPath = $target
         $s.Arguments = $argText
         $s.WorkingDirectory = [IO.Path]::GetFullPath($HOME)
         $s.IconLocation = "$icon,0"
@@ -3192,7 +3623,35 @@ function Invoke-Doctor($Cfg, $ReadResult) {
     $accountOwners = @{}
     foreach ($v in $views) {
         $tag = "profile '$($v.Name)'"
+        try {
+            $docs = Invoke-DotBridgeJson @('--codex-home', $v.EffectiveCodexDir, 'doctor', '--docs-only', '--json') 'Skill check' 'Check the bridge install.'
+            foreach ($key in $docs.PSObject.Properties.Name) {
+                $state = $docs.$key.status
+                if ($state -eq 'current') { Write-Ok "$tag $key current" }
+                else { Write-Warn "$tag $key $state. Review local edits, run setup and reconnect." }
+            }
+        }
+        catch { Write-Warn "$tag documents unverified. Check the bridge install." }
         $run = @($instances | Where-Object { Test-InstanceMatch $_ $v })
+        if ($v.Gateway) {
+            $health = Invoke-ProfileGateway $v 'status'
+            $backend = Get-ObjectProperty $health 'backend'
+            Write-Note "${tag}: backend $(Format-Backend $backend) ('backend $($v.Name) dots|codex' switches it)."
+            if ($backend -ceq 'codex') { Write-Ok "${tag}: gateway not used by the codex backend." }
+            elseif (-not $health.wired -or ($run.Count -and -not $health.healthy)) {
+                $fails++
+                Write-Bad "${tag}: gateway unhealthy or provider not wired. Check dot_bridge gateway status."
+            }
+            elseif ((Get-ObjectProperty $health 'settings_match') -eq $false) { Write-Warn "${tag}: gateway $(Format-GatewayHealth $health)." }
+            else { Write-Ok "${tag}: gateway $(Format-GatewayHealth $health)." }
+        }
+        else {
+            try {
+                $stale = Get-UnconfiguredGateway $v
+                if ($stale) { $fails++; Write-Bad "${tag}: $stale" }
+            }
+            catch { $fails++; Write-Bad "${tag}: $($_.Exception.Message)" }
+        }
         # An instance whose console is attached, or could not be read, is a problem:
         # whether a terminal can end it is the question this tool exists to answer.
         if ($run.Count) { $fails += Write-AttachedInstances $v $run -AsFailure -Probe $states }
@@ -3280,6 +3739,85 @@ function Invoke-Doctor($Cfg, $ReadResult) {
     if ($fails) { Write-Line ''; Write-Bad "$fails problem(s) found."; $script:ExitCode = 1 } else { Write-Line ''; Write-Ok 'No problems found.' }
 }
 
+# Switches a profile between Dot credits (the dot_bridge gateway as its model provider) and Codex
+# credits (the built-in provider). dot_bridge 'use' edits config.toml (backed up, idempotent);
+# then dots starts the gateway, and a running app is restarted so it reads the new config.
+function Invoke-Backend {
+    [CmdletBinding(SupportsShouldProcess)]
+    param($Cfg)
+    $name = Resolve-ProfileName $Cfg $script:Tgt
+    $target = if ($script:RestArgs.Count) { [string]$script:RestArgs[0] } else { 'status' }
+    $script:RestArgs = @($script:RestArgs | Select-Object -Skip 1)
+    Assert-NoExtraArgs
+    if (@('dots', 'codex', 'status') -cnotcontains $target) { throw "Expected 'backend PROFILE dots|codex|status', not '$target'." }
+    $view = Get-ProfileView $Cfg $name
+    if (-not $view.IsDefault -and $view.SharesCodexHome) { throw "'$name' shares ~/.codex with the default profile; switch the default profile instead." }
+    if ($target -ceq 'dots' -and -not $view.Gateway) {
+        throw "'$name' has no gateway object, so nothing would serve Dot credits. Add one with 'edit' (for example `"gateway`": { `"mode`": `"worker`", `"port`": 18426 }), then run this again."
+    }
+    $useArgs = @('--codex-home', $view.EffectiveCodexDir, 'use', $target)
+    if ($target -ceq 'dots') { $useArgs += @('--port', [string]$view.Gateway['port']) }
+    if ($SignedIn -and $OwnToken) { throw 'Choose either -SignedIn or -OwnToken.' }
+    if ($SignedIn -and $target -cne 'dots') { throw '-SignedIn applies to dots only.' }
+    if ($OwnToken -and $target -cne 'dots') { throw '-OwnToken applies to dots only.' }
+    $preview = $DryRun -or $WhatIfPreference
+    if (-not $preview -and $target -cne 'status' -and (Get-ObjectProperty $view 'UnmanagedDefault')) {
+        throw 'The alternate registry must include default to manage the stock home.'
+    }
+    if ($target -cne 'status' -and -not $DryRun) {
+        if (-not $PSCmdlet.ShouldProcess($name, "Switch backend to $target") -and -not $WhatIfPreference) { return }
+    }
+    $configured = $null
+    if ($target -cne 'status') { Assert-ConfigUsable $Cfg $name }
+    if ($target -ceq 'dots') {
+        if ($SignedIn) { $useArgs += '--signed-in' }
+        if (-not $preview) { $configured = Invoke-ProfileGateway $view 'configure' }
+        if ($view.Gateway['exposeMaxModels'] -eq $false) { $useArgs += '--no-max-models' }
+    }
+    if ($preview) { $useArgs += '--dry-run' }
+    $result = Invoke-DotBridgeJson ($useArgs + '--json') "dot_bridge use $target" 'Check the profile with dot_bridge doctor.'
+    if ($target -ceq 'status') {
+        $relay = Get-ObjectProperty $result 'usage_passthrough'
+        $active = $relay -and (Get-ObjectProperty $relay 'healthy')
+        $enabled = $view.Gateway -and $view.Gateway['usagePassthrough'] -eq $true -and $view.Gateway['mode'] -cne 'subagent' -and
+            (Get-ObjectProperty (Get-ObjectProperty $result 'backend') 'auth_mode') -ceq 'signed_in'
+        $state = if (-not $enabled) { 'off' } elseif ($active) { 'active' } else { 'enabled, unavailable' }
+        $result | Add-Member -NotePropertyName usagePassthrough -NotePropertyValue $state
+        $maxModels = $view.Gateway -and $view.Gateway['exposeMaxModels'] -ne $false -and
+            (Get-ObjectProperty $result.backend 'backend') -ceq 'dots'
+        $result | Add-Member -NotePropertyName exposeMaxModels -NotePropertyValue $maxModels
+        if ($Json) { $result | ConvertTo-Json -Depth 8; return }
+        Write-Ok "'$name': $($result.summary). usagePassthrough $state. exposeMaxModels $maxModels."
+        foreach ($i in @($result.issues)) { if ($i) { Write-Warn $i } }
+        return
+    }
+    if ($target -ceq 'dots' -and -not $preview) {
+        $current = Invoke-ProfileGateway $view 'status'
+        $mismatch = $current -and $current.running -and (Get-ObjectProperty $current 'settings_match') -eq $false
+        if (($configured -and $configured.changed) -or $mismatch) {
+            $result.changed = $true
+            $result | Add-Member -NotePropertyName restart_required -NotePropertyValue $true -Force
+            $result | Add-Member -NotePropertyName gateway_changed -NotePropertyValue $true -Force
+        }
+    }
+    if ($Json) { $result | ConvertTo-Json -Depth 8 }
+    $verb = if ($preview) { 'Would switch' } elseif ($result.changed) { 'Switched' } else { 'Already on' }
+    Write-Ok "$verb '$name': $($result.before) -> $($result.after)."
+    if ($preview) { return }
+    $running = @(Get-ChatGptInstances | Where-Object { Test-InstanceMatch $_ $view })
+    if ($target -ceq 'dots' -and -not $running.Count -and -not $NoRestart) {
+        $health = Start-ProfileGateway $view @()
+        if ($health) { Write-Ok "Gateway $(Format-GatewayHealth $health)." }
+    }
+    if ($running.Count -and $result.changed) {
+        if ($NoRestart) { Write-Warn "'$name' is running; restart it ('launch $name -Restart') to apply the new backend."; return }
+        Write-Note "Restarting '$name' so the app reads the new backend."
+        $script:Restart = $true
+        Invoke-Launch $Cfg $name
+    }
+    elseif (-not $running.Count) { Write-Note "'$name' is not running; the next launch uses the new backend." }
+}
+
 function Invoke-Validate {
     Assert-NoExtraArgs
     $rr = Read-Config
@@ -3295,7 +3833,7 @@ function Invoke-Validate {
 # returns, and one backup would otherwise arrive as a file with no Count.
 function Get-ConfigBackups {
     if (-not [IO.Directory]::Exists($script:BackupDir)) { return @() }
-    return @(Get-ChildItem -LiteralPath $script:BackupDir -Filter 'cg_profiles.*.json' -File | Sort-Object Name -Descending)
+    return @(Get-ChildItem -LiteralPath $script:BackupDir -Filter 'cg_profiles.*.json' -File | Sort-Object LastWriteTimeUtc, Name -Descending)
 }
 
 function Invoke-Backup {
@@ -3378,7 +3916,7 @@ function Invoke-Edit {
         $orig = ConvertFrom-ConfigBytes $bytes
     }
     [void][IO.Directory]::CreateDirectory($script:DataDir)
-    $tmp = [IO.Path]::Combine($script:DataDir, ('edit-{0}-{1}.json' -f [DateTime]::Now.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture), [guid]::NewGuid().ToString('N').Substring(0, 8)))
+    $tmp = [IO.Path]::Combine($script:DataDir, ('edit-{0}-{1}.json' -f (Get-FileStamp), [guid]::NewGuid().ToString('N').Substring(0, 8)))
     $fs = [IO.FileStream]::new($tmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
         $b = [Text.UTF8Encoding]::new($false).GetBytes($orig)
@@ -3444,7 +3982,7 @@ function Get-ProfileBlock([string]$ScriptFile, [string]$AliasName) {
     $quotedPath = ConvertTo-SingleQuoted $ScriptFile
     $fn = $AliasName
     # The command list is read from the dispatch table, so a new command completes too.
-    $commandList = (@($script:CommandMap.Values | Sort-Object -Unique -CaseSensitive) | ForEach-Object { ConvertTo-SingleQuoted $_ }) -join ','
+    $commandList = (@($script:CommandMap.Keys | Sort-Object -Unique -CaseSensitive) | ForEach-Object { ConvertTo-SingleQuoted $_ }) -join ','
     $completer = @(
         '{'
         '    param($commandName, $parameterName, $wordToComplete)'
@@ -3509,7 +4047,7 @@ function Update-PowerShellProfile {
     if (-not $PSCmdlet.ShouldProcess($pf, "Add '$AliasName' alias and tab completion")) { return }
     if ($text) {
         [void][IO.Directory]::CreateDirectory($script:BackupDir)
-        $saved = [IO.Path]::Combine($script:BackupDir, ('powershell-profile.{0}-{1}.ps1' -f [DateTime]::Now.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture), [guid]::NewGuid().ToString('N').Substring(0, 6)))
+        $saved = [IO.Path]::Combine($script:BackupDir, ('powershell-profile.{0}-{1}.ps1' -f (Get-FileStamp), [guid]::NewGuid().ToString('N').Substring(0, 6)))
         [IO.File]::WriteAllBytes($saved, (Read-SharedBytes $pf))
     }
     Write-FileAtomic $pf $new
@@ -3533,29 +4071,117 @@ function Test-DirOnPath([string]$Dir) {
 
 # Installs into ~/bin by default: the .ps1, which PowerShell runs by name from PATH,
 # and a .cmd beside it for cmd.exe and the Run dialog. PATH itself is never edited.
+function Assert-InstallPrerequisites($Cfg) {
+    $missing = @(
+        if (-not $script:BridgeCommand -and -not (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue) -and
+            -not (Test-Path -LiteralPath "$HOME/.local/bin/uv.exe") -and -not (Test-Path -LiteralPath "$HOME/.cargo/bin/uv.exe")) {
+            'uv is missing. Run winget install --id astral-sh.uv'
+        }
+        if (-not (Get-Command codex -CommandType Application -ErrorAction SilentlyContinue) -and
+            -not [IO.File]::Exists("$env:LOCALAPPDATA/DotBridge/tools/codex.exe") -and
+            -not @(Find-ChatGptAppCandidates $Cfg).Count) {
+            'Codex is missing. Install the Codex app from Microsoft Store or run npm install -g @openai/codex'
+        }
+    )
+    if ($missing.Count) { throw ($missing -join [Environment]::NewLine) }
+}
+
+function Test-ProfileSignedIn($View) {
+    return [IO.File]::Exists((Join-Path $View.EffectiveCodexDir 'auth.json'))
+}
+
+function Get-InstallViews($Cfg) {
+    if (-not $script:Bound.ContainsKey('InstallProfile')) { return Get-AllProfileViews $Cfg }
+    $names = @(Split-ListValue $InstallProfile)
+    if (-not $names.Count) { throw 'Specify at least one profile with -Profile.' }
+    $selected = @{}
+    foreach ($id in $names) {
+        $name = Resolve-ProfileName $Cfg $id
+        if ($selected.ContainsKey($name)) { continue }
+        $selected[$name] = $true
+        $view = Get-ProfileView $Cfg $name
+        if (-not $view.IsDefault -and $view.SharesCodexHome) { throw "'$name' shares the default home. Select -Profile default." }
+        if ($view.UnmanagedDefault) {
+            throw 'The alternate registry must include default to manage the stock home.'
+        }
+        $view
+    }
+}
+
+function Get-SignedInInstallViews($Cfg, [object[]]$Views) {
+    foreach ($view in $Views) {
+        if (-not $view.IsDefault -and $view.SharesCodexHome) { continue }
+        if ($view.UnmanagedDefault) { continue }
+        if (-not (Test-ProfileSignedIn $view)) {
+            Write-Note "Sign in to '$($view.Name)' once. Setup runs on the next cg_profile launch or install."
+            continue
+        }
+        Assert-ConfigUsable $Cfg $view.Name
+        $view
+    }
+}
+
+function Install-BridgeProfiles($Cfg, [object[]]$Profiles = @(Get-SignedInInstallViews $Cfg @(Get-InstallViews $Cfg))) {
+    foreach ($view in $Profiles) {
+        $running = @(Get-ChatGptInstances | Where-Object { Test-InstanceMatch $_ $view })
+        Invoke-ProfileSetup $view -Automatic -Running $running
+    }
+}
+
 function Invoke-Install {
     [CmdletBinding(SupportsShouldProcess)]
     param()
     Assert-NoExtraArgs
+    if ($script:Tgt) { throw 'Use install -Profile NAME to select profiles.' }
+    # -WhatIf can suppress read-only pipelines in the launcher. Use explicit dry runs
+    # for the bridge and return before copying files or updating shortcuts.
+    $DryRun = $DryRun -or $WhatIfPreference
+    $WhatIfPreference = $false
     $destDir = if ($Destination) { Get-FullPath $Destination '-Destination' } else { [IO.Path]::Combine($HOME, 'bin') }
     if ($destDir -match '["%]') { throw "Refusing to install into '$destDir': the path contains a double quote or '%', which corrupts the .cmd wrapper." }
     $dest = [IO.Path]::Combine($destDir, "$($script:ToolName).ps1")
     $shim = [IO.Path]::Combine($destDir, "$($script:ToolName).cmd")
     $src = $script:ScriptPath
     if (-not $src) { Stop-CannotRun 'Cannot determine where this script is running from.' }
+    $rr = Read-Config
+    Assert-InstallPrerequisites $rr.Config
+    $views = @(Get-InstallViews $rr.Config)
+    $profiles = @(Get-SignedInInstallViews $rr.Config $views)
+    if ($DryRun -or $PSCmdlet.ShouldProcess($destDir, 'Install dot_bridge launchers and set up signed-in profiles')) {
+        $bridgeArgs = @('install', '--dest', $destDir, '--json')
+        # Hand off only the resolved homes and whether setup manages their provider.
+        $plan = [ordered]@{}
+        foreach ($view in $profiles) { $plan[$view.EffectiveCodexDir] = [bool]$view.Gateway }
+        if ($plan.Count) { $bridgeArgs += @('--setup-plan', (ConvertTo-Json -InputObject $plan -Compress)) }
+        if ($DryRun) { $bridgeArgs += '--dry-run' }
+        $bridge = Invoke-DotBridgeJson $bridgeArgs 'dot_bridge install' 'Check uv and the checkout.'
+        foreach ($move in $bridge.checkout_moves) {
+            $action = if ($DryRun) { 'Preview: moving' } else { 'Moving' }
+            $noun = if ($move.count -eq 1) { 'profile' } else { 'profiles' }
+            $targetType = if ($script:BridgeCommand) { 'tool' } else { 'checkout' }
+            Write-Warn "$action $($move.count) $noun from checkout $($move.source) to $targetType $($move.destination). Running clients keep the old path until restarted."
+        }
+        Write-Ok "dot_bridge $($bridge.status)"
+        Install-BridgeProfiles $rr.Config $profiles
+    }
+    if ($DryRun) {
+        Write-Note "Preview only: install $dest and $shim and refresh existing shortcuts for selected profiles."
+        if ($AddToProfile) { Write-Note "Would add or refresh '$FunctionName' in your PowerShell profile." }
+        return
+    }
     $pwshExe = Get-StablePwshPath
     if ($pwshExe -match '["%]') { $pwshExe = 'pwsh' }
     $shimText = "@echo off`r`nsetlocal DisableDelayedExpansion`r`n`"$pwshExe`" -NoLogo -NoProfile -ExecutionPolicy Bypass -File `"%~dp0$($script:ToolName).ps1`" %*`r`nset `"_CG_EC=%ERRORLEVEL%`"`r`nendlocal & exit /b %_CG_EC%`r`n"
     Invoke-WithConfigLock {
-        if (Test-PathEqual $src $dest) { Write-Ok "Running the installed copy ($dest)." }
-        elseif ([IO.File]::Exists($dest) -and (Get-FileSha256 $dest) -eq (Get-FileSha256 $src)) { Write-Ok "Already installed and identical: $dest" }
+        if (Test-PathEqual $src $dest) { Write-Ok "Running the installed copy ($dest), no change." }
+        elseif ([IO.File]::Exists($dest) -and (Get-FileSha256 $dest) -eq (Get-FileSha256 $src)) { Write-Ok "no change, identical: $dest" }
         elseif ($PSCmdlet.ShouldProcess($dest, "Install from $src")) {
             if ([IO.File]::Exists($dest)) { Copy-FileAtomic $dest "$dest.previous" }
             Copy-FileAtomic $src $dest
             Write-Ok "Installed $dest"
         }
         $shimCurrent = if ([IO.File]::Exists($shim)) { [IO.File]::ReadAllText($shim) } else { $null }
-        if ($shimCurrent -ceq $shimText) { Write-Ok "Already installed and identical: $shim" }
+        if ($shimCurrent -ceq $shimText) { Write-Ok "no change, identical: $shim" }
         elseif ($PSCmdlet.ShouldProcess($shim, 'Write the cmd.exe entry point')) { Write-FileAtomic $shim $shimText; Write-Ok "Installed $shim" }
     }
 
@@ -3567,8 +4193,7 @@ function Invoke-Install {
     else { Write-Note "'$($script:ToolName) install -AddToProfile' also adds a '$FunctionName' alias with tab completion to your PowerShell profile." }
     # This config's existing shortcuts are pointed at the installed copy. Shortcuts of
     # another config, and ones this tool did not make, are left alone.
-    $rr = Read-Config
-    $owned = @(foreach ($v in @(Get-AllProfileViews $rr.Config)) {
+    $owned = @(foreach ($v in $views) {
             $dirs = @(Get-ShortcutDirs 'Both' | Where-Object { Test-ShortcutOwned (Get-ShortcutPath $_ $v.Name) })
             if ($dirs.Count) { [pscustomobject]@{ View = $v; Dirs = $dirs } }
         })
@@ -3590,43 +4215,20 @@ function Show-Help {
         "  $n [COMMAND] [PROFILE] [options]"
         "  $n PROFILE [options]                      launch by name, alias or email"
         ''
-        'PROFILES'
-        '  list [-Json]                             all profiles, running state, folders  (the default command)'
-        '  show PROFILE [-Json]                     details, and which account Codex is signed in as'
-        '  add [NAME] [-Email E] [-Alias A,B]       create a profile (NAME comes from -Email when omitted)'
-        '      [-UserDataDir D] [-CodexHomeDir D | -ShareCodexHome]'
-        '      [-SetEnv NAME=VALUE] [-ProfileArgs ..] [-Notes ..] [-SeedFrom default|PROFILE|DIR]'
-        "  set PROFILE [-Email E|''] [-Alias A] [-RemoveAlias A] [-SetEnv NAME=VALUE] [-UnsetEnv NAME]"
-        '      [-Notes ..] [-ProfileArgs ..] [-UserDataDir D -Force] [-CodexHomeDir D | -ShareCodexHome | -IsolateCodexHome]'
-        '  alias PROFILE ALIAS...                   add aliases          unalias ALIAS...   remove aliases'
-        '  rename PROFILE NEW-NAME                  rename (folders stay where they are)'
-        '  remove PROFILE [-PurgeData [-Force]]     unregister; -PurgeData moves its folders into .cg-trash beside them'
-        '  discover [-Register]                     find profile folders and running instances not in the config'
-        '  seed PROFILE [-SeedFrom default] [-Include AGENTS.md,skills] [-Force]'
-        '                                           copy Codex settings (never auth.json, databases, locks or history)'
-        ''
-        'RUNNING'
-        '  launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-AppArgs ..] [-AllowElevated]'
-        '                                           -DryRun prints the exact command line and environment;'
-        '                                           -Force ends an instance that went to the tray, and'
-        '                                           -AllowElevated lets an elevated shell launch at all'
-        '  stop PROFILE [-Force]                    close a running profile (with -Force, end its process tree)'
-        '  status [-Json]                           running desktop instances and the profile each belongs to'
-        '  shortcut PROFILE|-All [-Location Desktop|StartMenu|Both] [-Remove]'
-        '  path PROFILE [-Json]                     the two folders of a profile'
-        ''
-        'MAINTENANCE'
-        '  doctor                                   health check, including the isolation of running instances'
-        '  validate                                 check the config file'
-        '  edit                                     edit the config; it is validated before it is saved'
-        '  backup | restore [N|FILE]                config backups (one is also taken before every change)'
-        '  install [-Destination DIR] [-AddToProfile [-FunctionName cgp]]'
-        '                                           copy to ~/bin with a .cmd beside it; PATH is not edited'
-        '  help | version'
+        foreach ($name in $script:CommandSpec.Keys) {
+            $entry = $script:CommandSpec[$name]
+            "  $name $($entry[0])  $($entry[1])"
+        }
+        '  Launch preview hides argument and environment values.'
+        '  -NoSetup skips automatic setup on this launch.'
+        '  -Profile selects homes for install. -WhatIf previews changes.'
+        '  dots: own-token authentication, passthrough off, Max entries on.'
+        '  -SignedIn uses ChatGPT auth. Also set gateway.usagePassthrough to true for the optional signed-in usage relay.'
+        '  backend codex selects Codex credits. A switch can restart the running app.'
         ''
         'COMMON OPTIONS'
         '  -WhatIf, -Confirm    preview or confirm changes     -ConfigPath FILE   use another config file'
-        '  -AppExe PATH         skip app discovery             -Json              machine-readable output (list, show, status, path)'
+        '  -AppExe PATH         skip app discovery             -Json              machine-readable output (list, show, status, path, setup, backend)'
         ''
         'FILES'
         '  ~/.cg_profiles.json  your profiles: hand-editable, written atomically, validated, locked'
@@ -3645,8 +4247,11 @@ function Invoke-Path($Cfg) {
     if ($Json) { $o | ConvertTo-Json } else { $o }
 }
 
+# The host check, a function of its own so the suite can stand in for a non-Windows host.
+function Test-HostIsWindows { return [bool]$IsWindows }
+
 function Invoke-Main {
-    if (-not $IsWindows) { Stop-CannotRun "$($script:ToolName) runs on Windows only; this host is $([Runtime.InteropServices.RuntimeInformation]::OSDescription)." }
+    if (-not (Test-HostIsWindows)) { Stop-CannotRun "$($script:ToolName) runs on Windows only; this host is $([Runtime.InteropServices.RuntimeInformation]::OSDescription)." }
     Initialize-Locations
     # The parameters are typed [string[]]; an empty pipeline result cannot be cast to
     # one when the script runs in-process, so the result is wrapped and cast first.
@@ -3666,6 +4271,8 @@ function Invoke-Main {
         if ($Target) { $script:RestArgs = @($Target) + $script:RestArgs }
         $script:Tgt = $cmd
     }
+    if (-not $script:CommandSpec.Contains($verb)) { throw "Missing command specification for $verb" }
+    if ($script:CommandSpec[$verb][0] -notlike '*-Profile *' -and $script:Bound.ContainsKey('InstallProfile')) { throw '-Profile applies to install only.' }
     switch ($verb) {
         'help' { Show-Help; return }
         'version' { Write-Line "$($script:ToolName) $($script:ToolVersion) (config schema $($script:SchemaVersion))"; return }
@@ -3693,6 +4300,13 @@ function Invoke-Main {
         'shortcut' { Invoke-Shortcut $cfg }
         'discover' { Invoke-Discover $cfg }
         'path' { Invoke-Path $cfg }
+        'backend' { Invoke-Backend $cfg }
+        'setup' {
+            Assert-NoExtraArgs
+            $name = Resolve-ProfileName $cfg $script:Tgt
+            Assert-ConfigUsable $cfg $name
+            Invoke-ProfileSetup (Get-ProfileView $cfg $name)
+        }
         'launch' {
             Assert-NoExtraArgs
             $name = Resolve-ProfileName $cfg $script:Tgt
@@ -3711,7 +4325,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if (-not [Console]::IsErrorRedirected -and -not $env:NO_COLOR) { $line = "$([char]27)[31m$line$([char]27)[0m" }
         [Console]::Error.WriteLine($line)
         if ($VerbosePreference -eq 'Continue') { [Console]::Error.WriteLine($_.ScriptStackTrace) }
-        if ($script:DataDir) { Write-LaunchLog "error ($Command $($script:Tgt)): $msg" }
+        if ($script:DataDir -and -not $DryRun) { Write-LaunchLog "error ($Command $($script:Tgt)): $msg" }
         if ($FromShortcut) {
             try { [void](New-Object -ComObject WScript.Shell).Popup($msg, 0, 'ChatGPT/Codex profile launcher', 16) }
             catch {

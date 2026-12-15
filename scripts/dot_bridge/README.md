@@ -1,92 +1,892 @@
 # `dot_bridge`
 
-Multi-profile bridge connecting local Codex sessions, cloud Codex sessions, and external harnesses with ChatGPT Dots and isolated `aeon_child` subagents.
+<!-- bridge-docs:begin index -->
+Read this index before choosing a tool. Check tools/list and agent_capabilities when offered. Verify profile, route, fallback, credits, model, effort and file roots. Run operator commands on the gateway host. Workers use their own shell.
+- dot-bridge: Client delegation, agent_spawn, waits, results, recovery and close.
+- dot-bridge-operator: Gateway, room messages, projects, recorder, logs, doctor, usage and acceptance.
+- dot-bridge-cloud: Managed workers, slots, keep-alive, env, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
+- dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
+- cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
+<!-- bridge-docs:end index -->
 
-It runs inside a frozen `uv` environment with a managed CPython interpreter. Every command supports `--json` for structured machine output.
+`dot_bridge` connects Codex, Claude Code and OpenAI-compatible clients to Dot workers through a local gateway or MCP server.
+
+The default gateway requests a separate fork for each conversation. It sends the selected model, effort and context window to the worker. The access log distinguishes model acceptance, explicit configuration updates and reroutes. Effort and context can remain unconfirmed. By default, the client runs tools. A managed worker runs its own tools in a cloud container.
+
+Every command accepts `--json`. Checkout launchers can use installed packages if frozen sync fails. PowerShell previews use an isolated path.
+
+| Interface | Command | Use |
+| --- | --- | --- |
+| Stdio MCP server | `dot_bridge mcp` | Named workers (`agent_*`) for Codex and Claude Code |
+| HTTP gateway | `dot_bridge serve`, `dot_bridge gateway status` | Streamable-HTTP `/mcp`, `/v1/responses` and `/v1/chat/completions` for a native client |
+| Operator CLI | `list`, `send`, `read`, `delegate`, `project`, `usage`, `quota`, `models`, `workers`, `env`, `tailnet`, `cloudenv`, `contract`, `doctor` | Direct terminal use and scripts |
+| Plane 3 recorder | `dot_bridge exec --help`, `dot_executor` | Loopback recorder and guard for the PC's `codex exec-server` |
+| Event relay | `dot_bridge watch` | Zero-port WebSocket watcher with optional thread routing |
+| ACP adapter | `dot_bridge acp` | Agent Client Protocol over stdio |
+
+Run `dot_bridge --help` and `dot_bridge tailnet ssh --help`. See the generated reference below for private controls and parser defaults.
 
 ---
 
-## Architecture
+## Routes
 
-`dot_bridge` speaks three planes and exposes six interfaces from one package.
+A turn reaches the backend by one of three routes. The route decides the quota, whether the model is selectable, and what you can trust about the result.
 
-| Plane | Backend protocol | Purpose |
+### Credit rule
+
+⭐ **The bridge uses Dot credits by default.** A Codex-credit route requires both a process opt-in and an explicit route selection. The bridge never selects it as a fallback.
+
+| Credits | Routes | Default for |
 | --- | --- | --- |
-| Plane 1 | `https://chatgpt.com/backend-api` and `/celsius/ws/user` | Persistent Dot rooms, memory, files, reactions, read receipts, elicitations, computers, automations, quota endpoints, and runtime controls |
-| Plane 2 | `https://codex-cloud-backend.chatgpt.com/grpc` (`aeon_child`) | Parallel isolated subagent turns, multi-project persistent threads, NDJSON streaming, and `dynamicTools` callbacks |
-| Plane 3 | Local loopback `codex exec-server` WebSocket | Passive command and filesystem audit recorder plus optional read-only and command-deny guardrails |
+| Dot credits | `worker` (forked Dot worker threads, including managed cloud containers on them) and `room` (the Dot itself) | `serve`, `gateway`, `agent_spawn`, `delegate`, `project`, `acp` |
+| Codex credits | `subagent` (fresh Prewarm threads) | Nothing. An explicit opt-in only. |
 
-| Interface | Command | Purpose |
-| --- | --- | --- |
-| Stdio MCP server | `dot_bridge mcp` | Primary integration for local Codex and ChatGPT desktop sessions |
-| Operator CLI | `dot_bridge list`, `send`, `read`, `delegate`, `project`, `exec`, `analytics`, `quota`, `doctor` | Direct terminal operation and automation scripts |
-| Local event relay | `dot_bridge watch` | Zero-port WebSocket watcher with optional local thread routing |
-| Local executor wrapper | `dot_bridge exec`, `dot_executor` | Stock `codex exec-server` loopback proxy, recorder, activity inspector, and process killer |
-| HTTP gateway | `dot_bridge serve` | Opt-in Streamable-HTTP `/mcp` plus OpenAI-compatible `/v1/chat/completions` and `/v1/responses` |
-| ACP stdio adapter | `dot_bridge acp` | Agent Client Protocol JSON-RPC adapter backed directly by Plane 1 or Plane 2 |
+The Codex-credit routes are `serve --default-plane subagent` or `--force-plane subagent`, the request header `x-dot-bridge-plane: subagent`, the gateway mode `subagent`, `agent_spawn backend=codex`, `delegate --mode subagent`, `project run alpha review --plane subagent --allow-codex-credits` and `acp --mode subagent`. Each one is refused with `codex_credits_disabled` unless the process was started with `--allow-codex-credits`. The `cg_profile` gateway key for the same opt-in is `allowCodexCredits: true`. A fallback is `none` or `room` only, and `subagent` as a fallback is refused even with the opt-in.
+
+The opt-in is a process flag, not a call argument. A model or a remote client cannot turn on Codex credits for itself. `doctor` shows `codex_credits: disabled` or `enabled(<where>)`.
+
+| Route | Backend | Credits | Model, effort, window | Use |
+| --- | --- | --- | --- | --- |
+| `worker` | A fork of a Dot-managed worker thread, over the Codex Cloud ASB gRPC protocol | Dot credits | Sent per turn. Check the reported evidence. | The default for `serve`, the managed gateway and `agent_spawn` |
+| `room` | The Dot itself, in its persistent room | Dot credits | Not carried. Labelled `dot:NAME`, never the picker model. | The default for `delegate`, `project` and `acp`. Also `--force-plane room`. |
+| `subagent` | A fresh `aeon_child` thread (Prewarm) | Codex credits | Sent per turn. Needs credits. | Only with `--allow-codex-credits` |
+
+Plane numbers in the code: Plane 1 is the Dot room API. Plane 2 is the ASB gRPC protocol (`worker` and `subagent`). Plane 3 is the exec recorder.
+
+### Fallback rules
+
+- A refusal never switches routes silently. The gateway default for `--fallback-plane` is `none`. The only other value is `room`.
+- A fallback never spends Codex credits. `--fallback-plane subagent` and the gateway key `fallback: subagent` are refused.
+- With a fallback enabled, every re-routed response carries `x-dot-bridge-route`, `x-dot-bridge-fallback-from` and `x-dot-bridge-fallback-reason`.
+- MCP has a separate fallback. If a fork is unavailable, an eligible `backend=dots` request can reach the persistent room. Check `route: dot_coordinator` and `fallback: true`. The room cannot guarantee model or effort. Managed workers require a fork.
+- `agent_spawn backend=codex` never falls back. With exhausted Codex credits it refuses with `out_of_credits` and the reset time.
+- Project sessions do not fail over to another profile. That failover ran on the other profile's Codex credits, so it was removed.
+- The gateway checks the cloud alias (worker), `x-dot-bridge-plane`, `--force-plane`, the `dot:` slug (room) and the default, in that order. A client can send history to the persistent room even with a forced worker and no fallback. The header value `subagent` is honoured only on a gateway started with `--allow-codex-credits`. Otherwise the request fails with HTTP 403 `codex_credits_disabled`.
+
+### Worker creation strategies
+
+`--worker-strategy` is repeatable and tried in order. The environment variable `DOT_BRIDGE_WORKER_STRATEGIES` takes a comma list.
+
+| Strategy | Default | What it does | Billing basis |
+| --- | --- | --- | --- |
+| `fork` | yes | Forks a Dot worker thread through its first turn | `forked_dot_thread` |
+| `fork_full` | yes, second | Retries without a turn ID. The same clean seed check applies | `forked_dot_thread` |
+| `direct_source` | no | Uses the Dot's own worker thread in place: shared history, no client tools, no window control | `shared_dot_thread` |
+| `prewarm_orbit` | no | A fresh Prewarm thread. Admission relies on a service label the client supplies. About 5.4k base tokens. | `client_service_label` |
+| `worker_tool_create` | no | Reserved. It always reports "not implemented". | none |
+
+⚠ Using `direct_source` or `prewarm_orbit` to run a worker directly requires opt-in. Automatic seeding uses `prewarm_orbit` only to create a reusable fork source. Dot quota admission for `prewarm_orbit` rests on a label the client claims, so the server does not prove it.
+
+`workers list` shows the fork sources. On an empty list, the bridge first tries to [create a source](#agent_spawn) unless you disable that step. If no strategy succeeds, the pool reports `worker_unavailable` with the reasons.
+
+### Sub-agents
+
+Sub-agents run where their parent runs. The default policy is `client`: the worker's built-in collaboration tools are forbidden, and Codex `collaboration.spawn_agent` calls reach the client as tool calls. Each one gets its own binding and worker.
+
+`DOT_BRIDGE_WORKER_SUBAGENTS=worker` (or `gateway --worker-subagents worker`) lets the worker spawn cloud sub-agents instead. It is off by default.
+
+The server cannot disable its own collaboration tools. The worker thread runs with `agents.max_threads=1` and `max_depth=1`, and the preamble forbids them.
 
 ---
 
 ## Install
 
-`dot_bridge` requires [uv](https://docs.astral.sh/uv/). Launchers sync the locked environment automatically on first use.
+Install with [uv](https://docs.astral.sh/uv/). From the ToolKit root, use the local source. For a published revision, replace the local path with `"git+https://github.com/Azathothas/ToolKit@REF#subdirectory=scripts/dot_bridge"` and substitute a trusted commit or tag for `REF`. The Git URL requires Git.
+
+```sh
+uv tool install --python 3.13 ./scripts/dot_bridge
+dot_bridge post-install --dry-run
+dot_bridge post-install
+```
+
+Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version` for the source and install type. The wheel includes five client skills, worker files and Windows profile manager. The tool runs independently of the checkout.
+
+For one-step setup, run `sh scripts/dot_bridge/install.sh` or `powershell.exe -NoProfile -File scripts/dot_bridge/install.ps1`. Use a trusted local script. If you download it, save it and verify its SHA-256 against an independently trusted copy before running it. The scripts verify pinned uv downloads.
+
+Use `--ref REF` or `-Ref REF` for a published revision. Preview with `--dry-run` or `-DryRun`. Rerun to replace the tool. Use `--yes` or `-Yes` to accept upgrades unattended.
+
+Post-install reuses Codex or provisions a verified private CLI. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `agents`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in yourself and repeat `dot_bridge post-install`.
+
+For removal, run `dot_bridge post-install --uninstall --dry-run` and then `dot_bridge post-install --uninstall` in each CLI home. Exit 6 means detach is incomplete. Resolve document conflicts and repeat the preview before removing the tool.
+
+Check other clients, shortcuts and provider commands before `uv tool uninstall dot-bridge`. The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
+
+### Developer checkout
+
+To use the checkout launchers and set up signed-in Windows profiles from source, run in PowerShell 7.5+:
 
 ```powershell
-cd scripts/dot_bridge
-.\dot_bridge.ps1 version
+pwsh -NoProfile -File scripts/cg_profile/cg_profile.ps1 install -DryRun
+pwsh -NoProfile -File scripts/cg_profile/cg_profile.ps1 install
 ```
 
-```bash
-cd scripts/dot_bridge
-./dot_bridge version
-```
+Check the per-profile preview before applying. `-WhatIf` also previews. Append `-Profile NAME` or `-Profile NAME,OTHER` to both commands to limit setup.
 
-To place `dot_bridge` and `dot_executor` launcher shims inside `~/bin` without editing `PATH`, run `install`.
+By default a second checkout repoints every signed-in home to its MCP launcher and updates managed provider commands. Install reports the count and both paths. An MCP `cwd` matching the old launcher directory moves with the command. Other working directories stay in place.
+
+Running clients keep the old path until restarted. Restart them before deleting the old checkout and keep any checkout still referenced by other profiles.
+
+**Claude Code requires one extra step.** Run `& "$HOME/bin/dot_bridge.ps1" install-mcp --target claude-code --profile NAME` after install and after switching checkouts. `cg_profile install` updates the shared launchers and Codex homes only. Claude Code wiring installs the skills and a managed `CLAUDE.md` hint. Reconnect the client.
+
+Keep this checkout in place. The installer puts both tools in `~/bin` and leaves `PATH` alone. If necessary, run `& "$HOME/bin/cg_profile.ps1" help` and `& "$HOME/bin/dot_bridge.ps1" --help`.
+
+Choose the setup for each Codex home.
+
+| Goal | Action |
+| --- | --- |
+| Add MCP workers to the current provider | Leave out `gateway`. Run `cg_profile setup NAME -DryRun`, then `cg_profile setup NAME`. |
+| Use Dot workers for Desktop and CLI chats too | [Configure a gateway](../cg_profile/README.md#loopback-gateway) with a separate port. Run `cg_profile backend NAME dots`. This can restart the app. |
+| Check the selection | Run `cg_profile backend NAME status`. For a managed gateway, check `dot_bridge gateway status --profile NAME` too. |
+
+Use `default` for the stock home. Install runs setup for signed-in homes. After first sign-in, repeat install or use setup for that profile.
+Setup adds the client skills and managed guidance, sets the MCP effort to `xhigh` by default and schedules cloud preparation.
+A local `no change` says nothing about cloud readiness. Check `agent_capabilities` for the account state.
+
+For launcher shims alone, run `./scripts/dot_bridge/dot_bridge install` on Unix or `.\scripts\dot_bridge\dot_bridge.ps1 install` on Windows. The shims point to this checkout. The examples with `.\dot_bridge.ps1` start in `scripts/dot_bridge`. Use `dot_bridge install --dry-run` to preview the shim paths.
+
+### MCP server
 
 ```powershell
-.\dot_bridge.ps1 install
+.\dot_bridge.ps1 install-mcp --target codex --profile NAME
+.\dot_bridge.ps1 install-mcp --target claude-code --claude-config-dir DIR --tool-set agents
+.\dot_bridge.ps1 install-mcp --target claude-desktop --claude-desktop-dir DIR
 ```
 
-To register `[mcp_servers.dot_bridge]` in Codex `config.toml` across all discovered `cg_profile` accounts, run `install-mcp`.
+| Flag | Meaning |
+| --- | --- |
+| `--required`, `--no-required` | Codex only. Wait for MCP at startup (default) or allow optional startup. Reinstall and profile setup retain an explicit choice. |
+| `--target` | `codex` (default), `claude-code` or `claude-desktop` (the Chat tab) |
+| `--claude-config-dir DIR` | Claude Code folder (`CLAUDE_CONFIG_DIR`) |
+| `--claude-desktop-dir DIR` | The folder that Desktop "Edit Config" opens |
+| `--scope` | Claude Code scope: `user`, `project` or `local` |
+| `--default-effort xhigh` | Write the delegated worker effort into the server arguments. A request can override it. |
+| `--tool-set` | `agents` (8 tools) is the default for all targets. Use `full` for room, project, account and environment tools. |
+| `--all-profiles` | Every discovered `cg_profile` account |
+| `--uninstall`, `--dry-run` | Remove the entry, or print the plan |
+
+A Codex entry passes an explicit `--codex-home` and `CODEX_HOME` to the server. The default tool timeout is 300 seconds.
+Profile setup adds `--tool-set agents` to unpinned entries and preserves an explicit `full` selection.
+
+The installer passes through `UV_PYTHON_INSTALL_DIR` and `UV_OFFLINE` if set. It backs up an existing configuration before a change.
+Reconnect the server in the host after a change. Check the [skill stamp](#mcp-agents) if a host still shows old tools.
+
+Use `required = true` under `[mcp_servers.dot_bridge]` for `codex exec` and remote clients. Otherwise a short turn can begin before MCP starts and report "startup still pending; omitted from this turn". Run `dot_bridge install-mcp --required` for a local launcher. For HTTP, set the key alongside `url` as in the remote setup below.
+
+### Provider for native clients
+
+To select the provider directly for an existing home, run this command. See [Switching backends](#switching-backends) for the profile launcher.
 
 ```powershell
-.\dot_bridge.ps1 install-mcp --all-profiles
+.\dot_bridge.ps1 use dots --profile NAME
 ```
 
-Each entry writes an explicit `--codex-home` argument, sets `env_vars = ["CODEX_HOME"]`, and raises `tool_timeout_sec` to `300`. A timestamped backup precedes every write.
+`install-provider` is the lower-level form:
+
+```powershell
+.\dot_bridge.ps1 install-provider --profile NAME --port 18426 --expose-hidden-models --set-default
+```
+
+The standard loopback provider uses own-token mode by default. `--set-default` selects it for chats.
+
+- `requires_openai_auth = false`. The managed provider's `auth.command` invokes the absolute launcher with `--codex-home HOME gateway token`. It starts the gateway on demand under a lock with the saved profile settings, verifies health and writes only the bearer to stdout. Codex refreshes it after rotation. A plain shell, Start menu and taskbar need no token variable.
+- Codex reads Dot usage at `BASE_URL/codex/usage` through `usage_url`. A policy block can still disable Send.
+- The managed `model_catalog_json` points at `<home>/.dot_bridge/catalog.json`. Desktop needs the local catalog to populate its picker. A user catalog takes precedence.
+
+`--requires-openai-auth` keeps Desktop signed in. The local provider omits `env_key`, so plain `codex` and `codex exec` use the profile's ChatGPT login.
+In this mode the app normally checks Codex account limits for Send. See [Desktop acceptance](#desktop-acceptance) for the experimental relay.
+
+| Flag | Meaning |
+| --- | --- |
+| `--provider-id`, `--provider-name` | Table id (default `dot_bridge`) and display name |
+| `--port` | Gateway port (default 18426) |
+| `--provider-base-url` | Override `base_url` (default `http://127.0.0.1:PORT/v1`) |
+| `--env-key` | Variable that holds the gateway token |
+| `--bearer-token` | Write `experimental_bearer_token` into `config.toml`. Local testing only. |
+| `--requires-openai-auth` | Signed-in mode. No `usage_url` (Codex refuses one without the provider's own authentication). |
+| `--usage-url`, `--no-usage-url` | Override, or leave out, the own-token `usage_url` |
+| `--expose-hidden-models` | Use the query-free `/codex/models/all` catalog path |
+| `--local-catalog`, `--no-local-catalog` | The managed `model_catalog_json` is the default whenever the provider is the default. `--local-catalog` insists, and refuses a user-owned file or a home without catalog rows. `--no-local-catalog` opts out. |
+| `--catalog-url` | Override `model_catalog_url` |
+| `--all-profiles`, `--uninstall`, `--dry-run` | As for `install-mcp`. `--uninstall` keeps unrelated settings. |
+
+The installer preserves a user-owned `model_catalog_json`. When no rows are cached, `cg_profile setup NAME` requests a catalog in the background after sign-in.
+The gateway refreshes the managed file at startup and whenever its upstream catalog changes.
+
+With a configured `gateway`, `cg_profile` manages the loopback gateway. To switch back from OpenAI, run `cg_profile backend NAME dots`. The [cg_profile README](../cg_profile/README.md) owns those keys.
+
+`dot_bridge gateway status --mode worker --port 18426` is the entry point that `cg_profile` calls. `--mode` defaults to `worker`. `--mode subagent` needs `--allow-codex-credits`, which the gateway passes on to `serve`. It starts a `serve` child that holds a lease file, keeps a token in `managed-token.txt` and reports `healthy`, `settings_match`, `advisories` and `backend`.
+
+Use `configure` with a port to save settings. Only `status` takes `--owner-only`. Only `stop` takes `--if-unused`.
+
+Without `--port`, `gateway start` and `gateway status` use the saved `.dot_bridge/gateway-settings.json`. Status reports the running child's mode and port even when the requested settings differ. Stop uses the active lease and recorded instance even if configuration files are invalid. Before moving a running gateway with `use dots --port PORT`, stop it. The switch preserves the other saved gateway options.
+
+`install-provider --all-profiles` keeps each saved port. Assign distinct ports before a bulk install. The `--no-max-models` option on `use dots` and `setup-profile` also applies on the next gateway start. Managed provider URLs, including `usage_url`, must share the gateway's loopback origin.
+
+The provider calls `gateway token` under the lifecycle lock. It can replace an unhealthy managed child. It retries a busy probe and refuses a foreign listener. Keep this command out of logs. Its output is a credential.
+
+A healthy gateway with older code keeps serving active requests. The provider queues an update. The child exits after five idle seconds with no requests in flight. The next provider call can start the replacement. Older children without this support need a planned idle restart. Check `running_version`, `checkout_version` and `update_pending` in gateway status.
+
+### Switching backends
+
+```powershell
+.\dot_bridge.ps1 use status --profile NAME
+.\dot_bridge.ps1 use dots --profile NAME --dry-run
+.\dot_bridge.ps1 use dots --profile NAME
+.\dot_bridge.ps1 use codex --profile NAME
+```
+
+| Backend | `config.toml` | Credits |
+| --- | --- | --- |
+| `dots` | `model_provider = "dot_bridge"`, own-token mode with `usage_url`, and the managed `model_catalog_json`. The switch tries the gateway, then the model cache or an existing local catalog. `--signed-in` sets `requires_openai_auth = true` and drops `usage_url`. | Dot credits |
+| `codex` | `model_provider = "openai"`, the built-in provider. The `dot_bridge` provider table is kept, and the managed `model_catalog_json` is removed. | Codex credits, the user's explicit choice |
+
+`use` backs up `config.toml` before each change and reports `before`, `after` and `restart_required`.
+These are alternative selections. `use` changes the home directly. It does not edit the profile registry or restart Desktop.
+For profiles with a `gateway` object, use [cg_profile backend](../cg_profile/README.md#switching-backends) to apply the profile settings and manage the app.
+Check the selection with `use status --profile NAME`. Use `--port PORT` to set the loopback port or `--no-max-models` to hide Max entries.
+
+### Desktop acceptance
+
+Own-token mode turns off Remote Control and other account-linked Codex features. The app may log "Workspace routing is unavailable" or "Sign in to ChatGPT to check remote control authorization".
+
+Signed-in mode is explicit. The experimental `/backend-api` passthrough defaults off even with `-SignedIn`. ⚠ Keep `gateway.usagePassthrough` off. The relay can break workspace loading and block Send. See `TOOL-58` for the live failure. On opt-in, the launcher checks the gateway before it sets `CODEX_API_BASE_URL`.
+
+Only `GET /backend-api/wham/usage` gets the monthly Dot estimate and refusal state from the gateway. An upstream failure gives a local snapshot. Other limits and usage history retain their upstream values.
+
+Run the profile's Desktop app before acceptance. In addition to the usage check, `send_enabled` reads the latest composer verdict in that process's Desktop logs. An empty composer can show `caller-disabled`. The check fails on `usage-limit`, `codex-home-policy`, `loading-local-config`, `workspace-policy`, or missing process/log evidence.
+
+⚠ The relay returns HTTP 502 for WebSocket upgrades. Features that require a Desktop API socket cannot connect through it. Remote-control enrollment checks the challenge origin against the API base and can fail with the loopback origin.
+
+### Profile model aliases
+
+For a client with fixed model names, save a JSON object at `$CODEX_HOME/.dot_bridge/model-aliases.json` on the server. The gateway and MCP read it for each request, including servers configured by `install-mcp`. Use real slugs from that profile's catalog.
+
+```json
+{
+  "claude-*": {"model": "gpt-6.3-astra", "effort": "high", "context_window": 128000},
+  "gpt-5*": "gpt-6.2-sol",
+  "o3": "gpt-6.3-astra"
+}
+```
+
+Names are case sensitive. Exact aliases win, then the longest prefix ending in `*`. Exact names ending in `-cloud` or `-max` take precedence over picker suffixes. An alias pins any supplied effort and window. Omit either field to use normal request settings.
+
+Targets resolve once and must pass catalog validation. Use visible models and supported settings. If the JSON is invalid, the bridge warns once for that revision and serves the base catalog. An unknown model returns the valid names and configured aliases. Delete an entry to remove it.
+
+`GET /v1/models` and `GET /v1/codex/models` identify aliases with `dot_bridge_alias` and `alias_of`. Responses and Chat report `x-dot-bridge-model-alias: requested->resolved` and log `model_alias`. The lists and `agent_capabilities` publish wildcard rules under `alias_patterns`. Send a concrete matching name.
+
+Check `helper_settings` on spawn and `settings.confirmed.<name>.model_alias` on the completed worker. The room route carries its own Dot label and has no selectable worker model.
+
+The picker lists `SLUG-max` when the model offers Max, plus `SLUG-cloud` and `SLUG-max-cloud` when cloud entries are enabled. Upstream model names win collisions. Legacy `@max`, `@cloud` and combined requests still work. Explicit `@effort` overrides the client's default. Tool follow-ups log `effort_evidence=carried` when the worker's last confirmation still applies.
+
+```powershell
+.\dot_bridge.ps1 acceptance --profile NAME
+.\dot_bridge.ps1 acceptance --profile NAME --live --clients desktop,codex-cli,mcp,openai
+```
+
+`acceptance` reports each check and its duration as JSON. A required failure gives exit 1. The Desktop probe drives the bundled app-server and reads app logs. Verify the visible picker and a real chat separately.
+
+For an MCP-only profile, use `acceptance --profile NAME --clients mcp --live`. MCP acceptance starts the test server with the profile's MCP default effort and omits effort from the spawn. Check `mcp_effort` and `mcp_effort_source` for the verified result (normally `xhigh` and `server default`). Pass `--effort` to test an explicit request. Other clients use the app setting or `low`.
+
+Live provider checks require this home's active managed gateway with `dot_bridge` selected and Codex credits disabled. The MCP check runs independently. For a separate HTTPS endpoint, supply its own `DOT_BRIDGE_HTTP_TOKEN` for read-only checks. The managed file is used only after matching the loopback port and running instance.
+
+| Client | What it drives | Checks |
+| --- | --- | --- |
+| `desktop` | The bundled `codex.exe app-server` uses the profile's `CODEX_HOME` and selected authentication mode. It runs `initialize` as `codex_desktop` with `experimentalApi`, then `initialized` over stdio JSON-RPC. | Check the model, effort, full context window and Send state. With `--live`, an ephemeral thread runs one `echo` in a disposable folder. Check the requested model and confirmed effort in `gateway-access.jsonl`. A conflicting effective model fails acceptance. A failed sub-agent spawn gives a warning. |
+| `codex-cli` | `codex exec --json --ephemeral -s danger-full-access` with an explicit model and effort in a disposable folder. The Windows package sandbox fails outside the app identity. | `--version`. With `--live`: the reply and the gateway confirmation. |
+| `mcp` | A generic stdio MCP client on `dot_bridge mcp --tool-set agents` | Initialization and tool discovery. Live checks run `agent_spawn`, `agent_wait`, `agent_result` and `agent_close`. The marker must appear in both text fields. The verbose result must confirm a completed `dot_worker` turn, the requested model and effort, and `fallback=false`. |
+| `openai` | Plain HTTP to the gateway | `/healthz`, `/v1/codex/models`, `/v1/codex/usage`. With `--live`: `/v1/responses` and `/v1/chat/completions`. |
+
+Run `dot_bridge acceptance --clients desktop` for the app-server probes. The picker uses `model/list`. With the app running and the composer check passing, standard usage checks call `account/rateLimits/read`. A live `live_tool_turn` reports `attempts` and retries once if the model answers without running the shell command.
+
+Disposable folders live under `~/.cache/dot_bridge-acceptance` (outside `%TEMP%`, because codex refuses its helper binaries there) and are removed afterwards. Live turns spend a few small Dot-credit turns.
+
+For Desktop 26.1209.5187 with bundled Codex 0.177.4, use these checks. See `TOOL-57` for the measurements.
+
+- The app runs `codex.exe -c features.code_mode_host=true app-server` with `CODEX_HOME` set to the profile home.
+- Set `model_catalog_json` at the top level for custom providers. With only `model_catalog_url`, `model/list` stays empty even if `models_cache.json` exists. Check for an empty picker and `Unknown model ... fallback model metadata` in the log.
+- Without the relay, signed-in Desktop reads Codex usage. An exhausted account gives `ordinaryUsageAllowed: false` and greys out Send.
+- Codex accepts `usage_url` only when the provider handles authentication. In this mode `account/read` returns no account. The `account/rateLimits/read` call sends `GET <usage_url>` with the provider token.
+- Return a Boolean `reached` and exactly one UTC month in `usage_periods`. Each period needs `period: "month"`, epoch seconds for `period_start` and `period_end`, and `effective_usage_limit: null`. Express `current_usage_amount` as `{"amount":"0.00","unit":"usd"}`. Other formats cause "Invalid monthly usage response from the gateway".
+- The gateway sets `reached` for 15 minutes after a Dot quota refusal. A successful Dot turn clears it sooner. The ledger supplies an API-equivalent estimate, with zero cost for unpriced models. Codex reports `ordinaryUsageAllowed: null`, `limitName: "Dot Bridge"` and `individualLimit` of `unlimited`.
+- Without `usage_url`, own-token mode makes `account/rateLimits/read` fail ("codex account authentication required").
+- The slider filters efforts through `enabled-reasoning-efforts`. It can label `ultra` as "Max" for eligible signed-in accounts. The catalog alias requests the literal effort `max`.
+- `-c model_providers.X.field=...` overrides fail on provider tables ("provider name must not be empty"). Test configuration variants in a scratch `CODEX_HOME` outside `%TEMP%`.
+
+### Skill
+
+```powershell
+.\dot_bridge.ps1 install-skill --target codex --dry-run
+.\dot_bridge.ps1 install-skill --target claude-code --claude-config-dir DIR --force
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--target` | `codex` or `claude-code` |
+| `--detach-link` | Back up a shared skill link and install a local copy |
+| `--force` | Back up and replace a differing copy. Refresh a shared link target. With `--uninstall`, remove a differing copy. |
+| `--uninstall`, `--dry-run` | Remove the copy, or print the plan |
+
+Use `dot_bridge doctor --docs-only --json` for one selected home. Use `dot_bridge doctor --all-claude-profiles --json` for Claude discovery.
+
+The user scope uses the Claude configuration folder. Project scope uses `.mcp.json`. Local scope stores a project entry under the user configuration.
+Project and local skills use the project `.claude` folder. Desktop Chat supports server entries only.
+
+```sh
+dot_bridge install-skill --target agents --dry-run
+dot_bridge install-skill --target claude-code --claude-config-dir DIR --dry-run
+dot_bridge --codex-home HOME install-skill --target codex --dry-run
+```
+
+Review the selected paths. Omit `--dry-run` to apply. For a shared link, refresh the owner first or detach the skill folder explicitly.
+Setup upgrades recognized stock copies. A changed hash or malformed hint needs review.
+
+Doctor checks each skill and the managed hint against the package. It normalizes UTF-8 BOMs and line endings for content comparisons. Review local edits before forced replacement. Reconnect after repair.
 
 ---
 
-## Profile Isolation and Authentication
+## Profiles and authentication
 
-`dot_bridge` reads profile definitions from `CG_PROFILES_CONFIG` or `~/.cg_profiles.json` alongside the default `~/.codex` home.
+`dot_bridge` reads profiles from `CG_PROFILES_CONFIG` or `~/.cg_profiles.json`, next to the default `~/.codex` home. Resolution follows four steps.
 
-Resolution order follows four strict steps.
+1. Use `--codex-home` when given. Fail if the folder is missing.
+2. Use `--profile` when given. Names and aliases come from `~/.cg_profiles.json`.
+3. Use `CODEX_HOME` when set. Fail if the folder is missing.
+4. Use `~/.codex` only when no target was requested.
 
-1. Use `--codex-home` when provided, and fail if that directory does not exist.
-2. Use `--profile` when provided, resolving names and aliases from `~/.cg_profiles.json`.
-3. Use the `CODEX_HOME` environment variable when set, and fail if missing.
-4. Fall back to `~/.codex` only when no explicit target was requested.
+⛔ An MCP server or gateway bound to one profile refuses other profiles unless `--allow-cross-profile` is set.
 
-⛔ **Cross-profile access stays locked off by default.** An MCP server or HTTP gateway bound to one profile refuses other profiles unless `--allow-cross-profile` is set.
+Credentials load from `$CODEX_HOME/auth.json` on every request, so an external rotation applies at once. Expiry is judged on the server's clock. The proactive refresh window is 300 seconds before expiry.
 
-Credentials load fresh from `$CODEX_HOME/auth.json` on every request so external token rotations take effect immediately. Proactive refresh triggers 300 seconds before token expiry.
+### Token refresh ladder
 
-On expiry or HTTP 401, `dot_bridge` coordinates refreshes with `dot_bridge_refresh.lock` and prefers `codex app-server` (`account/read`). Direct OAuth refresh behind `auth.lock` runs only when `--allow-direct-refresh` is set.
+An upstream 403 never triggers login recovery. Direct OAuth saves rotated refresh credentials atomically under the profile lock even when the access token is missing. The refresh report records `refresh_token_rotated` separately from success.
 
-HTTP clients negotiate HTTP/2 when `h2` is available. Clients also detect local CLI versions, Windows Desktop versions, and IANA time zones dynamically.
+One refresh runs at a time for each `CODEX_HOME`. Concurrent 401 responses with the same token share it. The ladder stops at the first step that rotates `auth.json`, and `$CODEX_HOME/.dot_bridge/refresh-last.json` records every step.
 
-Run `doctor` to inspect profile resolution, JWT claims, `plan_active_until`, runtime diagnostics, MCP configuration, and safety advisories without printing secrets.
+| Step | What runs |
+| --- | --- |
+| 1 | `codex app-server` `account/read` with `refreshToken`, using the first codex binary (explicit, then the packaged app, then `PATH`) |
+| 2 | When the token has already expired, a bounded wait for a running Codex Desktop to rotate `auth.json` |
+| 3 | The same handshake with every other discovered codex binary |
+| 4 | Direct OAuth refresh behind `auth.lock`. Only with `--allow-direct-refresh`. |
 
-```powershell
-.\dot_bridge.ps1 doctor --json
-```
+A failed proactive refresh returns the still-valid token and backs off for 60 seconds. An expired token always raises. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+
+### Version detection
+
+The bridge claims a Codex CLI and Desktop version in its user agent, and `/wham/models` gates models by `client_version`.
+
+| Value | Order of sources |
+| --- | --- |
+| CLI version | `DOT_BRIDGE_CODEX_CLI_VERSION`, then the highest version among every discovered codex binary, then a built-in default |
+| Desktop version | `DOT_BRIDGE_CODEX_DESKTOP_VERSION`, then the Windows registry, then the `WindowsApps` folder, then a built-in default |
+| Catalog `client_version` | `DOT_BRIDGE_OAI_CLIENT_VERSION`, or the CLI version |
+
+Detection repeats every 600 seconds. A built-in default is an advisory in `doctor` and `gateway status`, never silent. HTTP clients use HTTP/2 when `h2` is installed.
 
 ---
 
-## Usage Examples
+## Operator diagnostics
 
-### Messaging and Files (Plane 1)
+Use these commands from a shell with the launchers on `PATH`. Replace the file names, profile, port and SSH alias before use.
+
+```powershell
+dot_bridge watch-codex first.jsonl second.jsonl --once
+dot_bridge logs review --profile NAME --since 30m
+dot_bridge mcp-probe --url http://127.0.0.1:PORT/mcp --token-file FILE --json
+```
+
+**Follow a local run.** Give `watch-codex` one or more files from `codex exec --json`.
+Omit `--once` to follow new events until Ctrl+C. Use `--json` for one JSON object per displayed event.
+The output includes command names, short redacted messages, file changes and tool activity. It omits command arguments, command output and tool payloads.
+When available, it shows the roster and worker tokens separately from the coordinator total.
+
+**Review recent failures.** `logs review` includes cumulative worker and room drift counts from `workers/drift.json`. Room categories begin with `ws:`.
+
+The command counts gateway statuses, routes, billing labels, errors and unconfirmed efforts.
+It groups WARN and ERROR records by target in the profile's `logs_2.sqlite`.
+Desktop counts include all local Codex packages. Check the composer reasons. A lone `caller-disabled` is normal for empty input.
+
+Use minutes, hours, days or an ISO timestamp for `--since`. The filter excludes undated gateway rows and reports `undated_excluded`. Omit it for all records.
+
+**Check an HTTP server.** Give `mcp-probe` a file with one raw bearer. Use HTTPS outside loopback.
+It initializes MCP, lists tools and reads `agent_capabilities` if available.
+`skill_matches_server` compares the server stamp with this checkout. A null value means a stamp is missing.
+
+Add `--spawn` to spend one Dot turn and test the worker lifecycle. The probe counts progress notifications and checks the same worker and turn through completion.
+
+⚠ Read `worker.status` even after exit 0. A reply can have `status=degraded` if the worker lacks proof or uses a fallback.
+Look for `completed`, `verified=true`, `marker=true`, a fork strategy and `billing_basis=forked_dot_thread`. Check `close` and `archive` for cleanup.
+
+### Remote MCP over SSH
+
+The helper prints a plan. It does not run SSH or change the remote machine.
+Use a local shell with `dot_bridge`, SSH and SCP. The remote host needs a POSIX shell, Python 3.8+ and Codex.
+
+```powershell
+dot_bridge remote-mcp TARGET --profile NAME
+```
+
+1. Preview the plan. The helper selects a free local loopback port from 18441. Use `--port PORT` to pin it.
+2. Run the printed `--prepare` command. It creates or reuses a private token for this home, destination and port.
+3. Use only the new plan. Each plan has its own transfer directory.
+4. Start its agents-only `serve` command in the first local terminal. Keep that terminal open.
+5. In the second terminal, run the transfer and reverse tunnel commands. Keep `ssh -N -R` open.
+6. Run the remote block in the remote shell. Then run `codex exec` there.
+
+The tunnel binds loopback at both ends. The remote block verifies the skill digest, gateway challenge, catalog, model and effort.
+It sets `CODEX_HOME` to a dedicated `$HOME/.dot-bridge-remote-PORT-ID` and installs the skill there.
+It selects `gpt-6.3-astra` at `high` for Codex. The server defaults omitted worker effort to `xhigh`.
+
+The provider reads the token with `cat`. Required MCP uses `http_headers_helper` to run the private
+`mcp-headers.sh` (mode 700). Both read the same token file by absolute path at startup.
+Repeat setup for the same home and port to migrate an older install. In a fresh shell, use
+`CODEX_HOME="$HOME/.dot-bridge-remote-PORT-ID" codex` with the exact directory from the plan.
+The local `install-mcp` command uses a stdio launcher and needs no HTTP token.
+
+Compare the remote receipt with the plan digest. Repeat the transfer for updates. Setup preserves unknown edits and stops. The server stamp covers wire metadata only.
+To refresh it, back up the old file and move it aside. Repeat the transfer and setup from one new plan.
+
+An authenticated `GET /mcp` normally returns `405` with `Allow: POST, DELETE`. Progress arrives on the `POST` response. Put the progress token in `params._meta.progressToken` alongside `arguments` and include `text/event-stream` in `Accept`. A `404` on GET or POST means the supplied session ID is unknown for this bearer. Initialize again without the expired ID.
+
+`agent_capabilities` caches quota, fork sources and cloud configuration for 20 seconds. The next call starts a background refresh. While `capability_cache.refreshing` is true, `capability_cache.age_s` gives the age of the previous snapshot. A null age means the remote data is pending. Use `refresh:true` to wait for fresh checks. The server checks workspace roots, running counts and managed slot availability on each call.
+
+The roster's `next_wait_hint_seconds` suggests when to poll for progress. A queued worker's `retry_after_s` estimates when it can try for the managed slot again. Leave the job queued while you poll.
+
+### File locations and remote transfers
+
+Before writing, call `agent_capabilities({})`. Check `result_root` for the default directory and `workspace_roots` for the available absolute paths. With multiple local roots, pass the zero-based `root_index` to select one. For example, `agent_result({"name":"build","root_index":1,"extract_files":true,"dest":"out"})` writes under `out` in the second root.
+
+Check the destination before using `overwrite:true`. With progress enabled, `agent_result` announces the directory just before writing. Both `extract_files` and `save_to` report the selected `result_root` alongside the relative paths in `written`.
+
+HTTP workspace callbacks are a separate server permission. Codex workers require the credit opt-in and `--allowed-file-root DIR` for read access. Requests must stay under that root.
+
+Over HTTP, a configured `serve --mcp-result-root DIR` points to a directory on the **server**. Without it, send UTF-8 text directly in `agent_spawn` or `agent_send`, for example `"files":[{"path":"src/main.py","content":"print(42)\n"}]`. Use relative names. Workers without a container accept up to 256 KiB of text in total. To bring changes back, use `extract_files:true`, validate each returned path under your client workspace and check its SHA-256 before writing. Path inputs and `save_to` require a server root.
+
+## Gateway
+
+```powershell
+.\dot_bridge.ps1 serve --host 127.0.0.1 --port 18426 --token-file tokens.txt --force-plane worker
+```
+
+The gateway binds `127.0.0.1:18426` by default and refuses to start without a bearer token. A non-loopback `--host` starts with a warning, because the token then travels over plain HTTP.
+
+Tokens come from `--token-file`, `--token-sha256`, `--token` or `DOT_BRIDGE_HTTP_TOKEN`. They compare as SHA-256 digests in constant time. `PROFILE=TOKEN` pins a token to one profile.
+
+A signed-in loopback provider with one unmapped gateway token also accepts its own profile's current ChatGPT access token.
+The gateway checks the configured port and reads the login again on each managed-token mismatch.
+
+### Serve flags
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--default-plane` | `worker` | Plane for requests with no `dot:` model slug and no `x-dot-bridge-plane` header. `subagent` needs `--allow-codex-credits`. |
+| `--force-plane` | none | A cloud alias and the request header take priority. The flag takes priority over a `dot:` slug and the default. `--dots-only` is the same as `--force-plane room`. `subagent` needs `--allow-codex-credits`. |
+| `--fallback-plane` | `none` | Plane tried when the chosen one refuses admission: `none` or `room`. `subagent` is refused. |
+| `--allow-codex-credits` | off | Allow the `subagent` plane (Codex credits) as the default or forced plane, in the `x-dot-bridge-plane` header and in the `/mcp` tools. Without it the gateway refuses `subagent` at startup. |
+| `--default-model`, `--default-effort` | none | Used when a request names none |
+| `--default-context-window N` | none | At least 32000. Applied to requests that name none, and advertised. |
+| `--standard-context-window` | off | Advertise each model's standard window. Room plane only. |
+| `--worker-strategy` | `fork`, `fork_full` | See the strategy table |
+| `--worker-max` | 16 | Worker turns running at once for each profile. Live workers stay under twice this. |
+| `--worker-turn-timeout` | 14400 | Seconds of server time for one worker turn. Time spent waiting on client tools is not counted. |
+| `--tool-deadline` | 7200 | Seconds a paused turn waits for one client tool result |
+| `--transcript-window-share` | 0.5 | Share of the worker window that a rebuilt transcript may fill (0.05 to 0.9) |
+| `--worker-environment` | `none` | `none`, `managed` or `pc_readonly`. See the cloud environment section. |
+| `--worker-pc-root PATH` | `DOT_BRIDGE_PC_ROOT` | `pc_readonly` only: the one folder the worker may read |
+| `--allow-environment-header` | off | Honour `x-dot-bridge-environment` for each request |
+| `--environment-allow-writes` | off | Managed containers: `/workspace` is writable on every turn |
+| `--environment-network` | off | Controls the turn sandbox. The proxy can still work with this flag off. For isolation use `agent_spawn({"name":"check","prompt":"Reply OK","environment":"managed","network":false})`. |
+| `--expose-cloud-models` | off | Add a `SLUG-cloud` model for each model: the same model in a managed container |
+| `--no-max-models` | off | Hide Max picker entries while keeping explicit effort suffixes available |
+| `--usage-passthrough` | off | Experimental signed-in Desktop loopback relay. Can block workspace loading and Send. |
+| `--desktop-upstream` | `https://chatgpt.com/backend-api` | Desktop API base for `serve`. Use a trusted HTTPS endpoint or loopback HTTP for offline tests. |
+| `--no-reasoning-summaries` | off | Drop worker reasoning summaries instead of streaming them |
+| `--dot NAME` | primary | Default Dot for the room plane |
+| `--max-body-mib` | 64 | Request body cap, 1 to 256. `--max-body-mb` is a deprecated alias. |
+| `--rate-limit-per-minute` | 600 | Requests for each principal each minute. `--rate-limit` is the old name. |
+| `--allowed-host` | none | Add a `Host` header value if a proxy changes it. The loopback SSH plan keeps the local value. |
+| `--mcp-tool-set` | `agents` | Expose worker tools over HTTP. `full` also exposes account and computer tools. `legacy` selects the older set. |
+| `--mcp-result-root DIR` | none | Permit agent file paths and result writes in a server directory. See [remote transfers](#file-locations-and-remote-transfers). |
+| `--allowed-file-root`, `--enable-destructive-tools` | off | Opt in to `/mcp` file tools and destructive tools |
+| `--allow-danger-sandbox` | off | Allow dangerous sandbox policies on `aeon_child` |
+| `--expose-hidden-models` | off | Mark hidden models visible in the catalog |
+| `--log-requests`, `--log-file PATH` | `$CODEX_HOME/.dot_bridge/gateway-access.jsonl` | Redacted JSONL access log. `--log-requests` also logs to stderr. |
+
+Use `dot_bridge gateway --help` for the managed options. Managed gateways accept `none` or `managed` for the worker environment. For read-only PC access use `serve --worker-environment pc_readonly --worker-pc-root PATH`. Stop the gateway before `--rotate-token`. Command-auth clients refresh automatically. Update clients that hold a static token.
+
+### Response headers
+
+Every worker response reports what happened.
+
+| Header | Value |
+| --- | --- |
+| `x-dot-bridge-route` | `dot_worker`, `room`, `project`, `subagent` or `local` (a title shortcut) |
+| `x-dot-bridge-billing` | `dot` or `codex`: the credits the route spends. `none` for a local title shortcut. The access log has the same `billing` field. |
+| `x-dot-bridge-binding` | How the conversation was bound. See the binding table. |
+| `x-dot-bridge-usage` | `reported` for measured usage, `estimated` for local room estimates or `pending` when usage is unknown at header time. Room estimates set `usage.estimated`. Chat streams with `stream_options.include_usage` send a usage chunk before `[DONE]`. |
+| `x-dot-bridge-confirmed-effort` | The effort the server reported, or `unconfirmed` |
+| `x-dot-bridge-context-window` | The window the server reported, or `unconfirmed` |
+| `x-dot-bridge-worker-generation` | Worker generation. It increases when the history diverges. |
+| `x-dot-bridge-billing-basis` | `forked_dot_thread`, `shared_dot_thread`, `client_service_label` or `codex_credits` |
+| `x-dot-bridge-environment` | `none`, `managed` or `pc_readonly` |
+| `x-dot-bridge-fallback-from`, `-fallback-reason` | Present only when a fallback re-routed the turn |
+| `x-dot-bridge-catalog-source` | On catalog responses: where the catalog came from |
+
+`unconfirmed` means the server had not reported the value when the response started. The wait for confirmation is 8 seconds. The request headers `x-dot-bridge-plane`, `x-dot-bridge-effort`, `x-dot-bridge-context-window` and `x-dot-bridge-environment` select per request.
+
+When a worker pauses for a client tool before reporting counters, the gateway returns `usage: null` and logs `usage_pending: true`. Later counters reflect what the worker reports. They do not establish the cost of each earlier tool call.
+
+### Conversation binding
+
+A conversation maps to one worker. The key includes the profile, principal, conversation, agent and lane. The id comes from the first source that exists. The worker is archived after the idle time shown.
+
+| `x-dot-bridge-binding` | Source of the id | Idle time |
+| --- | --- | --- |
+| `previous_response` | `previous_response_id` through the local response table. Any supplied conversation id must match. | Original binding lifetime |
+| `header` | `thread-id` header, turn metadata `thread_id`, or `session-id` | 24 h |
+| `prefix` | Matching history and an outstanding tool call from this worker | 30 min |
+| `one_shot` | None. A new binding for each request. | 30 min |
+
+A managed container binding is released after 30 idle minutes, because it holds the account's one container.
+
+A paused turn keeps its billing plane and environment. If the original worker is replaced, resend the full conversation without `previous_response_id`. Requests requiring worker-owned tools cannot use `project_id` or room fallback.
+
+Only hashes, opaque call ids and tool names persist, under `$CODEX_HOME/.dot_bridge/bindings/`. No message content is stored there.
+
+### Tool loop
+
+1. The client replays its whole conversation on each request. The bridge delivers only the new suffix, found by per-item hashes.
+2. Each worker tool call becomes a client `function_call` or `custom_tool_call` with a fresh call id. Namespaces from Codex `additional_tools` items are kept.
+3. The client runs the tool and sends the `*_call_output`. The bridge routes it by call id to the paused turn, which streams into the next response.
+4. A prefix mismatch (edit, rewind or compaction) starts a new generation with a transcript of the input.
+5. A tool output whose turn is gone, such as after a gateway restart, starts a flagged recovery turn.
+
+Limits: a rebuilt transcript is capped by `--transcript-window-share`, one item is cut at 60,000 characters, and images are replaced by a notice. Room response history lives in memory. Worker requests can recover the latest stored response after a restart by supplying the same explicit conversation header. A cache hint alone cannot select a worker. Set `store=false` to skip it. Reasoning summaries stream as reasoning items.
+
+### Catalog and `client_version`
+
+Dot workers and rooms cannot confirm Fast. The picker omits Fast on Dot routes. Omit `service_tier` or use `default` or `auto`. Other values return HTTP 400 with `unsupported_service_tier`, including on room fallback. Codex routes keep their own tiers.
+
+`GET /v1/codex/models` serves the Codex-native catalog. `/wham/models` gates models by `client_version`, so the catalog cache is keyed by home and version. It lives 300 seconds, and an outage fallback retries after 30 seconds.
+
+A request is validated against every catalog that applies. These are the user agent version, the version seen on catalog requests, the detected version and the local `models_cache.json`. A model is refused with `model_not_found` only when no catalog offers it.
+
+Worker and subagent requests use each model's advertised `max_context_window`, with 872,000 tokens as the fallback when missing. Pass `--default-context-window` to change the advertised and default value. `--standard-context-window` keeps catalog windows on the room plane only.
+
+### Routes
+
+| Route | Behavior |
+| --- | --- |
+| `GET /readyz` | Authenticated local readiness. Returns 200 for usable or refreshable credentials and 503 with reasons for missing or expired credentials without refresh or a cached Dot limit. Includes the last refresh status, cache age, cached worker source count, drift counters and Codex credit policy. No network probe or refresh. |
+| `GET /healthz` | Unauthenticated liveness. Returns `{"status": "ok"}`. |
+| `POST /mcp` | Streamable-HTTP MCP JSON-RPC, sharing the stdio dispatcher |
+| `DELETE /mcp` | Send `Mcp-Session-Id` with the same principal. Success returns 202. An unknown or expired session returns 404. |
+| `GET /v1/models` | Unified models, and the Dots as `dot:NAME` |
+| `GET /v1/codex/models`, `/v1/codex/models/all` | Codex-native catalog. The second includes hidden models. |
+| `GET /v1/codex/usage` | The own-token `usage_url`: Dot quota as one monthly period, in the shape Codex decodes (see [Desktop acceptance](#desktop-acceptance)) |
+| `/backend-api/*` | Signed-in Desktop passthrough on loopback only. The app supplies its own authentication. Browser Origin requests are refused. See [Desktop acceptance](#desktop-acceptance). |
+| `POST /v1/responses` | OpenAI Responses API, JSON and SSE |
+| `POST /v1/responses/compact` | Returns 404 by design |
+| `POST /v1/chat/completions` | Chat Completions, JSON and SSE. `dot:NAME` models use the room plane. |
+| `GET /v1/analytics`, `GET /v1/quota` | Zero-PII rollups and unified quota |
+| `GET /v1/projects`, `GET /v1/projects/ID` | Project sessions |
+| `POST /v1/projects/fanout`, `POST /v1/projects/ID/turns` | Project turns in the selected plane. The default plane is `room` (Dot credits). |
+
+For ordinary JSON the server checks the `Host` header against an allowlist, rejects browser `Origin` and `Transfer-Encoding` headers, bounds concurrency (32) and rate-limits each principal. Bodies may use bounded `gzip` or `deflate`. The Desktop relay accepts one chunked encoding without a competing length.
+
+Errors use `{"error": {"message", "type", "code"}}` with `X-Request-Id`. A terminal refusal adds `X-Should-Retry: false`. SSE routes send `: keep-alive` comments and cancel the turn when the client disconnects (HTTP 499 in the log).
+
+Codex reads `response.failed` codes. `usage_limit_exceeded` and `dot_worker_limit` reach it as `insufficient_quota`, and any other code is retried as transient.
+
+⚠ The room route sends developer instructions, conversation history, client tool definitions and tool results into the Dot's persistent room. See the security section.
+
+---
+
+## MCP agents
+
+`dot_bridge mcp` defaults to `agents` and serves 8 tools. The `full` set serves 51: the 8 `agent_*` tools, 4 `env_*` tools and the `dot_*` tools. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake.
+
+Rooted stdio also offers `dot_supervise` in the full set. The `dot_*` tools hide personal fields by default. Where offered, `include_personal=true` opts in for one call. Worker answers and file contents can still contain personal text.
+
+The MCP server uses Dot credits by default. `dot_bridge mcp --allow-codex-credits` is the server-level opt-in for `agent_spawn backend=codex`, `dot_delegate mode=subagent` and `dot_project_run plane=subagent`. No tool argument can turn it on, so a model cannot opt itself in. The server instructions state which of the two applies.
+
+| Tool | Purpose |
+| --- | --- |
+| `agent_spawn` | Start a named worker. Returns at once (`phase: starting`). |
+| `agent_wait` | Collect unread completions once, answer in `text`. Use `include_text=false` for status, byte and character counts and a first line capped at 160 characters. Use `agent_result(name="tests", save_to="report.txt")` for the complete answer. `names` filters the roster. `all=true` waits until completion or timeout. Collect any `pending` batch turn numbers on the next poll. With `_meta.progressToken`, receive phases, summary updates, tool names and output previews about once a second. At most `--max-wait-seconds` (30 s) per call; a longer `timeout` returns `capped_at_s`. |
+| `agent_result` | Read a page of a finished answer (6000 characters), one assignment's answer (`name` = assignment), or extract files. HTTP without a result root returns files for the client to write. |
+| `agent_send` | Follow up on the same worker thread, or on one assignment of a batch. `interrupt` stops the turn. |
+| `agent_list` | List the profile roster, owners and unread turns. Use `compact=true` for status without previews. |
+| `agent_adopt` | Take ownership after the previous owner disconnected |
+| `agent_close` | Stop work, archive the remote thread and report `remote_archive`. Adopts a worker whose owner process exited. |
+| `agent_capabilities` | Backends and Codex-only quota windows (`refresh=true` re-reads, Dot reset unknown), models with efforts and windows, limits, workspace roots, fork sources and seed state, cloud config readiness, the managed slot (`state: cooldown` after release, `retry_after_s`), `server_version` |
+
+[`agent_spec.py`](src/dot_bridge/agent_spec.py) defines the defaults, limits, overhead estimates and error codes. It supplies tool descriptions, server instructions and the generated skill blocks. Run `python -m dot_bridge.agent_spec --write-skill` to refresh those blocks. The drift test lives in `tests/test_fix_f.py`.
+
+Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverInfo.server_version`), `agent_list` or `agent_capabilities`. The server checks the skill in its own checkout. A mismatch adds an `advisory`, also on the first `agent_spawn`. Check the installed client copy separately. Restart the MCP server or select MCP servers > dot_bridge > Reconnect.
+
+### `agent_spawn`
+
+| Parameter | Meaning |
+| --- | --- |
+| `name` | Required. Matches `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. |
+| `prompt` | Required without `assignments`; with them, an optional shared preamble. |
+| `backend` | `dots` (default, Dot credits) or `codex` (Codex credits). `codex` is refused with `codex_credits_disabled` unless the MCP server was started with `--allow-codex-credits`; the refusal says how to opt in. Both backends take the same arguments and return the same result shape, `error_code` set and paging; on `codex`, `effort_evidence` is `requested`. |
+| `assignments` | 1 to 4 items of `{name, prompt}` with optional `model`, `effort`, `context_window` and `ephemeral` (only `true`; `false` is refused). Each item gets its own worker (on `codex`, its own thread), run in parallel except for managed containers. |
+| `model`, `effort` | Default `gpt-6.3-astra`; without `effort`, use `mcp --default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`, then the model's catalog `default_reasoning_level`, else `medium`. An unknown model or effort is refused at spawn, listing the valid values; with no cached catalog the bridge fetches one first. |
+| `files` | Up to 32 paths under the result root (no `..`, links or junctions) or inline UTF-8 objects with `path` and `content`. A managed worker gets them in `/workspace/<path>` through EnvironmentService WriteFile (8 MiB each, 32 MiB in all; on the first turn the worker waits for `/workspace/.dot-bridge-inputs`). Other workers get text files inlined (256 KiB in all); binary input is refused (`input_file_refused`). Also on `agent_send`. Inline text can persist in the Dot room on fallback. Managed file requests require a fork. Platform uploads work even with `network=false`. Check `staging` in the roster for the current step, elapsed seconds and timeout. Connection has 120 seconds, directory creation, each file and the marker have 30 seconds each, and the total is capped at 210 seconds or the remaining turn budget, whichever is shorter. |
+| `context_window` | Each Dot worker uses its model's catalog maximum unless you pass a token count or `default` for the standard window. Values below 56000 return `context_window_too_small` because the preamble takes about 33.8k tokens. Auto-compaction starts at 75% of the configured window. |
+| `environment` | `dots` only: `none` (default) or `managed` |
+| `allow_writes` | `managed` only. Without it the whole container file system is read-only. |
+| `network` | `managed` only. Omitted or `true`: egress through the platform proxy. `false`: the worker forks onto the "dot-bridge cloud worker (offline)" config, whose network is disabled; the server creates it on first use and verifies isolation before the turn. |
+| `tailnet` | `managed` only: join the operator's tailnet after the first turn |
+| `timeout_s` (alias `timeout`) | 1 to 1800 seconds; default 240, or 900 for `environment=managed`. `agent_send timeout_s` sets one follow-up's limit; without it a follow-up inherits the spawn's. A turn that runs out ends with `turn_timeout` and keeps its partial text. |
+| `request_key` | Spawn and send share keys until close. Retry with the same action, target, options and file contents. A match returns `replayed: true`. Changed or unverifiable requests return `request_key_conflict`. |
+| `workspace`, `workspace_root`, `service_tier` | `codex` only. `dots` refuses them. |
+
+A spawn receipt can show `route: null` while the worker starts. Check the completed turn before you rely on its settings. The roster gives each worker's `billing` as `dot` or `codex`.
+
+- Check `settings.requested`, `settings.confirmed` and `settings.route` on the first answer. Look for `context_window_mismatch` if the server reports a different window. Use `verbose=true` with `agent_wait` or `agent_result` to see full settings again.
+- Later answers include `confirmed`, `duration_ms` and `completed_at`. For example, `gpt-6.3-astra/high ok window 828400` confirms the effort. A rejected model gives `unconfirmed`. Missing effort evidence gives `? effort unverified`.
+- The `effort_evidence` field distinguishes a switch (`configuration_update`) from the original thread setting (`thread_default`). The bridge reads that setting with `ReadThread` when it creates the fork. Other values include `unchanged_since_confirmed` and `unverified`. The initial count in `fork_inherited_turns` stays fixed.
+
+Send to the batch with `agent_send` or address one worker with `agent_send name=NAME`. Use `agent_wait names=[NAME]` for that worker's answers. Each `assignments` row gives `status`, `confirmed`, `duration_ms` and `completed_at`. For different efforts the roster shows `effort: mixed` and an `assignments` map.
+
+A wait can deliver a helper while others run. Global, batch and helper waits share one inbox per session. Use `all=true` on the first wait for a complete batch, subject to timeout. After collecting a helper, use `agent_result` to read the whole finished batch again.
+
+Set `interrupt=true` to replace a queued follow-up. An interrupted managed upload releases the container. Check `agent_wait` for the cancelled turn and any numbered `follow_up: dropped` result. For `cleanup_pending`, follow `retry_advice` after `retry_after_s` seconds.
+
+For example, send a follow-up to the `tests` assignment in a batch named `build`.
+Use `agent_send({"name":"tests","message":"Check empty input."})` and keep the returned turn number.
+If the reply identifies turn 3, request `agent_result({"name":"tests","turn":3,"extract_files":true})` after completion.
+A wait can report the parent batch name. Match the turn before you extract files.
+
+For HTTP `/mcp`, echo the `Mcp-Session-Id` returned by `initialize` to retain the client name and version in `owner_host`. Send `Accept: application/json, text/event-stream` and `params._meta.progressToken` on `agent_wait` for per-assignment progress before the final reply. In `agent_capabilities`, the server's `defaults.effort.value` overrides each model's `catalog_default_effort` unless you specify an effort.
+
+Without `serve --mcp-result-root DIR`, HTTP `agent_result(name="tests", extract_files=true)` returns `structuredContent.files` with `path`, `content`, `bytes` and `sha256` for each file. The combined UTF-8 content limit is 1 MiB. `dest` prefixes the paths. Check them against your local workspace before writing. Path inputs and `save_to` require a server root. Check `agent_capabilities.workspace_roots` before writing. Server writes report the selected `result_root`.
+
+Read worker text from `structuredContent.text` or the `text` field of each ready row in `agent_wait`. The first `content` block repeats the text. One metadata line follows. Check `structuredContent` if the client hides the text block.
+
+By default, `agent_result save_to=PATH` writes the whole answer. With `offset` or `limit`, it writes the selected page. You can save partial timeout text when `partial=true`.
+
+For `extract_files=true`, close each `=== FILE: relative/path ===` block with `=== END FILE ===`, or use a closed fence with a path label. The bridge preserves line endings, blank lines and literal fences inside FILE blocks. Incomplete blocks prevent all writes. Each receipt includes a `source_span` with the helper name and character offsets (start inclusive, end exclusive).
+
+Inputs and writes use the first local MCP workspace root. Select another with `root_index` (zero-based in `agent_capabilities.workspace_roots`). Absolute inputs may be inside any listed root. Clients without roots use `mcp --result-root DIR` or the working directory. Absolute output paths, `..`, links and reparse points, `.git` and reserved Windows names are refused (`result_file_refused`); an existing file is kept unless `overwrite=true`. The reply lists each file with `bytes` and `sha256` and omits the text.
+
+An authenticated HTTP session DELETE or one hour of inactivity starts draining the session. A gateway shutdown detaches workers without a container so a new process can resume their history. The janitor archives idle forks that nobody adopts. Managed workers must release the account slot.
+
+`agent_close` archives each fork and reports `remote_archive` as `confirmed`, `not_needed` or `failed`. For a managed container it also reports `container: stopped` after the server confirms it. For `remote_archive: pending`, wait for the active turn to finish and repeat close. For `status: cleanup_pending`, repeat close to check the stop. A missing row gives no stop confirmation.
+
+When a profile has no fork source, `auto` tries `prewarm_orbit` first and then the Dot room. Concurrent sessions share the profile lock and reuse the source. Select `auto` (default), `prewarm`, `room` or `off` with `mcp --fork-seed` or `DOT_BRIDGE_FORK_SEED`. `agent_capabilities` reports `fork_sources`, `fork_seed` and `cloud_configs`. A room fallback reports `guarantees.model` and `guarantees.effort` as false. Check `effort_source` for the requested or default effort.
+
+Dot workers without an environment answer from the prompt and files. Use `environment=managed` to run commands. Check `inputs_ready` before direct `env_exec`. A `setup_warning` identifies incomplete setup even on a completed turn. Worker usage includes cached input and excludes the coordinator.
+
+The roster's `workspace` describes local callbacks. HTTP Codex workspace reads require both credit opt-in and `serve --allowed-file-root DIR`. The directory bounds `workspace_root` on spawn and follow-up. The separate `--mcp-result-root` controls input paths and result writes.
+
+Records live under `$CODEX_HOME/.dot_bridge/agents` until close. Only the owner controls a worker. A session runs at most eight workers at once (each assignment is one worker; completed open workers do not count). Each new MCP process starts a fresh inbox, and `agent_list` shows the profile roster.
+
+Read the [capabilities index](../../skills/CAPABILITIES.md) and the [skills catalog](../../skills/README.md).
+The [delegation skill](../../skills/dot-bridge/SKILL.md) covers the worker lifecycle.
+
+### Maintain the reference
+
+Use PowerShell 7.5 or later and Python 3.13. Run these commands from the ToolKit root.
+
+```sh
+uv sync --project scripts/dot_bridge --locked --python 3.13
+uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --write
+uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
+```
+
+The gate only checks. Update the owning recipe and registry before regeneration.
+[The extractor](src/dot_bridge/doc_spec.py) reads the parser, PowerShell metadata, routes and tool advertisements.
+[The audit](src/dot_bridge/doc_audit.py) checks reviewed declarations against [the contract](src/dot_bridge/doc_contract.json).
+Use the [mutation tests](tests/test_docs.py) to check failures.
+
+### Full set groups
+
+| Group | Tools |
+| --- | --- |
+| Messaging | `dot_list`, `dot_send`, `dot_read`, `dot_react`, `dot_mark_read`, `dot_upload_file`, `dot_download_file` |
+| Elicitations | `dot_elicitation_get`, `dot_elicitation_respond` |
+| Orchestration | `dot_threads`, `dot_start_thread`, `dot_computers`, `dot_computer_action`, `dot_environment_status`, `dot_environment_action`, `dot_runtime_action`, `dot_automations`, `dot_automation_action`, `dot_activity`, `dot_plugins`, `dot_usage`, `dot_models`, `dot_quota`, `dot_analytics` |
+| Projects | `dot_project_run`, `dot_project_fanout`, `dot_project_list`, `dot_project_status`, `dot_project_reset`, `dot_project_archive` |
+| Delegation | `dot_delegate`, `dot_delegate_status`, `dot_delegate_wait_any`, `dot_delegate_cancel`, `dot_delegate_list` |
+| Local executor | `dot_exec_agents`, `dot_exec_activity`, `dot_exec_command_output`, `dot_exec_kill` |
+| Environments | `env_exec`, `env_read`, `env_write`, `env_status` |
+
+A `dot_supervise` tool appears on stdio only when `DOT_BRIDGE_WORKSPACE_ROOT` names an existing absolute folder. `dot_start_thread` is onboarding-only on some accounts and may be refused.
+
+On `serve`, `--allowed-file-root` enables local file tools and `--mcp-result-root` enables path-based agent file inputs and server-side result writes. The following tools require `--enable-destructive-tools` when exposed by the full tool set: `env_exec`, `env_write`, `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel` and `dot_exec_kill`.
+
+---
+
+## Cloud environments
+
+A forked worker normally has no environment. The client's tools are its only tools. Three modes change that, and in each the worker uses its own built-in tools, so client tools are not registered.
+
+| Mode | Where the worker's tools run | How to select it |
+| --- | --- | --- |
+| `none` | Nowhere. Client tools only. | Default |
+| `managed` | A private Linux container (user `agent`, `/workspace`). It provisions on the first turn. | `agent_spawn environment=managed`, `serve --worker-environment managed`, a `SLUG-cloud` model, or the `x-dot-bridge-environment` header |
+| `pc_readonly` | This PC, through the desktop exec-server relay. Read-only, outside the Plane 3 recorder. | `serve --worker-environment pc_readonly --worker-pc-root PATH` only |
+
+`dot_workspace` is not available for workers. A fork cannot attach the Dot's own workspace, so the request fails with `environment_unsupported`. Reach that workspace with `env --target dot-workspace` instead.
+
+**Long tool loops.** The bridge sends `model_auto_compact_token_limit` at 75% of each configured window. The `context` report includes request count, `context_tokens`, first and peak input, and cumulative usage across requests. The bridge counts `compactions` from `threadCompacted`, compaction items or a sharp drop in input.
+
+After a managed turn compacts, the next turn starts with a recap of the first and latest turns. The local record keeps truncated prompts for this purpose. Check `recap_chars` for the recap size. The bridge flags `context_reset` if initial input falls below 60% of the previous compacting turn's final context. This check excludes compaction before the first request.
+
+The managed preamble asks the worker to keep state in `/workspace/NOTES.md`. Each tool output can stop at about 4 KB. Parallel calls can return a single summary. See `TOOL-57` for the long-loop tests.
+
+**Container slot.** The platform permits one managed cloud container per account. MCP processes in one profile share `$CODEX_HOME/.dot_bridge/managed-container.json`. The lock records the client, session prefix, process ID, worker and time. Close releases the lock after a confirmed stop. Otherwise the lock enters `stopping`. A free session lease or a dead local process can make a lock stale.
+
+The adjacent `cloud-cooldown.json` stores the last close time and the estimated wait. The estimate starts at 180 seconds. A refusal raises it past the observed delay. A successful start can lower it. Only worker starts affect the estimate. See `TOOL-57` for the onboarding comparison.
+
+Check `settings.confirmed` for the effective context window. A catalog limit of 872000 with a 95 percent allowance gives 828400 tokens. Queue time and container setup add to worker time. Check `managed_slot.free` after close because a cooldown can outlast the last worker.
+
+**Writes.** By default the sandbox makes the entire container read-only, including `/tmp` and `~`. To install tools, enable `allow_writes` or `--environment-allow-writes`. The bridge requests workspace writes on each turn and sets `SANDBOX_MODE_WORKSPACE_WRITE` on the thread through `UpdateConfig`. Check `environment_config.thread_sandbox` for `workspace_write` or `refused:<code>`.
+
+If `/workspace` becomes read-only, the preamble directs the worker to stop with `WRITE_ACCESS_LOST`. Check the result for `write_access_lost`. The cause of the observed failure remains uncertain (`TOOL-57`).
+
+**Network.** The online configuration can still reach the egress proxy through `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` when `network_access` is off. The gateway flag `--environment-network` controls the turn policy and preamble only.
+
+For network isolation use `agent_spawn environment=managed network=false`. The built-in offline configuration has `network_policy: disabled`, no install script and no start skill. It creates the default offline configuration on first use. You can prepare it with `dot_bridge cloudenv offline create` or select one through `DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE`. If verification fails, the spawn fails.
+
+Overrides must match the selected identity, owner, disabled network and ready state. This check permits other setup scripts and skills.
+
+The platform can still supply proxy variables such as `https_proxy` and a `GH_TOKEN` in the offline container. The bridge sets neither. Treat credentials as sensitive. `network=false` verifies the platform's disabled network policy at fork time. It does not scrub environment variables or independently test egress on every run. The proxy may acknowledge CONNECT and refuse data during TLS. Bridge file transfers use the platform control service and remain available.
+
+`pc_readonly` needs one explicit project folder. The bridge refuses a drive root, the home folder, any folder above it, and any folder that holds or sits inside `CODEX_HOME` or `~/.ssh` (`pc_root_refused`). The bridge requests a read-only sandbox. Live enforcement by the Desktop exec-server remains unverified (`TOOL-58`).
+
+Managed assignments queue in order across batches and spawns. Each profile allows eight live managed jobs and 64 MiB of input, including queued follow-ups. Excess requests return `busy`.
+
+The queue is shared across processes. `agent_list` shows `assignment_status`, `queue_position` and `retry_after_s`. The server waits through the cool-down and retries container admission. A missing cloud configuration builds in the background during `preparing cloud environment`. A failed build reports `cloud_env_config_error`. The turn timeout starts after preparation.
+
+Each managed batch assignment releases its container when it finishes. A single worker keeps the container for follow-ups until another job needs the slot or you close it. After release, read saved results with `agent_result` and spawn a fresh worker for more work. Busy managed requests through the provider API can return HTTP 429. The MCP queue also applies to `/mcp` over HTTP.
+
+**Worker setup.** The default online selection is the private [dot-bridge cloud worker](cloud_worker/README.md) configuration. See `cloud_worker_env.resolve`. Check `settings.confirmed.*.environment_config` for `cwd`, `source`, the configuration hash in `config` (eight characters) and the name when available. A base fallback shows `config: asenvcfg_base` and `fallback: true`. Check `detail` for the reason.
+
+A fork inherits the source thread's skill list. The bridge supplies the start skill and paths to `~/.agents/skills/cloud-worker-ops/SKILL.md` and `~/.agents/skills/tailbridge/SKILL.md` in the preamble. After the first turn it runs `bootstrap` and `cw-session-start` for the bridge environment. Check `environment_setup` and `setup_warning`.
+
+During startup, `connecting` describes the container connection. Check `retry_after_s` before the next poll. The network policy is a separate setting.
+After close, check `container: stopped` and the slot state. A confirmed archive alone cannot prove the container stopped.
+
+### Direct `env` commands
+
+```powershell
+.\dot_bridge.ps1 env exec --worker my-agent -- python3 -m unittest -q
+.\dot_bridge.ps1 env push .\data.bin /workspace/data.bin --worker my-agent
+.\dot_bridge.ps1 env status --target dot-workspace
+.\dot_bridge.ps1 env history
+```
+
+`env status|info|exec|read|write|ls|push|pull|history` uses no model turn. History reads the local log. Transfers can make several service calls.
+
+The target is a managed worker's container or the Dot's own workspace (`--target dot-workspace`). The flag `--worker` takes an agent name, a worker key or a key-hash prefix. The target `pc` offers `status` and `info` only. Exec, read and write there would bypass the desktop guard and the recorder.
+
+| Limit | Value |
+| --- | --- |
+| Output cap | 64 KiB default, 8 MiB maximum (`--output-bytes-cap`) |
+| Command timeout | 1000 to 600000 ms, default 60000 (`--timeout-ms`) |
+| One `WriteFile` or `ReadFile` call | 32 MiB worked. 48 MiB was refused for body size. |
+| `push` and `pull` | 4 MiB parts. The whole file's size and sha256 are verified. |
+| Writes | Through a partial file, verified by sha256, then renamed |
+
+Exec, read, write, list and transfers use audited operations. Status, info, history and early refusals can skip this log. Each audited call appends a zero-PII row to `$CODEX_HOME/.dot_bridge/env/audit.jsonl`: the verb, target kind, hashes, exit code, bytes and duration. The MCP `full` set adds `env_exec`, `env_read`, `env_write` and `env_status`. From Git Bash, set `MSYS_NO_PATHCONV=1` so a remote path such as `/workspace` arrives unchanged.
+
+### Managed container inventory
+
+This is the stock environment `asenvcfg_base` (the Orbit base environment). The Dot's own workspace is shown for comparison. Source: TOOL-57.
+
+| | Managed container | Dot workspace |
+| --- | --- | --- |
+| OS, kernel | Debian 13, 6.18 | Debian 13, 6.18 |
+| CPU | AMD EPYC 7763, 4 CPUs by cgroup | Intel Xeon Platinum 8573C, 9 visible |
+| Memory | 16 GiB limit | 9.7 GiB |
+| Storage | 32 GB overlay, 30 GB free | 63 GB persistent `/workspace`, 57 GB free |
+| Languages | Python 3.12 with uv 0.13, Node 24 with npm 11, OpenJDK 21 | Python 3.12 with uv, Node 24, OpenJDK 21 |
+| Build tools | git 2.56, gcc and g++ 14, make, Docker CLI 29 | git, gcc 14, make. No Docker. |
+| Missing | cmake, go, rust | cmake, go, rust |
+| User | `agent` (uid 1000), no sudo, no capabilities | `agent` |
+| Egress | Proxied. A request to pypi answered 200 only at the 8 s timeout. | HTTP 200 in 7.3 s |
+| Speed | sha256 of 2M updates in 0.17 s. Sum to 10M in 0.70 s. | 0.12 s and 0.74 s |
+| Reachable by | A managed worker, and `env --worker` | The Dot's own threads, and `env --target dot-workspace` |
+
+### Cloud worker environment (dot-bridge cloud worker)
+
+The bridge checks the named online configuration before queueing a managed spawn. For stale content, run `dot_bridge cloudenv update` once and retry. The update takes the profile lock and publishes a snapshot using the single container slot.
+
+Run `dot_bridge cloudenv show` to compare the local specification with the selected environment. Use `dot_bridge cloudenv verify` to check for drift. The snapshot adds Go, Rust, build tools and skills. Run `cw-session-start --status` inside the worker to check setup. See the [environment sources and build steps](cloud_worker/README.md).
+
+### Tailnet (opt-in)
+
+A managed worker can join the operator's tailnet. This is off by default. Request it with `agent_spawn ... environment=managed tailnet=true`, or join a running worker with `dot_bridge tailnet join --worker NAME`.
+
+```powershell
+.\dot_bridge.ps1 tailnet status --tailscale-oauth-file oauth.txt --live
+.\dot_bridge.ps1 tailnet join --worker my-agent --tailscale-oauth-file oauth.txt
+.\dot_bridge.ps1 tailnet ssh --worker my-agent --tailscale-oauth-file oauth.txt -- hostname
+dot_bridge tailnet scp --worker my-agent -- input.txt :/workspace/input.txt
+dot_bridge tailnet scp --worker my-agent -- :/workspace/report.txt report.txt
+.\dot_bridge.ps1 tailnet leave --worker my-agent --tailscale-oauth-file oauth.txt
+.\dot_bridge.ps1 tailnet reap --tailscale-oauth-file oauth.txt --dry-run
+```
+
+Requirements:
+
+- The tailnet policy defines `tag:dot-cloud-workers`. The tag should be reached and never reaching: it must not open connections to admin devices.
+- A Tailscale OAuth client limited to that tag (scopes `auth_keys` and `devices:core`). Put its `client_id=` and `client_secret=` lines in a file and pass it with `--tailscale-oauth-file` or `DOT_BRIDGE_TS_OAUTH_FILE`. There is no default path.
+- The `agent_spawn tailnet=true` path reads `DOT_BRIDGE_TS_OAUTH_FILE` from the MCP server's environment. Missing or malformed credentials can block spawn. A later join failure can leave the completed turn intact. Only the operator manages membership.
+
+How it works: the bridge installs a pinned tailbridge in the container. It mints a single-use, ephemeral, pre-authorized key for the tag, writes it into the container and joins. The same command removes the key. No model turn sees the key. Leaving (close, `workers gc` or `tailnet leave`) logs out in the container. Then the bridge deletes the device through the API and verifies it is gone.
+
+| Setting | Variable | Default |
+| --- | --- | --- |
+| Tag | `DOT_BRIDGE_TS_TAG` | `tag:dot-cloud-workers` |
+| Tailbridge pin | `DOT_BRIDGE_TAILBRIDGE_COMMIT` and `DOT_BRIDGE_TAILBRIDGE_SHA256` (set together) | `PodUtils/pods` `b91b501` (the `tailbridge` row of `cloud_worker/pins.tsv`). When it cannot be fetched or verified, the join uses main `c8deb01` (`tailbridge-fallback`) with the bridge's workarounds and reports `tailbridge_pin: fallback`. |
+| Control relay | `DOT_BRIDGE_TS_CONTROL_RELAY` or one HTTPS URL in `~/.config/dot_bridge/control-relay`. The environment wins, including `off`. | None (stock Tailscale and DERP) |
+| Stock DERP over WebSocket | `DOT_BRIDGE_TS_DERP_WS_STOCK` | on |
+
+What is verified:
+
+- A join through the relay reaches `Running` with exactly the tag.
+- An admin device pings the node through DERP over WebSocket, and HTTP to a node service answers.
+- Rootless Tailscale SSH, PTY and scp work as `agent`. Root SSH is denied by policy.
+- The node cannot reach admin ports 22, 445 and 3389.
+- Teardown is verified: 404 after delete, no tagged device left, and the node absent from this PC's view.
+- A node stayed up for more than 16 minutes.
+
+The container proxy permits WebSocket upgrades, so the bridge uses stock DERP over WebSocket. The primary pin includes the sealed-runner and stock DERP changes from [PodUtils/pods#14](https://github.com/PodUtils/pods/pull/14) and [#15](https://github.com/PodUtils/pods/pull/15). The fallback uses the bridge's `id` helper and `setsid` supervisor.
+
+---
+
+## Room transport
+
+The room route and the Dot messaging commands share one transport.
+
+- To retry a room request through Responses or Chat, repeat its `Idempotency-Key` header or Codex turn metadata `turn_id`. The same principal, room and effective request share one submission. Reordering tools preserves the key. A cache hint, thread or session alone starts fresh work.
+- Completion comes from the room's live state. When the live view never shows the turn, a quiet period (6 s default) without a new or edited Dot message ends the wait.
+- One room turn runs at a time (`room_turn_lock`). A background request that cannot get the lock in time fails fast with `room_busy` (HTTP 429 with a retry hint).
+- If delivery is uncertain, the bridge checks the request reference before retrying with the same key. An unresolved send returns `room_send_uncertain`.
+- The WebSocket (`/celsius/ws/user`) is preferred. Polling with jitter takes over when push drops. Page limits are capped at 32.
+- Requests send `X-OpenAI-Expected-Account-Id`.
+
+| Variable | Meaning |
+| --- | --- |
+| `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | Seconds a background turn waits for the room lock (0 to 30, default 2) |
+| `DOT_BRIDGE_ROOM_QUIET_SECONDS` | Quiet period that ends a wait (0 to 120) |
+| `DOT_BRIDGE_ROOM_PREPARE` | Set to `1` to ask the room prepare route for a thread route and send it with each message |
+
+The `delegate` result adds `complete`, `completion`, `reconciled`, `deduplicated`, `error_code` and `retry_after`. A turn with `complete: false` is a failure.
+
+Room cancellation does not interrupt the Dot. A message sent by another trigger during our turn can appear in the reply.
+
+---
+
+## Messaging, delegation and projects
 
 ```powershell
 .\dot_bridge.ps1 list --json
@@ -94,25 +894,19 @@ Run `doctor` to inspect profile resolution, JWT claims, `plan_active_until`, run
 .\dot_bridge.ps1 read --dot Intern --after MSG_ID --wait 60
 .\dot_bridge.ps1 upload report.txt --dot Intern
 .\dot_bridge.ps1 download FILE_ID out.txt --dot Intern
+.\dot_bridge.ps1 delegate "Check linked devices" --dot Intern
+.\dot_bridge.ps1 delegate "Review the parser edge cases" --mode subagent --allow-codex-credits --effort high
+.\dot_bridge.ps1 delegate "Review the parser" --no-wait --mode subagent --allow-codex-credits --name review
+.\dot_bridge.ps1 delegate list
 ```
 
-`dot_read` normalizes user messages, assistant `raw_messages[]` plus top-level `attachments[]`, and system messages while filtering `message_error` entries. Waiting prefers `/celsius/ws/user` WebSocket push and falls back to jittered polling when push drops.
+`delegate` and `project` use the `room` plane (Dot credits) by default. They cannot use the worker plane. `--mode subagent` or `--plane subagent` spends Codex credits and needs `--allow-codex-credits`. Subagent mode runs on `aeon_child` with a read-only sandbox and on-request approval. Room mode serializes turns for each room. `delegate --no-wait` submits a one-shot subagent job, so it needs `--mode subagent --allow-codex-credits`.
 
-### Subagent Delegation (Plane 2 and Plane 1)
-
-```powershell
-.\dot_bridge.ps1 delegate "Review the parser edge cases" --mode subagent --effort high --context-window 872000
-.\dot_bridge.ps1 delegate "Check linked devices" --mode room --dot Intern
-```
-
-Subagent mode runs on `aeon_child` with read-only sandbox and on-request approval defaults. Room mode serializes turns per room to prevent shared-thread deadlocks.
-
-Delegation enforces a depth limit of 1, up to 8 active slots (`DOT_BRIDGE_MAX_CONCURRENT`), bounded FIFO queuing, cycle checks, and cascade cancellation.
-
-### Multi-Project Isolated Sessions
+Delegation has a depth limit of 1 and 8 active slots by default (`DOT_BRIDGE_MAX_CONCURRENT` clamps to 1 through 32). Named MCP workers have a separate limit. It also has bounded FIFO queuing, cycle checks and cascade cancel. `delegate status ID`, `wait ID --timeout 30` and `cancel ID` follow a background job. A cancel request does not confirm a remote stop, so check the status again.
 
 ```powershell
-.\dot_bridge.ps1 project run alpha "Audit parser boundaries" --effort high --context-window 872000
+.\dot_bridge.ps1 project run alpha "Audit parser boundaries"
+.\dot_bridge.ps1 project run beta "Audit the lexer" --plane subagent --allow-codex-credits --effort high
 .\dot_bridge.ps1 project fanout --tasks-json '[{"project_id":"alpha","prompt":"Check A"},{"project_id":"beta","prompt":"Check B"}]'
 .\dot_bridge.ps1 project list --json
 .\dot_bridge.ps1 project status alpha --json
@@ -121,123 +915,329 @@ Delegation enforces a depth limit of 1, up to 8 active slots (`DOT_BRIDGE_MAX_CO
 .\dot_bridge.ps1 project gc --max-age-hours 168
 ```
 
-Each project binds to its own non-ephemeral Plane 2 thread stored under `$CODEX_HOME/.dot_bridge/sessions.json`. Attach streams filter strictly by `threadId` and `turnId` to prevent cross-project leakage.
+Room projects share the selected Dot room. A project label prefixes the prompt. Anyone with room access can see that work.
 
-Turns on the same project serialize through a per-project lock while distinct projects execute in parallel. Stale or archived remote threads recreate automatically on `ThreadNotFoundError`.
+Only persistent subagent projects reuse separate threads. Ephemeral runs skip session storage. A second call to a busy project returns `busy`. A stale remote thread is recreated on `ThreadNotFoundError`. A subagent quota failure stays fail-closed unless you pass `--fallback-plane room`. There is no failover to another profile.
 
-Quota failover stays fail-closed by default. Callers can opt into `--fallback-plane room` or `--allow-cross-profile` when Codex Cloud quota is exhausted.
+Use an existing project subdirectory under an absolute workspace root. Disable cross-profile access and fallback. Set `ephemeral=true` on each fanout item.
 
-### Context Windows, Effort, and Models
+```sh
+dot_bridge project run alpha review --plane subagent --allow-codex-credits --workspace read --workspace-root /work --ephemeral
+```
+
+Fanout returns aggregate counts for completed, failed, cancelled and timed-out tasks. Check them even when delivery succeeds.
+
+```powershell
+.\dot_bridge.ps1 watch --dot Intern --route-to-thread THREAD_ID --json
+.\dot_bridge.ps1 acp --dot Intern
+```
+
+`watch` opens no listening port, reconnects with backoff and emits heartbeats. Routed replies go through `codex app-server` `turn/steer`, with a `codex queue` fallback on Windows. The ACP server handles `initialize`, `session/new`, `session/prompt` and `session/cancel`. Its sessions use the Dot room by default. `acp --mode subagent --allow-codex-credits` and a `session/new` with `mode: subagent` on such a server use Codex credits.
+
+### Models, efforts and context windows
 
 ```powershell
 .\dot_bridge.ps1 models --json
 .\dot_bridge.ps1 models --include-hidden --json
 ```
 
-`models` merges `DiscoveryService/ListModels` capabilities with `/wham/models` context limits so every model reports both its default window and its extended ceiling.
+`models` merges `DiscoveryService/ListModels` with the `/wham/models` limits. Requested windows run from 32,000 tokens to the model's catalog maximum, and the server reports an effective window of about 95 percent of the request. Efforts are `low`, `medium`, `high`, `xhigh`, `max` and `ultra`, with `persistent` on some models. `--service-tier priority` applies when the model supports it.
 
-- Plane 2 turns default to each model's highest offered `max_context_window` dynamically (for example `872,000` tokens) and default `effort="medium"`.
-- To opt out to a model's standard window, pass `--context-window default` (or set `DOT_BRIDGE_CONTEXT_WINDOW=default`).
-- Standard windows are `500,000` tokens on `gpt-6.2-sol`, `gpt-6.1-terra`, and `gpt-6.1-sol`. They are `272,000` tokens on `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, and `gpt-5.6-luna`.
-- The server enforces a 95% effective ceiling on the requested window: `828,400` tokens for `872,000`, `475,000` for `500,000`, and `258,400` for `272,000`.
-- Supported reasoning efforts span `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`, with `persistent` also offered on `gpt-6.3-astra`. Pass `--service-tier priority` (or `fast`) when supported.
+| Requested window | Effective window | Seen on |
+| --- | --- | --- |
+| 872,000 | 828,400 | Fork of a worker thread |
+| 500,000 | 475,000 | `gpt-6.2-sol` |
+| 272,000 | 258,400 | `gpt-6.3-astra` |
 
-### Local Executor Recorder and Guardrails (Plane 3)
-
-```powershell
-.\dot_bridge.ps1 exec wrap --print-wiring
-.\dot_bridge.ps1 exec proxy --listen-port 18427 --upstream ws://127.0.0.1:18428 --read-only-fs
-.\dot_bridge.ps1 exec watch
-.\dot_bridge.ps1 exec agents --json
-.\dot_bridge.ps1 exec activity --limit 50 --json
-.\dot_bridge.ps1 exec output CMD_ID --json
-.\dot_bridge.ps1 exec kill --dry-run
-```
-
-`dot_bridge exec` (alias `exec-recorder`) interposes a loopback WebSocket recorder between stock `codex exec-server forward` and `codex exec-server --listen`. It adds zero custom OpenAI network traffic and logs redacted events into `$CODEX_HOME/.dot_bridge/exec-events-*.jsonl`.
-
-- `dot_executor` (installed in `~/bin`) wraps `dot_bridge exec wrap --` for Desktop integration through `CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH`.
-- `exec proxy` binds to loopback only, rejects browser `Origin` headers with HTTP 403, and checks JSON-RPC batch arrays and binary frames.
-- `--read-only-fs` enforces an explicit read-only `fs/*` allowlist, and `--deny-cmd-regex` blocks matching shell commands before execution.
-
-### Quota Architecture and Zero-PII Analytics
-
-```powershell
-.\dot_bridge.ps1 quota --history --breakdown --flags --json
-.\dot_bridge.ps1 usage --history --breakdown --credits --json
-.\dot_bridge.ps1 analytics --since 7d --group-by project --json
-```
-
-No separate `/tbo/usage` or `/tbo/quota` endpoint exists in the backend. Plane 1 Dot rooms use a separate quota pool from Plane 2 Codex Cloud (`aeon_child`). Hidden Dot limits surface reactively via `message_metadata.server_notice` (`orbit_daily_limit` or `orbit_subagent_throughput_limit`) and `calpico-room-live-state.is_throttled`.
-
-`quota` and `usage` read Plane 2 limits and historical consumption from `DiscoveryService/ReadAccountRateLimits`, `/wham/usage`, `/wham/usage/plan_limit_history`, `/wham/usage/daily-workspace-user-token-usage-breakdown`, `/wham/rate-limit-reset-credits`, and `/accounts/check/v5`, alongside observed Plane 1 throttle notices.
-
-`analytics` (alias `stats`) summarizes `$CODEX_HOME/.dot_bridge/analytics.jsonl` by tokens, cache hit rate, context utilization, and p95 latency across both planes. Neither `sessions.json` nor `analytics.jsonl` ever stores prompts, replies, emails, or tokens.
-
-### Local Watcher and Thread Relay
-
-```powershell
-.\dot_bridge.ps1 watch --dot Intern --route-to-thread THREAD_ID --json
-```
-
-`watch` opens zero listening ports, reconnects with backoff on drops, and emits periodic liveness heartbeats during quiet intervals. Routed replies deliver through `codex app-server` `turn/steer` over stdin with `.exe`-only `codex queue` fallback.
-
-### Opt-In HTTP Gateway
-
-```powershell
-.\dot_bridge.ps1 serve --host 127.0.0.1 --port 18426 --token-file tokens.txt
-```
-
-The HTTP gateway binds strictly to `127.0.0.1:18426` by default and refuses to start without bearer tokens. Tokens compare as SHA-256 digests in constant time, and `PROFILE=TOKEN` pins a token to one profile.
-
-On `serve`, file tools and destructive MCP tools stay off by default unless `--allowed-file-root` or `--enable-destructive-tools` is passed. Destructive gated tools are `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, and `dot_exec_kill`.
-
-The server enforces a `Host` allowlist, rejects browser `Origin` and `Transfer-Encoding` headers, caps request bodies at 1 MiB, bounds concurrency, and rate-limits requests. Errors return redacted `{"error": {"message", "type", "code"}}` objects with `X-Request-Id` and `X-Should-Retry: false` on terminal refusals. SSE routes emit `: keep-alive` comments and cancel turns on client disconnect.
-
-| Route | Behavior |
-| --- | --- |
-| `GET /healthz` | Unauthenticated liveness probe returning `{"status": "ok"}` |
-| `POST /mcp` | Streamable-HTTP MCP JSON-RPC endpoint sharing the stdio dispatcher |
-| `GET /v1/models` | Lists unified Plane 2 models with context windows plus Plane 1 `dot:NAME` targets |
-| `GET /v1/analytics` | Returns zero-PII local analytics rollups and optional server history |
-| `GET /v1/quota` | Returns unified Plane 2 and Plane 1 quota status |
-| `GET /v1/projects` | Lists isolated project sessions for the bound profile |
-| `GET /v1/projects/PROJECT_ID` | Returns session metadata and local analytics for one project |
-| `POST /v1/projects/fanout` | Runs isolated multi-project turns in parallel |
-| `POST /v1/projects/PROJECT_ID/turns` | Runs one persistent isolated turn for a project |
-| `POST /v1/chat/completions` | Chat completions JSON and SSE streaming (`dot:NAME` routes to Plane 1) |
-| `POST /v1/responses` | OpenAI Responses API JSON and full SSE event stream |
-
-### Opt-In ACP Adapter
-
-```powershell
-.\dot_bridge.ps1 acp --mode subagent --effort high --context-window 872000
-```
-
-The ACP stdio server handles `initialize`, `session/new`, `session/prompt`, and `session/cancel`, streaming `session/update` chunks directly from Plane 2 or Plane 1.
+ASB uses `medium` as a fallback. Named workers use explicit effort, server setting, environment, catalog default, then `medium`. Setup normally sets `xhigh`. Use `--context-window default` or `DOT_BRIDGE_CONTEXT_WINDOW=default` for the standard window. The catalog is the source of truth, so treat these numbers as measurements.
 
 ---
 
-## MCP Tool Surface
+## Plane 3 exec recorder
 
-`dot_bridge mcp` exposes 38 core annotated tools returning both `text` and `structuredContent`.
+```powershell
+.\dot_bridge.ps1 exec wrap --print-wiring
+.\dot_bridge.ps1 exec proxy --listen 127.0.0.1:18427 --upstream ws://127.0.0.1:18428 --read-only-fs --read-only-mode strict
+.\dot_bridge.ps1 exec watch --timeout 30
+.\dot_bridge.ps1 exec agents --json
+.\dot_bridge.ps1 exec activity THREAD_ID --limit 50 --json
+.\dot_bridge.ps1 exec output TOOL_CALL_ID --json
+.\dot_bridge.ps1 exec kill THREAD_ID --dry-run
+```
 
-| Group | Tools |
+`dot_bridge exec --help` puts a loopback WebSocket proxy between stock `codex exec-server forward` and `codex exec-server --listen`. It adds no network traffic to OpenAI. It writes redacted events to `exec-events-DATE.jsonl` in `$CODEX_HOME/.dot_bridge` (`--log-dir` wins. Only unpinned readers consult `DOT_BRIDGE_EXEC_LOG_DIR`). `exec-recorder` is an alias for `exec proxy`.
+
+`dot_executor` wraps `exec wrap --` for Codex Desktop through `CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH`.
+
+| Flag | Meaning |
 | --- | --- |
-| Messaging | `dot_list`, `dot_send`, `dot_read`, `dot_react`, `dot_mark_read`, `dot_upload_file`, `dot_download_file` |
-| Elicitations | `dot_elicitation_get`, `dot_elicitation_respond` |
-| Orchestration | `dot_threads`, `dot_start_thread`, `dot_computers`, `dot_computer_action`, `dot_environment_status`, `dot_environment_action`, `dot_runtime_action`, `dot_automations`, `dot_automation_action`, `dot_activity`, `dot_plugins`, `dot_usage`, `dot_models`, `dot_quota`, `dot_analytics` |
-| Projects | `dot_project_run`, `dot_project_fanout`, `dot_project_list`, `dot_project_status`, `dot_project_reset`, `dot_project_archive` |
-| Delegation | `dot_delegate`, `dot_delegate_status`, `dot_delegate_wait_any`, `dot_delegate_cancel` |
-| Local Executor | `dot_exec_agents`, `dot_exec_activity`, `dot_exec_command_output`, `dot_exec_kill` |
+| `--listen HOST:PORT` | Loopback bind (default `127.0.0.1:18427`) |
+| `--upstream URL` | Loopback `ws://` URL of the real exec-server |
+| `--read-only-fs` | Advisory: deny mutating `fs/*` RPCs |
+| `--read-only-mode` | For methods it cannot classify: `strict` (default) denies, `advisory` logs and allows |
+| `--deny-cmd-regex` | Block matching `process/start` commands. Repeatable. |
+| `--print-wiring` | Print the three-terminal wiring commands and exit |
 
-One more stdio-only `dot_supervise` tool activates only when `DOT_BRIDGE_WORKSPACE_ROOT` points to an existing absolute workspace directory. Sandboxed workspace commands inside Podman containers opt in via `DOT_BRIDGE_PODMAN=1`.
+⚠ **The guard is advisory.** It sees only exec-server JSON-RPC. A shell command can still write files, and a regex over argv is easy to evade. `process/*`, `http/request` and session methods are outside the read-only guard.
+
+The proxy binds loopback only, rejects browser `Origin` headers (HTTP 403), checks batch arrays and binary frames, and allows 64 MiB messages. It forwards first and decodes best effort. Frames it cannot parse pass unchanged.
+
+- **Protocol-level kill.** `exec kill THREAD_ID --log-dir DIR` asks the running proxy to inject `process/terminate` through `/dot-bridge/control`. The token sits in a mode-0600 file `exec-control.json` in the log folder. Without a proxy, `exec kill` falls back to process-tree termination by `CODEX_THREAD_ID`.
+- **Drift logging.** The first sighting of an unknown method logs `rpc_unknown` with its parameter key names. `initialize` records its key names too. Values are never recorded.
+
+---
+
+## Usage and quota
+
+```powershell
+.\dot_bridge.ps1 usage
+.\dot_bridge.ps1 usage --by month
+.\dot_bridge.ps1 usage --by day --since 7d --offline
+.\dot_bridge.ps1 usage --include-claude --by month
+.\dot_bridge.ps1 usage --json
+.\dot_bridge.ps1 quota --history --breakdown --flags --json
+.\dot_bridge.ps1 analytics --since 7d --group-by project --json
+```
+
+| Command | Shows |
+| --- | --- |
+| `usage` | Quota panel, then tokens and cost grouped by `--by model\|day\|month\|session\|source\|route\|profile` |
+| `usage --source` | `codex`, `bridge`, `claude` or `all`. The default is Codex rollouts plus the bridge ledger. |
+| `usage --include-claude` | Adds Claude Code transcripts from `~/.claude` and `~/claude-profiles/*/.claude` |
+| `usage --offline` | No network: no quota panel and no price refresh |
+| `usage --server`, `--history`, `--breakdown`, `--credits` | Redacted `/wham` daily breakdown, plan history and reset credits |
+| `quota` | Unified Plane 2 and Plane 1 quota, history and plan flags |
+| `analytics` (alias `stats`) | Local zero-PII tokens, cache hit rate, context use and p95 latency. A table on a terminal, JSON otherwise. |
+
+`usage` reads token counts locally. Codex rollouts come from `$CODEX_HOME/sessions` and `archived_sessions`, including `.jsonl.zst`. The combined report joins response digests within a profile and uses the ledger timestamp, route and counters for each match. It keeps unmatched responses and warns about possible overlap in older records. `--source bridge` reads only the ledger. A rollout counts each `token_usage_record` once. Cumulative counters need a known baseline or per-call usage.
+
+A turn covers one client submission through its terminal outcome. A tool pause ends an HTTP exchange and leaves the turn open. A batch can include several model calls. The table shows observed calls and exchanges, every status and separate latency samples. Older rows can lack these measurements.
+
+An unmatched start indicates work still running or an outcome the ledger missed. Ledger reads show the home, time span and whether the 16 MiB or 50,000-row tail limit cut off records.
+
+Cache hit uses only measured input. A dash or JSON null means the cache count is unknown. Room estimates divide prompt and reply characters by four and round each count up. These reports describe recorded usage. The Dot balance is unavailable.
+
+Input is uncached input. OpenAI `input_tokens` include cached tokens, so the table subtracts them. Total is Input plus Output plus Cache Create plus Cache Read.
+
+Cost is the API-equivalent list price. The sources in order are `.dot_bridge/pricing.json` overrides, a 7-day cache of the LiteLLM price list (`--refresh-pricing`) and a bundled snapshot. An unknown model shows `Unpriced`, never `$0`. Parsed files are cached in `.dot_bridge/usage-index.json` and `usage-index-claude.json`.
+
+`--raw` prints the redacted `/wham/usage` JSON. No output mode prints an email, user, account or workspace identifier. `sessions.json` and `analytics.jsonl` never store prompts, replies, emails or tokens.
+
+No Dot-specific quota endpoint was found. Dot limits show up as `server_notice` metadata and `is_throttled` room state. A worker turn was admitted with the Codex meter at 100 percent, and the meter did not move. That proves availability, not billing.
+
+---
+
+## Diagnostics and resilience
+
+### Worker failure diagnostics
+
+Use `dot_bridge analytics --since 1h` or `dot_bridge logs review --since 1h` to see failures by stage, the ten most common causes and a suggested action for each. JSON readers can use `failures.by_stage` and `failures.top_causes`. Older records still count under their error code with stage `unknown`.
+
+During startup, `agent_list` and `agent_wait` report the current phase. For a parallel batch, inspect each helper in `assignment_status`.
+
+Two forks per profile can be in creation or verification at once across processes. Set `DOT_BRIDGE_FORK_CONCURRENCY` consistently across servers to change this limit (1 through 8). Forks from one source still serialize. Transient reads and safe admissions get up to three tries per operation with jitter within the turn budget. An uncertain fork or message submission stops automatic replay.
+
+The local `.dot_bridge/analytics.jsonl` ledger adds optional fields to agent records.
+
+| Field | Meaning |
+| --- | --- |
+| `worker`, `request_kind` | Local worker or assignment label and operation, including `spawn`, `send` and `interrupt`. |
+| `correlation_id` | Random local reference shared with the MCP stderr failure line. |
+| `error_stage`, `error_detail`, `upstream` | Phase such as validation, queue, acquire, fork, verify, start, run or close. The detail contains up to 300 characters of redacted upstream text or a local code. The upstream field gives the service and available HTTP or RPC code. |
+| `attempts`, `retry_after_ms`, `retryable` | Tries at the failed operation (peak on success), minimum delay when known and whether a retry is appropriate. Refusals before dispatch have zero tries and `status=refused`. They count separately from turns. |
+| `prior_attempts` | Up to two earlier managed admission refusals with cleanup outcomes. The total in `attempts` includes these tries. A session limit after admission stops replay. |
+| `queue_ms`, `acquire_ms`, `fork_ms` | Time queued, elapsed worker acquisition and time inside fork calls. Acquisition includes fork locks and RPCs, so these values overlap. |
+| `first_event_ms`, `run_ms`, `close_ms` | Time from admission to the first matching event, elapsed execution after admission and cleanup performed within the operation. Missing timings mean the phase was unobserved. |
+| `remote_thread_created`, `remote_turn_created`, `remote_archive` | Creation during this operation is true, false or null for unknown. Archive state is `confirmed`, `not_needed`, `pending`, `failed` or `unknown`. |
+| `retry_safe`, `suggested_action` | Whether resubmission risks duplicate work or unresolved cleanup, and how to proceed. |
+| `helper_diagnostics` | Individual helper records within one batch usage entry. A failed helper appears in the failure summary even when another helper completed. |
+
+On startup failure, follow the result's `next_call` using its tool and arguments. If verification failed after a successful fork, check the archive receipt. If a reply was lost and creation is unknown, closing the local entry can still leave `remote_archive=unknown`. Check remote work before resubmitting. A worker without acquired history refuses a follow-up and returns the original acquisition details.
+
+### `doctor`
+
+```powershell
+.\dot_bridge.ps1 doctor --json
+.\dot_bridge.ps1 doctor --probe-mcp --all-claude-profiles --json
+.\dot_bridge.ps1 doctor --live --probe-worker --contract --json
+```
+
+| Section | Content |
+| --- | --- |
+| `profile`, `runtime` | Resolution, versions with their source, HTTP/2, time zone, server clock skew |
+| `token_refresh_last` | The last refresh ladder outcome |
+| `wire` | Path of `wire.json`, the active overrides, or the refusal reason |
+| `auth` | Safe JWT claims, plan expiry and days since the last recorded refresh when available. |
+| `hosts` | Codex and inspected Claude Code folders show skill state. Claude Desktop Chat has no file skills. Remote state requires a fresh receipt. |
+| `mcp_config`, `model_provider_config` | The `config.toml` entries |
+| `codex_quota` | Cached preflight, or live with `--live` |
+| `codex_credits` | `disabled`, or `enabled(<where>)` naming each MCP server entry (`mcp:codex`, `mcp:claude-code:...`) and the managed `gateway` started with `--allow-codex-credits` |
+| `worker_source_discovery` | Source count, state and severity. Offline checks read the last good cache and warn when stale. Use `--live` for current scan failures and fallback reasons. |
+| `live_ping`, `worker_plane` | With `--live`: Dot list, worker sources, and with `--probe-worker` one marker turn |
+| `contract` | With `--contract`: the canary report |
+| `desktop` | The backend (`dots` or `codex`, own-token or signed-in), the Desktop picker's catalog file and whether Send is enabled |
+| `advisories` | Fallbacks, overrides, stale skills, guessed versions, exhausted quota |
+
+For a profile without a gateway entry, both doctors flag a running managed gateway. Setup uses `gateway stop --if-unused` to recheck the active provider and gateway owner under lock. If the provider uses the gateway or ownership changes, setup warns and keeps the gateway running.
+
+Exhausted Codex credits cause an advisory. For signed-in Dot Desktop without a healthy relay, `doctor` fails and suggests switching to own-token mode.
+
+When the bridge is the default provider, the `desktop` check requires `model_catalog_json`. A missing or empty catalog fails the check. The catalog must include the configured `model`. The check warns about a managed file older than one day, missing models from the last fetch or an unavailable effort.
+
+Options include `--probe-mcp`, `--claude-config-dir`, `--claude-desktop-dir`, `--all-claude-profiles`, `--live`, `--probe-worker`, `--worker-strategy` and `--contract`.
+
+### Contract canary
+
+`dot_bridge contract` (and `doctor --contract`) calls the undocumented backends read-only and checks response shapes by key path. It records key names only, never values.
+
+| Kind | Checks |
+| --- | --- |
+| Shape | `dots.list`, `dots.primary`, `dots.threads`, `room.messages`, `usage.wham`, `models.wham`, `ws.url`, `asb.models`, `asb.list_threads`, `dots.computers`, and the optional `asb.read_thread`, `asb.list_turns`, `asb.environment_statuses` |
+| Liveness | 22 ASB methods, each sent `{}`. A refusal that proves the method parsed counts as served. `404` or `UNIMPLEMENTED` means renamed or removed. Methods that act on `{}` or stream are not probed. |
+| Catalog gating | `models.gating`: `/wham/models` for each candidate client version, reporting slugs that only some versions see |
+| Value sets | `values.enums` (optional): originators, thread sources, statuses and environment kinds. A new value is a warning. |
+
+Each status is `ok`, `drift`, `warn`, `error` or `skipped`. The exit code is 0 unless a check is `drift` or `error`. A shape fingerprint for each check is saved in `$CODEX_HOME/.dot_bridge/contract.json`, so a later run names the keys that appeared or vanished.
+
+### `wire.json` overrides
+
+When a backend renames an endpoint, RPC or field, override it without a code change. The file is `$CODEX_HOME/.dot_bridge/wire.json`, or the path in `DOT_BRIDGE_WIRE_FILE`.
+
+```json
+{"version": 1, "asb": {"methods": {"FORK": "ThreadService/ForkThread"}}}
+```
+
+- `version` is required and must be 1.
+- Every key must be known. An unknown key refuses the whole file.
+- Every value is validated by kind: RPC name, path placeholders, header token, enum.
+- Base URLs must stay on `chatgpt.com` or `openai.com`, because the bearer token travels to them.
+- The file is limited to 256 KiB. It reloads when its size or mtime changes.
+- A file that fails any rule is ignored as a whole. The measured defaults stay active and the refusal is logged.
+
+`doctor` shows the path, the active override keys, or the refusal reason. The sections are `asb`, `backend`, `ws`, `limits`, `worker` and `cloud`.
+
+### Typed errors
+
+| Code | Meaning and action |
+| --- | --- |
+| `out_of_credits` | Codex credits are exhausted on an opt-in Codex-credit route. `reset_at` is in the details. The default Dot-credit routes still run. |
+| `codex_credits_disabled` | A Codex-credit route was asked for without `--allow-codex-credits` (gateway key `allowCodexCredits`). HTTP 403. Use a Dot-credit route, or start the process with the opt-in. |
+| `usage_limit_exceeded`, `dot_worker_limit` | Quota refusal. HTTP 429, shown to Codex as `insufficient_quota`. |
+| `worker_unavailable` | No worker could be created. Reasons are listed for each strategy. |
+| `worker_lost`, `worker_released` | The worker thread is gone. Spawn again. |
+| `cloud_env_busy` | The account's one container is taken. HTTP 429. Retry after `retry_after_s` (120 s; 60 s after a refused container start). |
+| `network_isolation_unsupported` | `network=false` without a ready, owned, network-disabled offline config (`dot_bridge cloudenv offline create`). |
+| `file_output_disabled` | HTTP `save_to` needs `serve --mcp-result-root DIR`. |
+| `result_file_refused` | Unsafe path, existing file, missing blocks or extraction limit exceeded. |
+| `input_file_refused`, `input_upload_failed` | `files=[...]`: a path outside the result root, a link, a missing or binary file for a worker without a container, or over a cap; or the upload into the container failed. |
+
+The agent tools' full code list, with the message each result shows, is `ERROR_CODES` in `agent_spec.py` and the skill's Errors table (generated from it).
+| `cloud_env_expired` | The container's lease ended. HTTP 410. It cannot be revived. |
+| `cloud_env_offline` | The environment is not connected. HTTP 503. |
+| `environment_unsupported` | The mode is not available for workers, such as `dot_workspace` |
+| `pc_root_required`, `pc_root_refused` | `pc_readonly` needs a safe project folder |
+| `room_busy` | Another room turn holds the lock. HTTP 429. Retry. |
+| `room_send_uncertain` | The send may or may not be stored. It is reconciled. |
+| `dots_declined`, `dots_incomplete` | The room coordinator declined or returned a partial report |
+| `model_not_found`, `unsupported_effort` | No catalog offers the model, or the effort is not offered |
+| `unsupported_service_tier` | Omit `service_tier` or use `default` on a Dot route |
+| `edge_blocked` | HTTP 503 with retry guidance. Check egress, VPN and client version. `doctor` flags the last upstream edge block. |
+| `forbidden` | HTTP 403. Check workspace permissions and Dot sharing. |
+| `account_restricted` | HTTP 403. Check plan, region and account eligibility. |
+| `reauth_required`, `refresh_failed` | Run `codex login` |
+| `not_owner`, `unknown_id`, `name_in_use` | Agent ownership and naming errors |
+| `rpc_unavailable` | The server does not serve this RPC. See the contract canary. |
+| `tailnet_unavailable`, `tailnet_join_failed`, `tailnet_leave_unverified` | Tailnet lifecycle failures. The details name the step. |
+| `registry_unavailable`, `invalid_registry` | A worker or agent record is unreadable. Keep it for recovery. |
+
+Errors and logs are redacted. Bearer tokens, JWTs, API keys, Tailscale keys, account and organization identifiers, emails, signed URLs and private keys are replaced before they print.
+
+### Gateway advisories
+
+`doctor`, `gateway status` and `gateway start` print advisories for these conditions:
+
+- A fallback plane is on.
+- Environment overrides are active.
+- The gateway dies with the terminal that started it.
+- No codex binary is available for token refresh.
+- The token file is not owner-only.
+- The last refresh failed or needed a fallback.
+- The CLI or Desktop version is a guess.
+
+---
+
+## Security
+
+- **Loopback and token.** The gateway binds loopback by default and refuses to start without a token. Tokens compare as digests. A browser `Origin` is rejected.
+- **Owner-only files.** State under `$CODEX_HOME/.dot_bridge` is mode 0600 (folders 0700) on POSIX. On Windows a protected owner-only ACL applies. The managed token, the exec control file and the ledger follow this. A file system without ACLs is reported.
+- **Worker data.** The worker route sends prompts, history, developer instructions, tool definitions and results to a forked Dot worker thread. The Dot listing omits this thread. Close archives it. The subagent route sends the same data to a fresh `aeon_child` thread. Gateway bindings store hashes and opaque IDs.
+- **Inherited history.** A new fork must be empty or carry only the inert seed turn. The bridge checks the inherited count and accepts a single turn from its dedicated prewarm seed or a verified seed exchange. It archives other forks before sending work. The same rule applies to `fork_full`.
+- ⛔ **Room messages persist.** The room route and `delegate --mode room` post into the Dot's persistent room. Anyone with the room can read them, and the bridge cannot erase them. Send only material you mean to share there.
+- **Files.** The platform can upload `files` from `agent_spawn` and `agent_send` and data from `env write`, `env_write` or `env push` even with worker downloads disabled. Managed file requests require a fork. Other workers can send inline text to the persistent room on coordinator fallback. `workspace: off` limits local tools. File transfers and write access to the remote `/workspace` have separate controls. Keep credentials out of prompts, tasks and files.
+- **Dot computer feature.** The desktop app registers this PC with the cloud through `codex exec-server`. Anyone who holds the ChatGPT login can run commands on the connected PC through that registration, with no model involved. Direct `ExecuteCommand` on the PC environment worked in testing. The bridge refuses `exec`, `read` and `write` for `--target pc` and records its own calls in the audit log.
+  - The lever you control is the local forwarder. Quit the desktop app, or do not launch it with `CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH`. Then confirm that no `codex exec-server forward` process remains, because a fallback to the bundled executor is not verified.
+  - `dot_bridge computers --action disconnect --environment-id ID` detaches the PC from the Dot. Whether that blocks direct execution is not verified.
+  - Own-token mode disables account-linked Remote Control. Check device registration separately.
+- **Redaction.** Logs, errors, the ledger and the access log carry no prompts, replies, emails, tokens or environment identifiers. Compare requested settings with the route, billing label and confirmed fields. The label alone cannot establish a per-turn charge.
+- **Tailnet.** A worker node is tagged and policy-limited. The model shares the node's user, so treat the node as hostile.
+
+Supervisor checkpoints under `$CODEX_HOME/supervise`, and agent and delegation records under `.dot_bridge`, hold prompts, workspace paths and short previews. Protect them like the workspace.
+
+---
+
+## Measurements
+
+See `TOOL-57` in [the tooling record](../../TODO/tooling.md) for Windows timings, input costs, cache hits, container tests and recovery results.
+
+---
+
+## Known limits
+
+- The `/tbo`, `/messaging`, `/celsius/ws/user` and `/grpc` endpoints are undocumented and can change. The contract canary and `wire.json` exist for that reason.
+- A fork needs a Dot-managed worker thread. If automatic seeding fails, check `agent_capabilities.fork_seed` and the fallback guarantees above.
+- First turns can take several minutes. The cause of the outliers remains unknown (`TOOL-57`).
+- `x-dot-bridge-confirmed-effort` and `-context-window` can read `unconfirmed` on a first response.
+- The window of an existing non-fork thread cannot be set. Each turn re-asserts `model_context_window`, and `context_window_mismatch` reports a difference.
+- Desktop logs show worker traffic. Full picker, helper and sub-agent acceptance remains open. `TOOL-58` also tracks the pending Claude Code blind QA round and fresh-clone test.
+- Codex `exec`'s own Windows sandbox fails outside the app package identity. That is client-side.
+- `delegate` and `project` cannot use the worker plane.
+- Room route: the model picker is cosmetic, cancellation does not interrupt the Dot, and messages from other triggers can appear in a reply.
+- Forks cannot use the Dot's own workspace. Each account has one managed slot. See [cloud environments](#cloud-environments) for proxy and PC access limits.
+- Container egress uses a proxy. The stock base lacks CMake, Go and Rust.
+- Billing is proven only as availability. Per-turn Dot quota accounting is not attributed.
+- The Codex-credit quota gate uses a cached preflight. After the credit reset time shown by `doctor`, the cache may still refuse until it expires. Recheck with `doctor --live`.
+- Each spawn accepts up to four assignments. Each MCP session can run up to eight workers.
+- Check `tailbridge_pin` for fallback to the older build and its compatibility helpers.
+- Explicit settings win over translated gateway variables. The child gets selected overrides, profile home and managed instance. Other bridge variables are stripped.
+- `/v1/messages` and a deep health check are not offered.
+- For an SSH client, use the [loopback tunnel](#remote-mcp-over-ssh). For HTTPS, use a TLS proxy before `serve` and allow the forwarded `Host` if necessary.
+
+---
+
+## Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `CODEX_HOME`, `CG_PROFILES_CONFIG` | Home and profile list |
+| `DOT_BRIDGE_HTTP_TOKEN` | Gateway bearer token |
+| `DOT_BRIDGE_DEFAULT_EFFORT`, `DOT_BRIDGE_FORK_SEED` | MCP effort and missing source policy. Explicit server options take precedence. |
+| `DOT_BRIDGE_MODEL`, `DOT_BRIDGE_CONTEXT_WINDOW`, `DOT_BRIDGE_CODEX_BIN` | Default model, default window (or `default`), and the codex binary |
+| `DOT_BRIDGE_CODEX_CLI_VERSION`, `DOT_BRIDGE_CODEX_DESKTOP_VERSION`, `DOT_BRIDGE_OAI_CLIENT_VERSION` | Version claims |
+| `DOT_BRIDGE_BASE_URL`, `DOT_BRIDGE_ASB_URL`, `DOT_BRIDGE_WIRE_FILE` | Backend URLs and the wire override file |
+| `DOT_BRIDGE_WORKER_STRATEGIES`, `DOT_BRIDGE_WORKER_SPARES`, `DOT_BRIDGE_WORKER_SUBAGENTS` | Worker plane. Spares default to 1 and range 0 to 4. |
+| `DOT_BRIDGE_WORKER_TURN_REDUNDANCY` | Set to `1` to add `turnContext` and `START_IF_IDLE` to each turn |
+| `DOT_BRIDGE_PC_ROOT` | Default `--worker-pc-root` |
+| `DOT_BRIDGE_MAX_CONCURRENT` | Delegation slots (1 to 32, default 8) |
+| `DOT_BRIDGE_WORKSPACE_ROOT`, `DOT_BRIDGE_TASKS_ROOT`, `DOT_BRIDGE_PODMAN` | Workspace projects and Podman sandboxes |
+| `DOT_BRIDGE_EXEC_LOG_DIR` | Unpinned exec recorder log folder |
+| `DOT_BRIDGE_ROOM_*` | Room transport. See that section. |
+| `DOT_BRIDGE_TS_OAUTH_FILE` and the tailnet variables | See the tailnet section |
 
 ---
 
 ## Testing
 
-The offline test suite (417 tests, with POSIX-only symlink/FIFO/chmod cases skipped on Windows) blocks all non-loopback sockets and DNS lookups.
+The offline suite redirects both home variables to test folders and blocks non-loopback sockets and DNS.
 
 ```powershell
 cd scripts/dot_bridge
@@ -245,10 +1245,3066 @@ uv run --frozen --no-sync pytest -q -p no:cacheprovider
 uv run --frozen --no-sync ruff check --no-cache src tests
 ```
 
----
+Run `pytest --collect-only -q` for the current test count.
 
-## Known Limits
+<!-- bridge-docs:begin commands -->
+## Command reference
 
-- ChatGPT `/tbo`, `/messaging`, `/celsius/ws/user`, and Codex Cloud `/grpc` endpoints are undocumented and can change without notice.
-- Plane 2 `aeon_child` turns require an account with Codex Cloud access and default to `SANDBOX_MODE_READ_ONLY` unless explicitly overridden.
-- Remote Cloud Codex access to `/mcp` requires placing a TLS tunnel in front of `dot_bridge serve` and supplying `--allowed-host`.
+Run on the operator host. Replace sample IDs, folders and filenames before use. Read the selected profile first.
+
+Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
+
+The tables give parser defaults. Runtime policy can override them.
+
+Shared options apply to each command. An inherited option keeps an earlier value when omitted. A question mark means optional input.
+
+The plus sign requires one or more values. An ellipsis takes the remaining arguments. Each group permits one member.
+
+### Shared controls
+
+`Global controls`
+
+```sh
+dot_bridge --help
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `-h --help` | `help Help arity 0, default 'inherited or absent'` | `show this help message and exit` |
+| `--json` | `as_json StoreTrue arity 0, default False` | `Emit JSON output.` |
+| `--profile` | `profile Store arity 1, default None` | `Target cg_profile name or alias.` |
+| `--codex-home` | `codex_home Store arity 1, default None, local path` | `Explicit CODEX_HOME directory (never falls back if missing).` |
+| `--config` | `cg_config Store arity 1, default None, local path` | `Override ~/.cg_profiles.json path.` |
+| `--allow-cross-profile` | `allow_cross_profile StoreTrue arity 0, default False` | `Permit per-call cross-profile access.` |
+| `--allow-direct-refresh` | `allow_direct_refresh StoreTrue arity 0, default False` | `Allow auth.lock direct OAuth refresh.` |
+| `--base-url` | `base_url Store arity 1, default None` | `Override Plane 1 ChatGPT backend-api URL.` |
+| `--asb-url` | `asb_url Store arity 1, default None` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+
+### version
+
+`Print dot_bridge version.`
+
+```sh
+dot_bridge version
+```
+
+### post-install
+
+`Set up MCP for one CLI home, then run local doctor.`
+
+```sh
+dot_bridge post-install --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--yes` | `yes StoreTrue arity 0, default False` | `Accept a private Codex CLI upgrade.` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+| `--uninstall` | `uninstall StoreTrue arity 0, default False` | `Detach this command from the selected home.` |
+
+### profiles
+
+`List discovered cg_profile entries.`
+
+```sh
+dot_bridge profiles
+```
+
+### watch-codex
+
+`Follow codex exec --json files.`
+
+```sh
+dot_bridge watch-codex events.jsonl --once
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `log_file` | `log_file Store/Path arity +, default None, local path, required` | `log file` |
+| `--once` | `once StoreTrue arity 0, default False` | `Read existing events and exit.` |
+
+### mcp-probe
+
+`Inspect a Streamable HTTP MCP server.`
+
+```sh
+dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--url` | `url Store arity 1, default None, required` | `url` |
+| `--token-file` | `token_file Store/Path arity 1, default None, local path, required` | `token file` |
+| `--spawn` | `spawn StoreTrue arity 0, default False` | `Run and close one real worker (spends credits).` |
+
+### remote-mcp
+
+`Print a loopback gateway, reverse SSH tunnel and remote Codex setup.`
+
+```sh
+dot_bridge remote-mcp operator@host
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `target` | `target Store arity ?, default 'tailnet-host'` | `SSH destination [user@]host.` |
+| `--port` | `port Store/int arity 1, default None` | `Free loopback port (default: first available from 18441).` |
+| `--prepare` | `prepare StoreTrue arity 0, default False` | `Create or reuse the dedicated local token.` |
+
+### logs
+
+`Summarize gateway, Desktop and Codex logs.`
+
+```sh
+dot_bridge logs review
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `action` | `action Store arity 1, default None, required, choices review` | `action` |
+| `--since` | `since Store arity 1, default None` | `Window start, e.g. 30m, 24h, 7d or ISO-8601 UTC.` |
+
+### list
+
+`List Dots on the active account.`
+
+```sh
+dot_bridge list
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--refresh` | `refresh StoreTrue arity 0, default False` | `Bypass TTL cache.` |
+
+### send
+
+`Send a message to a Dot room.`
+
+```sh
+dot_bridge send hello
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `text` | `text Store arity 1, default None, required` | `Message text to send.` |
+| `--dot` | `dot Store arity 1, default None` | `Dot display name or id.` |
+| `--reply-to` | `reply_to Store arity 1, default None` | `Message id to reply to.` |
+| `--idempotency-token` | `idempotency_token Store arity 1, default None` | `Caller-supplied idempotency token.` |
+
+### read
+
+`Read messages from a Dot room.`
+
+```sh
+dot_bridge read
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot display name or id.` |
+| `--limit` | `limit Store/int arity 1, default 20` | `limit` |
+| `--after` | `after Store arity 1, default None` | `Return messages newer than this message id.` |
+| `--before` | `before Store arity 1, default None` | `Return messages older than this message id.` |
+| `--around` | `around Store arity 1, default None` | `Return messages around this message id.` |
+| `--reply-root` | `reply_root Store arity 1, default None` | `Filter by reply_root_message_id.` |
+| `--wait` | `wait Store/float arity 1, default 0.0` | `Wait up to N seconds for a Dot reply.` |
+
+### react
+
+`Add or remove a reaction on a message.`
+
+```sh
+dot_bridge react MSG_ID thumbs_up
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `message_id` | `message_id Store arity 1, default None, required` | `message id` |
+| `reaction` | `reaction Store arity 1, default None, required` | `reaction` |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--remove` | `remove StoreTrue arity 0, default False` | `remove` |
+
+### mark-read
+
+`Mark a Dot room read.`
+
+```sh
+dot_bridge mark-read
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--last-read-at` | `last_read_at Store arity 1, default None` | `last read at` |
+
+### upload
+
+`Upload a file to a Dot room.`
+
+```sh
+dot_bridge upload input.txt
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `path` | `path Store arity 1, default None, required` | `path` |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+
+### download
+
+`Download a file from a Dot room.`
+
+```sh
+dot_bridge download FILE_ID report.txt
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `file_id` | `file_id Store arity 1, default None, required` | `file id` |
+| `dest` | `dest Store arity 1, default None, local path, required` | `dest` |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+
+### elicitation
+
+`Inspect or respond to a message elicitation.`
+
+```sh
+dot_bridge elicitation MSG_ID
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `message_id` | `message_id Store arity 1, default None, required` | `message id` |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--respond-json` | `respond_json Store arity 1, default None` | `JSON object payload to submit as elicitation response.` |
+
+### threads
+
+`List threads for a Dot or start a new Dot thread.`
+
+```sh
+dot_bridge threads
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--thread-id` | `thread_id Store arity 1, default None` | `Reverse-lookup Dot by thread id.` |
+| `--root-only` | `root_only StoreTrue arity 0, default False` | `root only` |
+| `--start` | `start StoreTrue arity 0, default False` | `start` |
+| `--limit` | `limit Store/int arity 1, default 100` | `limit` |
+
+### computers
+
+`List or act on computers linked to a Dot.`
+
+```sh
+dot_bridge computers
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--include-cloud` | `include_cloud StoreTrue arity 0, default False` | `include cloud` |
+| `--action` | `action Store arity 1, default None, choices connect, connect-and-replace, disconnect` | `action` |
+| `--environment-id` | `environment_id Store arity 1, default None` | `environment id` |
+
+### environment
+
+`Inspect or act on a Dot environment.`
+
+```sh
+dot_bridge environment
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--action` | `action Store arity 1, default 'status', choices status, wake, recreate` | `action` |
+
+### runtime
+
+`Pause or resume a Dot runtime.`
+
+```sh
+dot_bridge runtime pause
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `action` | `action Store arity 1, default None, required, choices pause, resume` | `action` |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+
+### automations
+
+`List or act on Dot automations.`
+
+```sh
+dot_bridge automations
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--action` | `action Store arity 1, default None, choices set_status, remove` | `action` |
+| `--payload-json` | `payload_json Store arity 1, default None` | `payload json` |
+
+### activity
+
+`List Dot activity topics or items.`
+
+```sh
+dot_bridge activity
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--topic-id` | `topic_id Store arity 1, default None` | `topic id` |
+
+### plugins
+
+`List installed plugins for a Dot.`
+
+```sh
+dot_bridge plugins
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+
+### usage
+
+`Token usage and cost by model, day, month, session, source, route or profile.`
+
+```sh
+dot_bridge usage
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--by` | `by Store arity 1, default None, choices model, day, month, session, source, route, profile` | `Group rows by this key (default: model).` |
+| `--since` | `since Store arity 1, default None` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
+| `--until` | `until Store arity 1, default None` | `Window end (exclusive; a date includes that whole local day).` |
+| `--source` | `source Store arity 1, default None, choices codex, bridge, claude, all` | `Sources (default: codex rollouts + bridge ledger).` |
+| `--include-claude` | `include_claude StoreTrue arity 0, default False` | `Also read Claude Code transcripts.` |
+| `--claude-dir` | `claude_dir Append arity 1, default None, local path` | `Claude config or projects dir (repeatable; default: auto-discover).` |
+| `--all-profiles` | `all_profiles StoreTrue arity 0, default False` | `Read rollouts of every discovered cg_profile.` |
+| `--offline` | `offline StoreTrue arity 0, default False` | `No network: no quota panel, no pricing refresh.` |
+| `--refresh-pricing` | `refresh_pricing StoreTrue arity 0, default False` | `Re-fetch the LiteLLM price list now.` |
+| `--server` | `server StoreTrue arity 0, default False` | `Show the /wham daily per-model usage breakdown.` |
+| `--raw` | `raw StoreTrue arity 0, default False` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--no-color` | `no_color StoreTrue arity 0, default False` | `Disable ANSI colour.` |
+| `--limit` | `limit Store/int arity 1, default 25` | `Rows shown for --by session.` |
+| `--history` | `history StoreTrue arity 0, default False` | `Attach redacted /wham/usage/plan_limit_history.` |
+| `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach redacted daily workspace token breakdown.` |
+| `--credits` | `credits StoreTrue arity 0, default False` | `Attach redacted /wham/rate-limit-reset-credits.` |
+
+### models
+
+`List unified Codex Cloud models (ASB + /wham/models context windows).`
+
+```sh
+dot_bridge models
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--include-hidden` | `include_hidden StoreTrue arity 0, default False` | `Include hidden models from /wham/models.` |
+
+### quota
+
+`Show unified Plane 2 + Plane 1 quota and hidden Dot signals.`
+
+```sh
+dot_bridge quota
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--history` | `history StoreTrue arity 0, default False` | `Include plan limit history.` |
+| `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Include daily token breakdown.` |
+| `--flags` | `flags StoreTrue arity 0, default False` | `Include non-PII account plan flags.` |
+
+### analytics
+
+`Summarize local zero-PII token, latency, and quota telemetry.`
+
+```sh
+dot_bridge analytics
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
+| `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
+| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host` | `group by` |
+| `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
+| `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
+| `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
+| `--no-color` | `no_color StoreTrue arity 0, default False` | `Disable ANSI colour in the table.` |
+
+### stats
+
+`Summarize local zero-PII token, latency, and quota telemetry.`
+
+```sh
+dot_bridge stats
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
+| `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
+| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host` | `group by` |
+| `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
+| `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
+| `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
+| `--no-color` | `no_color StoreTrue arity 0, default False` | `Disable ANSI colour in the table.` |
+
+### project
+
+`Manage room or subagent project sessions and parallel fanout.`
+
+```sh
+dot_bridge project --help
+```
+
+### project run
+
+`Run a turn in a shared room or a subagent session.`
+
+```sh
+dot_bridge project run alpha review
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `project_id` | `project_id Store arity 1, default None, required` | `Project identifier (1-64 chars matching [A-Za-z0-9._-]).` |
+| `prompt` | `prompt Store arity 1, default None, required` | `Prompt text for this project turn.` |
+| `--plane` | `plane Store arity 1, default 'room', choices room, subagent` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
+| `--dot` | `dot Store arity 1, default None` | `Dot display name or id (when plane=room or fallback-plane=room).` |
+| `--model` | `model Store arity 1, default None` | `Override model slug.` |
+| `--effort` | `effort Store arity 1, default None` | `Reasoning effort (low, medium, high, xhigh, max, ultra, persistent).` |
+| `--service-tier` | `service_tier Store arity 1, default None` | `Optional service tier (e.g. fast).` |
+| `--context-window` | `context_window Store arity 1, default None` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--fallback-plane` | `fallback_plane Store arity 1, default 'none', choices none, room` | `fallback plane` |
+| `--ephemeral` | `ephemeral StoreTrue arity 0, default False` | `Do not persist a remote thread.` |
+| `--timeout` | `timeout Store/float arity 1, default 240.0` | `timeout` |
+| `--sandbox-mode` | `sandbox_mode Store arity 1, default 'SANDBOX_MODE_READ_ONLY'` | `sandbox mode` |
+| `--approval-policy` | `approval_policy Store arity 1, default 'ASK_FOR_APPROVAL_STRING_ON_REQUEST'` | `approval policy` |
+| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `allow danger sandbox` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--workspace` | `workspace Store arity 1, default 'off', choices off, read, write` | `workspace` |
+| `--workspace-root` | `workspace_root Store/Path arity 1, default None, local path` | `workspace root` |
+
+### project fanout
+
+`Run turns across multiple projects in parallel.`
+
+```sh
+dot_bridge project fanout --tasks-file tasks.json
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tasks-json` | `tasks_json Store arity 1, default None` | `JSON array of {project_id, prompt, ...} objects.` |
+| `--tasks-file` | `tasks_file Store arity 1, default None, local path` | `Path to JSON file containing an array of fanout tasks.` |
+| `--max-workers` | `max_workers Store/int arity 1, default 6` | `max workers` |
+| `--plane` | `plane Store arity 1, default 'room', choices room, subagent` | `Default plane of each task: room (Dot credits, default) or subagent (needs --allow-codex-credits).` |
+| `--model` | `model Store arity 1, default None` | `model` |
+| `--effort` | `effort Store arity 1, default None` | `effort` |
+| `--fallback-plane` | `fallback_plane Store arity 1, default 'none', choices none, room` | `fallback plane` |
+| `--timeout` | `timeout Store/float arity 1, default 240.0` | `timeout` |
+| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `allow danger sandbox` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--workspace` | `workspace Store arity 1, default 'off', choices off, read, write` | `workspace` |
+| `--workspace-root` | `workspace_root Store/Path arity 1, default None, local path` | `workspace root` |
+
+### project list
+
+`List project sessions for this profile.`
+
+```sh
+dot_bridge project list
+```
+
+### project status
+
+`Show session metadata and analytics for one project.`
+
+```sh
+dot_bridge project status alpha
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `project_id` | `project_id Store arity 1, default None, required` | `project id` |
+
+### project reset
+
+`Reset a project's remote thread binding.`
+
+```sh
+dot_bridge project reset alpha
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `project_id` | `project_id Store arity 1, default None, required` | `project id` |
+| `--no-archive-remote` | `no_archive_remote StoreTrue arity 0, default False` | `no archive remote` |
+
+### project archive
+
+`Archive a project's remote thread.`
+
+```sh
+dot_bridge project archive alpha
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `project_id` | `project_id Store arity 1, default None, required` | `project id` |
+| `--remove` | `remove StoreTrue arity 0, default False` | `Remove project record from sessions.json.` |
+
+### project gc
+
+`Archive and prune stale project sessions.`
+
+```sh
+dot_bridge project gc
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--max-age-hours` | `max_age_hours Store/float arity 1, default 168.0` | `max age hours` |
+| `--no-archive-remote` | `no_archive_remote StoreTrue arity 0, default False` | `no archive remote` |
+
+### delegate
+
+`Delegate a task to the Dot room (Dot credits) or an aeon_child subagent (opt-in).`
+
+```sh
+dot_bridge delegate review
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `task` | `task Store arity 1, default None, required` | `Task text, list, or status/wait/cancel followed by a delegation ID.` |
+| `delegation_id` | `delegation_id Store arity ?, default None` | `delegation id` |
+| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Submit a pinned, ephemeral MCP job.` |
+| `--name` | `name Store arity 1, default None` | `Optional one-shot worker label.` |
+| `--queue-timeout` | `queue_timeout Store/float arity 1, default None` | `Maximum seconds to wait for a worker slot.` |
+| `--mode` | `mode Store arity 1, default 'room', choices room, subagent` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--model` | `model Store arity 1, default None` | `model` |
+| `--effort` | `effort Store arity 1, default None` | `Reasoning effort override.` |
+| `--context-window` | `context_window Store arity 1, default None` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--service-tier` | `service_tier Store arity 1, default None` | `Optional service tier (e.g. fast).` |
+| `--timeout` | `timeout Store/float arity 1, default 240.0` | `timeout` |
+| `--sandbox-mode` | `sandbox_mode Store arity 1, default 'SANDBOX_MODE_READ_ONLY'` | `sandbox mode` |
+| `--approval-policy` | `approval_policy Store arity 1, default 'ASK_FOR_APPROVAL_STRING_ON_REQUEST'` | `approval policy` |
+| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `allow danger sandbox` |
+
+Use `dot_bridge delegate list`, `dot_bridge delegate status JOB_ID`, `dot_bridge delegate wait JOB_ID` or `dot_bridge delegate cancel JOB_ID`.
+
+### watch
+
+`Watch real-time Dot WebSocket events.`
+
+```sh
+dot_bridge watch
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--route-to-thread` | `route_to_thread Store arity 1, default None` | `Deliver Dot replies into a local Codex thread id.` |
+| `--timeout` | `timeout Store/float arity 1, default None` | `Stop watching after N seconds.` |
+| `--heartbeat` | `heartbeat Store/float arity 1, default 30.0` | `heartbeat` |
+| `--max-events` | `max_events Store/int arity 1, default None` | `max events` |
+
+### doctor
+
+`Check auth, profile isolation, MCP config, and codex availability.`
+
+```sh
+dot_bridge doctor
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--probe-mcp` | `probe_mcp StoreTrue arity 0, default False` | `Probe the pinned bridge with initialize and tools/list.` |
+| `--claude-config-dir` | `claude_config_dir Append/Path arity 1, default None, local path` | `Claude Code folder to inspect (repeatable).` |
+| `--claude-desktop-dir` | `claude_desktop_dir Store/Path arity 1, default None, local path` | `Chat-tab folder opened by Desktop Edit Config.` |
+| `--all-claude-profiles` | `all_claude_profiles StoreTrue arity 0, default False` | `Also inspect ~/.claude and every ~/claude-profiles/*/.claude.` |
+| `--docs-only` | `docs_only StoreTrue arity 0, default False` | `Inspect installed documents without login or probes.` |
+| `--live` | `live StoreTrue arity 0, default False` | `Also ping ChatGPT backend (/tbo) live.` |
+| `--probe-worker` | `probe_worker StoreTrue arity 0, default False` | `With --live, create one Dot worker, run a marker turn, archive.` |
+| `--worker-strategy` | `worker_strategy Append arity 1, default None, choices prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
+| `--contract` | `contract StoreTrue arity 0, default False` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
+
+### contract
+
+`Live canary: check the shapes of the undocumented backends (keys only, read-only).`
+
+```sh
+dot_bridge contract
+```
+
+### env
+
+`Direct, agent-free access to a cloud environment: a managed worker's container (--worker) or the Dot's own workspace (--target dot-workspace). Every call is audited locally (env history).`
+
+```sh
+dot_bridge env --help
+```
+
+### env status
+
+`Connection status and phase.`
+
+```sh
+dot_bridge env status --worker NAME
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+
+### env info
+
+`Shell and working directory.`
+
+```sh
+dot_bridge env info --worker NAME
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+
+### env exec
+
+`Run one argv (after --) with no agent.`
+
+```sh
+dot_bridge env exec --worker NAME -- hostname
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--output-bytes-cap` | `output_bytes_cap Store/int arity 1, default None` | `Bytes of stdout/stderr or file data returned (default 65536).` |
+| `--cwd` | `cwd Store arity 1, default None` | `Absolute working directory (worker default /workspace).` |
+| `--timeout-ms` | `timeout_ms Store/int arity 1, default None` | `Command timeout, 1000..600000 (default 60000).` |
+| `argv` | `argv Store arity ..., default None` | `-- COMMAND ARGS...` |
+
+### env read
+
+`Read one file.`
+
+```sh
+dot_bridge env read --worker NAME /workspace/in
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--output-bytes-cap` | `output_bytes_cap Store/int arity 1, default None` | `Bytes of stdout/stderr or file data returned (default 65536).` |
+| `path` | `path Store arity 1, default None, required` | `path` |
+| `--out` | `out Store arity 1, default None, local path` | `Write the bytes to this local file instead of printing.` |
+
+### env write
+
+`Write one file (verified by sha256).`
+
+```sh
+dot_bridge env write --worker NAME /workspace/in --text data
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `path` | `path Store arity 1, default None, required` | `path` |
+| `--from` | `from_file Store arity 1, default None, local path, group 1 required` | `Local file to upload.` |
+| `--text` | `text Store arity 1, default None, group 1 required` | `Text to write (UTF-8).` |
+
+### env ls
+
+`List a directory.`
+
+```sh
+dot_bridge env ls --worker NAME /workspace
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `path` | `path Store arity 1, default None, required` | `path` |
+
+### env push
+
+`Upload a local file (chunked, sha256-verified).`
+
+```sh
+dot_bridge env push --worker NAME input.txt /workspace/in
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `local` | `local Store arity 1, default None, required` | `local` |
+| `remote` | `remote Store arity 1, default None, required` | `remote` |
+
+### env pull
+
+`Download a remote file (chunked, sha256-verified).`
+
+```sh
+dot_bridge env pull --worker NAME /workspace/in output.txt
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `remote` | `remote Store arity 1, default None, required` | `remote` |
+| `local` | `local Store arity 1, default None, required` | `local` |
+| `--force` | `force StoreTrue arity 0, default False` | `Replace an existing local file.` |
+
+### env history
+
+`Recent direct calls from the local audit log.`
+
+```sh
+dot_bridge env history
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--limit` | `limit Store/int arity 1, default 50` | `limit` |
+
+### workers
+
+`Inspect and manage forked Dot workers (backend=dots, worker plane).`
+
+```sh
+dot_bridge workers list
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `workers_action` | `workers_action Store arity 1, default None, required, choices list, probe, gc, close` | `workers action` |
+| `key` | `key Store arity ?, default None` | `close: the worker key, or a key-hash prefix from workers list.` |
+| `--model` | `model Store arity 1, default 'gpt-6.2-sol'` | `probe: requested model.` |
+| `--effort` | `effort Store arity 1, default 'low'` | `probe: requested reasoning effort.` |
+| `--context-window` | `context_window Store/int arity 1, default None` | `probe: requested context window (at least 32000).` |
+| `--older-than` | `older_than Store/float arity 1, default 86400.0` | `gc: idle seconds before archiving.` |
+| `--refresh` | `refresh StoreTrue arity 0, default False` | `list: rescan Dot threads instead of the cache.` |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw thread ids and key hashes.` |
+| `--worker-strategy` | `worker_strategy Append arity 1, default None, choices prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
+
+Use `dot_bridge workers probe` to test a fork. Review idle entries before `dot_bridge workers gc`. Use `dot_bridge workers close KEY` for one worker.
+
+### tailnet
+
+`Opt-in tailnet nodes for managed-container workers (single-use tagged keys, rootless Tailscale SSH as agent, verified teardown). Needs --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.`
+
+```sh
+dot_bridge tailnet --help
+```
+
+### tailnet status
+
+`Safe tailnet fields per worker.`
+
+```sh
+dot_bridge tailnet status --worker NAME --live
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None` | `Only this worker.` |
+| `--live` | `live StoreTrue arity 0, default False` | `Also check the node, this PC's view and a ping.` |
+
+### tailnet join
+
+`Join a managed worker's container.`
+
+```sh
+dot_bridge tailnet join --worker NAME --tailscale-oauth-file FILE
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+
+### tailnet leave
+
+`Remove the node and verify it is gone.`
+
+```sh
+dot_bridge tailnet leave --worker NAME --tailscale-oauth-file FILE
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+
+### tailnet reap
+
+`Delete orphaned tagged devices (offline, not held here).`
+
+```sh
+dot_bridge tailnet reap --tailscale-oauth-file FILE --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `Count only.` |
+
+### tailnet ssh
+
+`OpenSSH as agent to the worker's node (-- ARGS).`
+
+```sh
+dot_bridge tailnet ssh --worker NAME -- hostname
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+| `argv` | `argv Store arity ..., default None` | `-- [SSH OPTIONS] [COMMAND]` |
+
+### tailnet scp
+
+`scp with :/remote/path for the node side.`
+
+```sh
+dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+| `argv` | `argv Store arity ..., default None` | `-- SRC DST (remote side as :/path)` |
+
+### cloudenv
+
+`The private Codex Cloud environment config managed workers fork onto (toolchains, a logged-out tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.`
+
+```sh
+dot_bridge cloudenv --help
+```
+
+### cloudenv show
+
+`Local spec, live config and the worker resolution.`
+
+```sh
+dot_bridge cloudenv show
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw config and version ids.` |
+| `--script` | `script StoreTrue arity 0, default False` | `Print the rendered install script only (offline).` |
+| `--start-skill` | `start_skill StoreTrue arity 0, default False` | `Print the start skill only (offline).` |
+
+### cloudenv create
+
+`Create the config once and wait for a ready version.`
+
+```sh
+dot_bridge cloudenv create
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Return before the new version is ready.` |
+| `--timeout` | `timeout Store/float arity 1, default 1800.0` | `Seconds to wait for a ready version.` |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw config and version ids.` |
+
+### cloudenv update
+
+`Draft the current sources and approve them.`
+
+```sh
+dot_bridge cloudenv update
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Return before the new version is ready.` |
+| `--timeout` | `timeout Store/float arity 1, default 1800.0` | `Seconds to wait for a ready version.` |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw config and version ids.` |
+
+### cloudenv build
+
+`Run the install in an onboarding environment and snapshot it.`
+
+```sh
+dot_bridge cloudenv build
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Return before the new version is ready.` |
+| `--timeout` | `timeout Store/float arity 1, default 1800.0` | `Seconds to wait for a ready version.` |
+
+### cloudenv verify
+
+`Check the live config against the sources (exit 1 when not).`
+
+```sh
+dot_bridge cloudenv verify
+```
+
+### cloudenv offline
+
+`The network-disabled config agent_spawn network=false forks onto: show it, or create it once.`
+
+```sh
+dot_bridge cloudenv offline
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw config and version ids.` |
+| `selection` | `selection Store arity ?, default 'show', choices show, create` | `selection` |
+
+### cloudenv select
+
+`Choose the config workers fork onto.`
+
+```sh
+dot_bridge cloudenv select base
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `selection` | `selection Store arity 1, default None, required` | `A config name, an asenvcfg_ id, base, or default (clear the choice).` |
+
+### install-mcp
+
+`Wire [mcp_servers.dot_bridge] into Codex config.toml.`
+
+```sh
+dot_bridge install-mcp --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--target` | `target Store arity 1, default 'codex', choices codex, claude-code, claude-desktop` | `target` |
+| `--claude-config-dir` | `claude_config_dir Store/Path arity 1, default None, local path` | `Claude Code folder (CLAUDE_CONFIG_DIR).` |
+| `--claude-desktop-dir` | `claude_desktop_dir Store/Path arity 1, default None, local path` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
+| `--scope` | `scope Store arity 1, default 'user', choices user, project, local` | `scope` |
+| `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `tool set` |
+| `--default-effort` | `default_effort Store arity 1, default None` | `Default reasoning effort for delegated workers.` |
+| `--required --no-required` | `required BooleanOptional arity 0, default None` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
+| `--all-profiles` | `all_profiles StoreTrue arity 0, default False` | `all profiles` |
+| `--uninstall` | `uninstall StoreTrue arity 0, default False` | `uninstall` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+
+### setup-profile
+
+`Reconcile one cg_profile home and prepare its account in the background.`
+
+```sh
+dot_bridge --codex-home HOME setup-profile --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `Default for profiles without a tool-set pin.` |
+| `--port` | `port Store/int arity 1, default None` | `Managed gateway port for a dots profile.` |
+| `--default-effort` | `default_effort Store arity 1, default 'xhigh'` | `default effort` |
+| `--no-max-models` | `no_max_models StoreTrue arity 0, default False` | `no max models` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+| `--background` | `background StoreTrue arity 0, default False` | `Internal profile setup in the background.` |
+
+### install-provider
+
+`Wire [model_providers.dot_bridge] into Codex config.toml.`
+
+```sh
+dot_bridge install-provider --port 18426 --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--provider-id` | `provider_id Store arity 1, default 'dot_bridge'` | `Custom model_providers table id.` |
+| `--provider-name` | `provider_name Store arity 1, default 'Dot Bridge'` | `Display name in Codex UI.` |
+| `--port` | `port Store/int arity 1, default 18426` | `Local gateway port (default 18426).` |
+| `--provider-base-url` | `provider_base_url Store arity 1, default None` | `Override provider base_url (default http://127.0.0.1:PORT/v1).` |
+| `--local-catalog` | `local_catalog StoreTrue arity 0, default None` | `Insist on the managed model_catalog_json (the default whenever the provider is the default).` |
+| `--no-local-catalog` | `local_catalog StoreFalse arity 0, default True` | `Do not write model_catalog_json (the Desktop picker then stays empty for this provider).` |
+| `--usage-url` | `usage_url Store arity 1, default None` | `Override usage_url (own-token mode adds BASE_URL/codex/usage automatically).` |
+| `--no-usage-url` | `no_usage_url StoreTrue arity 0, default False` | `Do not add usage_url in own-token mode.` |
+| `--catalog-url` | `catalog_url Store arity 1, default None` | `Override model_catalog_url (default BASE_URL/codex/models).` |
+| `--env-key` | `env_key Store arity 1, default 'DOT_BRIDGE_HTTP_TOKEN'` | `Environment variable name holding the gateway bearer token.` |
+| `--bearer-token` | `bearer_token Store arity 1, default None` | `Write experimental_bearer_token directly to config.toml instead of env_key (local testing only).` |
+| `--requires-openai-auth` | `requires_openai_auth StoreTrue arity 0, default False` | `Set requires_openai_auth = true on the custom provider.` |
+| `--expose-hidden-models` | `expose_hidden_models StoreTrue arity 0, default False` | `Use the query-free /codex/models/all catalog path.` |
+| `--set-default` | `set_default StoreTrue arity 0, default False` | `Also set top-level model_provider to this provider id.` |
+| `--all-profiles` | `all_profiles StoreTrue arity 0, default False` | `all profiles` |
+| `--uninstall` | `uninstall StoreTrue arity 0, default False` | `uninstall` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+
+### use
+
+`Switch a profile's backend: dots (the bridge, Dot credits: own token, usage_url, local catalog) or codex (the built-in provider, Codex credits). status shows the current one. Restart the app to apply.`
+
+```sh
+dot_bridge use status
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `backend` | `backend Store arity 1, default None, required, choices dots, codex, status` | `backend` |
+| `--signed-in` | `signed_in StoreTrue arity 0, default False` | `dots: keep Desktop signed in. Desktop usage passthrough is experimental and off by default.` |
+| `--port` | `port Store/int arity 1, default None` | `dots: gateway port (default: the provider's port, else 18426).` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+| `--no-max-models` | `no_max_models StoreTrue arity 0, default None` | `no max models` |
+
+### acceptance
+
+`Test the real clients the way a user does: the Desktop's bundled codex app-server, codex exec, a stdio MCP client and an OpenAI-compatible request. Pass/fail JSON per check; --live spends a few Dot-credit turns.`
+
+```sh
+dot_bridge acceptance
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--clients` | `clients Store arity 1, default 'desktop,codex-cli,mcp,openai'` | `Comma list of desktop, codex-cli, mcp, openai (default all).` |
+| `--live` | `live StoreTrue arity 0, default False` | `Also run real turns (Dot credits, a few small turns).` |
+| `--model` | `model Store arity 1, default None` | `Model for live turns (default: config.toml model).` |
+| `--effort` | `effort Store arity 1, default None` | `Override live effort. MCP uses the server default, other clients use model_reasoning_effort or low.` |
+| `--port` | `port Store/int arity 1, default None` | `Gateway port (default: the provider's base_url).` |
+| `--codex-bin` | `codex_bin Store arity 1, default None, local path` | `codex binary for the desktop and codex-cli clients (default: the app's).` |
+| `--timeout` | `timeout Store/float arity 1, default 240.0` | `Seconds per live turn (default 240).` |
+
+### install-skill
+
+`Install client skills and managed instructions for one host.`
+
+```sh
+dot_bridge install-skill --target codex --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--target` | `target Store arity 1, default None, required, choices codex, claude-code, agents` | `target` |
+| `--claude-config-dir` | `claude_config_dir Store/Path arity 1, default None, local path` | `claude config dir` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+| `--detach-link` | `detach_link StoreTrue arity 0, default False` | `Back up a shared skill link and install a local copy.` |
+| `--uninstall` | `uninstall StoreTrue arity 0, default False` | `uninstall` |
+| `--force` | `force StoreTrue arity 0, default False` | `Back up and replace (or with --uninstall remove) a differing copy; refresh a shared link target.` |
+
+### install
+
+`Install launcher shims into ~/bin without editing PATH.`
+
+```sh
+dot_bridge install --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dest` | `dest Store arity 1, default None, local path` | `Destination directory (default: ~/bin).` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+| `--setup-plan` | `setup_plan Store/loads arity 1, default None` | `Internal profile migration plan in JSON.` |
+
+### gateway
+
+`Manage a pinned loopback provider for cg_profile.`
+
+```sh
+dot_bridge gateway status --owner-only
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `action` | `action Store arity 1, default None, required, choices start, status, stop, token, configure` | `action` |
+| `--if-unused` | `if_unused StoreTrue arity 0, default False` | `Stop only an unused, unchanged managed gateway.` |
+| `--owner-only` | `owner_only StoreTrue arity 0, default False` | `For status, check only the managed child lease.` |
+| `--expected-owner` | `expected_owner Store arity 1, default None` | `Configure a port move only for the owner_revision returned by gateway status.` |
+| `--mode` | `mode Store arity 1, default None, choices worker, room, subagent, dots-only` | `Plane before client overrides (saved mode, otherwise worker, Dot credits). subagent spends Codex credits and needs --allow-codex-credits.` |
+| `--port` | `port Store/int arity 1, default None` | `Defaults to the saved port for start, status and stop. Required for configure.` |
+| `--fallback` | `fallback Store arity 1, default None, choices none, room, subagent` | `none (default) or room.` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default None` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
+| `--max-body-mib` | `max_body_mib Store/int arity 1, default None` | `max body mib` |
+| `--rate-limit-per-minute` | `rate_limit_per_minute Store/int arity 1, default None` | `rate limit per minute` |
+| `--default-model` | `default_model Store arity 1, default None` | `default model` |
+| `--default-effort` | `default_effort Store arity 1, default None` | `default effort` |
+| `--default-context-window` | `default_context_window Store/int arity 1, default None` | `default context window` |
+| `--codex-bin` | `codex_bin Store arity 1, default None, local path` | `codex binary tried first for token refresh (then the packaged app, then PATH).` |
+| `--rotate-token` | `rotate_token StoreTrue arity 0, default False` | `start: mint a new managed token (the gateway must be stopped).` |
+| `--worker-strategy` | `worker_strategy Append arity 1, default None, choices prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` | `serve --worker-strategy.` |
+| `--worker-max` | `worker_max Store/int arity 1, default None` | `serve --worker-max.` |
+| `--worker-environment` | `worker_environment Store arity 1, default None, choices none, managed` | `serve --worker-environment.` |
+| `--expose-cloud-models` | `expose_cloud_models StoreTrue arity 0, default None` | `serve --expose-cloud-models.` |
+| `--usage-passthrough --no-usage-passthrough` | `usage_passthrough BooleanOptional arity 0, default None` | `usage passthrough` |
+| `--no-max-models` | `no_max_models StoreTrue arity 0, default False` | `Hide -max picker entries.` |
+| `--worker-spares` | `worker_spares Store/int arity 1, default None` | `Warm spare workers (DOT_BRIDGE_WORKER_SPARES, 0..4).` |
+| `--worker-subagents` | `worker_subagents Store arity 1, default None, choices client, worker` | `Sub-agent policy (DOT_BRIDGE_WORKER_SUBAGENTS).` |
+| `--codex-cli-version` | `codex_cli_version Store arity 1, default None` | `Claimed Codex CLI version (DOT_BRIDGE_CODEX_CLI_VERSION).` |
+| `--desktop-version` | `desktop_version Store arity 1, default None` | `Claimed Codex Desktop version (DOT_BRIDGE_CODEX_DESKTOP_VERSION).` |
+| `--client-version` | `client_version Store arity 1, default None` | `Catalog client_version (DOT_BRIDGE_OAI_CLIENT_VERSION).` |
+
+### mcp
+
+`Run the stdio MCP server.`
+
+```sh
+dot_bridge mcp
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `tool set` |
+| `--default-effort` | `default_effort Store arity 1, default None` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
+| `--fork-seed` | `fork_seed Store arity 1, default None, choices auto, room, prewarm, off` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
+| `--max-wait-seconds` | `max_wait_seconds Store/int arity 1, default 30` | `Accept 1 to 120 seconds. Effective cap is at most 30 seconds.` |
+| `--max-result-chars` | `max_result_chars Store/int arity 1, default 6000` | `max result chars` |
+| `--allow-workspace-write` | `allow_workspace_write StoreTrue arity 0, default False` | `Permit agents to request workspace edits.` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow tools to spend Codex credits (agent_spawn backend=codex, dot_delegate mode=subagent, project plane=subagent). Without it every tool uses Dot credits only.` |
+| `--allowed-file-root` | `allowed_file_root Store arity 1, default None, local path` | `Root directory permitted for dot_upload_file/dot_download_file (default: CWD).` |
+| `--result-root` | `result_root Store arity 1, default None, local path` | `Root for agent files when the client has no MCP roots capability (default: current directory). Output paths must be relative. Links and '..' are refused.` |
+| `--disable-file-tools` | `disable_file_tools StoreTrue arity 0, default False` | `Disable file upload/download MCP tools.` |
+| `--disable-destructive-tools` | `disable_destructive_tools StoreTrue arity 0, default False` | `Disable destructive MCP mutation tools.` |
+| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `Allow dangerous sandbox policies on aeon_child.` |
+
+### acp
+
+`Run the ACP stdio adapter.`
+
+```sh
+dot_bridge acp
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--mode` | `mode Store arity 1, default 'room', choices room, subagent` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--model` | `model Store arity 1, default None` | `model` |
+| `--effort` | `effort Store arity 1, default None` | `effort` |
+| `--context-window` | `context_window Store arity 1, default None` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+
+### serve
+
+`Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.`
+
+```sh
+dot_bridge serve --token-file FILE
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--host` | `host Store arity 1, default '127.0.0.1'` | `host` |
+| `--port` | `port Store/int arity 1, default 18426` | `port` |
+| `--token-file` | `token_file Append arity 1, default [], local path` | `File containing newline-separated bearer tokens or sha256:HEX.` |
+| `--token` | `token Append arity 1, default []` | `Bearer token (or PROFILE=TOKEN). Prefer --token-file.` |
+| `--token-sha256` | `token_sha256 Append arity 1, default []` | `Pre-hashed SHA-256 token (or PROFILE=HASH).` |
+| `--allowed-host` | `allowed_host Append arity 1, default []` | `Additional Host header allowlist entry.` |
+| `--allowed-file-root` | `allowed_file_root Store arity 1, default None, local path` | `Opt-in root directory for /mcp file tools (disabled by default on serve).` |
+| `--enable-destructive-tools` | `enable_destructive_tools StoreTrue arity 0, default False` | `Enable destructive /mcp tools (disabled by default on serve).` |
+| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `Allow dangerous sandbox policies on aeon_child.` |
+| `--rate-limit-per-minute --rate-limit` | `rate_limit Store/int arity 1, default 600` | `Max requests per minute per principal (--rate-limit is the old spelling).` |
+| `--default-plane` | `default_plane Store arity 1, default 'worker', choices worker, room, subagent` | `Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; subagent spends Codex credits and needs --allow-codex-credits).` |
+| `--force-plane` | `force_plane Store arity 1, default None, choices worker, room, subagent` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.` |
+| `--dots-only` | `dots_only StoreTrue arity 0, default False` | `Same as --force-plane room. A cloud alias or request header takes priority.` |
+| `--fallback-plane` | `fallback_plane Store arity 1, default 'none', choices none, room, subagent` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
+| `--default-model` | `default_model Store arity 1, default None` | `Model for requests that name none.` |
+| `--default-effort` | `default_effort Store arity 1, default None` | `Reasoning effort for requests that name none.` |
+| `--mcp-tool-set` | `mcp_tool_set Store arity 1, default 'agents', choices agents, full, legacy` | `Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* tools that act on this PC and the Dot account) or legacy.` |
+| `--mcp-result-root` | `mcp_result_root Store arity 1, default None, local path` | `Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as {path, content} objects and use extract_files for client-side writes. save_to requires a root.` |
+| `--default-context-window` | `default_context_window Store/int arity 1, default None` | `Context window (at least 32000) for requests that name none; also the advertised window.` |
+| `--standard-context-window` | `standard_context_window StoreTrue arity 0, default False` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
+| `--worker-strategy` | `worker_strategy Append arity 1, default None, choices prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
+| `--worker-max` | `worker_max Store/int arity 1, default 16` | `Worker turns running at once per profile; turns paused on client tools and warm spares are not counted, and live workers stay under twice this (default 16).` |
+| `--worker-turn-timeout` | `worker_turn_timeout Store/float arity 1, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
+| `--tool-deadline` | `tool_deadline Store/float arity 1, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
+| `--transcript-window-share` | `transcript_window_share Store/float arity 1, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
+| `--worker-environment` | `worker_environment Store arity 1, default 'none', choices none, managed, pc_readonly` | `Default environment of worker turns. none: the client's tools only. managed: the worker's own tools in a private Linux cloud container (one per account; client tools are not registered). pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for deliberate read-only inspection. The Dot's own workspace cannot host workers.` |
+| `--worker-pc-root` | `worker_pc_root Store arity 1, default None, local path` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
+| `--allow-environment-header` | `allow_environment_header StoreTrue arity 0, default False` | `Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).` |
+| `--environment-allow-writes` | `environment_allow_writes StoreTrue arity 0, default False` | `Managed containers: make /workspace writable on every turn (default read-only).` |
+| `--environment-network` | `environment_network StoreTrue arity 0, default False` | `Set network access for the turn sandbox. The proxy can work with this flag off. For isolation use MCP agent_spawn with environment=managed and network=false.` |
+| `--no-max-models` | `no_max_models StoreTrue arity 0, default False` | `Hide -max picker entries.` |
+| `--usage-passthrough` | `usage_passthrough StoreTrue arity 0, default False` | `Relay the signed-in Dot Desktop API.` |
+| `--desktop-upstream` | `desktop_upstream Store arity 1, default 'https://chatgpt.com/backend-api'` | `Desktop API base.` |
+| `--expose-cloud-models` | `expose_cloud_models StoreTrue arity 0, default False` | `Add <slug>-cloud entries to /v1/codex/models: the same model in a managed container.` |
+| `--no-reasoning-summaries` | `no_reasoning_summaries StoreTrue arity 0, default False` | `Drop worker reasoning summaries instead of streaming them as reasoning items.` |
+| `--dot` | `dot Store arity 1, default None` | `Default Dot when using room plane.` |
+| `--max-body-mib --max-body-mb` | `max_body_mib Store/int arity 1, default 64` | `Max HTTP JSON request body size in MiB (1..256, default 64; --max-body-mb is deprecated).` |
+| `--expose-hidden-models` | `expose_hidden_models StoreTrue arity 0, default False` | `Mark hidden models visible in GET /v1/codex/models.` |
+| `--log-requests` | `log_requests StoreTrue arity 0, default False` | `Emit zero-PII JSONL request and turn logs to stderr.` |
+| `--log-file` | `log_file Store arity 1, default None, local path` | `Append zero-PII JSONL logs here (default: CODEX_HOME/.dot_bridge/gateway-access.jsonl).` |
+
+### exec
+
+`Plane 3 codex exec-server recorder, policy proxy, wrapper, and process control.`
+
+```sh
+dot_bridge exec --help
+```
+
+### exec wrap
+
+`Run as CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH wrapper around stock codex exec-server.`
+
+```sh
+dot_bridge exec wrap --print-wiring
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--codex-bin` | `codex_bin Store arity 1, default None, local path` | `Explicit path to real codex binary.` |
+| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
+| `--read-only-fs` | `read_only_fs StoreTrue arity 0, default False` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
+| `--read-only-mode` | `read_only_mode Store arity 1, default 'strict', choices strict, advisory` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
+| `--deny-cmd-regex` | `deny_cmd_regex Append arity 1, default []` | `Regex blocking matching process/start commands.` |
+| `--print-wiring` | `print_wiring StoreTrue arity 0, default False` | `Print stock codex exec-server wiring commands and exit.` |
+| `exec_args` | `exec_args Store arity ..., default None` | `Arguments passed from Codex Desktop.` |
+
+### exec proxy
+
+`Run standalone loopback WebSocket recording & guardrail proxy.`
+
+```sh
+dot_bridge exec proxy
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--listen` | `listen Store arity 1, default '127.0.0.1:18427'` | `Loopback bind HOST:PORT (default 127.0.0.1:18427).` |
+| `--upstream` | `upstream Store arity 1, default 'ws://127.0.0.1:18428'` | `Upstream loopback exec-server ws:// URL.` |
+| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
+| `--read-only-fs` | `read_only_fs StoreTrue arity 0, default False` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
+| `--read-only-mode` | `read_only_mode Store arity 1, default 'strict', choices strict, advisory` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
+| `--deny-cmd-regex` | `deny_cmd_regex Append arity 1, default []` | `Regex blocking matching process/start commands.` |
+| `--print-wiring` | `print_wiring StoreTrue arity 0, default False` | `Print stock codex exec-server wiring commands and exit.` |
+
+### exec watch
+
+`Live tail Plane 3 exec-server daily JSONL events.`
+
+```sh
+dot_bridge exec watch
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
+| `--output` | `output StoreTrue arity 0, default False, local path` | `Include process output chunks.` |
+| `--all` | `show_all StoreTrue arity 0, default False` | `Replay today's file from start.` |
+| `--timeout` | `timeout Store/float arity 1, default None` | `Stop watching after N seconds.` |
+| `--max-events` | `max_events Store/int arity 1, default None` | `Stop after N events.` |
+
+### exec agents
+
+`Summarize Plane 3 recorded agent threads.`
+
+```sh
+dot_bridge exec agents
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
+| `--days` | `days Store/int arity 1, default 3` | `days` |
+
+### exec activity
+
+`Inspect recent exec-server events for a thread.`
+
+```sh
+dot_bridge exec activity THREAD_ID
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `thread_id` | `thread_id Store arity 1, default None, required` | `thread id` |
+| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
+| `--limit` | `limit Store/int arity 1, default 50` | `limit` |
+| `--days` | `days Store/int arity 1, default 3` | `days` |
+
+### exec output
+
+`Show redacted command output for a tool_call_id.`
+
+```sh
+dot_bridge exec output CALL_ID
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `tool_call_id` | `tool_call_id Store arity 1, default None, required` | `tool call id` |
+| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
+| `--days` | `days Store/int arity 1, default 3` | `days` |
+| `--max-chars` | `max_chars Store/int arity 1, default 32768` | `max chars` |
+
+### exec kill
+
+`Find/terminate local processes tagged with CODEX_THREAD_ID.`
+
+```sh
+dot_bridge exec kill THREAD_ID --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `thread_id` | `thread_id Store arity 1, default None, required` | `thread id` |
+| `--tool-call` | `tool_call_id Store arity 1, default None` | `Optional CODEX_TOOL_CALL_ID filter.` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `Report matched PIDs without terminating them.` |
+| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Exec log directory whose running proxy is asked to terminate first.` |
+
+### exec-recorder
+
+`Alias for dot_bridge exec proxy (loopback exec-server recorder & guardrails).`
+
+```sh
+dot_bridge exec-recorder
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--listen` | `listen Store arity 1, default '127.0.0.1:18427'` | `Loopback bind HOST:PORT.` |
+| `--upstream` | `upstream Store arity 1, default 'ws://127.0.0.1:18428'` | `Upstream loopback exec-server ws:// URL.` |
+| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
+| `--read-only-fs` | `read_only_fs StoreTrue arity 0, default False` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
+| `--read-only-mode` | `read_only_mode Store arity 1, default 'strict', choices strict, advisory` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
+| `--deny-cmd-regex` | `deny_cmd_regex Append arity 1, default []` | `Regex blocking matching process/start commands.` |
+| `--print-wiring` | `print_wiring StoreTrue arity 0, default False` | `Print stock codex exec-server wiring commands and exit.` |
+<!-- bridge-docs:end commands -->
+
+<!-- bridge-docs:begin mcp -->
+## Negotiated MCP tools
+
+Use tools/list before calling. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
+
+HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
+
+Credits enable Codex routes. A root bounds workspace reads. Files denote a server result root on HTTP.
+
+Without a result root, HTTP uses inline files. Destructive operations can require separate permission even when listed.
+
+Personal fields require an explicit request where offered. Keep the default redaction for shared output.
+
+### agent_adopt
+
+`Adopt after the owner exits.`
+
+`agent_adopt({"name": "review"})`
+
+Required inputs are `name`.
+
+Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Adopt after the owner exits.","inputSchema":{"additionalProperties":false,"properties":{"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"}},"required":["name"],"type":"object"},"name":"agent_adopt"}
+```
+
+### agent_capabilities
+
+`Credits, models, efforts, limits, fork sources and seeding, cloud configs and managed slot. Null means unknown during refresh. Server effort overrides the catalog default. Reset windows are Codex-only.`
+
+`agent_capabilities({})`
+
+Required inputs are `none`.
+
+Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Credits, models, efforts, limits, fork sources and seeding, cloud configs and managed slot. Null means unknown during refresh. Server effort overrides the catalog default. Reset windows are Codex-only.","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"default":false,"type":"boolean"}},"required":[],"type":"object"},"name":"agent_capabilities"}
+```
+
+### agent_close
+
+`Stop and archive. Check remote_archive and container.`
+
+`agent_close({"name": "review"})`
+
+Required inputs are `name`.
+
+Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Stop and archive. Check remote_archive and container.","inputSchema":{"additionalProperties":false,"properties":{"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"}},"required":["name"],"type":"object"},"name":"agent_close"}
+```
+
+### agent_list
+
+`Roster and unread turns. compact=true omits previews.`
+
+`agent_list({})`
+
+Required inputs are `none`.
+
+Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Roster and unread turns. compact=true omits previews.","inputSchema":{"additionalProperties":false,"properties":{"compact":{"default":false,"type":"boolean"}},"required":[],"type":"object"},"name":"agent_list"}
+```
+
+### agent_result
+
+`save_to writes full text (including partial timeout output), or a page with offset or limit. extract_files writes entire closed blocks with hashes and source spans. Ask for plain blocks like: === FILE: hello.py === print(1) === END FILE ===`
+
+`agent_result({"name": "review", "offset": 0})`
+
+Required inputs are `name`.
+
+Available with `http/agents, http/agents +credits, http/agents +credits +root, http/agents +root, http/full, http/full +credits, http/full +credits +root, http/full +root`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Page an answer. extract_files requires closed blocks, ignores the page limit and returns path, content, source_span, sha256 and bytes (1 MiB total) for client writes. dest prefixes paths. save_to needs --mcp-result-root (file_output_disabled). Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===","inputSchema":{"additionalProperties":false,"properties":{"dest":{"description":"Relative folder.","minLength":1,"type":"string"},"extract_files":{"default":false,"type":"boolean"},"limit":{"minimum":1,"type":"integer"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"offset":{"minimum":0,"type":"integer"},"overwrite":{"default":false,"type":"boolean"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"save_to":{"minLength":1,"type":"string"},"turn":{"minimum":1,"type":"integer"},"verbose":{"default":false,"description":"Full settings.","type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
+```
+
+Available with `http/agents +credits +files, http/agents +credits +root +files, http/agents +files, http/agents +root +files, http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"save_to writes full text (including partial timeout output), or a page with offset or limit. extract_files writes entire closed blocks with hashes and source spans. Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===","inputSchema":{"additionalProperties":false,"properties":{"dest":{"description":"Relative folder.","minLength":1,"type":"string"},"extract_files":{"default":false,"type":"boolean"},"limit":{"minimum":1,"type":"integer"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"offset":{"minimum":0,"type":"integer"},"overwrite":{"default":false,"type":"boolean"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"save_to":{"minLength":1,"type":"string"},"turn":{"minimum":1,"type":"integer"},"verbose":{"default":false,"description":"Full settings.","type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
+```
+
+### agent_send
+
+`Follow up by assignment or whole batch. Turn numbers are batch-wide. interrupt=true replaces queued work.`
+
+`agent_send({"message": "Check the empty case", "name": "review"})`
+
+Required inputs are `name, message`.
+
+Available with `http/agents +credits +files, http/agents +credits +root +files, http/agents +files, http/agents +root +files, http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Follow up by assignment or whole batch. Turn numbers are batch-wide. interrupt=true replaces queued work.","inputSchema":{"additionalProperties":false,"properties":{"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"interrupt":{"default":false,"type":"boolean"},"message":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
+```
+
+Available with `http/agents, http/agents +credits, http/agents +credits +root, http/agents +root, http/full, http/full +credits, http/full +credits +root, http/full +root`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Follow up by assignment or whole batch. Turn numbers are batch-wide. interrupt=true replaces queued work.","inputSchema":{"additionalProperties":false,"properties":{"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"interrupt":{"default":false,"type":"boolean"},"message":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
+```
+
+### agent_spawn
+
+`Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.`
+
+`agent_spawn({"name": "review", "prompt": "Review the parser"})`
+
+Required inputs are `name`.
+
+Available with `http/agents +credits +root +files, http/full +credits +root +files`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Local callbacks only.","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents +credits +files, http/full +credits +files`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents +credits +root, http/full +credits +root`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents +credits, http/full +credits`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents +root +files, http/full +root +files`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `stdio/agents, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Local callbacks only.","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents +files, http/full +files`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"Root paths or inline UTF-8. Managed /workspace, else 256 KiB.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents +root, http/full +root`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+Available with `http/agents, http/full`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start work on Dot credits by default. Collect with agent_wait. Up to 4 assignments. Managed workers share one container slot.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"default":false,"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"description":"Dot min 56000. Omit for max, 'default' for standard.","oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","description":"managed: private container, slow startup.","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"description":"Always true.","type":"boolean"},"files":{"description":"UTF-8 {path, content} objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"path":{"minLength":1,"type":"string"}},"required":["path","content"],"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"prompt":{"description":"Required without assignments; else a shared preamble.","minLength":1,"type":"string"},"request_key":{"description":"Retry identical inputs until close.","minLength":1,"type":"string"},"root_index":{"description":"MCP root (default 0).","minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"default":false,"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+```
+
+### agent_wait
+
+`Collect helpers as they finish. Batch and member waits share a session cursor per completion_id. all=true waits for all or timeout (30 s default cap). Check pending. HTTP SSE: _meta.progressToken.`
+
+`agent_wait({"names": ["review"], "timeout": 25})`
+
+Required inputs are `none`.
+
+Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Collect helpers as they finish. Batch and member waits share a session cursor per completion_id. all=true waits for all or timeout (30 s default cap). Check pending. HTTP SSE: _meta.progressToken.","inputSchema":{"additionalProperties":false,"properties":{"all":{"default":false,"type":"boolean"},"include_text":{"default":true,"description":"false returns sizes and first line (max 160 chars).","type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"minimum":0,"type":"number"},"verbose":{"default":false,"description":"Full settings.","type":"boolean"}},"required":[],"type":"object"},"name":"agent_wait"}
+```
+
+### dot_activity
+
+`List Dot activity topics or items inside a specific topic.`
+
+`dot_activity({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List Dot activity topics or items inside a specific topic.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"topic_id":{"type":"string"}},"required":[],"type":"object"},"name":"dot_activity"}
+```
+
+### dot_analytics
+
+`Summarize zero-PII local token, cache, context, latency, and quota analytics.`
+
+`dot_analytics({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Summarize zero-PII local token, cache, context, latency, and quota analytics.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"required":[],"type":"object"},"name":"dot_analytics"}
+```
+
+### dot_automation_action
+
+`Update status or remove a Dot automation.`
+
+`dot_automation_action({"action": "set_status", "payload": {"id": "JOB_ID", "status": "paused"}})`
+
+Required inputs are `action, payload`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Update status or remove a Dot automation.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["set_status","remove"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"payload":{"type":"object"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["action","payload"],"type":"object"},"name":"dot_automation_action"}
+```
+
+### dot_automations
+
+`List automations configured on a Dot.`
+
+`dot_automations({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List automations configured on a Dot.","inputSchema":{"additionalProperties":false,"properties":{"cursor":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_automations"}
+```
+
+### dot_computer_action
+
+`Connect, replace, or disconnect a computer environment on a Dot.`
+
+`dot_computer_action({"action": "connect", "environment_id": "ENV_ID"})`
+
+Required inputs are `environment_id, action`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Connect, replace, or disconnect a computer environment on a Dot.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["connect","connect-and-replace","disconnect"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"environment_id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["environment_id","action"],"type":"object"},"name":"dot_computer_action"}
+```
+
+### dot_computers
+
+`List local and shareable computers linked to a Dot.`
+
+`dot_computers({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List local and shareable computers linked to a Dot.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_cloud":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"include_shareable_computers":{"type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_computers"}
+```
+
+### dot_delegate
+
+`Delegate to the persistent Dot room (default) or an isolated subagent (Codex credit opt-in).`
+
+`dot_delegate({"task": "Review the parser", "wait": false})`
+
+Required inputs are `task`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Delegate to the persistent Dot room (default) or an isolated subagent (Codex credit opt-in).","inputSchema":{"additionalProperties":false,"properties":{"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"effort":{"type":"string"},"ephemeral":{"const":true,"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"mode":{"default":"room","enum":["room","subagent"],"type":"string"},"model":{"type":"string"},"name":{"minLength":1,"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"queue_timeout":{"maximum":120,"minimum":0,"type":"number"},"service_tier":{"type":"string"},"task":{"minLength":1,"type":"string"},"timeout":{"type":"number"},"wait":{"default":true,"type":"boolean"}},"required":["task"],"type":"object"},"name":"dot_delegate"}
+```
+
+### dot_delegate_cancel
+
+`Cancel an active delegation and interrupt its backend turn.`
+
+`dot_delegate_cancel({"id": "JOB_ID"})`
+
+Required inputs are `id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Cancel an active delegation and interrupt its backend turn.","inputSchema":{"additionalProperties":false,"properties":{"id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["id"],"type":"object"},"name":"dot_delegate_cancel"}
+```
+
+### dot_delegate_list
+
+`List recent one-shot background jobs in this profile.`
+
+`dot_delegate_list({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List recent one-shot background jobs in this profile.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_delegate_list"}
+```
+
+### dot_delegate_status
+
+`Poll or wait for the status of an active or completed delegation.`
+
+`dot_delegate_status({"id": "JOB_ID"})`
+
+Required inputs are `id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Poll or wait for the status of an active or completed delegation.","inputSchema":{"additionalProperties":false,"properties":{"id":{"minLength":1,"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"timeout":{"type":"number"},"wait":{"default":false,"type":"boolean"}},"required":["id"],"type":"object"},"name":"dot_delegate_status"}
+```
+
+### dot_delegate_wait_any
+
+`Poll in input order by default. Wait up to 120 seconds. Repeat with remaining IDs for more answers.`
+
+`dot_delegate_wait_any({"ids": ["JOB_ID"]})`
+
+Required inputs are `ids`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Poll in input order by default. Wait up to 120 seconds. Repeat with remaining IDs for more answers.","inputSchema":{"additionalProperties":false,"properties":{"ids":{"items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"timeout":{"default":0,"maximum":120,"minimum":0,"type":"number"}},"required":["ids"],"type":"object"},"name":"dot_delegate_wait_any"}
+```
+
+### dot_download_file
+
+`Download a file attachment from a Dot room into the server allowed root.`
+
+`dot_download_file({"dest_path": "report.txt", "file_id": "FILE_ID"})`
+
+Required inputs are `file_id, dest_path`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download a file attachment from a Dot room into the server allowed root.","inputSchema":{"additionalProperties":false,"properties":{"dest_path":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"file_id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_bytes":{"type":"integer"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["file_id","dest_path"],"type":"object"},"name":"dot_download_file"}
+```
+
+### dot_elicitation_get
+
+`Inspect an interactive card or elicitation on a Dot message.`
+
+`dot_elicitation_get({"message_id": "MSG_ID"})`
+
+Required inputs are `message_id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Inspect an interactive card or elicitation on a Dot message.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["message_id"],"type":"object"},"name":"dot_elicitation_get"}
+```
+
+### dot_elicitation_respond
+
+`Submit an approval or form response to a Dot elicitation.`
+
+`dot_elicitation_respond({"message_id": "MSG_ID", "response": {"action": "decline"}})`
+
+Required inputs are `message_id, response`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Submit an approval or form response to a Dot elicitation.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"response":{"type":"object"}},"required":["message_id","response"],"type":"object"},"name":"dot_elicitation_respond"}
+```
+
+### dot_environment_action
+
+`Wake or recreate a Dot environment.`
+
+`dot_environment_action({"action": "wake"})`
+
+Required inputs are `action`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Wake or recreate a Dot environment.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["wake","recreate"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["action"],"type":"object"},"name":"dot_environment_action"}
+```
+
+### dot_environment_status
+
+`Read the cloud/local runtime environment status for a Dot.`
+
+`dot_environment_status({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read the cloud/local runtime environment status for a Dot.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_environment_status"}
+```
+
+### dot_exec_activity
+
+`Inspect recent Plane 3 exec-server commands, file operations, and exits for one thread_id.`
+
+`dot_exec_activity({"thread_id": "THREAD_ID"})`
+
+Required inputs are `thread_id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Inspect recent Plane 3 exec-server commands, file operations, and exits for one thread_id.","inputSchema":{"additionalProperties":false,"properties":{"days":{"maximum":30,"minimum":1,"type":"integer"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"maximum":500,"minimum":1,"type":"integer"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"thread_id":{"type":"string"}},"required":["thread_id"],"type":"object"},"name":"dot_exec_activity"}
+```
+
+### dot_exec_agents
+
+`Summarize Plane 3 local exec-server agent threads, running commands, and file/HTTP activity.`
+
+`dot_exec_agents({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Summarize Plane 3 local exec-server agent threads, running commands, and file/HTTP activity.","inputSchema":{"additionalProperties":false,"properties":{"days":{"maximum":30,"minimum":1,"type":"integer"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_exec_agents"}
+```
+
+### dot_exec_command_output
+
+`Read bounded redacted stdout/stderr and exit code for one Plane 3 exec-server tool_call_id.`
+
+`dot_exec_command_output({"tool_call_id": "CALL_ID"})`
+
+Required inputs are `tool_call_id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Read bounded redacted stdout/stderr and exit code for one Plane 3 exec-server tool_call_id.","inputSchema":{"additionalProperties":false,"properties":{"days":{"maximum":30,"minimum":1,"type":"integer"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_chars":{"maximum":262144,"minimum":256,"type":"integer"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"tool_call_id":{"type":"string"}},"required":["tool_call_id"],"type":"object"},"name":"dot_exec_command_output"}
+```
+
+### dot_exec_kill
+
+`Find and optionally tree-terminate local exec-server child processes tagged with CODEX_THREAD_ID.`
+
+`dot_exec_kill({"thread_id": "THREAD_ID"})`
+
+Required inputs are `thread_id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":false},"description":"Find and optionally tree-terminate local exec-server child processes tagged with CODEX_THREAD_ID.","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"thread_id":{"type":"string"},"tool_call_id":{"type":"string"}},"required":["thread_id"],"type":"object"},"name":"dot_exec_kill"}
+```
+
+### dot_list
+
+`List ChatGPT Dots on the active account.`
+
+`dot_list({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List ChatGPT Dots on the active account.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"refresh":{"type":"boolean"}},"required":[],"type":"object"},"name":"dot_list"}
+```
+
+### dot_mark_read
+
+`Mark a Dot room read up to an ISO-8601 UTC timestamp.`
+
+`dot_mark_read({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Mark a Dot room read up to an ISO-8601 UTC timestamp.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"last_read_at":{"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_mark_read"}
+```
+
+### dot_models
+
+`List Codex Cloud models merged with /wham/models context windows and supported efforts.`
+
+`dot_models({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List Codex Cloud models merged with /wham/models context windows and supported efforts.","inputSchema":{"additionalProperties":false,"properties":{"include_hidden":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_models"}
+```
+
+### dot_plugins
+
+`List plugins installed on a Dot.`
+
+`dot_plugins({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List plugins installed on a Dot.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_plugins"}
+```
+
+### dot_project_archive
+
+`Archive a project session and its remote cloud thread.`
+
+`dot_project_archive({"project_id": "alpha"})`
+
+Required inputs are `project_id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Archive a project session and its remote cloud thread.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project_id":{"type":"string"},"remove":{"type":"boolean"}},"required":["project_id"],"type":"object"},"name":"dot_project_archive"}
+```
+
+### dot_project_fanout
+
+`Execute turns across multiple projects in parallel.`
+
+`dot_project_fanout({"tasks": [{"project_id": "alpha", "prompt": "Review the parser"}]})`
+
+Required inputs are `tasks`.
+
+Available with `http/full +credits +root, http/full +credits +root +files, http/full +root, http/full +root +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +root, http/legacy +root +files`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Execute turns across multiple projects in parallel.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"effort":{"type":"string"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_workers":{"type":"integer"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"tasks":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"type":"string"},"effort":{"description":"A reasoning effort the catalog offers.","type":"string","x-catalog":"effort"},"ephemeral":{"default":false,"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"model":{"type":"string"},"model_context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"plane":{"enum":["room","subagent"],"type":"string"},"project_id":{"minLength":1,"type":"string"},"prompt":{"minLength":1,"type":"string"},"service_tier":{"type":"string"},"timeout":{"maximum":600,"minimum":1,"type":"number"}},"required":["project_id","prompt"],"type":"object"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"}},"required":["tasks"],"type":"object"},"name":"dot_project_fanout"}
+```
+
+Available with `stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Execute turns across multiple projects in parallel.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"effort":{"type":"string"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_workers":{"type":"integer"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"tasks":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"type":"string"},"effort":{"description":"A reasoning effort the catalog offers.","type":"string","x-catalog":"effort"},"ephemeral":{"default":false,"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"model":{"type":"string"},"model_context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"plane":{"enum":["room","subagent"],"type":"string"},"project_id":{"minLength":1,"type":"string"},"prompt":{"minLength":1,"type":"string"},"service_tier":{"type":"string"},"timeout":{"maximum":600,"minimum":1,"type":"number"}},"required":["project_id","prompt"],"type":"object"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"type":"number"},"workspace":{"default":"off","description":"Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. Fanout uses one mode for all tasks, each requiring ephemeral=true.","enum":["off","read","write"],"type":"string"}},"required":["tasks"],"type":"object"},"name":"dot_project_fanout"}
+```
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +files`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Execute turns across multiple projects in parallel.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"effort":{"type":"string"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_workers":{"type":"integer"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"tasks":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"type":"string"},"effort":{"description":"A reasoning effort the catalog offers.","type":"string","x-catalog":"effort"},"ephemeral":{"default":false,"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"model":{"type":"string"},"model_context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"plane":{"enum":["room","subagent"],"type":"string"},"project_id":{"minLength":1,"type":"string"},"prompt":{"minLength":1,"type":"string"},"service_tier":{"type":"string"},"timeout":{"maximum":600,"minimum":1,"type":"number"}},"required":["project_id","prompt"],"type":"object"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["tasks"],"type":"object"},"name":"dot_project_fanout"}
+```
+
+### dot_project_list
+
+`List registered persistent project sessions for the active profile.`
+
+`dot_project_list({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List registered persistent project sessions for the active profile.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_project_list"}
+```
+
+### dot_project_reset
+
+`Reset a project session, optionally archiving its remote cloud thread.`
+
+`dot_project_reset({"project_id": "alpha"})`
+
+Required inputs are `project_id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Reset a project session, optionally archiving its remote cloud thread.","inputSchema":{"additionalProperties":false,"properties":{"archive_remote":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project_id":{"type":"string"}},"required":["project_id"],"type":"object"},"name":"dot_project_reset"}
+```
+
+### dot_project_run
+
+`Run a project in a shared Dot room or a subagent session.`
+
+`dot_project_run({"project_id": "alpha", "prompt": "Review the parser"})`
+
+Required inputs are `project_id, prompt`.
+
+Available with `http/full +credits +root, http/full +credits +root +files, http/full +root, http/full +root +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +root, http/legacy +root +files`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run a project in a shared Dot room or a subagent session.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project_id":{"type":"string"},"prompt":{"type":"string"},"service_tier":{"type":"string"},"timeout":{"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"}},"required":["project_id","prompt"],"type":"object"},"name":"dot_project_run"}
+```
+
+Available with `stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run a project in a shared Dot room or a subagent session.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project_id":{"type":"string"},"prompt":{"type":"string"},"service_tier":{"type":"string"},"timeout":{"type":"number"},"workspace":{"default":"off","description":"Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. Fanout uses one mode for all tasks, each requiring ephemeral=true.","enum":["off","read","write"],"type":"string"}},"required":["project_id","prompt"],"type":"object"},"name":"dot_project_run"}
+```
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +files`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run a project in a shared Dot room or a subagent session.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project_id":{"type":"string"},"prompt":{"type":"string"},"service_tier":{"type":"string"},"timeout":{"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["project_id","prompt"],"type":"object"},"name":"dot_project_run"}
+```
+
+### dot_project_status
+
+`Inspect one project session and its aggregated local token analytics.`
+
+`dot_project_status({"project_id": "alpha"})`
+
+Required inputs are `project_id`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Inspect one project session and its aggregated local token analytics.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"project_id":{"type":"string"}},"required":["project_id"],"type":"object"},"name":"dot_project_status"}
+```
+
+### dot_quota
+
+`Inspect unified Plane 2 rate limits, credits, and observed Plane 1 hidden Dot quota signals.`
+
+`dot_quota({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Inspect unified Plane 2 rate limits, credits, and observed Plane 1 hidden Dot quota signals.","inputSchema":{"additionalProperties":false,"properties":{"include_breakdown":{"type":"boolean"},"include_flags":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_quota"}
+```
+
+### dot_react
+
+`Add or remove an emoji reaction on a Dot room message.`
+
+`dot_react({"message_id": "MSG_ID", "reaction": "thumbs_up"})`
+
+Required inputs are `message_id, reaction`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Add or remove an emoji reaction on a Dot room message.","inputSchema":{"additionalProperties":false,"properties":{"attachment_id":{"type":"string"},"attachment_part_id":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"reaction":{"type":"string"},"remove":{"type":"boolean"}},"required":["message_id","reaction"],"type":"object"},"name":"dot_react"}
+```
+
+### dot_read
+
+`Read messages from a Dot room, optionally waiting via WebSocket push.`
+
+`dot_read({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read messages from a Dot room, optionally waiting via WebSocket push.","inputSchema":{"additionalProperties":false,"properties":{"after":{"type":"string"},"around":{"type":"string"},"before":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"reply_root_message_id":{"type":"string"},"wait_seconds":{"type":"number"}},"required":[],"type":"object"},"name":"dot_read"}
+```
+
+### dot_runtime_action
+
+`Pause or resume a Dot runtime.`
+
+`dot_runtime_action({"action": "resume"})`
+
+Required inputs are `action`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Pause or resume a Dot runtime.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["pause","resume"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["action"],"type":"object"},"name":"dot_runtime_action"}
+```
+
+### dot_send
+
+`Send a message or attachments to a Dot room.`
+
+`dot_send({"text": "Review the parser"})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a message or attachments to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"attachments":{"items":{"type":"object"},"type":"array"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"idempotency_token":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"reply_to":{"type":"string"},"text":{"type":"string"}},"required":[],"type":"object"},"name":"dot_send"}
+```
+
+### dot_start_thread
+
+`Start a new Codex thread attached to a Dot.`
+
+`dot_start_thread({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start a new Codex thread attached to a Dot.","inputSchema":{"additionalProperties":false,"properties":{"body":{"type":"object"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_start_thread"}
+```
+
+### dot_supervise
+
+`Run a supervised job with an objective and 1-4 explicit worker project IDs, resume an unfinished job, or inspect status without execution. Workers write only to isolated scratch workspaces. No automatic merges. Tests unavailable.`
+
+`dot_supervise({"action": "status", "job_id": "review"})`
+
+Required inputs are `action, job_id`.
+
+Available with `stdio/full +credits +root +podman, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run a supervised job with an objective and 1-4 explicit worker project IDs, resume an unfinished job, or inspect status without execution. Workers write only to isolated scratch workspaces. No automatic merges. Tests available.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["run","resume","status"],"type":"string"},"job_id":{"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"objective":{"type":"string"},"project_ids":{"items":{"pattern":"^(?!svlead-)[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"maxItems":4,"minItems":1,"type":"array","uniqueItems":true}},"required":["action","job_id"],"type":"object"},"name":"dot_supervise"}
+```
+
+Available with `stdio/full +credits +root, stdio/full +root`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run a supervised job with an objective and 1-4 explicit worker project IDs, resume an unfinished job, or inspect status without execution. Workers write only to isolated scratch workspaces. No automatic merges. Tests unavailable.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["run","resume","status"],"type":"string"},"job_id":{"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"objective":{"type":"string"},"project_ids":{"items":{"pattern":"^(?!svlead-)[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"maxItems":4,"minItems":1,"type":"array","uniqueItems":true}},"required":["action","job_id"],"type":"object"},"name":"dot_supervise"}
+```
+
+### dot_threads
+
+`List Codex threads owned by a Dot, look up a Dot by thread_id, or fetch its root thread.`
+
+`dot_threads({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List Codex threads owned by a Dot, look up a Dot by thread_id, or fetch its root thread.","inputSchema":{"additionalProperties":false,"properties":{"cursor":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_hidden":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"},"root_only":{"type":"boolean"},"thread_id":{"type":"string"}},"required":[],"type":"object"},"name":"dot_threads"}
+```
+
+### dot_upload_file
+
+`Upload a local file (within server allowed root) to a Dot room.`
+
+`dot_upload_file({"path": "input.txt"})`
+
+Required inputs are `path`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a local file (within server allowed root) to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"path":{"type":"string"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":["path"],"type":"object"},"name":"dot_upload_file"}
+```
+
+### dot_usage
+
+`Read ChatGPT/Codex usage quota from /wham/usage with optional history and breakdowns.`
+
+`dot_usage({})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read ChatGPT/Codex usage quota from /wham/usage with optional history and breakdowns.","inputSchema":{"additionalProperties":false,"properties":{"include_breakdown":{"type":"boolean"},"include_credits":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"required":[],"type":"object"},"name":"dot_usage"}
+```
+
+### env_exec
+
+`Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.`
+
+`env_exec({"argv": ["hostname"], "worker": "review"})`
+
+Required inputs are `argv`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
+```
+
+### env_read
+
+`Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).`
+
+`env_read({"path": "/workspace/in", "worker": "review"})`
+
+Required inputs are `path`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
+```
+
+### env_status
+
+`Status, phase, shell and working directory of a cloud environment (also target=pc).`
+
+`env_status({"worker": "review"})`
+
+Required inputs are `none`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.","type":"string"}},"required":[],"type":"object"},"name":"env_status"}
+```
+
+### env_write
+
+`Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.`
+
+`env_write({"path": "/workspace/in", "text": "data", "worker": "review"})`
+
+Required inputs are `path`.
+
+Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"An agent_spawn name (environment=managed), a worker key, or a key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
+```
+<!-- bridge-docs:end mcp -->
+
+<!-- bridge-docs:begin network -->
+## HTTP dispatch
+
+Normal routes check Host and Origin. A principal must match the selected profile. The Desktop relay has its own guard.
+
+An unsupported path returns 404. Reinitialize an expired MCP session. Honor retry delays on quota and rate refusals.
+
+| Gateway setting | Range |
+| --- | --- |
+| `port` | `(1024, 65535)` |
+| `workerMax` | `(1, 64)` |
+| `workerSpares` | `(0, 4)` |
+| `maxBodyMiB` | `(1, 256)` |
+| `rateLimitPerMinute` | `(1, 6000)` |
+
+| Server limit | Default |
+| --- | --- |
+| `DEFAULT_MAX_CONCURRENT` | `32` |
+| `DEFAULT_RATE_LIMIT_PER_MIN` | `600` |
+| `MAX_BODY_BYTES` | `67108864` |
+| `DEFAULT_SOCKET_TIMEOUT` | `15.0` |
+| `DEFAULT_SSE_KEEPALIVE_SECONDS` | `10.0` |
+| `SSE_SOCKET_TIMEOUT` | `300.0` |
+| `WORKER_TOOL_DEADLINE_S` | `7200.0` |
+| `WORKER_TURN_TIMEOUT_S` | `14400.0` |
+
+| Method | Path | Access | Behavior |
+| --- | --- | --- | --- |
+| `GET` | `/healthz` | `public` | `Public liveness, managed and challenge fields conditional` |
+| `GET` | `/readyz` | `principal` | `Local readiness snapshot` |
+| `GET` | `/mcp` | `principal` | `Probe only. 405 with Allow POST, DELETE or 404 for an unknown session` |
+| `POST` | `/mcp` | `principal` | `JSON-RPC, optional session and SSE progress` |
+| `DELETE` | `/mcp` | `principal` | `End matching session with 202 or fail with 404` |
+| `GET` | `/v1/models` | `principal` | `Catalog` |
+| `GET` | `/v1/codex/models` | `principal` | `Native picker` |
+| `GET` | `/v1/codex/models/all` | `principal` | `Force hidden models visible` |
+| `GET` | `/v1/codex/usage` | `principal` | `Codex usage view` |
+| `GET` | `/v1/analytics` | `principal` | `Ledger rollup` |
+| `GET` | `/v1/quota` | `principal` | `Quota snapshot` |
+| `GET` | `/v1/projects` | `principal` | `Session list` |
+| `GET` | `/v1/projects/{id}` | `principal` | `Project status` |
+| `POST` | `/v1/projects/fanout` | `principal` | `Fanout` |
+| `POST` | `/v1/projects/{id}/turns` | `principal` | `Project turn` |
+| `POST` | `/v1/chat/completions` | `principal` | `Chat JSON or stream` |
+| `POST` | `/v1/responses` | `principal` | `Responses JSON or stream` |
+| `ANY` | `/backend-api/*` | `Desktop` | `Optional loopback relay before method lookup. Reject CONNECT and upgrades.` |
+| `GET` | `/backend-api/wham/usage` | `Desktop` | `Add the Dot estimate when the signed-in relay is available.` |
+
+## Service dependencies
+
+| Verb | Endpoint | Source |
+| --- | --- | --- |
+| `GET` | `/tbo` | `backend.py wire.py` |
+| `GET` | `/tbo/primary` | `backend.py wire.py` |
+| `GET` | `/tbo/{dot}` | `backend.py wire.py` |
+| `GET` | `/tbo/{dot}/messaging-room` | `backend.py wire.py` |
+| `GET` | `/tbo/{dot}/threads` | `backend.py wire.py` |
+| `GET` | `/tbo/by-thread/{thread}` | `backend.py wire.py` |
+| `GET` | `/tbo/{dot}/root-thread` | `backend.py wire.py` |
+| `POST` | `/tbo/start_dot_thread/{dot}` | `backend.py wire.py` |
+| `GET` | `/tbo/{dot}/computers` | `backend.py wire.py` |
+| `GET` | `/wham/usage` | `backend.py wire.py` |
+| `GET` | `/wham/models` | `backend.py wire.py` |
+| `GET` | `/wham/usage/plan_limit_history` | `backend.py wire.py` |
+| `GET` | `/wham/usage/daily-token-usage-breakdown` | `backend.py wire.py` |
+| `GET` | `/wham/usage/daily-workspace-user-token-usage-breakdown` | `backend.py wire.py` |
+| `GET` | `/wham/rate-limit-reset-credits` | `backend.py wire.py` |
+| `POST` | `/wham/usage/thread_usage/query_v2` | `backend.py wire.py` |
+| `GET` | `/accounts/check/v5` | `backend.py wire.py` |
+| `POST` | `/messaging/dots/{dot}/dm` | `backend.py` |
+| `GET` | `/messaging/rooms/{room}` | `backend.py` |
+| `GET` | `/messaging/rooms/{room}/messages` | `backend.py` |
+| `POST` | `/messaging/rooms/{room}/messages` | `backend.py wire.py` |
+| `POST` | `/messaging/rooms/{room}/live` | `backend.py wire.py` |
+| `POST` | `/messaging/rooms/{room}/aeon/prepare` | `backend.py wire.py` |
+| `GET` | `/celsius/ws/user` | `backend.py wire.py` |
+| `POST` | `/messaging/rooms/{room}/read` | `backend.py` |
+| `POST` | `/messaging/rooms/{room}/messages/{message}/reactions` | `backend.py` |
+| `DELETE` | `/messaging/rooms/{room}/messages/{message}/reactions` | `backend.py` |
+| `POST` | `/messaging/rooms/{room}/files/uploads` | `backend.py` |
+| `POST` | `/messaging/rooms/{room}/files/uploads/{upload}/complete` | `backend.py` |
+| `GET` | `/messaging/rooms/{room}/files/{file}` | `backend.py` |
+| `GET` | `/messaging/rooms/{room}/messages/{message}/elicitation` | `backend.py` |
+| `POST` | `/messaging/rooms/{room}/messages/{message}/elicitation/response` | `backend.py` |
+| `POST` | `/tbo/{dot}/computers/{env}/{connect,connect-and-replace,disconnect}` | `backend.py` |
+| `GET` | `/tbo/{dot}/environment/status` | `backend.py` |
+| `POST` | `/tbo/{dot}/environment/{wake,recreate}` | `backend.py` |
+| `POST` | `/tbo/{dot}/runtime/{pause,resume}` | `backend.py` |
+| `GET` | `/tbo/{dot}/automations` | `backend.py` |
+| `POST` | `/tbo/{dot}/automations/{set_status,remove}` | `backend.py` |
+| `GET` | `/tbo/{dot}/activity/topics` | `backend.py` |
+| `GET` | `/tbo/{dot}/activity/topics/{topic}/items` | `backend.py` |
+| `GET` | `/tbo/{dot}/plugins/installed` | `backend.py` |
+| `POST` | `auth.openai.com/oauth/token` | `auth.py` |
+| `POST` | `codex-cloud-backend.chatgpt.com/grpc` | `wire.py asb.py` |
+| `POST` | `api.tailscale.com/api/v2/oauth/token` | `tailnet_worker.py` |
+| `POST` | `api.tailscale.com/api/v2/tailnet/-/keys` | `tailnet_worker.py` |
+| `DELETE` | `api.tailscale.com/api/v2/tailnet/-/keys/{id}` | `tailnet_worker.py` |
+| `GET` | `api.tailscale.com/api/v2/device/{id}` | `tailnet_worker.py` |
+| `DELETE` | `api.tailscale.com/api/v2/device/{id}` | `tailnet_worker.py` |
+| `GET` | `api.tailscale.com/api/v2/tailnet/-/devices?fields=all` | `tailnet_worker.py` |
+| `GET` | `controlplane.tailscale.com/key?v=130` | `tailnet_worker.py` |
+| `GET` | `raw.githubusercontent.com/PodUtils/pods/{commit}/scripts/tailbridge` | `tailnet_worker.py` |
+| `GET` | `raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json` | `pricing.py` |
+| `POST` | `{--url}` | `mcp_probe.py` |
+| `ANY` | `{desktop-upstream}/{suffix}` | `desktop_proxy.py` |
+
+## Wire overrides
+
+| Section | Keys or default |
+| --- | --- |
+| `asb.add_user_message_fields` | `['approval_policy', 'config', 'developer_instructions', 'environments', 'mode', 'output_schema', 'sandbox_policy', 'summary', 'turn_context', 'turn_trigger']` |
+| `asb.admission_outcomes` | `['ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_DENIED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_QUEUED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_REFUSED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_REJECTED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STARTED', 'ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STEERED']` |
+| `asb.base_url` | `https://codex-cloud-backend.chatgpt.com/grpc` |
+| `asb.enums` | `['ADD_USER_MESSAGE_REQUEST_MODE_QUEUE', 'ADD_USER_MESSAGE_REQUEST_MODE_START_IF_IDLE', 'ADD_USER_MESSAGE_REQUEST_MODE_STEER', 'ASK_FOR_APPROVAL_STRING_NEVER', 'ASK_FOR_APPROVAL_STRING_ON_REQUEST', 'REASONING_SUMMARY_STRING2_NONE', 'REASONING_SUMMARY_STRING_AUTO', 'REASONING_SUMMARY_STRING_CONCISE', 'REASONING_SUMMARY_STRING_DETAILED', 'SANDBOX_MODE_DANGER_FULL_ACCESS', 'SANDBOX_MODE_READ_ONLY']` |
+| `asb.headers` | `['account_id', 'fedramp', 'originator', 'product_sku']` |
+| `asb.ignored_notifications` | `('threadStatusChanged', 'threadEnvironmentConnected', 'turnModerationMetadata', 'mcpServerStartupStatusUpdated', 'serverRequestResolved', 'itemReasoningSummaryPartAdded', 'itemReasoningTextDelta', 'itemCommandExecutionOutputDelta', 'threadSettingsUpdated', 'threadStarted', 'threadNameUpdated', 'accountRateLimitsUpdated', 'turnDiffUpdated', 'turnPlanUpdated', 'itemPlanDelta', 'warning', 'configWarning', 'deprecationNotice', 'guardianWarning', 'hookStarted', 'hookCompleted', 'modelVerification', 'modelSafetyBufferingUpdated', 'threadCompacted')` |
+| `asb.method_prefix` | `/oaiproto.codex_app_server_backend.` |
+| `asb.methods` | `['ADD_USER_MESSAGE', 'ARCHIVE_THREAD', 'ATTACH', 'EXECUTE_COMMAND', 'FORK', 'GET_THREAD_EXECUTION_STATE', 'INTERRUPT_TURN', 'LIST_ITEMS', 'LIST_MODELS', 'LIST_THREADS', 'LIST_TURNS', 'PREWARM', 'READ_ADMISSION_POLICY', 'READ_DIRECTORY', 'READ_ENVIRONMENT_INFO', 'READ_ENVIRONMENT_STATUSES', 'READ_FILE', 'READ_RATE_LIMITS', 'READ_THREAD', 'RESPOND_SERVER_REQUEST', 'RESUME', 'UPDATE_CONFIG', 'UPDATE_THREAD_SETTINGS', 'WRITE_FILE']` |
+| `asb.notifications` | `['error', 'itemAgentMessageDelta', 'itemCompleted', 'itemReasoningSummaryTextDelta', 'itemStarted', 'modelRerouted', 'rawResponseItemCompleted', 'threadArchived', 'threadClosed', 'threadDeleted', 'threadTokenUsageUpdated', 'turnCompleted', 'turnStarted']` |
+| `asb.originator` | `Codex Desktop` |
+| `asb.prewarm_label_fields` | `['client_metadata', 'product_metadata', 'service_name']` |
+| `asb.product_sku` | `codex` |
+| `asb.server_requests` | `['itemToolCall']` |
+| `asb.turn_statuses` | `['CANCELLED', 'COMPLETED', 'FAILED', 'INTERRUPTED', 'IN_PROGRESS', 'TURN_STATUS_CANCELLED', 'TURN_STATUS_COMPLETED', 'TURN_STATUS_FAILED', 'TURN_STATUS_INTERRUPTED', 'TURN_STATUS_IN_PROGRESS']` |
+| `asb.unsupported_server_requests` | `('itemCommandExecutionRequestApproval', 'itemFileChangeRequestApproval', 'itemToolRequestUserInput', 'mcpServerElicitationRequest', 'itemPermissionsRequestApproval', 'accountChatgptAuthTokensRefresh', 'attestationGenerate', 'currentTimeRead', 'applyPatchApproval', 'execCommandApproval')` |
+| `backend.base_url` | `https://chatgpt.com/backend-api` |
+| `backend.dot_fields` | `['id', 'primary', 'room', 'root_thread', 'scope']` |
+| `backend.headers` | `['account_id']` |
+| `backend.paths` | `['accounts_check', 'daily_token_usage', 'daily_workspace_usage', 'dot', 'dot_by_thread', 'dot_computers', 'dot_room', 'dot_root_thread', 'dot_threads', 'dots', 'models', 'plan_limit_history', 'primary_dot', 'reset_credits', 'start_dot_thread', 'thread_usage', 'usage']` |
+| `backend.room_headers` | `['client_version', 'expected_account', 'thread_route']` |
+| `backend.room_message_fields` | `['author', 'created_at', 'deleted_at', 'id', 'metadata', 'request_id', 'turn_trigger', 'updated_at']` |
+| `backend.room_paths` | `['live', 'messages', 'prepare', 'ws_url']` |
+| `backend.room_send_fields` | `['attachments', 'content', 'idempotency_token', 'reply_message_id', 'reply_target', 'reply_to', 'request_id', 'text', 'timezone_offset_min']` |
+| `cloud.managed_cwd` | `/workspace` |
+| `cloud.managed_environment_config_id` | `asenvcfg_base` |
+| `limits.extra_efforts` | `()` |
+| `limits.max_context_window` | `None` |
+| `worker.source_originators` | `()` |
+| `ws.event_aliases` | `[]` |
+| `ws.live_fields` | `['code', 'is_active', 'is_throttled', 'revision', 'stream_state', 'subscription_id', 'threads', 'turn_id', 'turn_status']` |
+| `ws.topics` | `['messaging', 'room_live_prefix']` |
+
+| ASB method |
+| --- |
+| `DiscoveryService/ListModels` |
+| `DiscoveryService/ReadAccountRateLimits` |
+| `EnvironmentConfigService/ApproveConfigDraft` |
+| `EnvironmentConfigService/BeginConfigDraftApproval` |
+| `EnvironmentConfigService/BeginOnboardingDraftApproval` |
+| `EnvironmentConfigService/CompleteConfigDraftApproval` |
+| `EnvironmentConfigService/CreateConfig` |
+| `EnvironmentConfigService/CreateOnboardingDraft` |
+| `EnvironmentConfigService/DiscardConfigDraft` |
+| `EnvironmentConfigService/DiscardOnboardingDraft` |
+| `EnvironmentConfigService/ListConfigs` |
+| `EnvironmentConfigService/ReadConfig` |
+| `EnvironmentConfigService/ReadOnboardingDraft` |
+| `EnvironmentConfigService/UpdateConfigDraft` |
+| `EnvironmentService/ExecuteCommand` |
+| `EnvironmentService/ListSkills` |
+| `EnvironmentService/ReadDirectory` |
+| `EnvironmentService/ReadEnvironmentInfo` |
+| `EnvironmentService/ReadEnvironmentOperation` |
+| `EnvironmentService/ReadEnvironmentSpec` |
+| `EnvironmentService/ReadEnvironmentStatuses` |
+| `EnvironmentService/ReadFile` |
+| `EnvironmentService/WriteFile` |
+| `ThreadService/AddUserMessage` |
+| `ThreadService/ArchiveThread` |
+| `ThreadService/Attach` |
+| `ThreadService/DotBridgeCanaryNoSuchMethod` |
+| `ThreadService/Fork` |
+| `ThreadService/ForkThread` |
+| `ThreadService/GetThreadExecutionState` |
+| `ThreadService/InterruptTurn` |
+| `ThreadService/ListItems` |
+| `ThreadService/ListThreads` |
+| `ThreadService/ListTurns` |
+| `ThreadService/Prewarm` |
+| `ThreadService/ReadThread` |
+| `ThreadService/ReadThreadAdmissionPolicy` |
+| `ThreadService/RespondServerRequest` |
+| `ThreadService/Resume` |
+| `ThreadService/UpdateConfig` |
+| `ThreadService/UpdateThreadSettings` |
+
+## Feature selection
+
+| Area | Control | Source |
+| --- | --- | --- |
+| `Identity and distribution` | `Explicit home, registry or profile` | `cli profiles` |
+| `Identity and distribution` | `Cross-profile permission` | `cli` |
+| `Identity and distribution` | `Direct OAuth fallback` | `cli auth` |
+| `Identity and distribution` | `Backend and version overrides` | `cli gateway` |
+| `Identity and distribution` | `Wire mapping and override path` | `wire` |
+| `Identity and distribution` | `Codex multi-home MCP installation and removal` | `cli install_mcp` |
+| `Identity and distribution` | `Required startup override` | `install_mcp` |
+| `Identity and distribution` | `Claude Code and scoped entries` | `hosts` |
+| `Identity and distribution` | `Claude Desktop Chat install` | `hosts` |
+| `Identity and distribution` | `Explicit skill installation and force replacement` | `hosts` |
+| `Identity and distribution` | `Skill link detachment or uninstall` | `hosts` |
+| `Identity and distribution` | `Remote SSH plan plus local preparation` | `remote_mcp` |
+| `Identity and distribution` | `Remote helper authentication and dedicated home` | `remote_mcp` |
+| `MCP and worker lifecycle` | `Full tool set` | `cli mcp_stdio` |
+| `MCP and worker lifecycle` | `Legacy HTTP set` | `cli mcp_stdio` |
+| `MCP and worker lifecycle` | `Extended personal fields` | `redaction` |
+| `MCP and worker lifecycle` | `Disable file tools on stdio` | `cli` |
+| `MCP and worker lifecycle` | `Disable destructive tools on stdio` | `cli` |
+| `MCP and worker lifecycle` | `Allow gated mutations on HTTP` | `cli mcp_stdio` |
+| `MCP and worker lifecycle` | `HTTP file root and workspace reads` | `mcp_stdio cli` |
+| `MCP and worker lifecycle` | `Stdio workspace write permission` | `cli agents` |
+| `MCP and worker lifecycle` | `Agent local result paths and extraction` | `agents` |
+| `MCP and worker lifecycle` | `HTTP inline-only return or explicit result root` | `mcp_stdio` |
+| `MCP and worker lifecycle` | `File input and managed staging` | `agents input_files` |
+| `MCP and worker lifecycle` | `Batch assignments with settings` | `agents` |
+| `MCP and worker lifecycle` | `Replay via request key` | `agents` |
+| `MCP and worker lifecycle` | `Wait controls, progress and partial collection` | `agents` |
+| `MCP and worker lifecycle` | `Adoption and close recovery` | `agents` |
+| `MCP and worker lifecycle` | `Interrupt and queued follow-up` | `agents` |
+| `MCP and worker lifecycle` | `Force capability refresh` | `agents` |
+| `Visibility of credentials and routing` | `Codex credits with explicit subagent selection` | `agents cli sessions` |
+| `Visibility of credentials and routing` | `Force room, worker or subagent route and header override` | `cli provider_bridge` |
+| `Visibility of credentials and routing` | `Room fallback selection` | `gateway cli` |
+| `Visibility of credentials and routing` | `Model aliases, exact and prefix` | `model_aliases` |
+| `Visibility of credentials and routing` | `Model, effort, tier and context controls` | `cli agents` |
+| `Visibility of credentials and routing` | `Default fork seeding overrides` | `worker_plane cli` |
+| `Visibility of credentials and routing` | `Custom strategy order and direct source` | `worker_plane` |
+| `Visibility of credentials and routing` | `Prewarm as direct worker` | `worker_plane` |
+| `Visibility of credentials and routing` | `Reserved worker_tool_create attempt` | `worker_plane` |
+| `Visibility of credentials and routing` | `Worker-native subagents` | `worker_plane gateway` |
+| `Visibility of credentials and routing` | `Warm spares` | `worker_plane` |
+| `Visibility of credentials and routing` | `Redundant turn fields` | `worker_plane` |
+| `Visibility of credentials and routing` | `Fork limit` | `worker_plane` |
+| `Visibility of credentials and routing` | `Worker probe and registry cleanup` | `worker_plane` |
+| `Visibility of credentials and routing` | `Raw worker or configuration identifiers` | `cli` |
+| `Managed cloud and tailnet` | `Managed worker with queue and slot release` | `agents` |
+| `Managed cloud and tailnet` | `Write permission` | `cloud_env agents` |
+| `Managed cloud and tailnet` | `Gateway sandbox network opt-in` | `cli cloud_env` |
+| `Managed cloud and tailnet` | `Offline configuration selection and verification` | `cloud_worker_env` |
+| `Managed cloud and tailnet` | `Managed configuration override and selection` | `cloud_worker_env cli` |
+| `Managed cloud and tailnet` | `Online configuration create, update and snapshot` | `cloud_worker_env` |
+| `Managed cloud and tailnet` | `Render script or start skill offline` | `cli` |
+| `Managed cloud and tailnet` | `Managed setup checks` | `cloud_worker_env` |
+| `Managed cloud and tailnet` | `Cloud session start and status` | `session-start.sh` |
+| `Managed cloud and tailnet` | `Rootbox and worker package install` | `rootbox userland.sh` |
+| `Managed cloud and tailnet` | `PC read-only worker root` | `cloud_env` |
+| `Managed cloud and tailnet` | `Environment header override` | `cli provider_bridge` |
+| `Managed cloud and tailnet` | `Direct worker environment commands` | `cli env_access` |
+| `Managed cloud and tailnet` | `Direct Dot workspace` | `cli` |
+| `Managed cloud and tailnet` | `PC status and info only` | `env_access` |
+| `Managed cloud and tailnet` | `Split file transfers and explicit replacement` | `env_access cli` |
+| `Managed cloud and tailnet` | `Tailnet at spawn` | `agents` |
+| `Managed cloud and tailnet` | `Manual tailnet join` | `tailnet_worker` |
+| `Managed cloud and tailnet` | `Live tailnet health` | `tailnet_worker` |
+| `Managed cloud and tailnet` | `Tailnet SSH` | `tailnet_worker` |
+| `Managed cloud and tailnet` | `Tailnet SCP colon operand` | `tailnet_worker` |
+| `Managed cloud and tailnet` | `Leave or reap orphan nodes, including preview` | `tailnet_worker` |
+| `Managed cloud and tailnet` | `Relay, tag, pin and stock DERP overrides` | `tailnet_worker` |
+| `Provider and gateway` | `Loopback managed service, saved configuration and rotation` | `gateway` |
+| `Provider and gateway` | `Owner-only status and conditional stop` | `gateway` |
+| `Provider and gateway` | `Custom HTTP listen host, principal mapping and Host allowlist` | `cli` |
+| `Provider and gateway` | `Custom provider, endpoints, auth and default selection` | `cli install_mcp` |
+| `Provider and gateway` | `Signed-in mode and own credential alternative` | `cli PS` |
+| `Provider and gateway` | `Experimental Desktop relay` | `desktop_proxy gateway` |
+| `Provider and gateway` | `Cloud model exposure` | `cli` |
+| `Provider and gateway` | `Hidden model exposure` | `cli` |
+| `Provider and gateway` | `Max models opt-out` | `cli` |
+| `Provider and gateway` | `Local catalog pin or opt-out` | `cli` |
+| `Provider and gateway` | `Usage URL override and opt-out` | `cli` |
+| `Provider and gateway` | `Standard window` | `cli` |
+| `Provider and gateway` | `Reasoning summary suppression` | `cli` |
+| `Provider and gateway` | `Request logging and timing controls` | `cli` |
+| `Provider and gateway` | `SSE streaming and keep-alive comments` | `http_server` |
+| `Operations, rooms and projects` | `Direct messages, replies and file attachments` | `cli` |
+| `Operations, rooms and projects` | `Reactions and read receipts` | `cli` |
+| `Operations, rooms and projects` | `Elicitation response` | `cli` |
+| `Operations, rooms and projects` | `Thread creation, computer and runtime actions` | `cli` |
+| `Operations, rooms and projects` | `Automation, topic and plugin inspection` | `cli` |
+| `Operations, rooms and projects` | `Room preparation and timing` | `backend delegate` |
+| `Operations, rooms and projects` | `Background one-shot jobs` | `async_cli` |
+| `Operations, rooms and projects` | `Persistent project subagent or ephemeral work` | `sessions` |
+| `Operations, rooms and projects` | `Project callbacks, fanout and workspace mode` | `sessions` |
+| `Operations, rooms and projects` | `Skip remote archive on reset or collection` | `cli` |
+| `Operations, rooms and projects` | `Danger sandbox override` | `cli` |
+| `Operations, rooms and projects` | `Supervised project run and recovery` | `mcp_stdio` |
+| `Operations, rooms and projects` | `Podman workspace execution` | `workspace workspace_exec` |
+| `Operations, rooms and projects` | `Watch relay and thread routing` | `cli` |
+| `Operations, rooms and projects` | `ACP sessions and optional subagent mode` | `acp cli` |
+| `Operations, rooms and projects` | `Recorder intercept, proxy and read-only controls` | `exec_wrapper exec_recorder` |
+| `Operations, rooms and projects` | `Command denial patterns and local control` | `cli exec_proxy` |
+| `Operations, rooms and projects` | `Claude and multi-profile usage sources` | `cli usage_sources` |
+| `Operations, rooms and projects` | `Price overrides, offline and refresh` | `pricing cli` |
+| `Operations, rooms and projects` | `Usage server panels, raw and quota extensions` | `cli` |
+| `Operations, rooms and projects` | `Analytics rollups and history` | `cli` |
+| `Operations, rooms and projects` | `Codex JSON events and log review` | `cli` |
+| `Operations, rooms and projects` | `MCP handshake and live worker probe` | `cli` |
+| `Operations, rooms and projects` | `Contract canary` | `cli` |
+| `Operations, rooms and projects` | `Live acceptance by client` | `acceptance cli` |
+| `Profile workflows` | `Profile aliases, app data and home customization` | `PS` |
+| `Profile workflows` | `Shared home or re-isolate` | `PS` |
+| `Profile workflows` | `Inherit, scrub or overlay app environment` | `PS` |
+| `Profile workflows` | `Application path, argument lists and direct launch` | `PS` |
+| `Profile workflows` | `Elevated or restarted launch` | `PS` |
+| `Profile workflows` | `Skip launch setup once or persistently` | `PS` |
+| `Profile workflows` | `Bypass post-launch check with -NoVerify` | `PS` |
+| `Profile workflows` | `Force stop and recoverable purge` | `PS` |
+| `Profile workflows` | `Seed inclusion and overwrite` | `PS` |
+| `Profile workflows` | `Shortcuts, location, all or removal` | `PS` |
+| `Profile workflows` | `Discover and register` | `PS` |
+| `Profile workflows` | `Registry editing, backup and restore` | `PS` |
+| `Profile workflows` | `Alternate registry and installation destination` | `PS` |
+| `Profile workflows` | `Install selection and preview` | `PS` |
+| `Profile workflows` | `Shell profile alias and completion` | `PS` |
+| `Profile workflows` | `Backend selector, suppress restart, signed-in or own credential` | `PS` |
+| `Profile workflows` | `Per-profile setup, default delegation effort and gateway settings` | `PS` |
+<!-- bridge-docs:end network -->
+
+<!-- bridge-docs:begin state -->
+## Environment and child processes
+
+These names include process inputs and child handoffs. Never print credential values. Explicit gateway arguments take precedence.
+
+The gateway translates `{'DOT_BRIDGE_MODEL': 'default_model', 'DOT_BRIDGE_CONTEXT_WINDOW': 'default_context_window', 'DOT_BRIDGE_CODEX_BIN': 'codex_bin'}`.
+
+The gateway passes selected settings through `{'codex_cli_version': 'DOT_BRIDGE_CODEX_CLI_VERSION', 'desktop_version': 'DOT_BRIDGE_CODEX_DESKTOP_VERSION', 'client_version': 'DOT_BRIDGE_OAI_CLIENT_VERSION', 'base_url': 'DOT_BRIDGE_BASE_URL', 'asb_url': 'DOT_BRIDGE_ASB_URL', 'worker_spares': 'DOT_BRIDGE_WORKER_SPARES', 'worker_subagents': 'DOT_BRIDGE_WORKER_SUBAGENTS'}`.
+
+It removes other bridge variables before setting the managed instance. The child receives the selected home.
+
+| Name | Reader | Purpose | Sensitive |
+| --- | --- | --- | --- |
+| `ALLUSERSPROFILE` | `PS` | `Clean mode session copy as ALLUSERSPROFILE` | `False` |
+| `APPDATA` | `PS` | `Path protection / Clean mode session copy as APPDATA` | `False` |
+| `BRIDGE_PROFILE_DIR` | `acceptance` | `Internal acceptance probe` | `False` |
+| `BRIDGE_PROFILE_SCRIPT` | `acceptance` | `Internal acceptance probe` | `False` |
+| `CG_PROFILES_CONFIG` | `profiles, PS` | `Registry override` | `False` |
+| `CG_PROFILE_BRIDGE` | `distribution` | `Pin the bridge launcher for the profile shim` | `False` |
+| `CG_PROFILE_PROBE_PIDS` | `PS` | `Internal console probe` | `False` |
+| `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
+| `CLAUDE_CONFIG_DIR` | `hosts, usage_sources` | `Config, skills and usage` | `False` |
+| `CLIENTNAME` | `PS` | `Clean mode session copy as CLIENTNAME` | `False` |
+| `CODEX_ELECTRON_RESOURCES_PATH` | `runtime_env` | `Codex resources discovery` | `False` |
+| `CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE` | `exec_wrapper` | `Wrapper lifetime` | `False` |
+| `CODEX_HOME` | `profiles, wire, cloud_env` | `Profile resolution and home guard` | `False` |
+| `CODEX_THREAD_ID` | `exec_store` | `Process discovery by tag` | `False` |
+| `CODEX_TOOL_CALL_ID` | `exec_store` | `Process discovery by tag` | `False` |
+| `CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH` | `runtime_env` | `Avoid selecting the wrapper as Codex` | `False` |
+| `COMMONPROGRAMFILES` | `PS` | `Clean mode session copy as CommonProgramFiles` | `False` |
+| `COMMONPROGRAMFILES(X86)` | `PS` | `Clean mode session copy as CommonProgramFiles(x86)` | `False` |
+| `COMMONPROGRAMW6432` | `PS` | `Clean mode session copy as CommonProgramW6432` | `False` |
+| `COMPUTERNAME` | `PS` | `Clean mode session copy as COMPUTERNAME` | `False` |
+| `COMSPEC` | `gateway` | `Windows child fallback` | `False` |
+| `CURL_CA_BUNDLE` | `install.sh` | `Worker CA fallback` | `False` |
+| `CW_APT` | `userland.sh` | `Worker setup input or internal facts / Worker setup input or internal facts` | `False` |
+| `CW_AS_ROOT` | `userland.sh` | `Worker setup input or internal facts / Worker setup input or internal facts` | `False` |
+| `CW_DIR` | `userland.sh` | `Worker setup input or internal facts` | `False` |
+| `CW_DONE` | `userland.sh` | `Worker setup input or internal facts` | `False` |
+| `CW_FAILED` | `userland.sh` | `Worker setup input or internal facts` | `False` |
+| `CW_FINISHED` | `userland.sh` | `Worker setup input or internal facts` | `False` |
+| `CW_SETUP_UID` | `userland.sh` | `Worker setup input or internal facts / Worker setup input or internal facts` | `False` |
+| `CW_SKILL_DIRS` | `userland.sh` | `Worker setup input or internal facts / Worker setup input or internal facts` | `False` |
+| `CW_STARTED` | `userland.sh` | `Worker setup input or internal facts / Worker setup input or internal facts` | `False` |
+| `CW_SUDO` | `userland.sh` | `Worker setup input or internal facts / Worker setup input or internal facts` | `False` |
+| `CW_SYSTEM_FAILED` | `userland.sh` | `Worker setup input or internal facts / Worker setup input or internal facts` | `False` |
+| `CW_TB_PIN` | `userland.sh` | `Worker setup input or internal facts` | `False` |
+| `CW_TB_STATE` | `userland.sh` | `Worker setup input or internal facts` | `False` |
+| `CW_UID` | `userland.sh` | `Worker setup input or internal facts` | `False` |
+| `CW_USER` | `userland.sh` | `Worker setup input or internal facts` | `False` |
+| `CW_V_CARGO` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_CMAKE` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_DOCKER` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_FD` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_GCC` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_GO` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_JQ` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_NINJA` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_NODE` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_PYTHON` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_RG` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_RUST` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_SHELLCHECK` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_SOAR` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_TMUX` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_UV` | `userland.sh` | `Export for setup facts` | `False` |
+| `CW_V_YQ` | `userland.sh` | `Export for setup facts` | `False` |
+| `DOT_BRIDGE_ASB_URL` | `asb, gateway` | `ASB base override` | `False` |
+| `DOT_BRIDGE_BASE_URL` | `backend, gateway` | `Room backend base` | `False` |
+| `DOT_BRIDGE_CLOUD_ENV_CONFIG` | `cloud_worker_env` | `Online selection before saved choice, wire and named config` | `False` |
+| `DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE` | `cloud_worker_env` | `Owned offline selection by name or ID` | `False` |
+| `DOT_BRIDGE_CODEX_BIN` | `runtime_env, gateway` | `Codex executable override` | `False` |
+| `DOT_BRIDGE_CODEX_CLI_VERSION` | `runtime_env, contract, gateway` | `CLI version override` | `False` |
+| `DOT_BRIDGE_CODEX_DESKTOP_VERSION` | `runtime_env, gateway` | `Desktop version override` | `False` |
+| `DOT_BRIDGE_CONTEXT_WINDOW` | `asb, analytics, gateway` | `Context size or default, otherwise model maximum where supported` | `False` |
+| `DOT_BRIDGE_CYGPATH` | `msys_paths, dot_bridge` | `MSYS helper path passed by launcher` | `False` |
+| `DOT_BRIDGE_DEFAULT_EFFORT` | `agents, acceptance` | `Agent fallback before catalog when no explicit server effort. Acceptance also reads configured env` | `False` |
+| `DOT_BRIDGE_ENV_SYNC_FAILED` | `dot_bridge.ps1, dot_bridge, dot_bridge.cmd` | `Internal saved and restored sentinel. Launchers set it on sync failure` | `False` |
+| `DOT_BRIDGE_EXEC_LOG_DIR` | `exec_recorder` | `Unpinned recorder only. A resolved home takes precedence` | `False` |
+| `DOT_BRIDGE_FANOUT_JITTER_MS` | `sessions` | `Fanout delay, 200 ms, constrained to 0..5000` | `False` |
+| `DOT_BRIDGE_FORK_CONCURRENCY` | `worker_plane` | `Cross-process creation limit, 2, valid 1..8` | `False` |
+| `DOT_BRIDGE_FORK_SEED` | `worker_plane` | `Missing source policy, auto then explicit alternatives` | `False` |
+| `DOT_BRIDGE_HTTP_TOKEN` | `cli, acceptance` | `Gateway or probe credential input. Remote helper reads its private file instead` | `True` |
+| `DOT_BRIDGE_LEAD_EFFORT` | `supervise` | `Lead override before general effort` | `False` |
+| `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
+| `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
+| `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
+| `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge` | `Path conversion marker` | `False` |
+| `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |
+| `DOT_BRIDGE_PC_ROOT` | `cli` | `Read-only PC root` | `False` |
+| `DOT_BRIDGE_PODMAN` | `workspace, mcp_stdio, supervise_protocol` | `Enable sandbox tests with 1` | `False` |
+| `DOT_BRIDGE_PODMAN_DISTRO` | `workspace_exec` | `Windows distribution, podman-machine-default` | `False` |
+| `DOT_BRIDGE_PODMAN_IMAGE` | `workspace_exec` | `Image, localhost/dot-python:1` | `False` |
+| `DOT_BRIDGE_PODMAN_PYTHONPATH` | `workspace_exec` | `Sandbox Python path, /work/src` | `False` |
+| `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | `delegate` | `Room lock, 2 s, clamp 0..30` | `False` |
+| `DOT_BRIDGE_ROOM_PREPARE` | `backend` | `Opt-in prepare request` | `False` |
+| `DOT_BRIDGE_ROOM_QUIET_SECONDS` | `delegate, ws` | `Quiet period, 6 s, clamp 0..120` | `False` |
+| `DOT_BRIDGE_SSH` | `tailnet_worker` | `SSH executable. SCP is a sibling` | `False` |
+| `DOT_BRIDGE_SUPERVISE_EFFORT` | `supervise` | `Lead and worker fallback before medium` | `False` |
+| `DOT_BRIDGE_TAILBRIDGE_COMMIT` | `tailnet_worker` | `Paired full revision override` | `False` |
+| `DOT_BRIDGE_TAILBRIDGE_SHA256` | `tailnet_worker` | `Paired digest override` | `False` |
+| `DOT_BRIDGE_TAILSCALE_CLI` | `tailnet_worker` | `PC client path` | `False` |
+| `DOT_BRIDGE_TASKS_ROOT` | `workspace_exec` | `Podman store, ~/.local/share/dot-tasks` | `False` |
+| `DOT_BRIDGE_TS_CONTROL_RELAY` | `tailnet_worker, userland.sh` | `Relay override or off` | `False` |
+| `DOT_BRIDGE_TS_DERP_WS_STOCK` | `tailnet_worker` | `Stock relay mode, on` | `False` |
+| `DOT_BRIDGE_TS_OAUTH_FILE` | `tailnet_worker` | `OAuth file location, explicit CLI wins` | `True` |
+| `DOT_BRIDGE_TS_TAG` | `tailnet_worker` | `Tag selection, tag:dot-cloud-workers` | `False` |
+| `DOT_BRIDGE_UV_ARGS` | `dot_bridge.ps1` | `Internal argument channel for the launcher` | `False` |
+| `DOT_BRIDGE_WIRE_FILE` | `wire` | `Wire override path` | `False` |
+| `DOT_BRIDGE_WORKER_EFFORT` | `supervise` | `Worker override before general effort` | `False` |
+| `DOT_BRIDGE_WORKER_SPARES` | `worker_plane, gateway` | `Spare target, 1, range 0..4` | `False` |
+| `DOT_BRIDGE_WORKER_STRATEGIES` | `worker_plane` | `Comma-separated creation strategies` | `False` |
+| `DOT_BRIDGE_WORKER_SUBAGENTS` | `worker_plane, gateway` | `Native worker collaboration opt-in, default client` | `False` |
+| `DOT_BRIDGE_WORKER_TURN_REDUNDANCY` | `worker_plane` | `Redundant turn fields on 1` | `False` |
+| `DOT_BRIDGE_WORKSPACE_ROOT` | `cli, agents, mcp_stdio` | `Project callbacks and conditional supervision` | `False` |
+| `DOT_RECORDER_CODEX` | `runtime_env` | `Codex binary candidate` | `False` |
+| `DOT_RECORDER_DIR` | `exec_recorder` | `Legacy log directory` | `False` |
+| `DRIVERDATA` | `PS` | `Clean mode session copy as DriverData` | `False` |
+| `DTN_ID_HELPER` | `tailnet_worker` | `Helper recursion sentinel` | `False` |
+| `EDITOR` | `PS, env.sh` | `Fallback editor` | `False` |
+| `GOPATH` | `env.sh` | `Go workspace selection` | `False` |
+| `HOME` | `dot_bridge, workspace_exec, cloud_worker_env, tailnet_worker, env.sh, rootbox` | `Worker and launcher homes` | `False` |
+| `HOMEDRIVE` | `PS` | `Clean mode session copy as HOMEDRIVE` | `False` |
+| `HOMEPATH` | `PS` | `Clean mode session copy as HOMEPATH` | `False` |
+| `HTTPS_PROXY` | `rootbox` | `Proxy pass-through, literal case` | `False` |
+| `HTTP_PROXY` | `rootbox` | `Proxy pass-through, literal case` | `False` |
+| `LESS` | `env.sh` | `Pager settings` | `False` |
+| `LOCALAPPDATA` | `acceptance, log_review, PS` | `Packages, logs, executable lookup and protected paths / Clean mode session copy as LOCALAPPDATA` | `False` |
+| `LOGONSERVER` | `PS` | `Clean mode session copy as LOGONSERVER` | `False` |
+| `NO_COLOR` | `usage_table, PS` | `Output color` | `False` |
+| `NO_PROXY` | `rootbox` | `Proxy pass-through, literal case` | `False` |
+| `NPM_CONFIG_PREFIX` | `env.sh` | `Node prefix` | `False` |
+| `OS` | `dot_bridge.ps1` | `Windows_NT launcher branch` | `False` |
+| `PAGER` | `env.sh` | `Pager` | `False` |
+| `PATH` | `runtime_env, gateway, workspace_exec, dot_bridge.cmd, PS, env.sh, tailnet_worker` | `Discovery and child forwarding` | `False` |
+| `PATHEXT` | `gateway` | `Windows child fallback` | `False` |
+| `PROCESSOR_ARCHITECTURE` | `install.ps1` | `Windows architecture` | `False` |
+| `PROCESSOR_ARCHITEW6432` | `install.ps1` | `Native Windows architecture under emulation` | `False` |
+| `PROGRAMDATA` | `PS` | `Clean mode session copy as ProgramData` | `False` |
+| `PROGRAMFILES` | `runtime_env, PS` | `Installed application roots / Clean mode session copy as ProgramFiles` | `False` |
+| `PROGRAMFILES(X86)` | `PS` | `Clean mode session copy as ProgramFiles(x86)` | `False` |
+| `PROGRAMW6432` | `PS` | `Clean mode session copy as ProgramW6432` | `False` |
+| `PUBLIC` | `PS` | `Clean mode session copy as PUBLIC` | `False` |
+| `PWD` | `rootbox, workspace_exec` | `Shell working directory` | `False` |
+| `REQUESTS_CA_BUNDLE` | `install.sh` | `Worker CA fallback` | `False` |
+| `RUST_LOG` | `acceptance` | `Inherit or warn` | `False` |
+| `SESSIONNAME` | `PS` | `Clean mode session copy as SESSIONNAME` | `False` |
+| `SSL_CERT_FILE` | `install.sh, rootbox` | `Worker CA file` | `False` |
+| `SYSTEMDRIVE` | `PS` | `Clean mode session copy as SystemDrive` | `False` |
+| `SYSTEMROOT` | `workspace_exec, gateway, PS` | `Windows tools and child fallback / Clean mode session copy as SystemRoot` | `False` |
+| `TEMP` | `PS, gateway` | `Temporary path protection and fallback` | `False` |
+| `TMP` | `PS, gateway` | `Temporary path protection and fallback` | `False` |
+| `TMPDIR` | `workspace_exec` | `Child temporary files` | `False` |
+| `TZ` | `runtime_env` | `Time zone override` | `False` |
+| `USERDNSDOMAIN` | `PS` | `Clean mode session copy as USERDNSDOMAIN` | `False` |
+| `USERDOMAIN` | `PS` | `Clean mode session copy as USERDOMAIN` | `False` |
+| `USERDOMAIN_ROAMINGPROFILE` | `PS` | `Clean mode session copy as USERDOMAIN_ROAMINGPROFILE` | `False` |
+| `USERNAME` | `PS` | `Clean mode session copy as USERNAME` | `False` |
+| `USERPROFILE` | `dot_bridge.ps1, dot_bridge.cmd, PS` | `Home resolution / Clean mode session copy as USERPROFILE` | `False` |
+| `UV_OFFLINE` | `install_mcp` | `Forward if present` | `False` |
+| `UV_PROJECT_ENVIRONMENT` | `dot_bridge` | `Shared checkout UV environment` | `False` |
+| `UV_PYTHON_INSTALL_DIR` | `install_mcp` | `Forward if present` | `False` |
+| `VISUAL` | `PS` | `Preferred editor` | `False` |
+| `WINDIR` | `gateway, PS` | `Windows child fallback / Clean mode session copy as windir` | `False` |
+| `XDG_BIN_HOME` | `dot_bridge, dot_bridge.ps1, dot_bridge.cmd` | `uv lookup` | `False` |
+| `XDG_DATA_HOME` | `runtime_env` | `Private Codex installation on Unix` | `False` |
+| `XDG_RUNTIME_DIR` | `workspace_exec` | `Podman pass-through` | `False` |
+| `http_proxy` | `rootbox` | `Proxy pass-through, literal case` | `False` |
+| `https_proxy` | `rootbox` | `Proxy pass-through, literal case` | `False` |
+| `no_proxy` | `rootbox` | `Proxy pass-through, literal case` | `False` |
+
+## Files and ownership
+
+H means the Codex home. D means its `.dot_bridge` directory. U means the profile data folder. P means the registry sidecar.
+
+L means the launcher folder. A means Claude Code. R means the remote home. W means the worker home.
+
+F and J mean the worker state and share directories under `.local`. Braces and stars mark variable names.
+
+| Location | Scope | Owner | Use |
+| --- | --- | --- | --- |
+| `$PROFILE.CurrentUserAllHosts` | `Profile` | `PS` | `Managed alias and argument completion` |
+| `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
+| `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `Desktop logs` |
+| `--tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE` | `Tailnet` | `tailnet_worker` | `User-selected OAuth file` |
+| `--token-file or probe file` | `Managed gateway, remote plan and logs` | `cli` | `Server or probe credential input` |
+| `/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}` | `Worker installation` | `install.sh` | `Root branch` |
+| `/etc/profile.d/dot-bridge-cloud-worker.sh` | `Worker installation` | `install.sh` | `Root branch` |
+| `/etc/sudoers.d/90-dot-bridge-agent` | `Worker installation` | `install.sh` | `Root branch` |
+| `/tmp/.dtn-id-helper` | `Tailnet` | `tailnet_worker` | `Compatibility staging` |
+| `/tmp/dot-bridge-cw-install.sh` | `Worker installation` | `cloud_worker_env` | `Bootstrap script` |
+| `/tmp/dot_bridge-pull.*/p.* and /tmp/dot_bridge-read.*/head` | `Workers and cloud` | `env_access` | `Split and bounded read scratch` |
+| `/workspace/.dot-bridge-inputs` | `Workers and cloud` | `input_files` | `Input readiness` |
+| `/workspace/AGENTS.md or /workspace/AGENTS.dot-bridge.md` | `Worker installation` | `userland.sh install.sh` | `Worker hint with alternate destination` |
+| `/workspace/NOTES.md` | `Workers and cloud` | `agents` | `Optional continuity notes` |
+| `A/CLAUDE.md` | `Install` | `documentation` | `Claude Code instructions` |
+| `A/projects/**/*.jsonl and profile or --claude-dir variants` | `Sessions and reporting` | `usage_sources` | `Claude usage input` |
+| `A/skills/dot-bridge/SKILL.md` | `Setup and client` | `hosts` | `Claude Code install` |
+| `A/skills/{name}/SKILL.md` | `Install` | `documentation` | `Claude Code skills` |
+| `D/agents/export-{hash}.lock` | `Workers and cloud` | `agents` | `Export serialization` |
+| `D/agents/team.lock` | `Workers and cloud` | `agents` | `Team serialization` |
+| `D/agents/{name-sha256}.json` | `Workers and cloud` | `agents` | `Agent record` |
+| `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
+| `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
+| `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
+| `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
+| `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
+| `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
+| `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
+| `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
+| `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
+| `D/contract.json` | `Setup and client` | `contract` | `Last contract state` |
+| `D/delegations/results.lock` | `Sessions and reporting` | `delegate` | `Result update` |
+| `D/delegations/{id}.cancel` | `Sessions and reporting` | `delegate` | `Stop request` |
+| `D/delegations/{id}.json` | `Sessions and reporting` | `cli delegate` | `Background result` |
+| `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
+| `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
+| `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
+| `D/gateway-access.jsonl or --log-file` | `Managed gateway, remote plan and logs` | `cli gateway` | `Request ledger` |
+| `D/gateway-child.log[.1 through .3]` | `Managed gateway, remote plan and logs` | `gateway` | `Rotating child output` |
+| `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
+| `D/gateway-update-{instance}[.draining]` | `Managed gateway, remote plan and logs` | `gateway` | `Queued replacement` |
+| `D/gateway.lock` | `Managed gateway, remote plan and logs` | `gateway` | `Lifecycle serialization` |
+| `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
+| `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
+| `D/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Slot and mutex` |
+| `D/managed-token.txt` | `Managed gateway, remote plan and logs` | `gateway` | `Private provider credential` |
+| `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
+| `D/model-aliases.json` | `Setup and client` | `model_aliases` | `Optional alias definitions` |
+| `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
+| `D/pricing.json` | `Sessions and reporting` | `pricing` | `Pricing override` |
+| `D/quota-preflight.json` | `Sessions and reporting` | `quota_cache` | `Quota cache` |
+| `D/refresh-last.json` | `Setup and client` | `auth` | `Refresh report` |
+| `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
+| `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
+| `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
+| `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
+| `D/sessions.lock` | `Sessions and reporting` | `sessions` | `Registry lock` |
+| `D/setup-cloud.json` | `Setup and client` | `install_mcp` | `Cloud setup stamp` |
+| `D/setup-cloud.lock` | `Setup and client` | `install_mcp` | `Background setup serialization` |
+| `D/setup.lock` | `Setup and client` | `install_mcp` | `Configuration updates` |
+| `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
+| `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
+| `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
+| `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
+| `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
+| `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |
+| `D/wire.json or DOT_BRIDGE_WIRE_FILE` | `Setup and client` | `wire` | `Wire overrides` |
+| `D/workers/drift.json` | `Workers and cloud` | `worker_plane` | `Protocol drift counts` |
+| `D/workers/fork-slot-{index}.lock` | `Workers and cloud` | `worker_plane` | `Fork capacity` |
+| `D/workers/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock` |
+| `D/workers/managed.lock` | `Workers and cloud` | `worker_plane` | `Managed allocation gate` |
+| `D/workers/registry.corrupt-{stamp}.json` | `Workers and cloud` | `worker_plane` | `Quarantine` |
+| `D/workers/registry.json` | `Workers and cloud` | `worker_plane` | `Worker registry` |
+| `D/workers/registry.json.bak` | `Workers and cloud` | `worker_plane` | `Last good copy` |
+| `D/workers/registry.lock` | `Workers and cloud` | `worker_plane` | `Serialization` |
+| `D/workers/seed.lock` | `Workers and cloud` | `worker_plane` | `Fork seed` |
+| `D/workers/sources.json` | `Workers and cloud` | `worker_plane` | `Source discovery` |
+| `D/workers/strategies.json` | `Workers and cloud` | `worker_plane` | `Strategy results` |
+| `D/workers/{hash}.acquire.lock` | `Workers and cloud` | `worker_plane` | `Binding acquisition` |
+| `D/workers/{owner}.owner` | `Workers and cloud` | `worker_plane` | `Pool lease` |
+| `Desktop or Programs/ChatGPT Profiles/ChatGPT (NAME).lnk` | `Profile` | `PS` | `Per-profile shortcuts` |
+| `F/bootstrap.{pid,out,rc}` | `Worker installation` | `cloud_worker_env` | `Bootstrap process, output, result` |
+| `F/install.log or /var/log/dot-bridge-cloud-worker.log` | `Worker installation` | `install.sh` | `Install log` |
+| `F/script.sha256` | `Worker installation` | `cloud_worker_env` | `Bootstrap stamp` |
+| `F/setup.json and /workspace/.dot-bridge-setup.json` | `Worker installation` | `userland.sh` | `Installed facts and workspace copy` |
+| `F/setup.log` | `Worker installation` | `userland.sh` | `Per-user log` |
+| `H/.dot_bridge/docs.json` | `Install` | `documentation` | `Installed hashes for skills and instructions` |
+| `H/.dot_bridge/docs.lock` | `Install` | `documentation` | `Serialize local skill updates` |
+| `H/.dot_bridge/docs.pending` | `Install` | `documentation` | `Interrupted update journal` |
+| `H/AGENTS.md` | `Setup and client` | `install_mcp` | `Delegation hint block` |
+| `H/auth.json` | `Setup and client` | `auth PS` | `Sign-in state` |
+| `H/auth.lock` | `Setup and client` | `auth` | `Direct refresh lock` |
+| `H/config.toml` | `Setup and client` | `install_mcp desktop` | `Provider, MCP and user catalog settings` |
+| `H/dot_bridge_refresh.lock` | `Setup and client` | `auth` | `Refresh coordination` |
+| `H/logs_2.sqlite` | `Managed gateway, remote plan and logs` | `log_review` | `Codex log review` |
+| `H/models_cache.json` | `Setup and client` | `catalog contract` | `Codex model cache` |
+| `H/skills/dot-bridge/SKILL.md` | `Setup and client` | `install_mcp cli` | `Codex install` |
+| `H/skills/{name}/SKILL.md` | `Install` | `documentation` | `Client skills in a selected home` |
+| `H/supervise/{job}.json and {job}.lock` | `Sessions and reporting` | `mcp_stdio supervise_store` | `Supervisor job and lock` |
+| `H/{AGENTS.md,skills,rules,prompts} or selected seed` | `Profile` | `PS` | `Seed input and destination, blocked patterns in PS` |
+| `H/{sessions,archived_sessions}/**/rollout-*.jsonl[.zst]` | `Sessions and reporting` | `usage_sources` | `Codex usage input` |
+| `H/{sqlite,.sandbox,logs,plugins,vendor_imports}/` | `Profile` | `PS` | `Home activity input` |
+| `J/installed/{tool}` | `Worker installation` | `userland.sh` | `Installed version marks` |
+| `J/pins.tsv` | `Worker installation` | `userland.sh` | `Local pin data` |
+| `J/tailbridge.pin` | `Worker installation` | `userland.sh` | `Actual pin` |
+| `L/cg_profile.ps1 and L/cg_profile.cmd` | `Profile` | `PS` | `Installed launcher and companion` |
+| `L/cg_profile.ps1.previous` | `Profile` | `PS` | `Previous launcher` |
+| `L/dot_bridge{,.cmd,.ps1}` | `Setup and client` | `install_mcp` | `Bridge shims` |
+| `L/dot_executor{,.cmd,.ps1}` | `Setup and client` | `install_mcp` | `Recorder shims` |
+| `P/backups/cg_profiles.{stamp}.{reason}.json` | `Profile` | `PS` | `Most recent 30` |
+| `P/backups/powershell-profile.{stamp}-{id}.ps1` | `Profile` | `PS` | `Shell profile backup` |
+| `P/backups/seed/{stamp-name}*/` | `Profile` | `PS` | `Displaced seed items` |
+| `P/edit-{stamp}-{id}.json` | `Profile` | `PS` | `Validated editor scratch` |
+| `P/icons/chatgpt.ico` | `Profile` | `PS` | `Stable shortcut icon` |
+| `P/launch.log` | `Profile` | `PS` | `Over 1 MiB retains last 2000 lines` |
+| `P/state.json` | `Profile` | `PS` | `Last launch data` |
+| `R/.incoming-{nonce}[.installed]/{token,SKILL.md}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote staging and cleanup` |
+| `R/.install-* and temporary sibling of SKILL.md` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Atomic staging` |
+| `R/catalog.json` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote picker` |
+| `R/config.toml` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote provider and required MCP` |
+| `R/mcp-headers.sh` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Header helper` |
+| `R/skills/dot-bridge/SKILL.md` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote skill` |
+| `R/token` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Private remote provider credential` |
+| `U or H sibling .cg-trash/{label}-{leaf?}-{stamp}*` | `Profile` | `PS` | `Recoverable purge` |
+| `U/ and U/.codex/` | `Profile` | `PS profiles` | `Separate app data and home unless custom or shared` |
+| `U/{Default,Crashpad,sentry,logs,web/Codex}/` | `Profile` | `PS` | `App activity input. Stock app owns its default data root` |
+| `U/{Local State,lockfile,browser-sidebar-page-states.json,statsig-state.json}` | `Profile` | `PS` | `Discovery markers` |
+| `W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md` | `Worker installation` | `cloud_worker_env userland.sh` | `Worker skills` |
+| `W/.cache/dot-bridge-cloud-worker/{digest}` | `Worker installation` | `userland.sh` | `Download cache` |
+| `W/.config/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `userland.sh` | `Shell settings` |
+| `W/.dtn-k/{key,install.log,up.log,id-helper}` | `Tailnet` | `tailnet_worker` | `Private ephemeral join state` |
+| `W/.dtn-tailbridge[.part.*]` | `Tailnet` | `tailnet_worker, userland.sh` | `Verified helper` |
+| `W/.dtn/{bridge.sh,environment.sh,ssh-user-bin/id}` | `Tailnet` | `session-start.sh tailnet_worker` | `Rootless node and compatibility helpers` |
+| `W/.local/{bin,opt}/ and W/.cargo/bin` | `Worker installation` | `userland.sh` | `Installed tools and links` |
+| `W/.profile and W/.bashrc` | `Worker installation` | `userland.sh` | `Startup hooks` |
+| `scripts/dot_bridge/.venv or .venv-{os} or UV_PROJECT_ENVIRONMENT` | `Setup and client` | `dot_bridge` | `Local sync state, isolated preview on Windows` |
+| `scripts/dot_bridge/cloud_worker/AGENTS.md` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/cloud_worker/env.sh` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/cloud_worker/install.sh` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/cloud_worker/pins.tsv` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/cloud_worker/rootbox` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/cloud_worker/session-start.sh` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/cloud_worker/skills/cloud-worker-ops/SKILL.md` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/cloud_worker/start-skill.md` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/cloud_worker/userland.sh` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/pyproject.toml` | `Package` | `distribution` | `Checkout source` |
+| `scripts/dot_bridge/uv.lock` | `Package` | `distribution` | `Checkout source` |
+| `skills/dot-bridge/SKILL.md in checkout` | `Setup and client` | `agent_spec hosts` | `Source skill` |
+| `uv tool dir/dot-bridge/uv-receipt.toml` | `Tool installation` | `distribution` | `Verify public launchers against the selected installation before setup or removal` |
+| `{Claude config}.bridge.lock` | `Setup and client` | `hosts` | `Installer lock` |
+| `{Claude config}.dot_bridge-install.json` | `Setup and client` | `hosts` | `Installer record` |
+| `{H,A}/.dot_bridge/backups/skill-link-*` | `Setup and client` | `hosts` | `Detached directory link under the chosen host root` |
+| `{changed file}.dot_bridge-backup-{UTC}[-N]` | `Setup and client` | `install_mcp hosts` | `Configuration, catalog, hint or skill backup` |
+| `{cwd}/.mcp.json` | `Setup and client` | `hosts` | `Claude project config` |
+| `{data}/SKILL.md` | `Install` | `distribution` | `Packaged delegation skill` |
+| `{data}/cg_profile.ps1` | `Install` | `distribution` | `Packaged profile script` |
+| `{data}/cloud_worker/` | `Install` | `distribution` | `Worker payload` |
+| `{data}/skills/{name}/SKILL.md` | `Install` | `distribution` | `Package skill sources` |
+| `{desktop-dir}/claude_desktop_config.json` | `Setup and client` | `hosts` | `Claude Desktop Chat` |
+| `{dir}/.{leaf}.{id}.tmp or {icon}.{id}.tmp` | `Profile` | `PS` | `Same-directory staged writes` |
+| `{dir}/.{leaf}.{unique}.tmp` | `Setup and client` | `fileio backend` | `Atomic updates and staged downloads` |
+| `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |
+| `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
+| `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
+| `{remote-parent}/.dot_bridge-partial.*` | `Workers and cloud` | `env_access` | `Push/write staging` |
+| `{target-parent}/.workspace-* or .dot-bridge-*` | `Workers and cloud` | `workspace result_files` | `Workspace or result staging` |
+| `{task root}/{root,run}/` | `Sessions and reporting` | `workspace_exec` | `Podman storage under ~/.local/share/dot-tasks by default` |
+| `~/.agents/skills/{name}/SKILL.md` | `Install` | `documentation` | `Shared user skills` |
+| `~/.cache/dot_bridge-acceptance/run-*` | `Managed gateway, remote plan and logs` | `acceptance` | `Disposable probe directory` |
+| `~/.cg_profiles.json` | `Profile` | `PS profiles` | `Registry. ConfigPath / --config or CG_PROFILES_CONFIG override` |
+| `~/.claude.json or {explicit config dir}/.claude.json` | `Setup and client` | `hosts` | `Claude Code config. Also probe ~/claude-profiles/*/.claude (hosts:294)` |
+| `~/.config/dot_bridge/control-relay` | `Tailnet` | `tailnet_worker` | `Relay fallback` |
+| `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
+
+## Failure reference
+
+Preserve unknown upstream codes. Check the redacted message. Verify delivery before retrying a write.
+
+| Code | Source | Recovery |
+| --- | --- | --- |
+| `account_restricted` | `agent_spec` | `Check plan, subscription and regional eligibility.` |
+| `admission_denied` | `asb` | `Verify the selected profile and its permissions.` |
+| `admission_refused` | `agent_spec` | `The server refused to start the turn. Retry shortly.` |
+| `admission_rejected` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `admission_unknown` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `asb_rpc_error` | `agent_spec` | `The worker service returned an error (for example a model the server rejects). Retry once; run dot_bridge doctor if it repeats.` |
+| `auth_error` | `agent_spec` | `Authentication failed. Run dot_bridge doctor and sign in again.` |
+| `backend_error` | `agent_spec` | `The Dot backend returned an error. Retry once; run dot_bridge doctor if it repeats.` |
+| `batch_aborted` | `dots_workers` | `Inspect the redacted cause and operation status before retrying.` |
+| `bridge_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
+| `busy` | `agent_spec` | `Too many workers are running in this session, or a follow-up is already queued. Wait for a completion with agent_wait, then retry.` |
+| `cancelled` | `agent_spec` | `The turn was cancelled (interrupt or close).` |
+| `catalog_busy` | `catalog` | `Check pending work and retry only after the indicated delay.` |
+| `cleanup_pending` | `agent_spec` | `The archive was not confirmed. Repeat agent_close.` |
+| `client_disconnected` | `provider_bridge` | `Inspect worker status before starting another turn.` |
+| `closed` | `agent_spec` | `This MCP session is shutting down.` |
+| `cloud_env_busy` | `agent_spec` | `The account's one cloud container is in use (another managed worker is open, or one closed moments ago). Close the other managed worker with agent_close and retry after retry_after_s seconds.` |
+| `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update.` |
+| `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
+| `cloud_env_expired` | `agent_spec` | `The worker's cloud container lease expired; it cannot be revived. Close this worker and spawn again.` |
+| `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
+| `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
+| `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |
+| `context_window_too_small` | `agent_spec` | `That context_window leaves no room above the worker's preamble. Use at least 56000.` |
+| `conversation_conflict` | `provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
+| `delegation_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
+| `destructive_tool_disabled` | `agent_spec` | `This server was started without destructive tools.` |
+| `disabled` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `discovery_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `dot_worker_limit` | `agent_spec` | `Dot quota refused this turn. The Dot reset time is unknown. Retry later on Dot credits. agent_capabilities reset windows apply only to Codex credits.` |
+| `dots_declined` | `agent_spec` | `The Dot room refused the fallback request. Retry once, then report.` |
+| `dots_incomplete` | `agent_spec` | `The Dot room returned a partial report. Retry once, then report.` |
+| `dots_room_changed` | `agent_spec` | `The Dot room changed while a report was being recovered. Spawn again.` |
+| `dots_unconfirmed` | `agent_spec` | `The Dot room did not confirm the request. Check agent_list before retrying.` |
+| `duplicate_job` | `mcp_stdio` | `Inspect the redacted cause and operation status before retrying.` |
+| `edge_blocked` | `agent_spec` | `Upstream edge challenge. Check egress, VPN and client version before retrying.` |
+| `empty_bearer_token` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
+| `env_bad_response` | `cloud_env env_access` | `Correct the input or enable the required server feature.` |
+| `env_command_failed` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
+| `env_integrity` | `env_access` | `Compare both file hashes. Keep the original until verification passes.` |
+| `env_target_is_directory` | `env_access` | `Choose a file destination in the remote folder.` |
+| `environment` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `environment_not_found` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
+| `environment_not_ready` | `env_access mcp_stdio` | `Inspect the redacted cause and operation status before retrying.` |
+| `environment_unsupported` | `agent_spec` | `That environment is not available to workers. Use environment=managed or none.` |
+| `environment_unverified` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
+| `error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
+| `exec_control_error` | `exec_proxy` | `Inspect the redacted cause and operation status before retrying.` |
+| `exec_control_missing_target` | `exec_proxy` | `Correct the input or enable the required server feature.` |
+| `exec_control_unknown_method` | `exec_proxy` | `Inspect the redacted cause and operation status before retrying.` |
+| `execution_deadline` | `agent_spec` | `The turn ran past the spawn timeout and was stopped. Raise timeout_s (at most 1800 s) or split the task.` |
+| `exit_code_missing` | `env_access tailnet_worker` | `Correct the input or enable the required server feature.` |
+| `expired` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
+| `failed` | `sessions` | `Inspect the redacted cause and operation status before retrying.` |
+| `file_output_disabled` | `agent_spec` | `save_to requires serve --mcp-result-root DIR. Use extract_files for client-side files.` |
+| `forbidden` | `agent_spec` | `Access denied. Check permissions and workspace sharing.` |
+| `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |
+| `forbidden_origin` | `http_server` | `Use an authorized native client for the loopback endpoint.` |
+| `gateway_busy` | `gateway` | `Check pending work and retry only after the indicated delay.` |
+| `gateway_record_invalid` | `gateway` | `Check ownership and the managed record before repair.` |
+| `gateway_running` | `gateway` | `Check the lease and active requests before changing gateway settings.` |
+| `gateway_settings_changed` | `gateway` | `Compare saved and effective settings before a conditional stop.` |
+| `gateway_start_failed` | `gateway` | `Read the managed child log. Verify the configured port is free.` |
+| `gateway_stop_timeout` | `gateway` | `Check the managed PID and active requests before another stop.` |
+| `gateway_unhealthy` | `gateway` | `Check the selected port, ownership and recent child log.` |
+| `incomplete` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
+| `incomplete_body` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
+| `inherited_history` | `worker_plane` | `Discard the fork. Check the seed source and its inherited turns.` |
+| `input_file_refused` | `agent_spec` | `An input file is outside the result root, a link, missing, binary for a worker without a container, or over the size or count cap. The message says which.` |
+| `input_upload_failed` | `agent_spec` | `The input files could not be written into the container. Close and spawn again.` |
+| `inputs_not_ready` | `agent_spec` | `Wait for inputs_ready=true in agent_list before running a command.` |
+| `insufficient_quota` | `http_server` | `Check pending work and retry only after the indicated delay.` |
+| `internal_error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
+| `interrupted` | `asb env_access` | `Inspect the redacted cause and operation status before retrying.` |
+| `invalid_argument` | `asb` | `Correct the input or enable the required server feature.` |
+| `invalid_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
+| `invalid_binding` | `provider_bridge` | `Correct the input or enable the required server feature.` |
+| `invalid_compressed_body` | `http_server` | `Correct the input or enable the required server feature.` |
+| `invalid_json` | `http_server` | `Correct the input or enable the required server feature.` |
+| `invalid_read_only_mode` | `exec_recorder` | `Correct the input or enable the required server feature.` |
+| `invalid_registry` | `agent_spec` | `A local worker record is unreadable. It is kept for recovery; use another name.` |
+| `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
+| `invalid_response` | `asb` | `Correct the input or enable the required server feature.` |
+| `invalid_tool_call` | `responses` | `Correct the input or enable the required server feature.` |
+| `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
+| `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
+| `lookup_failed` | `capability_cache` | `Inspect the redacted cause and operation status before retrying.` |
+| `method_not_allowed` | `http_server` | `Read the Allow header and select a supported HTTP method.` |
+| `missing_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
+| `missing_host` | `http_server` | `Correct the input or enable the required server feature.` |
+| `model_not_found` | `catalog http_server` | `Read the live catalog for this profile before selecting a model.` |
+| `name_in_use` | `agent_spec` | `That name is taken by a worker or an assignment. Pick another name, or agent_adopt it.` |
+| `network_isolation_unsupported` | `agent_spec` | `The offline config could not be verified. The worker did not start.` |
+| `no_aeon_id` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `no_source` | `worker_plane` | `Check available fork sources and the selected seed policy.` |
+| `not_found` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `not_owner` | `agent_spec` | `Another session owns this worker. Only the owner controls it; agent_adopt after it exits.` |
+| `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
+| `payload_too_large` | `http_server` | `Reduce the encoded and decoded body sizes before retrying.` |
+| `pc_ambiguous` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
+| `pc_root_refused` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
+| `pc_root_required` | `cloud_env` | `Correct the input or enable the required server feature.` |
+| `port_in_use` | `gateway` | `Select an unused loopback port and verify the current owner.` |
+| `pricing_fetch` | `pricing` | `Inspect the redacted cause and operation status before retrying.` |
+| `pricing_invalid` | `pricing` | `Correct the input or enable the required server feature.` |
+| `profile_isolation_error` | `errors` | `Use the selected home or explicitly allow the intended profile.` |
+| `purged` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
+| `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
+| `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
+| `refresh_busy` | `auth` | `Check pending work and retry only after the indicated delay.` |
+| `refresh_failed` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
+| `refresh_spawn_failed` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
+| `refresh_timeout` | `auth` | `Check pending work and retry only after the indicated delay.` |
+| `refresh_unavailable` | `auth runtime_env` | `Inspect the redacted cause and operation status before retrying.` |
+| `registry_busy` | `agent_spec` | `Another process holds the worker registry. Retry shortly.` |
+| `registry_unavailable` | `agent_spec` | `The local worker registry could not be written. Retry shortly.` |
+| `request_key_conflict` | `agent_spec` | `Check the original request. Use a fresh key for a changed submission.` |
+| `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |
+| `result_file_refused` | `agent_spec` | `Check the path, existing files, FILE markers and extraction limits.` |
+| `room_busy` | `agent_spec` | `Another Dot room turn is running. Retry shortly.` |
+| `room_conflict` | `backend` | `Wait for the active room turn. Check its outcome before retrying.` |
+| `room_delivery_rejected` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
+| `room_empty_reply` | `ws` | `Read the final turn state and check whether the message arrived.` |
+| `room_error` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
+| `room_failed` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
+| `room_forbidden` | `backend` | `Check the selected account and room sharing permissions.` |
+| `room_not_found` | `backend` | `Check the Dot identity and room access for this profile.` |
+| `room_send_uncertain` | `backend` | `Read recent room messages before sending again.` |
+| `room_temporarily_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
+| `room_turn_ended` | `ws` | `Inspect the redacted cause and operation status before retrying.` |
+| `room_turn_failed` | `delegate, ws` | `Inspect the redacted cause and operation status before retrying.` |
+| `room_turn_interrupted` | `ws` | `Inspect the redacted cause and operation status before retrying.` |
+| `room_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
+| `route_not_found` | `http_server` | `Check the HTTP method and decoded path against the route table.` |
+| `rpc_unavailable` | `agent_spec` | `The server no longer offers a method the worker needs. The bridge may need an update.` |
+| `seed_turn_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
+| `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
+| `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
+| `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
+| `stream_lost` | `agent_spec` | `The worker's final answer could not be verified. If partial is true, use save_to for the draft.` |
+| `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
+| `tailnet_join_failed` | `agent_spec` | `The container could not join the tailnet; the turn itself is unaffected.` |
+| `tailnet_leave_unverified` | `agent_spec` | `The tailnet node may still be listed; the operator should check it.` |
+| `tailnet_unavailable` | `agent_spec` | `The tailnet join is not configured on this server. Leave tailnet out.` |
+| `thread_not_found` | `agent_spec` | `The worker's remote thread is gone. Close this worker and spawn again.` |
+| `thread_prefix_ambiguous` | `exec_store` | `Select the complete thread ID from the current roster.` |
+| `timeout` | `agent_spec delegate sessions ws` | `Check pending work and retry only after the indicated delay.` |
+| `timeout_error` | `agent_spec` | `The server did not answer in time. Retry.` |
+| `tool_not_advertised` | `agent_spec` | `The worker called a tool it was not given; the call was refused.` |
+| `tool_refusal_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `tool_timeout` | `asb` | `Check pending work and retry only after the indicated delay.` |
+| `turn_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `turn_finished` | `asb provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
+| `turn_stalled` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `turn_timeout` | `agent_spec` | `The turn ran past its timeout and was stopped. Check partial for available text. Follow up, or pass a longer timeout_s (at most 1800 s) to agent_send or agent_spawn.` |
+| `unconfirmed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `unexpected` | `contract` | `Inspect the redacted cause and operation status before retrying.` |
+| `unexpected_error` | `cli` | `Inspect the redacted cause and operation status before retrying.` |
+| `unknown` | `log_review` | `Inspect the redacted cause and operation status before retrying.` |
+| `unknown_id` | `agent_spec` | `No worker has that name. Check agent_list.` |
+| `unknown_tool_call` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `unknown_turn_status` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `unsupported` | `worker_plane` | `Correct the input or enable the required server feature.` |
+| `unsupported_content_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
+| `unsupported_effort` | `agent_spec` | `That effort is not offered; agent_capabilities lists the valid efforts per model.` |
+| `unsupported_server_request` | `asb` | `Correct the input or enable the required server feature.` |
+| `unsupported_service_tier` | `agent_spec` | `Dot routes cannot confirm Fast. Omit service_tier or use default.` |
+| `unsupported_transfer_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
+| `update_config_unavailable` | `agent_spec` | `The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats.` |
+| `usage_limit_exceeded` | `agent_spec` | `The Codex quota refused the turn. Use backend=dots or wait for the reset.` |
+| `validation_error` | `agent_spec` | `An argument is invalid; the message names it and lists the valid values.` |
+| `wait_deadline` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
+| `worker_failed` | `agent_spec` | `The worker failed without a typed reason. Check agent_list and retry once.` |
+| `worker_lost` | `agent_spec` | `The worker's thread is gone and its history cannot continue. Close and spawn again.` |
+| `worker_released` | `agent_spec` | `The worker was released while the turn started. Spawn again.` |
+| `worker_unavailable` | `agent_spec` | `No Dot worker could be forked. Tell the user; do not switch backend silently.` |
+| `workspace_missing` | `mcp_stdio` | `Correct the input or enable the required server feature.` |
+
+| JSON-RPC | Meaning |
+| --- | --- |
+| `-32800` | `Request cancelled` |
+| `-32700` | `Parse error` |
+| `-32603` | `Internal error` |
+| `-32602` | `Invalid parameters` |
+| `-32601` | `Method missing` |
+| `-32600` | `Invalid request` |
+| `-32000` | `Server busy, application failure or policy refusal` |
+
+CLI success returns 0. A refused operation normally returns 1. Argument errors return 2. Child processes can return their own status.
+<!-- bridge-docs:end state -->

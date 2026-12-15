@@ -10,7 +10,8 @@ Speaks the verified `/oaiproto.codex_app_server_backend.*` protobuf-JSON wire pr
 - Full telemetry capture (`inputTokens`, `cachedInputTokens`, `cacheWriteInputTokens`,
   `outputTokens`, `reasoningOutputTokens`, `totalTokens`, `modelContextWindow`, `durationMs`)
 - Bounded Attach reconnect / `ListTurns` recovery on premature mid-turn EOF
-- `local__` aliasing around all 29 CLOUD_BUILTIN_TOOL_NAMES and safe sandbox allowlists
+- `local__` aliasing around CLOUD_BUILTIN_TOOL_NAMES and safe sandbox allowlists
+- `AsbTurnDriver`: a resumable turn whose dynamic tool calls are answered later, from any thread
 
 SPDX-License-Identifier: 0BSD
 """
@@ -18,36 +19,58 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import json
-import os
+import logging
 import queue
+import random
+import re
 import threading
 import time
 import uuid
+from collections import Counter, deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import CancelledError
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
+from websockets.exceptions import WebSocketException
 
+from . import wire
+from .agent_spec import CONTEXT_WINDOW_FALLBACK
 from .auth import AuthManager
 from .errors import (
+    CLOUD_ENV_BUSY_RETRY_S,
     AsbRpcError,
     AuthError,
+    BackendError,
+    BridgeError,
+    CloudEnvBusyError,
+    RpcUnavailableError,
     ThreadNotFoundError,
+    ToolNotAdvertisedError,
+    UpstreamForbidden,
     UsageLimitExceededError,
     ValidationError,
+    cloud_env_error_class,
     redact_text,
 )
+from .registry import process as bridge_env
 from .result_recovery import _extract_text_from_turn_items, _message_text
 from .runtime_env import codex_desktop_user_agent, make_httpx_client
+from .upstream import RetryBudget, check_status, record_failure, request_deadline
 
-DEFAULT_ASB_URL = "https://codex-cloud-backend.chatgpt.com/grpc"
+# Measured wire defaults live in wire.py; an operator override (wire.json) is read at call time.
+DEFAULT_ASB_URL: str = wire.default_value("asb.base_url")
 DEFAULT_ASB_USER_AGENT = "Codex Desktop/26.1209.2770.0 (Windows; x86_64)"
-DEFAULT_ASB_ORIGINATOR = "Codex Desktop"
+DEFAULT_ASB_ORIGINATOR: str = wire.default_value("asb.originator")
 DEFAULT_ASB_MODEL = "gpt-6.2-sol"
 DEFAULT_ASB_EFFORT = "medium"
-MAX_MODEL_CONTEXT_WINDOW = 872_000
-MAX_RETRY_AFTER_SECONDS = 86400.0
+# Compatibility name used by provider callers when no catalog window is available.
+MAX_MODEL_CONTEXT_WINDOW = CONTEXT_WINDOW_FALLBACK
+MIN_MODEL_CONTEXT_WINDOW = 32_000
 RETRYABLE_ASB_STATUS: frozenset[int] = frozenset({408, 425, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530})
 DEFAULT_SANDBOX_MODE = "SANDBOX_MODE_READ_ONLY"
 DEFAULT_APPROVAL_POLICY = "ASK_FOR_APPROVAL_STRING_ON_REQUEST"
@@ -56,28 +79,228 @@ NEVER_APPROVAL_POLICY = "ASK_FOR_APPROVAL_STRING_NEVER"
 
 SAFE_SANDBOX_MODES: frozenset[str] = frozenset({DEFAULT_SANDBOX_MODE})
 SAFE_APPROVAL_POLICIES: frozenset[str] = frozenset({DEFAULT_APPROVAL_POLICY})
+# Efforts accepted when no catalog row decides. The catalog registers the efforts it offers
+# (register_catalog_limits) and wire.json `limits.extra_efforts` can add more; see known_efforts().
 VALID_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max", "ultra", "persistent"})
 
-ASB_METHOD_PREFIX = "/oaiproto.codex_app_server_backend."
+ASB_METHOD_PREFIX = wire.ASB_METHOD_PREFIX
 
-RPC_METHODS: dict[str, str] = {
-    "LIST_MODELS": f"{ASB_METHOD_PREFIX}DiscoveryService/ListModels",
-    "READ_RATE_LIMITS": f"{ASB_METHOD_PREFIX}DiscoveryService/ReadAccountRateLimits",
-    "PREWARM": f"{ASB_METHOD_PREFIX}ThreadService/Prewarm",
-    "RESUME": f"{ASB_METHOD_PREFIX}ThreadService/Resume",
-    "ATTACH": f"{ASB_METHOD_PREFIX}ThreadService/Attach",
-    "ADD_USER_MESSAGE": f"{ASB_METHOD_PREFIX}ThreadService/AddUserMessage",
-    "RESPOND_SERVER_REQUEST": f"{ASB_METHOD_PREFIX}ThreadService/RespondServerRequest",
-    "INTERRUPT_TURN": f"{ASB_METHOD_PREFIX}ThreadService/InterruptTurn",
-    "READ_THREAD": f"{ASB_METHOD_PREFIX}ThreadService/ReadThread",
-    "READ_ADMISSION_POLICY": f"{ASB_METHOD_PREFIX}ThreadService/ReadThreadAdmissionPolicy",
-    "LIST_THREADS": f"{ASB_METHOD_PREFIX}ThreadService/ListThreads",
-    "LIST_TURNS": f"{ASB_METHOD_PREFIX}ThreadService/ListTurns",
-    "LIST_ITEMS": f"{ASB_METHOD_PREFIX}ThreadService/ListItems",
-    "ARCHIVE_THREAD": f"{ASB_METHOD_PREFIX}ThreadService/ArchiveThread",
-}
 
-# All 29 built-in Codex Cloud aeon_child tool names shadowed by Prewarm unless aliased with `local__`.
+# Method names (the last path segment) that only read: safe to send again after a 5xx.
+IDEMPOTENT_PREFIXES = ("Read", "List", "Get", "Search", "Discover", "Describe", "Stream")
+
+
+@dataclass
+class WorkerStartup:
+    """One assignment's RPC budget, shared by acquisition and turn admission."""
+
+    deadline: float
+    stop: threading.Event
+    progress: Callable[[str, int], None]
+    stage: str = "acquire"
+    attempts: int = 1
+    thread_created: bool | None = False
+    turn_created: bool | None = False
+    archive: str = "not_needed"
+    timings: dict[str, int] = field(default_factory=dict)
+    cause: BaseException | None = None
+    registry_key: str | None = None
+    cleanup_binding: dict[str, Any] | None = None
+    queued_at: float | None = None
+    peak_attempts: int = 1
+
+    @property
+    def submission(self) -> str:
+        if self.turn_created is True:
+            return "admitted"
+        if self.turn_created is None or self.thread_created is None:
+            return "unknown"
+        return "rejected"
+
+    def finish_queue(self):
+        if self.queued_at is not None:
+            self.timings["queue_ms"] = self.timings.get("queue_ms", 0) + int((time.monotonic() - self.queued_at) * 1000)
+            self.queued_at = None
+
+    def phase(self, stage: str, attempt: int = 1) -> None:
+        self.finish_queue()
+        if stage == "queue":
+            self.queued_at = time.monotonic()
+        self.peak_attempts = max(self.peak_attempts, attempt)
+        self.stage, self.attempts = stage, attempt
+        self.progress(stage, attempt)
+
+    def remaining(self, cap: float) -> float:
+        # Dispatched calls still publish ownership and perform cleanup outside this budget.
+        if self.stop.is_set():
+            raise CancelledError
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise BridgeError("Worker startup deadline expired.", code="turn_timeout")
+        return min(cap, left)
+
+    @contextmanager
+    def activate(self):
+        token = worker_startup.set(self)
+        try:
+            yield
+        finally:
+            worker_startup.reset(token)
+
+
+worker_startup: ContextVar[WorkerStartup | None] = ContextVar("worker_startup", default=None)
+_retry_owner = ContextVar("worker_retry_owner", default=False)
+
+
+def startup_timeout(cap: float) -> float:
+    startup = worker_startup.get()
+    return startup.remaining(cap) if startup else cap
+
+
+def transient_rpc(exc: BaseException) -> bool:
+    if isinstance(exc, (WebSocketException, httpx.TransportError, ConnectionError, TimeoutError)):
+        return True
+    if not isinstance(exc, (AsbRpcError, BackendError)) or exc.code not in ("asb_rpc_error", "backend_error"):
+        return False
+    rpc = str(getattr(exc, "rpc_code", "") or "").upper()
+    return (
+        exc.status_code in RETRYABLE_ASB_STATUS
+        or exc.status_code in (409, 429)
+        or rpc in {"4", "10", "13", "14", "DEADLINE_EXCEEDED", "ABORTED", "INTERNAL", "UNAVAILABLE"}
+        or (not rpc and exc.status_code in (None, 200))
+    )
+
+
+def _ambiguous_response(status, rpc) -> bool:
+    return (
+        status == 408
+        or (status or 0) >= 500
+        or str(rpc).upper()
+        in {
+            "1",
+            "CANCELLED",
+            "2",
+            "UNKNOWN",
+            "4",
+            "DEADLINE_EXCEEDED",
+            "13",
+            "INTERNAL",
+            "14",
+            "UNAVAILABLE",
+            "15",
+            "DATA_LOSS",
+        }
+    )
+
+
+def submission_evidence(exc: BaseException) -> str:
+    """A transport failure after dispatch overrides even a typed capacity error."""
+    connect_errors = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+    if isinstance(exc, connect_errors) or isinstance(exc.__cause__, connect_errors):
+        return "rejected"
+    if isinstance(exc, (ValidationError, AuthError, UpstreamForbidden)):
+        return "rejected"
+    if not isinstance(exc, AsbRpcError) or exc.__cause__ or _ambiguous_response(exc.status_code, exc.rpc_code):
+        return "unknown"
+    if exc.status_code in (400, 401, 403, 404, 429) or (exc.status_code == 409 and exc.rpc_code is None):
+        return "rejected"
+    if str(exc.rpc_code).upper() in {
+        "3",
+        "INVALID_ARGUMENT",
+        "5",
+        "NOT_FOUND",
+        "7",
+        "PERMISSION_DENIED",
+        "8",
+        "RESOURCE_EXHAUSTED",
+        "10",
+        "ABORTED",
+        "12",
+        "UNIMPLEMENTED",
+        "16",
+        "UNAUTHENTICATED",
+    }:
+        return "rejected"
+    return "unknown"
+
+
+def rejected_before_commit(exc: BaseException) -> bool:
+    return submission_evidence(exc) == "rejected"
+
+
+def retry_rpc(call, *, mutation=False, admission=False):
+    """Retry a read, idempotent submission, or definitively uncommitted mutation."""
+    startup = worker_startup.get()
+    token = _retry_owner.set(True)
+    try:
+        for attempt in range(1, 4):
+            if startup:
+                startup.remaining(90)
+            try:
+                return call()
+            except Exception as exc:
+                if admission and startup:
+                    if startup.turn_created is True:
+                        raise
+                    if startup.turn_created is None and not rejected_before_commit(exc):
+                        raise
+                if attempt == 3 or not transient_rpc(exc) or (mutation and not rejected_before_commit(exc)):
+                    raise
+                delay = max(getattr(exc, "retry_after", None) or 0, random.uniform(0.15, 0.35) * 2 ** (attempt - 1))
+                if delay > 10 or (startup and time.monotonic() + delay + 0.05 >= startup.deadline):
+                    raise
+                if startup:
+                    startup.phase(startup.stage, attempt + 1)
+                    if startup.stop.wait(delay):
+                        raise CancelledError from exc
+                else:
+                    time.sleep(delay)
+    finally:
+        _retry_owner.reset(token)
+
+
+def is_idempotent_method(method: str) -> bool:
+    return method.rsplit("/", 1)[-1].startswith(IDEMPOTENT_PREFIXES)
+
+
+def _full_method(name: str) -> str:
+    return str(wire.value("asb.method_prefix")) + name
+
+
+# Logical RPC name -> full method path, read through wire.json (`asb.method_prefix`, `asb.methods`).
+RPC_METHODS: wire.WireMap = wire.WireMap("asb.methods", _full_method)
+
+_catalog_lock = threading.Lock()
+_catalog_efforts: set[str] = set()
+_catalog_max_window = 0
+
+
+def register_catalog_limits(efforts: Any, max_window: int | None) -> None:
+    """Record efforts and the largest window a live or cached catalog offered (a process-wide cache)."""
+    global _catalog_max_window
+    clean = {e for e in efforts if isinstance(e, str) and wire._EFFORT_RE.match(e)}
+    with _catalog_lock:
+        _catalog_efforts.update(clean)
+        if type(max_window) is int and max_window > _catalog_max_window:
+            _catalog_max_window = max_window
+
+
+def known_efforts() -> frozenset[str]:
+    """VALID_EFFORTS plus every effort a catalog offered plus wire.json `limits.extra_efforts`."""
+    with _catalog_lock:
+        seen = set(_catalog_efforts)
+    return frozenset(VALID_EFFORTS | seen | set(wire.value("limits.extra_efforts")))
+
+
+def max_context_window() -> int:
+    """Largest window advertised by a catalog or wire.json, with a cold-start fallback."""
+    override = wire.value("limits.max_context_window")
+    with _catalog_lock:
+        seen = _catalog_max_window
+    return max(seen, override if type(override) is int else 0) or CONTEXT_WINDOW_FALLBACK
+
+
+# Built-in Codex Cloud tool names (aeon_child and Dot worker) shadowed unless aliased with `local__`.
 CLOUD_BUILTIN_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "exec_command",
@@ -109,17 +332,33 @@ CLOUD_BUILTIN_TOOL_NAMES: frozenset[str] = frozenset(
         "send_input",
         "close_agent",
         "resume_agent",
+        # Built-ins a forked Dot worker exposes in addition (2026-12-14 tool listing on a fork).
+        "list_agent_models",
+        "request_plugin_install",
+        "skills__list",
+        "skills__read",
+        "web__run",
     }
+)
+
+# Namespaces the cloud runtime already owns; a client namespace with one of these names is aliased.
+CLOUD_BUILTIN_NAMESPACES: frozenset[str] = frozenset(
+    {"functions", "collaboration", "clock", "image_gen", "skills", "web", "message_user"}
 )
 
 LOCAL_TOOL_PREFIX = "local__"
 
 
 def normalize_rpc_method(method: str) -> str:
-    """Ensure ASB RPC methods carry the required `/oaiproto.codex_app_server_backend.` prefix."""
+    """Ensure ASB RPC methods carry the active package prefix (default `/oaiproto.codex_app_server_backend.`)."""
     if method.startswith("/"):
         return method
-    return f"{ASB_METHOD_PREFIX}{method}"
+    return _full_method(method)
+
+
+def _wire_enum(name: str) -> str:
+    """The wire spelling of an outbound enum string (wire.json `asb.enums`)."""
+    return str(wire.table("asb.enums").get(name, name))
 
 
 def alias_tool_name(name: str) -> str:
@@ -168,18 +407,70 @@ def _validate_effort(effort: str | None) -> str:
     if not effort:
         return DEFAULT_ASB_EFFORT
     norm = effort.strip().lower()
-    if norm not in VALID_EFFORTS:
-        raise ValidationError(f"Unsupported reasoning effort {effort!r}; expected one of {sorted(VALID_EFFORTS)}.")
+    known = known_efforts()
+    if norm not in known:
+        raise ValidationError(
+            f"Unsupported reasoning effort {effort!r}; expected one of {sorted(known)}.", code="unsupported_effort"
+        )
     return norm
+
+
+def auto_compact_limit(window: int) -> int:
+    """Leave one quarter of the configured window for tool output and the answer."""
+    return window * 3 // 4
 
 
 def _validate_context_window(window: int | None) -> int | None:
     if window is None:
         return None
     val = int(window)
-    if val < 32_000 or val > MAX_MODEL_CONTEXT_WINDOW:
-        raise ValidationError(f"model_context_window must be between 32000 and {MAX_MODEL_CONTEXT_WINDOW}.")
+    top = max_context_window()
+    if val < MIN_MODEL_CONTEXT_WINDOW or val > top:
+        raise ValidationError(f"model_context_window must be between {MIN_MODEL_CONTEXT_WINDOW} and {top}.")
     return val
+
+
+# Wire names for optional AddUserMessage fields (proto native_add_user_message_request), read through
+# wire.json `asb.add_user_message_fields` so a renamed field needs no code change.
+ADD_USER_MESSAGE_FIELDS: wire.WireMap = wire.WireMap("asb.add_user_message_fields")
+# Prewarm labels that make a thread a Dot worker. Nested keys stay snake_case on purpose: the server
+# rejects `aeonId` and requires the `{"values": {...}}` map for responsesapi_client_metadata.
+PREWARM_LABEL_FIELDS: wire.WireMap = wire.WireMap("asb.prewarm_label_fields")
+REASONING_SUMMARY_VALUES: dict[str, dict[str, str]] = {
+    "auto": {"string": "REASONING_SUMMARY_STRING_AUTO"},
+    "concise": {"string": "REASONING_SUMMARY_STRING_CONCISE"},
+    "detailed": {"string": "REASONING_SUMMARY_STRING_DETAILED"},
+    "none": {"string2": "REASONING_SUMMARY_STRING2_NONE"},
+}
+ADD_USER_MESSAGE_MODES: dict[str, str] = {
+    "steer": "ADD_USER_MESSAGE_REQUEST_MODE_STEER",
+    "queue": "ADD_USER_MESSAGE_REQUEST_MODE_QUEUE",
+    "start_if_idle": "ADD_USER_MESSAGE_REQUEST_MODE_START_IF_IDLE",
+}
+
+
+def _optional_turn_fields(**values: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for name, value in values.items():
+        if value is None:
+            continue
+        wire = ADD_USER_MESSAGE_FIELDS[name]
+        if name == "environments":
+            value = {"values": list(value)}
+        elif name == "approval_policy":
+            value = {"string": _wire_enum(value)}
+        elif name == "summary":
+            if value not in REASONING_SUMMARY_VALUES:
+                raise ValidationError(f"Unsupported reasoning summary {value!r}.")
+            value = {k: _wire_enum(v) for k, v in REASONING_SUMMARY_VALUES[value].items()}
+        elif name == "mode":
+            if value not in ADD_USER_MESSAGE_MODES:
+                raise ValidationError(f"Unsupported turn mode {value!r}.")
+            value = _wire_enum(ADD_USER_MESSAGE_MODES[value])
+        elif name in ("output_schema", "turn_context", "sandbox_policy") and not isinstance(value, dict):
+            raise ValidationError(f"{name} must be a JSON object.")
+        out[wire] = value
+    return out
 
 
 def _extract_server_request_id(id_obj: Any) -> str:
@@ -207,13 +498,38 @@ def _extract_codex_error_info(err_obj: Any) -> str | None:
     return None
 
 
+# Server wording, lowercased. A thread that is gone, as opposed to a method that is gone.
+THREAD_GONE_NEEDLES: tuple[str, ...] = ("thread not found", "unknown thread", "is archived", "thread access denied")
+# A method the server does not serve (renamed, removed, or never routed by the app-server).
+METHOD_GONE_NEEDLES: tuple[str, ...] = (
+    # Measured 2026-12-14: an unknown method answers HTTP 400, gRPC 3, with this text.
+    "unknown or unsupported http grpc method",
+    "unsupported app-server method",
+    "unknown method",
+    "method not found",
+    "unimplemented",
+    "not implemented",
+)
+_RPC_NOT_FOUND_CODES = (5, "5", "NOT_FOUND", "not_found")
+_RPC_UNIMPLEMENTED_CODES = (12, "12", "UNIMPLEMENTED", "unimplemented")
+
+
 def _is_thread_not_found(status_code: int | None, rpc_code: Any, message: str) -> bool:
-    if status_code == 404 or rpc_code in (5, "NOT_FOUND"):
+    if rpc_code in _RPC_NOT_FOUND_CODES:
         return True
     low = message.lower()
-    return any(
-        needle in low for needle in ("thread not found", "unknown thread", "is archived", "thread access denied")
-    )
+    return any(needle in low for needle in THREAD_GONE_NEEDLES)
+
+
+def _is_method_unavailable(status_code: int | None, rpc_code: Any, message: str) -> bool:
+    """A method-level refusal. A bare HTTP 404 with no gRPC NOT_FOUND and no thread wording is a missing
+    method, never a purged thread: treating it as a thread would silently drop every source."""
+    if rpc_code in _RPC_UNIMPLEMENTED_CODES or status_code == 501:
+        return True
+    low = message.lower()
+    if any(needle in low for needle in METHOD_GONE_NEEDLES):
+        return True
+    return status_code == 404 and not _is_thread_not_found(status_code, rpc_code, message)
 
 
 def _is_usage_limit_error(status_code: int | None, codex_error_info: str | None, message: str) -> bool:
@@ -234,17 +550,22 @@ def _is_usage_limit_error(status_code: int | None, codex_error_info: str | None,
     )
 
 
-def _parse_asb_retry_after(header_val: str | None) -> float | None:
-    if not header_val:
-        return None
-    raw = header_val.strip()
-    try:
-        secs = float(raw)
-        if secs != secs:
-            return None
-        return min(max(0.0, secs), MAX_RETRY_AFTER_SECONDS)
-    except ValueError:
-        return None
+class AsbInvalidArgumentError(AsbRpcError):
+    """The server rejected the request shape or a field value (gRPC INVALID_ARGUMENT / HTTP 400)."""
+
+    code = "invalid_argument"
+
+
+def _is_invalid_argument(status_code: int | None, rpc_code: Any) -> bool:
+    if status_code == 400:
+        return True
+    return rpc_code in (3, "3", "INVALID_ARGUMENT", "invalid_argument")
+
+
+def _parse_asb_retry_after(header_val: str | None, server_date: str | None = None) -> float | None:
+    from .backend import _parse_retry_after
+
+    return _parse_retry_after(header_val, server_date)
 
 
 def _unwrap_asb_error(
@@ -293,9 +614,42 @@ def _unwrap_asb_error(
     clean_msg = redact_text(message or f"ASB RPC {method} failed (HTTP {status_code})")
     full_msg = f"ASB {method} error: {clean_msg}"
 
+    if _ambiguous_response(status_code, rpc_code):
+        return AsbRpcError(
+            full_msg,
+            method=method,
+            rpc_code=rpc_code,
+            status_code=status_code,
+            codex_error_info=codex_error_info,
+            retry_after=retry_after,
+        )
+
+    # Checked first: a managed container refusal arrives as HTTP 429 and is not a quota refusal.
+    env_cls = cloud_env_error_class(clean_msg)
+    if env_cls is not None:
+        if env_cls is CloudEnvBusyError and retry_after is None:
+            retry_after = CLOUD_ENV_BUSY_RETRY_S
+        return env_cls(
+            full_msg,
+            method=method,
+            rpc_code=rpc_code,
+            status_code=status_code,
+            codex_error_info=codex_error_info,
+            retry_after=retry_after,
+        )
     if _is_usage_limit_error(status_code, codex_error_info, clean_msg):
         return UsageLimitExceededError(
             full_msg,
+            method=method,
+            rpc_code=rpc_code,
+            status_code=status_code,
+            codex_error_info=codex_error_info,
+            retry_after=retry_after,
+        )
+    if _is_method_unavailable(status_code, rpc_code, clean_msg):
+        return RpcUnavailableError(
+            f"ASB method {method} is not available on the server ({clean_msg}). The backend renamed or "
+            "removed it; check `dot_bridge contract` and wire.json `asb.methods`.",
             method=method,
             rpc_code=rpc_code,
             status_code=status_code,
@@ -311,7 +665,8 @@ def _unwrap_asb_error(
             codex_error_info=codex_error_info,
             retry_after=retry_after,
         )
-    return AsbRpcError(
+    error_type = AsbInvalidArgumentError if _is_invalid_argument(status_code, rpc_code) else AsbRpcError
+    return error_type(
         full_msg,
         method=method,
         rpc_code=rpc_code,
@@ -321,7 +676,11 @@ def _unwrap_asb_error(
     )
 
 
-def extract_models_from_response(res: dict[str, Any]) -> list[dict[str, Any]]:
+def model_hidden(row: dict[str, Any]) -> bool:
+    return bool(row.get("hidden")) or row.get("visibility") == "hide"
+
+
+def extract_models_from_response(res: dict[str, Any], *, include_hidden: bool = False) -> list[dict[str, Any]]:
     """Extract model entries from live `data.values[]` or fallback `models[]`/`data[]` shapes."""
     data_obj = res.get("data")
     if isinstance(data_obj, dict) and isinstance(data_obj.get("values"), list):
@@ -332,7 +691,7 @@ def extract_models_from_response(res: dict[str, Any]) -> list[dict[str, Any]]:
         raw = res["models"]
     else:
         raw = []
-    return [m for m in raw if isinstance(m, dict) and not m.get("hidden")]
+    return [m for m in raw if isinstance(m, dict) and (include_hidden or not model_hidden(m))]
 
 
 @dataclass
@@ -376,6 +735,23 @@ class AsbTurnResult:
         return out
 
 
+class _StreamCloser:
+    """Ends one Attach stream from another thread: the response, then its dedicated connection."""
+
+    def __init__(self, resp: Any, client: httpx.Client | None) -> None:
+        self._resp = resp
+        self._client = client
+        self.is_closed = False
+
+    def close(self) -> None:
+        self.is_closed = True
+        try:
+            self._resp.close()
+        finally:
+            if self._client is not None:
+                self._client.close()
+
+
 class AsbClient:
     """Plane 2 Codex Cloud ASB gRPC-over-HTTP JSON/NDJSON client."""
 
@@ -385,17 +761,20 @@ class AsbClient:
         *,
         asb_url: str | None = None,
         user_agent: str | None = None,
-        originator: str = DEFAULT_ASB_ORIGINATOR,
+        originator: str | None = None,
         timeout: float = 60.0,
         http_client: httpx.Client | None = None,
         model_resolver: Any = None,
+        turn_timeout_s: float | None = None,
     ) -> None:
         self.auth = auth
-        env_url = os.environ.get("DOT_BRIDGE_ASB_URL")
-        self.asb_url = (asb_url or env_url or DEFAULT_ASB_URL).rstrip("/")
+        env_url = bridge_env.get("DOT_BRIDGE_ASB_URL")
+        self.asb_url = (asb_url or env_url or str(wire.value("asb.base_url"))).rstrip("/")
         self.user_agent = user_agent or codex_desktop_user_agent()
-        self.originator = originator
+        self.originator = originator or str(wire.value("asb.originator"))
         self.timeout = timeout
+        # Server-busy seconds a driven turn may use (AsbTurnDriver default); serve --worker-turn-timeout.
+        self.turn_timeout_s = float(turn_timeout_s) if turn_timeout_s is not None else DEFAULT_TURN_TIMEOUT_S
         self.model_resolver = model_resolver
         self._owns_client = http_client is None
         self._client = http_client or make_httpx_client(timeout=timeout, follow_redirects=False)
@@ -412,17 +791,18 @@ class AsbClient:
 
     def _headers(self, *, accept: str = "application/json") -> tuple[dict[str, str], str]:
         creds = self.auth.read(refresh_if_expired=True)
+        names = wire.table("asb.headers")
         headers: dict[str, str] = {
             "Authorization": f"Bearer {creds.access_token}",
-            "ChatGPT-Account-Id": creds.account_id,
-            "X-OpenAI-Product-Sku": "codex",
-            "originator": self.originator,
+            names["account_id"]: creds.account_id,
+            names["product_sku"]: str(wire.value("asb.product_sku")),
+            names["originator"]: self.originator,
             "User-Agent": self.user_agent,
             "Content-Type": "application/json",
             "Accept": accept,
         }
         if creds.claims.chatgpt_account_is_fedramp:
-            headers["X-OpenAI-Fedramp"] = "true"
+            headers[names["fedramp"]] = "true"
         return headers, creds.access_token
 
     def unary(
@@ -431,46 +811,78 @@ class AsbClient:
         request: dict[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        deadline: float | None = None,
+        idempotent: bool | None = None,
     ) -> dict[str, Any]:
+        """One ASB call. A retryable status is retried (at most twice) only for idempotent methods (reads,
+        by name; `idempotent` overrides). A non-idempotent call (ExecuteCommand, WriteFile, Fork,
+        AddUserMessage, ...) is retried only on 429, which the server sends before doing any work: a 5xx
+        may come after the work ran, and running it again would repeat it."""
         full_method = normalize_rpc_method(method)
         payload = {"method": full_method, "request": request or {}}
         refreshed = False
         attempt = 0
-        max_retries = 2
+        max_retries = 0 if _retry_owner.get() else 2
+        startup = worker_startup.get()
+        if startup:
+            deadline = min(deadline or startup.deadline, startup.deadline)
+            startup.remaining(self.timeout)
+        budget = RetryBudget(timeout or self.timeout, deadline)
+        safe = is_idempotent_method(full_method) if idempotent is None else bool(idempotent)
         while True:
-            headers, used_token = self._headers(accept="application/json")
+            budget.remaining()
+            with request_deadline(budget.deadline):
+                headers, used_token = self._headers(accept="application/json")
             try:
+                if startup:
+                    startup.remaining(self.timeout)
                 resp = self._client.post(
                     self.asb_url,
                     json=payload,
                     headers=headers,
-                    timeout=timeout or self.timeout,
+                    timeout=budget.remaining(),
                 )
             except httpx.TimeoutException as exc:
+                record_failure(self.auth, "timeout")
+                if safe and budget.first:
+                    raise budget.first from exc
                 raise AsbRpcError(
                     f"ASB {full_method} timed out: {exc}",
                     method=full_method,
                     status_code=504,
                 ) from exc
             except httpx.HTTPError as exc:
+                record_failure(self.auth, "transport_error")
                 raise AsbRpcError(f"ASB {full_method} transport error: {exc}", method=full_method) from exc
 
+            check_status(self.auth, resp)
             if resp.status_code == 401 and not refreshed:
                 refreshed = True
-                self.auth.refresh(previous_access_token=used_token)
+                with request_deadline(budget.deadline):
+                    self.auth.refresh(previous_access_token=used_token)
                 continue
             if resp.status_code == 401:
                 raise AuthError("ChatGPT login expired or rejected by ASB (HTTP 401).")
-            retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"))
+            retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"), resp.headers.get("Date"))
             if (
                 resp.status_code in RETRYABLE_ASB_STATUS
+                and (safe or resp.status_code == 429)
                 and attempt < max_retries
                 and (retry_after is None or retry_after <= 10.0)
             ):
-                time.sleep(min(retry_after if retry_after is not None else (0.5 * (attempt + 1)), 5.0))
+                error = _unwrap_asb_error(full_method, resp.status_code, resp.text, retry_after=retry_after)
+                if not safe and not rejected_before_commit(error):
+                    raise error
+                delay = retry_after if retry_after is not None else 0.5 * (attempt + 1)
+                if startup:
+                    delay += random.uniform(0, 0.15)
+                    startup.phase(startup.stage, attempt + 2)
+                budget.retry(error, delay, time.sleep)
                 attempt += 1
                 continue
             if resp.status_code >= 400:
+                if safe and resp.status_code in (408, 504) and budget.first:
+                    raise budget.first
                 raise _unwrap_asb_error(full_method, resp.status_code, resp.text, retry_after=retry_after)
 
             try:
@@ -484,7 +896,7 @@ class AsbClient:
 
             if isinstance(data, dict):
                 if data.get("error"):
-                    raise _unwrap_asb_error(full_method, resp.status_code, data)
+                    raise _unwrap_asb_error(full_method, resp.status_code, data, retry_after=retry_after)
                 code_val = data.get("code")
                 if (
                     code_val not in (None, 0, "OK")
@@ -492,7 +904,7 @@ class AsbClient:
                     and "thread" not in data
                     and "data" not in data
                 ):
-                    raise _unwrap_asb_error(full_method, resp.status_code, data)
+                    raise _unwrap_asb_error(full_method, resp.status_code, data, retry_after=retry_after)
                 if isinstance(data.get("response"), dict):
                     return data["response"]
                 return data
@@ -523,7 +935,17 @@ class AsbClient:
         instructions: str | None = None,
         ephemeral: bool = True,
         thread_source: str = "aeon_child",
+        developer_instructions: str | None = None,
+        service_name: str | None = None,
+        product_metadata: dict[str, Any] | None = None,
+        client_metadata: dict[str, str] | None = None,
+        extra_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Create a thread. `dynamic_tools` may be flat specs or DynamicToolSpec wrappers (passed through).
+
+        `service_name`, `product_metadata` and `client_metadata` are the Dot-worker labels (prewarm_orbit);
+        their nested spellings are fixed in PREWARM_LABEL_FIELDS.
+        """
         _validate_policy(sandbox_mode, approval_policy, allow_danger_sandbox=allow_danger_sandbox)
         ctx_win = _validate_context_window(model_context_window)
         req: dict[str, Any] = {
@@ -532,18 +954,29 @@ class AsbClient:
             "model": model or DEFAULT_ASB_MODEL,
             "deferredEnvironment": True,
             "enableTokenUsageProjection": True,
-            "sandbox": sandbox_mode,
-            "approvalPolicy": {"string": approval_policy},
+            "sandbox": _wire_enum(sandbox_mode),
+            "approvalPolicy": {"string": _wire_enum(approval_policy)},
             "config": {
                 "features": {"flags": {"apps": False}},
             },
         }
+        if extra_config:
+            req["config"].update(extra_config)
         if ctx_win is not None:
             req["config"]["model_context_window"] = ctx_win
+            req["config"].setdefault("model_auto_compact_token_limit", auto_compact_limit(ctx_win))
         if service_tier:
             req["serviceTier"] = {"string": service_tier}
         if instructions:
             req["baseInstructions"] = instructions
+        if developer_instructions:
+            req["developerInstructions"] = developer_instructions
+        if service_name:
+            req[PREWARM_LABEL_FIELDS["service_name"]] = service_name
+        if product_metadata:
+            req[PREWARM_LABEL_FIELDS["product_metadata"]] = product_metadata
+        if client_metadata:
+            req["config"][PREWARM_LABEL_FIELDS["client_metadata"]] = {"values": dict(client_metadata)}
         if dynamic_tools:
             req["dynamicTools"] = {"values": alias_dynamic_tools(dynamic_tools)}
         return self.unary(RPC_METHODS["PREWARM"], req)
@@ -560,24 +993,130 @@ class AsbClient:
         text: str,
         *,
         model: str | None = None,
-        effort: str = DEFAULT_ASB_EFFORT,
+        effort: str | None = DEFAULT_ASB_EFFORT,
         service_tier: str | None = None,
         sandbox_mode: str = DEFAULT_SANDBOX_MODE,
-        approval_policy: str = DEFAULT_APPROVAL_POLICY,
+        approval_policy: str | None = None,
         allow_danger_sandbox: bool = False,
+        developer_instructions: str | None = None,
+        output_schema: dict[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
+        environments: list[dict[str, Any]] | None = None,
+        summary: str | None = None,
+        mode: str | None = None,
+        turn_trigger: str | None = None,
+        turn_context: dict[str, Any] | None = None,
+        sandbox_policy: dict[str, Any] | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
-        _validate_policy(sandbox_mode, approval_policy, allow_danger_sandbox=allow_danger_sandbox)
-        norm_effort = _validate_effort(effort)
+        """Start a turn. `effort=None` omits the field; every other None field is never sent."""
+        _validate_policy(
+            sandbox_mode,
+            DEFAULT_APPROVAL_POLICY if approval_policy is None else approval_policy,
+            allow_danger_sandbox=allow_danger_sandbox,
+        )
         req: dict[str, Any] = {
             "threadId": thread_id,
             "clientUserMessageId": str(uuid.uuid4()),
             "model": model or DEFAULT_ASB_MODEL,
-            "effort": norm_effort,
             "input": {"values": [{"text": {"text": text}}]},
         }
+        if effort is not None:
+            req["effort"] = _validate_effort(effort)
         if service_tier:
             req["serviceTier"] = {"string": service_tier}
-        return self.unary(RPC_METHODS["ADD_USER_MESSAGE"], req)
+        req.update(
+            _optional_turn_fields(
+                developer_instructions=developer_instructions,
+                output_schema=output_schema,
+                config=config,
+                environments=environments,
+                summary=summary,
+                mode=mode,
+                turn_trigger=turn_trigger,
+                turn_context=turn_context,
+                approval_policy=approval_policy,
+                sandbox_policy=sandbox_policy,
+            )
+        )
+        return self.unary(RPC_METHODS["ADD_USER_MESSAGE"], req, deadline=deadline)
+
+    def fork_thread(
+        self,
+        thread_id: str,
+        *,
+        last_turn_id: str | None = None,
+        ephemeral: bool = False,
+        environments: list[dict[str, Any]] | None = None,
+        config: dict[str, Any] | None = None,
+        timeout: float = 90.0,
+    ) -> dict[str, Any]:
+        """Fork `thread_id` through `last_turn_id`. `environments=[]` must be explicit for Dot workers."""
+        req: dict[str, Any] = {"threadId": thread_id, "ephemeral": bool(ephemeral)}
+        if last_turn_id:
+            req["lastTurnId"] = last_turn_id
+        if environments is not None:
+            req["environments"] = {"values": list(environments)}
+        if config:
+            req["config"] = dict(config)
+        return self.unary(RPC_METHODS["FORK"], req, timeout=timeout)
+
+    def update_config(
+        self,
+        thread_id: str,
+        *,
+        dynamic_tools: list[dict[str, Any]] | None = None,
+        developer_instructions: str | None = None,
+        base_instructions: str | None = None,
+        environments: list[dict[str, Any]] | None = None,
+        config: dict[str, Any] | None = None,
+        model: str | None = None,
+        sandbox: str | None = None,
+        timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        """Replace a thread's dynamic tools and instructions. `dynamic_tools` are DynamicToolSpec wrappers.
+        `sandbox` is a thread-level SandboxMode name (danger-full-access is never sent)."""
+        req: dict[str, Any] = {"threadId": thread_id}
+        if dynamic_tools is not None:
+            req["dynamicTools"] = {"values": list(dynamic_tools)}
+        if developer_instructions is not None:
+            req["developerInstructions"] = developer_instructions
+        if base_instructions is not None:
+            req["baseInstructions"] = base_instructions
+        if environments is not None:
+            req["environments"] = {"values": list(environments)}
+        if config:
+            req["config"] = dict(config)
+        if model:
+            req["model"] = model
+        if sandbox is not None:
+            if sandbox == DANGER_SANDBOX_MODE:
+                raise ValidationError("A danger-full-access thread sandbox is never set.")
+            req["sandbox"] = _wire_enum(sandbox)
+        return self.unary(RPC_METHODS["UPDATE_CONFIG"], req, timeout=timeout)
+
+    def update_thread_settings(
+        self,
+        thread_id: str,
+        *,
+        model: str | None = None,
+        effort: str | None = None,
+        service_tier: str | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {"threadId": thread_id}
+        if model:
+            req["model"] = model
+        if effort is not None:
+            req["effort"] = _validate_effort(effort)
+        if service_tier:
+            req["serviceTier"] = {"string": service_tier}
+        return self.unary(RPC_METHODS["UPDATE_THREAD_SETTINGS"], req)
+
+    def get_thread_execution_state(self, thread_id: str) -> dict[str, Any]:
+        return self.unary(RPC_METHODS["GET_THREAD_EXECUTION_STATE"], {"threadId": thread_id})
+
+    def read_admission_policy(self, thread_id: str) -> dict[str, Any]:
+        return self.unary(RPC_METHODS["READ_ADMISSION_POLICY"], {"threadId": thread_id})
 
     def respond_server_request(
         self,
@@ -620,14 +1159,28 @@ class AsbClient:
     def read_thread(self, thread_id: str) -> dict[str, Any]:
         return self.unary(RPC_METHODS["READ_THREAD"], {"threadId": thread_id})
 
-    def list_threads(self, *, limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
+    def list_threads(
+        self, *, limit: int = 50, cursor: str | None = None, originators: list[str] | tuple[str, ...] | None = None
+    ) -> dict[str, Any]:
+        """ThreadService/ListThreads; `originators` filters server-side (ListThreadsRequest.originators)."""
         req: dict[str, Any] = {"limit": max(1, min(limit, 100))}
         if cursor:
             req["cursor"] = cursor
+        if originators:
+            req["originators"] = {"values": list(originators)}
         return self.unary(RPC_METHODS["LIST_THREADS"], req)
 
-    def list_turns(self, thread_id: str, *, limit: int = 50) -> dict[str, Any]:
-        return self.unary(RPC_METHODS["LIST_TURNS"], {"threadId": thread_id, "limit": max(1, min(limit, 100))})
+    def list_turns(
+        self, thread_id: str, *, limit: int = 50, cursor: str | None = None, sort_direction: str | None = None
+    ) -> dict[str, Any]:
+        """One ListTurns page. `sort_direction` is `asc` or `desc` (SortDirection); the server default is
+        newest first. The next page's cursor is the response's `nextCursor`."""
+        req: dict[str, Any] = {"threadId": thread_id, "limit": max(1, min(limit, 100))}
+        if cursor:
+            req["cursor"] = cursor
+        if sort_direction:
+            req["sortDirection"] = "SORT_DIRECTION_" + sort_direction.upper()
+        return self.unary(RPC_METHODS["LIST_TURNS"], req)
 
     def list_items(self, thread_id: str, *, turn_id: str | None = None, limit: int = 100) -> dict[str, Any]:
         req: dict[str, Any] = {"threadId": thread_id, "limit": max(1, min(limit, 200))}
@@ -645,24 +1198,64 @@ class AsbClient:
         timeout: float = 300.0,
         cancel_event: threading.Event | None = None,
         on_connected: Callable[[], None] | None = None,
+        on_response: Callable[[Any], None] | None = None,
     ) -> Iterator[dict[str, Any]]:
-        """Stream NDJSON events from ThreadService/Attach with 401 refresh retry."""
+        """Stream NDJSON events from ThreadService/Attach with 401 refresh retry.
+
+        `on_response` receives a closer (`.close()`) so another thread can end the stream at once: the
+        line loop sees `cancel_event` only between lines, and an idle stream sends none for minutes.
+        With `on_response` the stream gets its own connection (when this client owns its HTTP client),
+        and the closer shuts that connection: closing one HTTP/2 stream on the shared connection leaves
+        its unread frames unacknowledged, which starves every unary call on that connection of flow
+        control until the stream's read timeout (a live probe spent ~300 s, the read timeout, in the
+        ArchiveThread after its turn when the stream shared the connection)."""
+        budget = RetryBudget(timeout, None)
         full_method = RPC_METHODS["ATTACH"]
         payload = {"method": full_method, "request": {"threadId": thread_id}}
         refreshed = False
+        own = make_httpx_client(timeout=timeout, follow_redirects=False) if on_response and self._owns_client else None
+        client = own or self._client
+        try:
+            yield from self._attach_lines(
+                client, own, payload, full_method, budget, cancel_event, on_connected, on_response, refreshed
+            )
+        finally:
+            if own is not None:
+                own.close()
 
+    def _attach_lines(
+        self,
+        client: httpx.Client,
+        own: httpx.Client | None,
+        payload: dict[str, Any],
+        full_method: str,
+        budget: RetryBudget,
+        cancel_event: threading.Event | None,
+        on_connected: Callable[[], None] | None,
+        on_response: Callable[[Any], None] | None,
+        refreshed: bool,
+    ) -> Iterator[dict[str, Any]]:
         while True:
-            headers, used_token = self._headers(accept="application/x-ndjson")
-            with self._client.stream("POST", self.asb_url, json=payload, headers=headers, timeout=timeout) as resp:
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            budget.remaining()
+            with request_deadline(budget.deadline):
+                headers, used_token = self._headers(accept="application/x-ndjson")
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            with client.stream("POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()) as resp:
+                check_status(self.auth, resp)
                 if resp.status_code == 401 and not refreshed:
                     refreshed = True
-                    self.auth.refresh(previous_access_token=used_token)
+                    budget.remaining()
+                    with request_deadline(budget.deadline):
+                        self.auth.refresh(previous_access_token=used_token)
                     continue
                 if resp.status_code == 401:
                     raise AuthError("ChatGPT login expired or rejected on ThreadService/Attach (HTTP 401).")
                 if resp.status_code >= 400:
                     body_text = resp.read().decode("utf-8", errors="replace")
-                    retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"))
+                    retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"), resp.headers.get("Date"))
                     raise _unwrap_asb_error(full_method, resp.status_code, body_text, retry_after=retry_after)
                 ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 # Accept missing/empty Content-Type or streaming types; reject explicit HTML error pages.
@@ -672,6 +1265,8 @@ class AsbClient:
                         method=full_method,
                         status_code=resp.status_code,
                     )
+                if on_response is not None:
+                    on_response(_StreamCloser(resp, own))
                 if on_connected is not None:
                     on_connected()
                 for line in resp.iter_lines():
@@ -691,7 +1286,7 @@ class AsbClient:
                 return
 
     def _try_recover_completed_turn(
-        self, thread_id: str, expected_turn_id: str | None
+        self, thread_id: str, expected_turn_id: str | None, *, propagate_error: bool = False
     ) -> tuple[str, str, int | None, dict[str, Any] | None] | None:
         """Best-effort ListTurns recovery if Attach drops mid-turn or right as the turn ends."""
         if not expected_turn_id:
@@ -699,6 +1294,8 @@ class AsbClient:
         try:
             turns_res = self.list_turns(thread_id, limit=20)
         except Exception:
+            if propagate_error:
+                raise
             return None
         data = turns_res.get("data")
         turns = data.get("values") if isinstance(data, dict) else turns_res.get("turns")
@@ -709,15 +1306,15 @@ class AsbClient:
                 continue
             if str(turn.get("id") or "") != expected_turn_id:
                 continue
-            raw_status = str(turn.get("status") or "").upper()
+            status_class = turn_status_class(turn.get("status"))
             dur = turn.get("durationMs")
             dur_int = int(dur) if isinstance(dur, (int, float)) else None
             text = _extract_text_from_turn_items(turn)
-            if raw_status in ("TURN_STATUS_COMPLETED", "COMPLETED"):
+            if status_class == "completed":
                 return ("completed", text, dur_int, None)
-            if raw_status in ("TURN_STATUS_INTERRUPTED", "INTERRUPTED", "TURN_STATUS_CANCELLED", "CANCELLED"):
+            if status_class == "interrupted":
                 return ("cancelled", text, dur_int, None)
-            if raw_status in ("TURN_STATUS_FAILED", "FAILED"):
+            if status_class == "failed":
                 err_obj = turn.get("error") if isinstance(turn.get("error"), dict) else {"message": "Turn failed"}
                 return ("failed", text, dur_int, err_obj)
         return None
@@ -742,6 +1339,7 @@ class AsbClient:
         max_attach_reconnects: int = 1,
         cancel_event: threading.Event | None = None,
         on_thread_ready: Callable[[str], None] | None = None,
+        on_turn_ready: Callable[[str], None] | None = None,
         on_delta: Callable[[str], None] | None = None,
         on_progress: Callable[[str, dict[str, Any]], None] | None = None,
         archive_after: bool = False,
@@ -759,7 +1357,7 @@ class AsbClient:
             )
         else:
             effective_model = (
-                (model or "").strip() or (os.environ.get("DOT_BRIDGE_MODEL") or "").strip() or DEFAULT_ASB_MODEL
+                (model or "").strip() or (bridge_env.get("DOT_BRIDGE_MODEL") or "").strip() or DEFAULT_ASB_MODEL
             )
             resolved_effort = effort or DEFAULT_ASB_EFFORT
             if isinstance(model_context_window, str) and model_context_window.strip().lower() == "default":
@@ -767,12 +1365,26 @@ class AsbClient:
             elif isinstance(model_context_window, int) and not isinstance(model_context_window, bool):
                 resolved_cw = model_context_window
             else:
-                env_cw = (os.environ.get("DOT_BRIDGE_CONTEXT_WINDOW") or "").strip().lower()
+                env_cw = (bridge_env.get("DOT_BRIDGE_CONTEXT_WINDOW") or "").strip().lower()
                 resolved_cw = int(env_cw) if env_cw.isdigit() else None
         effective_effort = _validate_effort(resolved_effort)
         ctx_win = _validate_context_window(resolved_cw)
         started_mono = time.monotonic()
 
+        def cancelled(tid: str) -> AsbTurnResult:
+            return AsbTurnResult(
+                thread_id=tid,
+                turn_id=None,
+                text="",
+                status="cancelled",
+                model=effective_model,
+                effort=effective_effort,
+                service_tier=service_tier,
+                wall_ms=int((time.monotonic() - started_mono) * 1000),
+            )
+
+        if cancel_event is not None and cancel_event.is_set():
+            return cancelled(thread_id or "")
         if thread_id:
             # Persistent (ephemeral=False) threads support Resume; ephemeral=True follow-ups skip Resume.
             if not ephemeral:
@@ -868,7 +1480,7 @@ class AsbClient:
 
         prior_text_before_reattach: str = ""
         reattach_stream_accum: str = ""
-        usage: dict[str, Any] = {}
+        meter = TurnUsage(baseline=None if thread_id else {})
         tool_calls_log: list[dict[str, Any]] = []
         status = "incomplete"
         events_count = 0
@@ -877,23 +1489,16 @@ class AsbClient:
         reattached = False
         reconnects_used = 0
         deadline = time.monotonic() + max(1.0, timeout)
+        startup = worker_startup.get()
+        if startup:
+            deadline = min(deadline, startup.deadline)
 
         try:
-            attach_ready.wait(timeout=min(15.0, max(1.0, timeout)))
+            attach_ready.wait(timeout=startup_timeout(min(15.0, max(1.0, timeout))))
 
             if cancel_event is not None and cancel_event.is_set():
                 stream_cancel.set()
-                self._safe_interrupt(active_thread_id, None)
-                return AsbTurnResult(
-                    thread_id=active_thread_id,
-                    turn_id=None,
-                    text="",
-                    status="cancelled",
-                    model=effective_model,
-                    effort=effective_effort,
-                    service_tier=service_tier,
-                    wall_ms=int((time.monotonic() - started_mono) * 1000),
-                )
+                return cancelled(active_thread_id)
 
             if attach_errors:
                 raise attach_errors[0]
@@ -923,6 +1528,11 @@ class AsbClient:
                     else:
                         event_queue.put((p_kind, p_val))
 
+            if cancel_event is not None and cancel_event.is_set():
+                return cancelled(active_thread_id)
+            if startup:
+                startup.remaining(90)
+                startup.turn_created = None
             added = self.add_user_message(
                 active_thread_id,
                 prompt,
@@ -932,10 +1542,13 @@ class AsbClient:
                 sandbox_mode=sandbox_mode,
                 approval_policy=approval_policy,
                 allow_danger_sandbox=allow_danger_sandbox,
+                deadline=deadline,
             )
-            turn_obj = added.get("turn") if isinstance(added.get("turn"), dict) else {}
-            raw_tid = turn_obj.get("id") or added.get("turnId") or added.get("turn_id")
-            expected_turn_id = str(raw_tid) if isinstance(raw_tid, str) and raw_tid else None
+            if startup:
+                startup.turn_created = True
+            expected_turn_id = _scope_id("turn", added)
+            if on_turn_ready and expected_turn_id:
+                on_turn_ready(expected_turn_id)
 
             # Any early events already buffered in event_queue are now processed with expected_turn_id known!
             while True:
@@ -983,6 +1596,7 @@ class AsbClient:
                     ):
                         reconnects_used += 1
                         reattached = True
+                        meter.begin_replay()
                         prior_text_before_reattach = "".join(chunks)
                         reattach_stream_accum = ""
                         next_ready = threading.Event()
@@ -1008,6 +1622,8 @@ class AsbClient:
                         dropped_cross += 1
                         continue
                     expected_turn_id = ev_turn_id
+                    if on_turn_ready:
+                        on_turn_ready(expected_turn_id)
 
                 events_count += 1
 
@@ -1045,7 +1661,7 @@ class AsbClient:
                         )
                     )
                 elif ev_type in ("threadTokenUsageUpdated", "tokenUsage", "thread/tokenUsage/updated"):
-                    usage = _extract_usage(ev_body)
+                    meter.update(ev_body)
                 elif ev_type in ("itemToolCall", "serverRequest", "dynamicToolCall") or "dynamicToolCall" in ev_body:
                     req_id, raw_tool, parsed_args = _extract_tool_call(ev_type, ev_body)
                     unaliased = unalias_tool_name(raw_tool)
@@ -1088,20 +1704,34 @@ class AsbClient:
                     dur = turn_meta.get("durationMs")
                     if isinstance(dur, (int, float)):
                         server_duration_ms = int(dur)
-                    raw_status = str(turn_meta.get("status") or "completed")
-                    if raw_status == "TURN_STATUS_FAILED":
+                    raw_status = str(turn_meta.get("status") or "")
+                    status_class = turn_status_class(raw_status)
+                    if status_class not in ("completed", "interrupted", "failed"):
+                        # A completion without a known status is not a success: ask ListTurns.
+                        home = getattr(getattr(self, "auth", None), "codex_home", None)
+                        note_drift("turnStatus", [], home=home)
+                        recovered = self._try_recover_completed_turn(active_thread_id, expected_turn_id)
+                        if recovered is None:
+                            raise AsbRpcError(
+                                "ASB turnCompleted carried an unknown status and ListTurns "
+                                "could not confirm the outcome.",
+                                method=RPC_METHODS["ATTACH"],
+                                details={"code": "unknown_turn_status"},
+                            )
+                        rec_status, rec_text, _rec_dur, rec_err = recovered
+                        if rec_status == "failed":
+                            raise _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, rec_err or {})
+                        status_class = "completed" if rec_status == "completed" else "interrupted"
+                        if rec_status == "completed" and rec_text.strip():
+                            accept_snapshot(rec_text, terminal=True)
+                    if status_class == "failed":
                         err_obj = turn_meta.get("error") or turn_meta
                         raise _unwrap_asb_error(RPC_METHODS["ATTACH"], None, err_obj)
-                    if raw_status == "TURN_STATUS_INTERRUPTED":
-                        status = "cancelled"
-                    elif raw_status == "TURN_STATUS_COMPLETED":
-                        status = "completed"
-                    else:
-                        status = raw_status
+                    status = "cancelled" if status_class == "interrupted" else "completed"
                     if status == "completed":
                         accept_snapshot(_extract_text_from_turn_items(turn_meta), terminal=True)
-                    if isinstance(ev_body.get("usage"), dict):
-                        usage = _extract_usage(ev_body["usage"])
+                    if not meter.calls and isinstance(ev_body.get("usage"), dict):
+                        meter.update(ev_body["usage"])
                     break
                 elif ev_type in ("turnFailed", "turn/failed", "failed"):
                     status = "failed"
@@ -1119,7 +1749,10 @@ class AsbClient:
                     "itemReasoningTextDelta",
                 ):
                     if on_progress:
-                        on_progress(f"ASB event: {ev_type}", {"event_type": ev_type})
+                        data = {"event_type": ev_type}
+                        if ev_type == "itemReasoningSummaryTextDelta" and isinstance(ev_body.get("delta"), str):
+                            data["summary_delta"] = ev_body["delta"]
+                        on_progress(f"ASB event: {ev_type}", data)
                 elif on_progress and ev_type:
                     on_progress(f"ASB event: {ev_type}", {"event_type": ev_type})
         finally:
@@ -1146,7 +1779,7 @@ class AsbClient:
             model=effective_model,
             effort=effective_effort,
             service_tier=service_tier,
-            usage=usage,
+            usage=meter.report(),
             tool_calls=tool_calls_log,
             events_count=events_count,
             dropped_cross_thread_events=dropped_cross,
@@ -1203,27 +1836,36 @@ def _extract_event(event: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return ev_type, body
 
 
-def _extract_event_scope(event: dict[str, Any], body: dict[str, Any]) -> tuple[str | None, str | None]:
-    """Extract (threadId, turnId) from an Attach envelope/notification body for strict isolation."""
-    params = body.get("params") if isinstance(body.get("params"), dict) else body
-    turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
-    thread = params.get("thread") if isinstance(params.get("thread"), dict) else {}
+def _scope_id(kind: str, *sources: dict[str, Any]) -> str | None:
+    identity = None
+    for source in sources:
+        nested = source.get(kind)
+        for value in (
+            source.get(kind + "Id"),
+            source.get(kind + "_id"),
+            nested.get("id") if isinstance(nested, dict) else None,
+        ):
+            if value is None or value == "":
+                continue
+            if not isinstance(value, str) or (identity is not None and identity != value):
+                raise BridgeError(f"Conflicting or invalid {kind} identity.", code="invalid_response")
+            identity = value
+    return identity
 
-    res_obj = event.get("result") if isinstance(event.get("result"), dict) else {}
-    tid = (
-        params.get("threadId")
-        or body.get("threadId")
-        or thread.get("id")
-        or res_obj.get("threadId")
-        or event.get("threadId")
-    )
-    turn_id = (
-        params.get("turnId") or body.get("turnId") or turn.get("id") or res_obj.get("turnId") or event.get("turnId")
-    )
-    return (
-        str(tid) if isinstance(tid, str) and tid else None,
-        str(turn_id) if isinstance(turn_id, str) and turn_id else None,
-    )
+
+def _extract_event_scope(event: dict[str, Any], body: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Check all wire spellings before accepting a notification."""
+    result = event.get("result")
+    sources = [event, body]
+    if isinstance(body.get("params"), dict):
+        sources.append(body["params"])
+    if isinstance(result, dict):
+        sources.append(result)
+        for family in ("notification", "serverRequest"):
+            envelope = result.get(family)
+            if isinstance(envelope, dict):
+                sources.extend(v for v in envelope.values() if isinstance(v, dict) and v.get("params") is body)
+    return _scope_id("thread", *sources), _scope_id("turn", *sources)
 
 
 def _extract_tool_call(ev_type: str, ev_body: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
@@ -1285,7 +1927,9 @@ def _extract_usage(body: dict[str, Any]) -> dict[str, Any]:
 
     result: dict[str, Any] = {
         "input_tokens": inp,
-        "cached_input_tokens": cached,
+        "cached_input_tokens": cached
+        if last.get("cachedInputTokens", last.get("cached_input_tokens")) is not None
+        else None,
         "cache_write_tokens": cache_write,
         "output_tokens": out,
         "reasoning_tokens": reasoning,
@@ -1295,3 +1939,1292 @@ def _extract_usage(body: dict[str, Any]) -> dict[str, Any]:
         result["model_context_window"] = mcw
         result["context_utilization_pct"] = round((inp / mcw) * 100.0, 2)
     return result
+
+
+def add_usage(target: dict, usage: dict) -> None:
+    """Accumulate disjoint calls and preserve absent cache evidence."""
+    for key, value in usage.items():
+        if key.endswith("_tokens"):
+            if value is None or (key in target and target[key] is None):
+                target[key] = None
+            else:
+                target[key] = target.get(key, 0) + value
+        elif key in ("model_context_window", "context_utilization_pct", "usage_partial"):
+            target[key] = value
+
+
+class TurnUsage:
+    """Normalize projections before any consumer sees them. A resumed thread can
+    already contain usage. Its first total alone supplies a baseline, never a bill."""
+
+    def __init__(self, baseline: dict | None = None):
+        self.baseline = None if baseline is None else dict(baseline)
+        self.calls = 0
+        self.cumulative = {}
+        self.seen = set()
+        self.incomplete = False
+        self.history = []
+        self.replay = []
+
+    def begin_replay(self):
+        # Attach can replay earlier projections before delivering new calls.
+        self.replay = list(reversed(self.history))
+
+    def update(self, body: dict, *, replay: bool = False) -> dict:
+        signal = body.get("tokenUsage")
+        tu = signal if isinstance(signal, dict) else body
+        identity = body.get("eventId") or tu.get("eventId") or tu.get("responseId") or body.get("responseId")
+        if identity and str(identity) in self.seen:
+            return {}
+        if identity:
+            self.seen.add(str(identity))
+        usage = _extract_usage(body)
+        if not identity:
+            # The emitted delta is mutated below. Keep the original projection for replay comparison.
+            projection = (dict(usage), _extract_usage(tu["total"]) if isinstance(tu.get("total"), dict) else None)
+            if self.replay and self.replay[-1] == projection:
+                self.replay.pop()
+                return {}
+            self.replay.clear()
+            self.history.append(projection)
+        if isinstance(tu.get("total"), dict):
+            total = _extract_usage(tu["total"])
+            previous = self.baseline
+            if previous is not None and all(
+                previous.get(k) == total[k] for k in ("input_tokens", "output_tokens", "total_tokens")
+            ):
+                return {}
+            reset = previous is not None and any(
+                total[k] < previous.get(k, 0) for k in ("input_tokens", "output_tokens", "total_tokens")
+            )
+            if replay and reset:
+                return {}
+            self.baseline = total
+            if not isinstance(tu.get("last"), dict):
+                if previous is None or reset:
+                    self.incomplete = True
+                    return {}
+                for key, value in total.items():
+                    if key.endswith("_tokens"):
+                        prior = previous.get(key, 0)
+                        usage[key] = (
+                            value - prior if value is not None and prior is not None and value >= prior else None
+                        )
+                if usage.get("model_context_window"):
+                    usage["context_utilization_pct"] = round(
+                        100 * usage["input_tokens"] / usage["model_context_window"], 2
+                    )
+            usage["total"] = {k: v for k, v in total.items() if k.endswith("_tokens")}
+        elif self.baseline is not None:
+            add_usage(self.baseline, usage)
+        if not usage.get("total_tokens"):
+            return {}
+        self.calls += 1
+        add_usage(self.cumulative, usage)
+        return usage
+
+    def report(self):
+        if not self.calls:
+            return {}
+        return {**self.cumulative, "model_calls": self.calls, "usage_partial": self.incomplete}
+
+
+# --- Resumable turn driver ---------------------------------------------------------------------
+
+_log = logging.getLogger(__name__)
+
+TURN_RUNNING = "running"
+TURN_AWAITING_TOOLS = "awaiting_tools"
+TURN_COMPLETED = "completed"
+TURN_FAILED = "failed"
+TURN_INTERRUPTED = "interrupted"
+TERMINAL_TURN_STATES: frozenset[str] = frozenset({TURN_COMPLETED, TURN_FAILED, TURN_INTERRUPTED})
+
+DEFAULT_TOOL_DEADLINE_S = 900.0
+# Server-busy seconds a turn may use. Time with client tool calls pending is not counted: one Codex
+# message is one worker turn, and local builds, tests and sub-agent waits run inside it.
+DEFAULT_TURN_TIMEOUT_S = 4 * 3600.0
+# Parallel tool calls arrive as separate server requests; a pause is reported only after this quiet period.
+TOOL_SETTLE_S = 0.25
+# An Attach stream that lived this long before ending is treated as healthy-but-idle, not as a failure.
+HEALTHY_STREAM_S = 30.0
+ADMISSION_STARTED = "ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STARTED"
+# AddUserMessage admission outcome -> class (wire.json `asb.admission_outcomes`): started, queued and
+# steered proceed (the latter two reported); refused, or an outcome in no table, fails the turn at once
+# instead of waiting idle_timeout_s for events that never come.
+ADMISSION_OUTCOMES: wire.WireMap = wire.WireMap("asb.admission_outcomes")
+ADMISSION_PROCEEDS = frozenset({"started", "queued", "steered"})
+# Turn status string -> completed | interrupted | failed | in_progress (wire.json `asb.turn_statuses`).
+TURN_STATUSES: wire.WireMap = wire.WireMap("asb.turn_statuses")
+
+
+def turn_status_class(raw: Any) -> str | None:
+    """completed | interrupted | failed | in_progress, or None for a missing or unknown status."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    table = wire.table("asb.turn_statuses")
+    found = table.get(raw) or table.get(raw.upper())
+    return str(found) if found else None
+
+
+# Attach notification key -> normalized handler (wire.json `asb.notifications` may add aliases).
+# Everything the driver acts on is in this table; a key in neither table is drift, logged once by name.
+NOTIFICATION_HANDLERS: wire.WireMap = wire.WireMap("asb.notifications")
+IGNORED_NOTIFICATIONS: wire.WireSet = wire.WireSet("asb.ignored_notifications")
+SERVER_REQUEST_HANDLERS: wire.WireMap = wire.WireMap("asb.server_requests")
+MODEL_OUTPUT_DELTAS: frozenset[str] = frozenset({"itemAgentMessageDelta", "itemReasoningSummaryTextDelta"})
+# The server compacted the thread's context (NotificationThreadCompacted). Counted per turn.
+COMPACTION_NOTIFICATIONS: frozenset[str] = frozenset({"threadCompacted", "contextCompacted", "thread/compacted"})
+# A request whose input falls below this share of the previous one followed a compaction.
+COMPACTION_DROP_RATIO = 0.6
+
+
+def _is_model_output(family: str, key: str, body: dict[str, Any]) -> bool:
+    """The first thing the model produced in a turn: a delta, a tool request, or an item other than the
+    echoed user message (which arrives with turnStarted)."""
+    if family == "serverRequest" or key in MODEL_OUTPUT_DELTAS:
+        return True
+    if key in ("itemStarted", "itemCompleted"):
+        item = body.get("item") if isinstance(body.get("item"), dict) else {}
+        return bool(item) and "userMessage" not in item
+    return False
+
+
+# Server requests this client never answers. A turn blocked on one is failed rather than left to hang.
+UNSUPPORTED_SERVER_REQUESTS: wire.WireSet = wire.WireSet("asb.unsupported_server_requests")
+
+_drift_lock = threading.Lock()
+_drift_counts: dict[Path | None, Counter[str]] = {}
+_drift_pending: dict[Path, Counter[str]] = {}
+
+
+def note_drift(kind: str, names: list[str] | tuple[str, ...], *, home: Path | None = None) -> None:
+    """Count an unknown wire shape. Logs key names only, never values, on first sight."""
+    # Unknown status values and arbitrary map keys can contain credentials.
+    category = "unknown"
+    if kind == "notification" and len(names) == 1:
+        name = redact_text(str(names[0]))
+        if re.fullmatch(r"[a-z][a-zA-Z]{0,48}Notification", name):
+            category = name
+    label = f"{kind}:{category}"
+    with _drift_lock:
+        counts = _drift_counts.setdefault(home, Counter())
+        first = label not in counts
+        counts[label] += 1
+        if home is not None:
+            _drift_pending.setdefault(home, Counter())[label] += 1
+    if first:
+        _log.warning("ASB wire drift: unrecognised %s", label)
+
+
+def drift_counters(home: Path | None = None) -> dict[str, int]:
+    """Profile totals, or a process summary for callers without a profile."""
+    with _drift_lock:
+        if home is not None:
+            return dict(_drift_counts.get(home, {}))
+        total = Counter()
+        for counts in _drift_counts.values():
+            total.update(counts)
+        return dict(total)
+
+
+def take_drift(home: Path) -> dict[str, int]:
+    """Each profile shares one pending batch across all its worker pools."""
+    with _drift_lock:
+        return dict(_drift_pending.pop(home, {}))
+
+
+def restore_drift(home: Path, delta: dict[str, int]) -> None:
+    with _drift_lock:
+        _drift_pending.setdefault(home, Counter()).update(delta)
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    request_id: str
+    name: str
+    namespace: str | None
+    arguments: dict[str, Any] | str
+    kind: str = "function"
+    call_id: str | None = None
+    raw_name: str = ""
+    turn_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "request_id": self.request_id,
+            "name": self.name,
+            "namespace": self.namespace,
+            "arguments": self.arguments,
+            "kind": self.kind,
+            "call_id": self.call_id,
+        }
+
+
+@dataclass(frozen=True)
+class TurnEvent:
+    """One normalized turn event.
+
+    type is one of text_delta, reasoning_delta, tool_call, signal, completed, failed, interrupted.
+    """
+
+    type: str
+    text: str = ""
+    tool_call: ToolCall | None = None
+    kind: str | None = None
+    data: dict[str, Any] = field(default_factory=dict)
+    code: str | None = None
+    message: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
+    signals: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def terminal(self) -> bool:
+        return self.type in TERMINAL_TURN_STATES
+
+
+# (raw server tool name, namespace) -> (client name, client namespace, "function" | "custom")
+ToolResolver = Callable[[str, str | None], tuple[str, str | None, str]]
+
+
+def _default_tool_resolver(raw_name: str, namespace: str | None) -> tuple[str, str | None, str]:
+    return unalias_tool_name(raw_name), namespace, "function"
+
+
+def classify_turn_error(exc: BaseException) -> tuple[str, str]:
+    """Stable (code, message) for a failed turn. BridgeError messages are already redacted."""
+    if isinstance(exc, BridgeError):
+        return exc.code, str(exc)
+    return "turn_failed", redact_text(f"{type(exc).__name__}: {exc}")[:300]
+
+
+def _classify_envelope(event: dict[str, Any], *, home: Path | None = None) -> tuple[str, str, dict[str, Any]]:
+    """Return (family, key, body) for one Attach envelope; family is notification, serverRequest or unknown."""
+    result = event.get("result")
+    if isinstance(result, dict):
+        for family in ("notification", "serverRequest"):
+            inner = result.get(family)
+            if isinstance(inner, dict):
+                for key, value in inner.items():
+                    if isinstance(value, dict):
+                        if family == "serverRequest":
+                            return family, key, value
+                        params = value.get("params")
+                        return family, key, params if isinstance(params, dict) else value
+                note_drift(family + "-shape", list(inner.keys()), home=home)
+                return "unknown", "", {}
+        note_drift("result", list(result.keys()), home=home)
+        return "unknown", "", {}
+    note_drift("envelope", list(event.keys()), home=home)
+    return "unknown", "", {}
+
+
+def _int_or_none(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+ACTIVITY_COMMAND_CHARS = 160
+
+
+def environment_activity(item: dict[str, Any], *, started: bool) -> dict[str, Any] | None:
+    """A short description of a worker's own command or file change (its built-in tools in an
+    environment), or None for any other item. Never logged; it travels only to the requesting client."""
+    command = item.get("commandExecution")
+    if isinstance(command, dict):
+        # Arguments can contain positional credentials or shell fragments. Only
+        # display a small set of known-safe invocations verbatim.
+        words = redact_text(str(command.get("command") or "")).split()
+        if words[:3] == ["python", "-m", "pytest"] and all(w in ("-q", "-v", "-x") for w in words[3:]):
+            text = " ".join(words)
+        elif words and words[0] in {
+            "ls",
+            "cat",
+            "pwd",
+            "find",
+            "rg",
+            "git",
+            "python",
+            "python3",
+            "pytest",
+            "uv",
+            "ruff",
+            "node",
+            "npm",
+            "cargo",
+            "go",
+            "make",
+            "cmake",
+            "sh",
+            "bash",
+            "pwsh",
+            "curl",
+        }:
+            text = words[0] + (" ..." if len(words) > 1 else "")
+        else:
+            text = "command"
+        if len(text) > ACTIVITY_COMMAND_CHARS:
+            text = text[: ACTIVITY_COMMAND_CHARS - 3] + "..."
+        data: dict[str, Any] = {"kind": "command", "started": started, "command": text}
+        if not started:
+            data["exit_code"] = _int_or_none(command.get("exitCode"))
+            output = command.get("aggregatedOutput")
+            if isinstance(output, str) and output:
+                data["output_preview"] = redact_text(output)[:ACTIVITY_COMMAND_CHARS]
+            data["duration_ms"] = _int_or_none(command.get("durationMs"))
+            status = str(command.get("status") or "")
+            data["status"] = status.rsplit("_", 1)[-1].lower() if status else None
+        return data
+    change = item.get("fileChange")
+    if isinstance(change, dict):
+        if started:
+            return None
+        values = change.get("changes")
+        values = values.get("values") if isinstance(values, dict) else values
+        paths = [str(v.get("path")) for v in values or [] if isinstance(v, dict) and v.get("path")]
+        status = str(change.get("status") or "")
+        return {
+            "kind": "file_change",
+            "started": False,
+            "paths": paths[:8],
+            "more": max(0, len(paths) - 8),
+            "status": status.rsplit("_", 1)[-1].lower() if status else None,
+        }
+    return None
+
+
+class AsbTurnDriver:
+    """One turn on an existing thread, consumed as normalized events across calls and threads.
+
+    Invariants: events of other threads or turns are dropped; a tool call request id is reported
+    once even across re-attach replays; a pending tool call is answered exactly once (by the caller
+    or by the deadline); after a terminal event no further events are produced.
+    """
+
+    def __init__(
+        self,
+        asb: AsbClient,
+        thread_id: str,
+        *,
+        drift_home: Path | None = None,
+        tool_resolver: ToolResolver | None = None,
+        tool_deadline_s: float = DEFAULT_TOOL_DEADLINE_S,
+        turn_timeout_s: float | None = None,
+        idle_timeout_s: float = 600.0,
+        attach_timeout_s: float = 300.0,
+        connect_timeout_s: float = 15.0,
+        max_reconnects: int = 3,
+        interrupt_grace_s: float = 10.0,
+        on_finish: Callable[[AsbTurnDriver], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.asb = asb
+        self.drift_home = drift_home or getattr(getattr(asb, "auth", None), "codex_home", None)
+        self.thread_id = thread_id
+        self.turn_id: str | None = None
+        self.tool_deadline_s = float(tool_deadline_s)
+        if turn_timeout_s is None:
+            # The client's setting (serve --worker-turn-timeout), else the default.
+            client_cap = getattr(asb, "turn_timeout_s", None)
+            turn_timeout_s = client_cap if isinstance(client_cap, (int, float)) else DEFAULT_TURN_TIMEOUT_S
+        # Compared with busy_s (server time), never with wall time.
+        self.turn_timeout_s = float(turn_timeout_s)
+        self.idle_timeout_s = float(idle_timeout_s)
+        self.attach_timeout_s = float(attach_timeout_s)
+        self.connect_timeout_s = float(connect_timeout_s)
+        self.max_reconnects = int(max_reconnects)
+        self.interrupt_grace_s = float(interrupt_grace_s)
+        self._resolver = tool_resolver or _default_tool_resolver
+        self._on_finish = on_finish
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._out: deque[TurnEvent] = deque()
+        self._status = TURN_RUNNING
+        self._started = False
+        self._terminal_consumed = False
+        self._pending: dict[str, tuple[ToolCall, float]] = {}
+        self._submitting: set[str] = set()
+        self._seen_requests: set[str] = set()
+        self._last_tool_at = 0.0
+        self._raw: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._reader_cancel = threading.Event()
+        self._readers: list[threading.Thread] = []
+        self._pre_existing_turns: set[str] = set()
+        self._cancel_event: threading.Event | None = None
+        self._interrupt_reason: str | None = None
+        self._interrupt_at: float | None = None
+        self._reconnects = 0
+        self._reader_started_at = 0.0
+        self.first_event_ms: int | None = None
+        self.upstream_error: BaseException | None = None
+        # Open Attach responses, closed when the turn ends so no reader idles on a finished turn.
+        self._responses: list[Any] = []
+        # A stream that ended while a client tool call was pending is re-attached only once no call is
+        # pending: Attach takes no cursor (AttachRequest has thread_id only), so every re-attach
+        # replays the thread's history, and a long tool pause would otherwise re-download it per timeout.
+        self._reattach_deferred = False
+        self._replaying = False
+        self._replay_accum = ""
+        self._emitted_text = ""
+        self._stream_text = ""
+        self._final_text = ""
+        self.usage: dict[str, Any] = {}
+        self.signals: dict[str, Any] = {}
+        # Context accounting across every model request of the turn (a tool loop sends one per call):
+        # see context_report().
+        self._requests = 0
+        self._first_input: int | None = None
+        self._last_input: int | None = None
+        self._peak_input = 0
+        self._input_drops = 0
+        self._compactions = 0
+        self._compaction_items = 0
+        self._compacted_before_usage = False
+        self.meter = TurnUsage()
+        self.text = ""
+        self.error_code: str | None = None
+        self.error_message: str | None = None
+        self.server_duration_ms: int | None = None
+        self.dropped_events = 0
+        self.events_count = 0
+        self.started_at = 0.0
+        self.finished_at: float | None = None
+        # Seconds the turn spent with no client tool call pending (the server's time).
+        self.busy_s = 0.0
+        self._busy_tick = 0.0
+        # Milliseconds from admission to the model's first output (diagnoses slow first turns).
+        self.first_output_ms: int | None = None
+        self._admitted_at = 0.0
+        self._last_event_at = 0.0
+        self._pump: threading.Thread | None = None
+
+    # --- public surface ---
+
+    @property
+    def status(self) -> str:
+        with self._lock:
+            return self._status
+
+    def start(
+        self,
+        text: str,
+        *,
+        model: str,
+        effort: str | None,
+        developer_instructions: str | None = None,
+        output_schema: dict[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
+        environments: list[dict[str, Any]] | None = None,
+        summary: str | None = None,
+        mode: str | None = None,
+        turn_trigger: str | None = None,
+        turn_context: dict[str, Any] | None = None,
+        service_tier: str | None = None,
+        sandbox_policy: dict[str, Any] | None = None,
+        approval_policy: str | None = None,
+        allow_danger_sandbox: bool = False,
+        resume: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Attach, send the message and start the background pump. Admission errors raise here."""
+        if not text.strip():
+            raise ValidationError("prompt is required.")
+        with self._lock:
+            if self._started:
+                raise BridgeError("Turn already started.", code="busy")
+            self._started = True
+        self._cancel_event = cancel_event
+        self.started_at = self._clock()
+        self._busy_tick = self.started_at
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError
+            if resume:
+                self.asb.resume(self.thread_id)
+            ready, connected, errors = self._spawn_reader()
+            ready.wait(timeout=startup_timeout(self.connect_timeout_s))
+            if errors:
+                raise errors[0]
+            if not connected.is_set():
+                raise AsbRpcError(
+                    "Timed out waiting for ThreadService/Attach before sending the message.",
+                    method=RPC_METHODS["ATTACH"],
+                )
+            self._drain_replay()
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError
+            startup = worker_startup.get()
+            if startup:
+                startup.remaining(self.connect_timeout_s)
+                startup.turn_created = None  # The response can be lost after commit.
+            added = self.asb.add_user_message(
+                self.thread_id,
+                text,
+                model=model,
+                effort=effort,
+                service_tier=service_tier,
+                developer_instructions=developer_instructions,
+                output_schema=output_schema,
+                config=config,
+                environments=environments,
+                summary=summary,
+                mode=mode,
+                turn_trigger=turn_trigger,
+                turn_context=turn_context,
+                approval_policy=approval_policy,
+                allow_danger_sandbox=allow_danger_sandbox,
+                deadline=time.monotonic() + self.turn_timeout_s,
+                **({"sandbox_policy": sandbox_policy} if sandbox_policy is not None else {}),
+            )
+            self.turn_id = _scope_id("turn", added)
+            if startup:
+                startup.turn_created = True
+        except BaseException as exc:
+            startup = worker_startup.get()
+            if startup and startup.turn_created is None and rejected_before_commit(exc):
+                startup.turn_created = False
+            self._reader_cancel.set()
+            self._close_streams()
+            with self._lock:
+                self._status = TURN_INTERRUPTED if isinstance(exc, CancelledError) else TURN_FAILED
+                self._terminal_consumed = True
+            raise
+        admission = added.get("admissionOutcome")
+        if admission is not None:
+            outcome = ADMISSION_OUTCOMES.get(str(admission))
+            if outcome is None:
+                admission = "unknown"
+            self.signals["admission"] = admission
+            if outcome != "started":
+                self.signals["admission_class"] = outcome or "unknown"
+            if outcome not in ADMISSION_PROCEEDS:
+                if startup:
+                    startup.turn_created = bool(self.turn_id) if outcome else (True if self.turn_id else None)
+                if outcome is None:
+                    note_drift("admission", [], home=self.drift_home)
+                self._reader_cancel.set()
+                self._close_streams()
+                label = str(admission).rsplit("_", 1)[-1].lower() if outcome == "refused" else "unknown"
+                if outcome is None and self.turn_id:
+                    # An outcome in no table may still have started a turn; never leave it running unseen.
+                    self._safe_interrupt_remote()
+                with self._lock:
+                    self._status = TURN_FAILED
+                    self._terminal_consumed = True
+                raise BridgeError(
+                    f"The server did not start the turn (admission outcome {str(admission)[:80]!r}).",
+                    code=f"admission_{label}",
+                    details={"admission": str(admission)[:80]},
+                )
+        self._last_event_at = self._clock()
+        self._admitted_at = self._last_event_at
+        self._pump = threading.Thread(target=self._run_pump, name=f"asb-turn-{self.thread_id[:8]}", daemon=True)
+        self._pump.start()
+        return {"turn_id": self.turn_id, "admission": admission}
+
+    @property
+    def run_ms(self) -> int:
+        """Measure execution and first event against the same driver clock."""
+        end = self.finished_at if self.finished_at is not None else self._clock()
+        return max(0, int((end - self._admitted_at) * 1000))
+
+    def events(self, *, timeout: float | None = None) -> Iterator[TurnEvent]:
+        """Yield events until a terminal event, a settled tool-call pause, or `timeout` seconds pass.
+
+        A later call resumes after the last event an earlier call yielded.
+        """
+        end = None if timeout is None else self._clock() + max(0.0, timeout)
+        while True:
+            with self._cond:
+                while not self._out:
+                    if self._terminal_consumed:
+                        return
+                    if self._status == TURN_AWAITING_TOOLS and self._clock() - self._last_tool_at >= TOOL_SETTLE_S:
+                        return
+                    if end is not None and self._clock() >= end:
+                        return
+                    wait_for = 0.05 if end is None else max(0.0, min(0.05, end - self._clock()))
+                    self._cond.wait(wait_for)
+                event = self._out.popleft()
+                if event.terminal:
+                    self._terminal_consumed = True
+            yield event
+            if event.terminal:
+                return
+
+    def pending_tool_calls(self) -> list[ToolCall]:
+        with self._lock:
+            return [call for call, _ in self._pending.values()]
+
+    def submit_tool_output(self, request_id: str, output: str, *, success: bool = True) -> None:
+        """Answer one pending tool call. Safe from any thread; raises if the call is unknown or answered."""
+        with self._lock:
+            if self._status in TERMINAL_TURN_STATES:
+                raise BridgeError("The turn has already finished.", code="turn_finished")
+            if request_id not in self._pending:
+                raise BridgeError("Unknown or already answered tool call.", code="unknown_tool_call")
+            if request_id in self._submitting:
+                raise BridgeError("Tool output for this call is already being submitted.", code="busy")
+            self._submitting.add(request_id)
+        try:
+            self.asb.respond_server_request(
+                self.thread_id,
+                request_id,
+                success=bool(success),
+                content_items=[{"inputText": {"text": output if isinstance(output, str) else str(output)}}],
+            )
+        except BaseException:
+            with self._lock:
+                self._submitting.discard(request_id)
+            raise
+        with self._cond:
+            self._submitting.discard(request_id)
+            if len(self._pending) == 1 and request_id in self._pending:
+                self._tick_busy(self._clock())
+            self._pending.pop(request_id, None)
+            if not self._pending and self._status == TURN_AWAITING_TOOLS:
+                self._status = TURN_RUNNING
+            self._last_event_at = self._clock()
+            self._cond.notify_all()
+
+    def interrupt(self, reason: str = "interrupted") -> None:
+        with self._lock:
+            if self._status in TERMINAL_TURN_STATES or self._interrupt_reason:
+                return
+            self._interrupt_reason = reason
+            self._interrupt_at = self._clock()
+        self._safe_interrupt_remote()
+
+    def wait(self, timeout: float | None = None) -> str:
+        """Block until terminal or `timeout` without consuming events. Returns the status."""
+        end = None if timeout is None else self._clock() + timeout
+        with self._cond:
+            while self._status not in TERMINAL_TURN_STATES:
+                if end is not None and self._clock() >= end:
+                    break
+                self._cond.wait(0.1)
+            return self._status
+
+    # --- internals ---
+
+    def _spawn_reader(self) -> tuple[threading.Event, threading.Event, list[BaseException]]:
+        ready, connected = threading.Event(), threading.Event()
+        errors: list[BaseException] = []
+        cancel = self._reader_cancel
+        self._reader_started_at = self._clock()
+        attach_timeout = startup_timeout(self.attach_timeout_s)
+
+        def on_connected() -> None:
+            connected.set()
+            ready.set()
+
+        def reader() -> None:
+            try:
+                for ev in self.asb.attach(
+                    self.thread_id,
+                    timeout=attach_timeout,
+                    cancel_event=cancel,
+                    on_connected=on_connected,
+                    on_response=self._track_response,
+                ):
+                    self._raw.put(("event", ev))
+                self._raw.put(("eof", None))
+            except Exception as exc:
+                errors.append(exc)
+                ready.set()
+                self._raw.put(("error", exc))
+
+        t = threading.Thread(target=reader, name=f"asb-attach-{self.thread_id[:8]}", daemon=True)
+        self._readers.append(t)
+        t.start()
+        return ready, connected, errors
+
+    def _track_response(self, resp: Any) -> None:
+        with self._lock:
+            closed = self._reader_cancel.is_set()
+            if not closed:
+                self._responses = [r for r in self._responses if not getattr(r, "is_closed", False)] + [resp]
+        if closed:
+            self._close_one(resp)
+
+    @staticmethod
+    def _close_one(resp: Any) -> None:
+        try:
+            resp.close()
+        except Exception as exc:  # noqa: BLE001 - closing a finished stream must never fail the turn
+            _log.debug("attach stream close failed: %s", type(exc).__name__)
+
+    def _close_streams(self) -> None:
+        """Close every open Attach response (the reader thread then ends at once)."""
+        with self._lock:
+            responses, self._responses = self._responses, []
+        for resp in responses:
+            self._close_one(resp)
+
+    def _drain_replay(self) -> None:
+        # History replayed on attach precedes the new turn; its turn ids must never be latched.
+        kept: list[tuple[str, Any]] = []
+        while True:
+            try:
+                item = self._raw.get_nowait()
+            except queue.Empty:
+                break
+            if item[0] == "event" and isinstance(item[1], dict):
+                _, _, body = _classify_envelope(item[1], home=self.drift_home)
+                _, turn_id = _extract_event_scope(item[1], body)
+                if turn_id:
+                    self._pre_existing_turns.add(turn_id)
+                self.dropped_events += 1
+            else:
+                kept.append(item)
+        for item in kept:
+            self._raw.put(item)
+
+    def _emit(self, event: TurnEvent) -> None:
+        with self._cond:
+            self._out.append(event)
+            self._cond.notify_all()
+
+    @property
+    def text_complete(self) -> bool:
+        return self.status == TURN_COMPLETED
+
+    @property
+    def partial_text(self) -> str:
+        """What the model wrote so far (also on an interrupted or failed turn)."""
+        return self.text or self._stream_text or self._final_text or self._emitted_text
+
+    def _finish(self, status: str, *, code: str | None = None, message: str | None = None) -> None:
+        with self._cond:
+            if self._status in TERMINAL_TURN_STATES:
+                return
+            self._status = status
+            self._pending.clear()
+            self.error_code = code
+            self.error_message = message
+            self.finished_at = self._clock()
+            if status == TURN_COMPLETED:
+                # Trailing deltas without a completed item win, as in result_recovery.recover_result.
+                self.text = self._stream_text if self._stream_text.strip() else self._final_text
+        self._reader_cancel.set()
+        self._close_streams()
+        # The hook runs before the terminal event is visible, so a consumer that saw the event also
+        # sees state the hook derived from this turn.
+        if self._on_finish is not None:
+            try:
+                self._on_finish(self)
+            except Exception as exc:
+                _log.warning("turn finish hook failed: %s", type(exc).__name__)
+        self._emit(
+            TurnEvent(
+                type=status,
+                text=self.text if status == TURN_COMPLETED else "",
+                code=code,
+                message=message,
+                usage=dict(self.usage),
+                signals=dict(self.signals),
+            )
+        )
+
+    def _run_pump(self) -> None:
+        try:
+            self._pump_loop()
+        except Exception as exc:
+            self.upstream_error = exc
+            code, message = classify_turn_error(exc)
+            self._safe_interrupt_remote()
+            self._finish(TURN_FAILED, code=code, message=message)
+
+    def _safe_interrupt_remote(self) -> None:
+        try:
+            self.asb.interrupt_turn(self.thread_id, turn_id=self.turn_id)
+        except Exception as exc:
+            self.signals["interrupt_error"] = classify_turn_error(exc)[0]
+
+    def _tick_busy(self, now: float) -> None:
+        """Accumulate server time: the interval since the last tick counts only with no tool pending."""
+        elapsed = max(0.0, now - self._busy_tick)
+        self._busy_tick = now
+        if not self._pending:
+            self.busy_s += elapsed
+
+    def _pump_loop(self) -> None:
+        while self.status not in TERMINAL_TURN_STATES:
+            now = self._clock()
+            self._tick_busy(now)
+            if self._reattach_deferred and not self._interrupt_reason:
+                with self._lock:
+                    resume = not self._pending
+                if resume:
+                    self._reattach_deferred = False
+                    self._reattach()
+            if self._cancel_event is not None and self._cancel_event.is_set():
+                self.interrupt("cancelled")
+            self._check_tool_deadlines(now)
+            if self._interrupt_reason and self._interrupt_at is not None:
+                if now - self._interrupt_at >= self.interrupt_grace_s:
+                    self._finish(TURN_INTERRUPTED, code=self._interrupt_reason, message="Turn interrupted.")
+                    return
+            elif self.busy_s >= self.turn_timeout_s:
+                self.signals["turn_timeout_busy_s"] = int(self.busy_s)
+                self.interrupt("turn_timeout")
+            elif not self._pending and now - self._last_event_at >= self.idle_timeout_s and not self._recover():
+                self.interrupt("turn_stalled")
+            try:
+                kind, payload = self._raw.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if kind == "event":
+                if isinstance(payload, dict):
+                    self._handle(payload)
+                continue
+            self._on_stream_end(payload if kind == "error" else None)
+
+    def _check_tool_deadlines(self, now: float) -> None:
+        expired: list[str] = []
+        with self._lock:
+            for request_id, (_, deadline) in self._pending.items():
+                if now >= deadline and request_id not in self._submitting:
+                    self._submitting.add(request_id)
+                    expired.append(request_id)
+        for request_id in expired:
+            try:
+                self.asb.respond_server_request(
+                    self.thread_id,
+                    request_id,
+                    success=False,
+                    content_items=[{"inputText": {"text": f"Tool call timed out after {int(self.tool_deadline_s)}s."}}],
+                )
+            except Exception as exc:
+                self.signals["tool_timeout_response_error"] = classify_turn_error(exc)[0]
+            with self._cond:
+                self._pending.pop(request_id, None)
+                self._submitting.discard(request_id)
+                if not self._pending and self._status == TURN_AWAITING_TOOLS:
+                    self._status = TURN_RUNNING
+                self._cond.notify_all()
+        if expired:
+            self.interrupt("tool_timeout")
+
+    def _on_stream_end(self, exc: BaseException | None) -> None:
+        if isinstance(
+            exc, (UsageLimitExceededError, ThreadNotFoundError, AuthError, UpstreamForbidden, AsbInvalidArgumentError)
+        ):
+            self.upstream_error = exc
+            code, message = classify_turn_error(exc)
+            self._finish(TURN_FAILED, code=code, message=message)
+            return
+        if self._interrupt_reason:
+            self._finish(TURN_INTERRUPTED, code=self._interrupt_reason, message="Turn interrupted.")
+            return
+        with self._lock:
+            tools_pending = bool(self._pending)
+        if tools_pending:
+            # The server waits on our tool output and sends nothing meanwhile; re-attach after it is sent.
+            self._reattach_deferred = True
+            self.signals["reattach_deferred"] = self.signals.get("reattach_deferred", 0) + 1
+            return
+        if self._recover():
+            return
+        if self._reconnects >= self.max_reconnects:
+            code, message = "stream_lost", "Attach stream ended before the turn finished."
+            if exc is not None:
+                self.upstream_error = exc
+                code, message = classify_turn_error(exc)
+            self._finish(TURN_FAILED, code=code, message=message)
+            return
+        if self._clock() - self._reader_started_at >= HEALTHY_STREAM_S:
+            # A stream that lived this long ended by idling (for example while tools run), not by failing.
+            self._reconnects = 0
+        self._reconnects += 1
+        time.sleep(min(2.0, 0.25 * (2 ** (self._reconnects - 1))))
+        self._reattach()
+
+    def _reattach(self) -> None:
+        # A retried lookup is no longer the terminal cause.
+        self.upstream_error = None
+        self.signals["reattached"] = self.signals.get("reattached", 0) + 1
+        self._replaying = True
+        self.meter.begin_replay()
+        self._replay_accum = ""
+        ready, _, _ = self._spawn_reader()
+        ready.wait(timeout=self.connect_timeout_s)
+
+    def _recover(self) -> bool:
+        """Finish from ListTurns (text from ListItems) when the turn already ended. True when finished."""
+        if not self.turn_id:
+            return False
+        try:
+            recovered = self.asb._try_recover_completed_turn(self.thread_id, self.turn_id, propagate_error=True)
+        except Exception as exc:
+            # A status-less completion can fail on the first confirmation request.
+            self.upstream_error = exc
+            return False
+        if recovered is None:
+            return False
+        status, text, duration, error = recovered
+        if duration is not None:
+            self.server_duration_ms = duration
+        self.signals["recovered"] = True
+        if status == "completed":
+            self.signals["remote_status"] = status
+            if not text.strip():
+                try:
+                    text = self._recover_text_from_items()
+                except Exception as exc:
+                    self.upstream_error = exc
+                    self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified.")
+                    return True
+            # A verified empty answer supersedes any earlier streamed draft.
+            self._set_snapshot(text)
+            self._finish(TURN_COMPLETED)
+        elif status == "failed":
+            self.upstream_error = _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, error or {})
+            code, message = classify_turn_error(self.upstream_error)
+            self._finish(TURN_FAILED, code=code, message=message)
+        else:
+            self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
+        return True
+
+    def _recover_text_from_items(self) -> str:
+        res = self.asb.list_items(self.thread_id, turn_id=self.turn_id, limit=200)
+        data = res.get("data")
+        items = data.get("values") if isinstance(data, dict) else res.get("items")
+        if (
+            not isinstance(items, list)
+            or not all(isinstance(item, dict) for item in items)
+            or res.get("nextCursor")
+            or res.get("next_cursor")
+        ):
+            raise AsbRpcError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
+        return _extract_text_from_turn_items({"items": items})
+
+    def _set_snapshot(self, text: str) -> None:
+        """Accept a completed agent message; stream any part the deltas did not carry."""
+        if not self._stream_text and text == self._final_text:
+            return
+        if not self._stream_text:
+            rest = text
+        elif text.startswith(self._stream_text):
+            rest = text[len(self._stream_text) :]
+        else:
+            rest = ""
+        if rest:
+            self._emitted_text += rest
+            self._emit(TurnEvent(type="text_delta", text=rest))
+        self._final_text = text
+        self._stream_text = ""
+
+    def _handle(self, event: dict[str, Any]) -> None:
+        family, key, body = _classify_envelope(event, home=self.drift_home)
+        if family == "unknown":
+            return
+        scope_body = body.get("params") if family == "serverRequest" and isinstance(body.get("params"), dict) else body
+        thread_id, turn_id = _extract_event_scope(event, scope_body)
+        if thread_id and thread_id != self.thread_id:
+            self.dropped_events += 1
+            return
+        if turn_id and self.turn_id and turn_id != self.turn_id:
+            self.dropped_events += 1
+            return
+        if turn_id and not self.turn_id:
+            if turn_id in self._pre_existing_turns:
+                self.dropped_events += 1
+                return
+            self.turn_id = turn_id
+        self.events_count += 1
+        self._last_event_at = self._clock()
+        if self.first_event_ms is None:
+            self.first_event_ms = max(0, int((self._last_event_at - self._admitted_at) * 1000))
+        if self.first_output_ms is None and _is_model_output(family, key, body):
+            self.first_output_ms = max(0, int((self._last_event_at - self._admitted_at) * 1000))
+        if family == "serverRequest":
+            if SERVER_REQUEST_HANDLERS.get(key) == "tool_call":
+                self._on_tool_call(body)
+                return
+            if key not in UNSUPPORTED_SERVER_REQUESTS:
+                note_drift("serverRequest", [key], home=self.drift_home)
+            self._safe_interrupt_remote()
+            self._finish(
+                TURN_FAILED,
+                code="unsupported_server_request",
+                message=f"The worker asked for {key}, which this client does not answer.",
+            )
+            return
+        if key in COMPACTION_NOTIFICATIONS:
+            self._on_compacted()
+            return
+        handler = NOTIFICATION_HANDLERS.get(key)
+        if handler is None:
+            if key not in IGNORED_NOTIFICATIONS:
+                note_drift("notification", [key], home=self.drift_home)
+            return
+        getattr(self, "_on_" + handler)(body)
+
+    def _on_text_delta(self, body: dict[str, Any]) -> None:
+        delta = body.get("delta")
+        if not isinstance(delta, str) or not delta:
+            return
+        if self._replaying:
+            self._replay_accum += delta
+            if self._emitted_text.startswith(self._replay_accum):
+                return
+            delta = (
+                self._replay_accum[len(self._emitted_text) :]
+                if self._replay_accum.startswith(self._emitted_text)
+                else delta
+            )
+            self._replaying = False
+            self._replay_accum = ""
+            self._reconnects = 0
+            if not delta:
+                return
+        self._stream_text += delta
+        self._emitted_text += delta
+        self._emit(TurnEvent(type="text_delta", text=delta, data={"item_id": body.get("itemId")}))
+
+    def _on_reasoning_delta(self, body: dict[str, Any]) -> None:
+        delta = body.get("delta")
+        if isinstance(delta, str) and delta:
+            self._emit(TurnEvent(type="reasoning_delta", text=delta, data={"summary_index": body.get("summaryIndex")}))
+
+    def _on_item_started(self, body: dict[str, Any]) -> None:
+        item = body.get("item") if isinstance(body.get("item"), dict) else {}
+        data = environment_activity(item, started=True)
+        if data is not None:
+            self._emit(TurnEvent(type="signal", kind="environmentActivity", data=data))
+
+    def _on_item_completed(self, body: dict[str, Any]) -> None:
+        item = body.get("item") if isinstance(body.get("item"), dict) else {}
+        data = environment_activity(item, started=False)
+        if data is not None:
+            self.signals["environmentActivity"] = int(self.signals.get("environmentActivity") or 0) + 1
+            self._emit(TurnEvent(type="signal", kind="environmentActivity", data=data))
+            return
+        if isinstance(item.get("contextCompaction"), dict):
+            self._compaction_items += 1
+            if self._requests == 0:
+                self._compacted_before_usage = True
+            return
+        activity = item.get("subAgentActivity")
+        if isinstance(activity, dict):
+            # Cloud sub-agent settings as the server reports them; ids are never kept.
+            data = {
+                "kind": activity.get("kind"),
+                "model": activity.get("model"),
+                "reasoning_effort": activity.get("reasoningEffort"),
+            }
+            self.signals.setdefault("subAgentActivity", []).append(data)
+            self._emit(TurnEvent(type="signal", kind="subAgentActivity", data=data))
+            return
+        text = _message_text(body.get("item", body))
+        if not text.strip():
+            return
+        if self._replaying and self._emitted_text.endswith(text):
+            self._final_text = text
+            self._stream_text = ""
+            return
+        self._set_snapshot(text)
+
+    def _on_compacted(self) -> None:
+        self._compactions += 1
+        if self._requests == 0:
+            self._compacted_before_usage = True
+        self.signals["compactions"] = self._compactions
+        self._emit(TurnEvent(type="signal", kind="compacted", data={"compactions": self._compactions}))
+
+    def _account(self, usage: dict[str, Any]) -> None:
+        """One model request's usage: the turn's cumulative usage, peak and the input drops that mark a
+        compaction (the next request's input falls well below the last one)."""
+        self._requests += 1
+        inp = int(usage.get("input_tokens") or 0)
+        if self._first_input is None:
+            self._first_input = inp
+        if self._last_input and inp < self._last_input * COMPACTION_DROP_RATIO:
+            self._input_drops += 1
+        self._last_input = inp
+        self._peak_input = max(self._peak_input, inp)
+
+    def context_report(self) -> dict[str, Any]:
+        """Per-turn context facts: requests made, the context at the end (`context_tokens`), the first
+        and peak request input, compactions (server events, compaction items or a sharp input drop) and
+        the cumulative usage of every request (`usage` shows the last request only)."""
+        if not self._requests:
+            return {}
+        last_out = int(self.usage.get("output_tokens") or 0)
+        return {
+            "requests": self._requests,
+            "context_tokens": int(self._last_input or 0) + last_out,
+            "first_input_tokens": int(self._first_input or 0),
+            "peak_input_tokens": self._peak_input,
+            "compactions": max(self._compactions, self._compaction_items, self._input_drops),
+            "compacted_before_first_request": self._compacted_before_usage,
+            "cumulative": dict(self.meter.cumulative),
+            "usage_partial": self.meter.incomplete,
+        }
+
+    def _on_usage(self, body: dict[str, Any]) -> None:
+        tu = body.get("tokenUsage") if isinstance(body.get("tokenUsage"), dict) else body
+        usage = self.meter.update(body, replay=self._replaying)
+        # Window evidence can arrive without a billable usage sample.
+        window = _int_or_none(tu.get("modelContextWindow"))
+        if window:
+            self.signals["modelContextWindow"] = window
+            self._emit(TurnEvent(type="signal", kind="modelContextWindow", data={"model_context_window": window}))
+        if not usage:
+            return
+        self._account(usage)
+        self.usage = usage
+        data = dict(usage)
+        if self.meter.incomplete:
+            data["usage_partial"] = True
+        duration = _int_or_none(tu.get("durationMs"))
+        if duration is not None:
+            data["model_ms"] = duration
+        self._emit(TurnEvent(type="signal", kind="usage", data=data))
+
+    def _on_raw_item(self, body: dict[str, Any]) -> None:
+        item = body.get("item")
+        if not isinstance(item, dict) or not isinstance(item.get("configurationUpdate"), dict):
+            return
+        update = item["configurationUpdate"]
+        reasoning = update.get("reasoning") if isinstance(update.get("reasoning"), dict) else {}
+        data: dict[str, Any] = {"fields": sorted(update.keys())}
+        if isinstance(reasoning.get("effort"), str):
+            data["effort"] = reasoning["effort"]
+        if isinstance(update.get("model"), str):
+            data["model"] = update["model"]
+        self.signals["configurationUpdate"] = data
+        self._emit(TurnEvent(type="signal", kind="configurationUpdate", data=data))
+
+    def _on_rerouted(self, body: dict[str, Any]) -> None:
+        reason = body.get("reason")
+        data = {
+            "from_model": body.get("fromModel"),
+            "to_model": body.get("toModel"),
+            "reason": reason if isinstance(reason, str) else None,
+        }
+        self.signals["modelRerouted"] = data
+        self._emit(TurnEvent(type="signal", kind="modelRerouted", data=data))
+
+    def _on_turn_started(self, body: dict[str, Any]) -> None:
+        # The turn id latch happens in _handle; nothing else is carried.
+        return
+
+    def _on_turn_completed(self, body: dict[str, Any]) -> None:
+        turn = body.get("turn") if isinstance(body.get("turn"), dict) else body
+        terminal_usage = body.get("usage") or turn.get("usage")
+        if isinstance(terminal_usage, dict) and not self.meter.calls:
+            self._on_usage(terminal_usage)
+        duration = _int_or_none(turn.get("durationMs"))
+        if duration is not None:
+            self.server_duration_ms = duration
+        raw_status = str(turn.get("status") or "")
+        status_class = turn_status_class(raw_status)
+        if status_class == "completed":
+            text = _extract_text_from_turn_items(turn)
+            if text.strip():
+                self._set_snapshot(text)
+            self._finish(TURN_COMPLETED)
+        elif status_class == "interrupted":
+            self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
+        elif status_class != "failed":
+            # Missing, unknown or still in progress: never count it as completed. ListTurns decides.
+            note_drift("turnStatus", [], home=self.drift_home)
+            self.signals["turn_status_unknown"] = "unknown" if raw_status else "<missing>"
+            if not self._recover():
+                self._finish(
+                    TURN_FAILED,
+                    code="unknown_turn_status",
+                    message="turnCompleted carried an unknown status. ListTurns could not confirm the outcome.",
+                )
+        else:
+            err = turn.get("error") if isinstance(turn.get("error"), dict) else {"message": "Turn failed."}
+            self.upstream_error = _unwrap_asb_error(RPC_METHODS["ATTACH"], None, err)
+            code, message = classify_turn_error(self.upstream_error)
+            self._finish(TURN_FAILED, code=code, message=message)
+
+    def _on_error(self, body: dict[str, Any]) -> None:
+        if body.get("willRetry") is True:
+            self.signals["retries"] = self.signals.get("retries", 0) + 1
+            return
+        err = body.get("error") if isinstance(body.get("error"), dict) else body
+        self.upstream_error = _unwrap_asb_error(RPC_METHODS["ATTACH"], None, err)
+        code, message = classify_turn_error(self.upstream_error)
+        self._finish(TURN_FAILED, code=code, message=message)
+
+    def _on_thread_gone(self, body: dict[str, Any]) -> None:
+        self._finish(TURN_FAILED, code="thread_not_found", message="The worker thread was archived or closed.")
+
+    def _refuse_tool_call(self, request_id: str, raw_name: str, exc: ToolNotAdvertisedError) -> None:
+        """Answer an unadvertised call to the worker as a failed tool output; the client never sees it."""
+        refused = self.signals.setdefault("tool_not_advertised", [])
+        if len(refused) < 16:
+            refused.append(raw_name[:80])
+        payload = json.dumps({"error": {"code": exc.code, "message": str(exc)}}, ensure_ascii=False)
+        try:
+            self.asb.respond_server_request(
+                self.thread_id, request_id, success=False, content_items=[{"inputText": {"text": payload}}]
+            )
+        except Exception as err:  # noqa: BLE001 - an unanswered refusal would stall the turn: stop it instead
+            self.signals["tool_refusal_error"] = classify_turn_error(err)[0]
+            self.interrupt("tool_refusal_failed")
+
+    def _on_tool_call(self, body: dict[str, Any]) -> None:
+        request_id = _extract_server_request_id(body.get("id"))
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        if not request_id:
+            note_drift("toolCall", list(body.keys()), home=self.drift_home)
+            return
+        if request_id in self._seen_requests:
+            return
+        self._seen_requests.add(request_id)
+        raw_name = str(params.get("tool") or params.get("name") or "")
+        raw_ns = params.get("namespace")
+        try:
+            name, namespace, kind = self._resolver(raw_name, raw_ns if isinstance(raw_ns, str) and raw_ns else None)
+        except ToolNotAdvertisedError as exc:
+            self._refuse_tool_call(request_id, raw_name, exc)
+            return
+        raw_args = params.get("arguments")
+        arguments: dict[str, Any] | str
+        if isinstance(raw_args, dict):
+            arguments = raw_args
+        elif isinstance(raw_args, str):
+            try:
+                parsed = json.loads(raw_args) if raw_args.strip() else {}
+                arguments = parsed if isinstance(parsed, dict) else raw_args
+            except ValueError:
+                arguments = raw_args
+        else:
+            arguments = {}
+        if kind == "custom":
+            value = arguments.get("input", "") if isinstance(arguments, dict) else arguments
+            arguments = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        call = ToolCall(
+            request_id=request_id,
+            name=name,
+            namespace=namespace,
+            arguments=arguments,
+            kind=kind,
+            call_id=params.get("callId") if isinstance(params.get("callId"), str) else None,
+            raw_name=raw_name,
+            turn_id=self.turn_id,
+        )
+        with self._cond:
+            if self._status in TERMINAL_TURN_STATES:
+                return
+            if not self._pending:
+                self._tick_busy(self._clock())
+            self._pending[request_id] = (call, self._clock() + self.tool_deadline_s)
+            self._status = TURN_AWAITING_TOOLS
+            self._last_tool_at = self._clock()
+        self._emit(TurnEvent(type="tool_call", tool_call=call))

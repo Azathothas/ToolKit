@@ -1,0 +1,321 @@
+# SPDX-License-Identifier: 0BSD
+"""Explicit ownership and offline argument fixtures. New surfaces require a recipe."""
+
+OWNERS = {
+    "dot-bridge": {
+        "description": (
+            "Run, follow up, recover or close named MCP workers over "
+            "stdio or HTTP. Check credits, assignments, file results and route evidence."
+        ),
+        "tools": [
+            "agent_spawn",
+            "agent_send",
+            "agent_list",
+            "agent_wait",
+            "agent_result",
+            "agent_adopt",
+            "agent_close",
+            "agent_capabilities",
+            "dot_delegate",
+            "dot_delegate_status",
+            "dot_delegate_wait_any",
+            "dot_delegate_cancel",
+            "dot_delegate_list",
+        ],
+        "examples": {"delegate": "delegate review", "mcp": "mcp"},
+    },
+    "dot-bridge-operator": {
+        "description": (
+            "Inspect profiles, operate the gateway, route room or "
+            "project work, review usage and logs, diagnose failures and test clients."
+        ),
+        "tools": [
+            "dot_list",
+            "dot_send",
+            "dot_read",
+            "dot_react",
+            "dot_mark_read",
+            "dot_upload_file",
+            "dot_download_file",
+            "dot_elicitation_get",
+            "dot_elicitation_respond",
+            "dot_threads",
+            "dot_start_thread",
+            "dot_computers",
+            "dot_computer_action",
+            "dot_environment_status",
+            "dot_environment_action",
+            "dot_runtime_action",
+            "dot_automations",
+            "dot_automation_action",
+            "dot_activity",
+            "dot_plugins",
+            "dot_usage",
+            "dot_models",
+            "dot_supervise",
+            "dot_project_run",
+            "dot_project_fanout",
+            "dot_project_list",
+            "dot_project_status",
+            "dot_project_reset",
+            "dot_project_archive",
+            "dot_analytics",
+            "dot_quota",
+            "dot_exec_agents",
+            "dot_exec_activity",
+            "dot_exec_command_output",
+            "dot_exec_kill",
+        ],
+        "examples": {
+            "version": "version",
+            "profiles": "profiles",
+            "watch-codex": "watch-codex events.jsonl --once",
+            "logs": "logs review",
+            "list": "list",
+            "send": "send hello",
+            "read": "read",
+            "react": "react MSG_ID thumbs_up",
+            "mark-read": "mark-read",
+            "upload": "upload input.txt",
+            "download": "download FILE_ID report.txt",
+            "elicitation": "elicitation MSG_ID",
+            "threads": "threads",
+            "computers": "computers",
+            "environment": "environment",
+            "runtime": "runtime pause",
+            "automations": "automations",
+            "activity": "activity",
+            "plugins": "plugins",
+            "usage": "usage",
+            "models": "models",
+            "quota": "quota",
+            "analytics": "analytics",
+            "stats": "stats",
+            "project": "project --help",
+            "project run": "project run alpha review",
+            "project fanout": "project fanout --tasks-file tasks.json",
+            "project list": "project list",
+            "project status": "project status alpha",
+            "project reset": "project reset alpha",
+            "project archive": "project archive alpha",
+            "project gc": "project gc",
+            "watch": "watch",
+            "doctor": "doctor",
+            "contract": "contract",
+            "acceptance": "acceptance",
+            "gateway": "gateway status --owner-only",
+            "acp": "acp",
+            "exec": "exec --help",
+            "exec wrap": "exec wrap --print-wiring",
+            "exec proxy": "exec proxy",
+            "exec watch": "exec watch",
+            "exec agents": "exec agents",
+            "exec activity": "exec activity THREAD_ID",
+            "exec output": "exec output CALL_ID",
+            "exec kill": "exec kill THREAD_ID --dry-run",
+            "exec-recorder": "exec-recorder",
+        },
+    },
+    "dot-bridge-cloud": {
+        "description": (
+            "Manage cloud workers and snapshots. Join, inspect or "
+            "leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
+        ),
+        "tools": ["env_exec", "env_read", "env_write", "env_status"],
+        "examples": {
+            "env": "env --help",
+            "env status": "env status --worker NAME",
+            "env info": "env info --worker NAME",
+            "env exec": "env exec --worker NAME -- hostname",
+            "env read": "env read --worker NAME /workspace/in",
+            "env write": "env write --worker NAME /workspace/in --text data",
+            "env ls": "env ls --worker NAME /workspace",
+            "env push": "env push --worker NAME input.txt /workspace/in",
+            "env pull": "env pull --worker NAME /workspace/in output.txt",
+            "env history": "env history",
+            "workers": "workers list",
+            "tailnet": "tailnet --help",
+            "tailnet status": "tailnet status --worker NAME --live",
+            "tailnet join": "tailnet join --worker NAME --tailscale-oauth-file FILE",
+            "tailnet leave": "tailnet leave --worker NAME --tailscale-oauth-file FILE",
+            "tailnet reap": "tailnet reap --tailscale-oauth-file FILE --dry-run",
+            "tailnet ssh": "tailnet ssh --worker NAME -- hostname",
+            "tailnet scp": "tailnet scp --worker NAME -- input.txt :/workspace/input.txt",
+            "cloudenv": "cloudenv --help",
+            "cloudenv show": "cloudenv show",
+            "cloudenv create": "cloudenv create",
+            "cloudenv update": "cloudenv update",
+            "cloudenv build": "cloudenv build",
+            "cloudenv verify": "cloudenv verify",
+            "cloudenv offline": "cloudenv offline",
+            "cloudenv select": "cloudenv select base",
+        },
+    },
+    "dot-bridge-remote": {
+        "description": (
+            "Install, update or distribute the bridge. Connect Codex "
+            "or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
+        ),
+        "tools": [],
+        "examples": {
+            "post-install": "post-install --dry-run",
+            "mcp-probe": "mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE",
+            "remote-mcp": "remote-mcp operator@host",
+            "install-mcp": "install-mcp --dry-run",
+            "setup-profile": "--codex-home HOME setup-profile --dry-run",
+            "install-provider": "install-provider --port 18426 --dry-run",
+            "use": "use status",
+            "install-skill": "install-skill --target codex --dry-run",
+            "install": "install --dry-run",
+            "serve": "serve --token-file FILE",
+        },
+    },
+    "cg-profile": {
+        "description": (
+            "Create and isolate Windows ChatGPT profiles, select a "
+            "backend, set up MCP, install launchers, recover settings and verify shortcuts."
+        ),
+        "tools": [],
+        "examples": {},
+    },
+}
+
+# These calls are parsed, never dispatched. Supply real IDs only at the client.
+ARGUMENTS = {
+    "agent_spawn": dict(name="review", prompt="Review the parser"),
+    "agent_send": dict(name="review", message="Check the empty case"),
+    "agent_wait": dict(names=["review"], timeout=25),
+    "agent_result": dict(name="review", offset=0),
+    "agent_close": dict(name="review"),
+    "agent_adopt": dict(name="review"),
+    "dot_send": dict(text="Review the parser"),
+    "dot_react": dict(message_id="MSG_ID", reaction="thumbs_up"),
+    "dot_upload_file": dict(path="input.txt"),
+    "dot_download_file": dict(file_id="FILE_ID", dest_path="report.txt"),
+    "dot_elicitation_get": dict(message_id="MSG_ID"),
+    "dot_elicitation_respond": dict(message_id="MSG_ID", response={"action": "decline"}),
+    "dot_computer_action": dict(action="connect", environment_id="ENV_ID"),
+    "dot_environment_action": dict(action="wake"),
+    "dot_runtime_action": dict(action="resume"),
+    "dot_automation_action": dict(action="set_status", payload={"id": "JOB_ID", "status": "paused"}),
+    "dot_delegate": dict(task="Review the parser", wait=False),
+    "dot_delegate_status": dict(id="JOB_ID"),
+    "dot_delegate_wait_any": dict(ids=["JOB_ID"]),
+    "dot_delegate_cancel": dict(id="JOB_ID"),
+    "dot_supervise": dict(action="status", job_id="review"),
+    "dot_project_run": dict(project_id="alpha", prompt="Review the parser"),
+    "dot_project_fanout": dict(tasks=[dict(project_id="alpha", prompt="Review the parser")]),
+    "dot_project_status": dict(project_id="alpha"),
+    "dot_project_reset": dict(project_id="alpha"),
+    "dot_project_archive": dict(project_id="alpha"),
+    "dot_exec_activity": dict(thread_id="THREAD_ID"),
+    "dot_exec_command_output": dict(tool_call_id="CALL_ID"),
+    "dot_exec_kill": dict(thread_id="THREAD_ID"),
+    "env_exec": dict(worker="review", argv=["hostname"]),
+    "env_read": dict(worker="review", path="/workspace/in"),
+    "env_write": dict(worker="review", path="/workspace/in", text="data"),
+    "env_status": dict(worker="review"),
+}
+
+GUIDES = {
+    "dot-bridge-operator": """## Gateway host
+
+Run `dot_bridge doctor --json` and inspect the selected profile. Check the gateway lease before changes.
+Use `dot_bridge gateway status --owner-only` for ownership.
+Use `dot_bridge gateway configure --port 18426` to save settings.
+
+Start with `dot_bridge gateway start`. Stop an unused instance with `dot_bridge gateway stop --if-unused`.
+Compare health, settings and backend. A matching port alone cannot prove ownership.
+
+Room projects share the selected room and label their prompts. Check visibility before sending data.
+A persistent subagent can reuse a separate thread.
+Workspace callbacks require Codex credits, a real project subdirectory and ephemeral work.
+
+Disable fallback and cross-profile access. Give every fanout item `ephemeral=true`.
+Check each item for failure or timeout. Read the result before resetting a project.
+
+Start with offline usage and logs. The recorder uses an explicit log directory before the profile home.
+
+Check recording permissions and inspect activity before any kill. Preview with `--dry-run`.
+Use live acceptance only with permission to spend credits. Compare route, fallback and confirmed settings.
+""",
+    "dot-bridge-cloud": """## Managed worker on the gateway host
+
+Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
+Use Dot credits. Check the route and wait for the first turn. Check `inputs_ready` before direct file access.
+
+One managed slot serves each account. A single worker can keep its container for follow-ups.
+A completed batch assignment releases its container. An idle worker can yield to queued work.
+
+Keep-alive traffic cannot reserve a slot. Session expiry, stream heartbeats and container cleanup are separate.
+Poll status without spending a model turn. After close, verify both the archive and the stopped container.
+
+Request writes explicitly. The built-in offline setup has a blank installer and start skill.
+
+Check overrides for added skills and setup. Disabled networking can still leave platform proxy variables.
+Inspect the selected configuration before building a snapshot. A failed fresh lookup can block admission.
+
+## Tailnet on the operator PC
+
+Select a connected managed worker. Use a scoped OAuth file on the operator PC.
+Bad credentials can block spawn. A later join error can leave the turn intact.
+
+Only the operator manages membership. Verify the joined peer before SSH or SCP.
+
+The leading colon selects the worker side. Compare the file digest after each transfer.
+
+```sh
+dot_bridge tailnet status --worker NAME
+dot_bridge tailnet join --worker NAME --tailscale-oauth-file FILE
+dot_bridge tailnet status --worker NAME --live
+dot_bridge tailnet ssh --worker NAME -- hostname
+dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
+dot_bridge tailnet scp --worker NAME -- :/workspace/report.txt report.txt
+dot_bridge tailnet leave --worker NAME --tailscale-oauth-file FILE
+dot_bridge tailnet reap --tailscale-oauth-file FILE --dry-run
+```
+
+Verify removal.
+If leave is unverified, check the node separately before retrying. Review the reap count before deleting anything.
+""",
+    "dot-bridge-remote": """## Distribution and host wiring
+
+From the ToolKit root run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Put the uv tool bin first on PATH. Check `dot_bridge version`. Preview `dot_bridge post-install --dry-run`.
+
+Run `dot_bridge post-install` for the selected CLI home. Complete sign-in yourself if requested.
+Refresh each selected home after upgrades. Preview removal with `dot_bridge post-install --uninstall --dry-run`.
+
+Exit 6 means document removal is incomplete. Resolve the reported conflict and repeat the preview.
+Detach the homes before `uv tool uninstall dot-bridge`.
+
+For Claude Code select the profile and user configuration folder. Project scope writes the project MCP file.
+Local scope uses a project entry in the user configuration. Desktop Chat has no file skills.
+
+Use `dot_bridge install-skill --target agents --dry-run` to inspect shared user skills.
+Check for local edits before replacement. Reconnect and compare tools/list.
+
+Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
+Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+
+Run the setup block on the remote host. Compare the printed bundle digest and probe the authenticated endpoint.
+The server stamp covers the protocol. Repeat the transfer to check current remote bytes.
+
+Keep credentials out of chat. Stop on a digest mismatch.
+""",
+    "cg-profile": """## Windows and PowerShell 7.5 or later
+
+Run `cg_profile list -Json`. Use the name, email or alias as launch shorthand.
+Create an isolated profile with `cg_profile add demo`. Preview `cg_profile launch demo -DryRun`.
+
+The preview masks argument and environment values. Launch, sign in and run `cg_profile setup demo`.
+Verify paths and running instances. Shared homes share account state.
+
+
+Check `cg_profile backend demo status` before a switch. Dot mode uses the managed gateway.
+Codex mode uses Codex credits. A switch can restart the desktop app.
+Use `cg_profile validate` before changes and `cg_profile doctor` after setup.
+
+Save a backup before editing. Use `cg_profile restore` to list recovery points.
+""",
+}

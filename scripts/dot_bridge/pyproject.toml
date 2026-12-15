@@ -14,8 +14,10 @@ dependencies = [
 ]
 
 [project.scripts]
-dot_bridge = "dot_bridge.cli:main"
-dot-bridge = "dot_bridge.cli:main"
+# __main__:run, not cli:main: UTF-8 streams on a Windows console and Git Bash path conversion.
+dot_bridge = "dot_bridge.__main__:run"
+dot-bridge = "dot_bridge.__main__:run"
+cg_profile = "dot_bridge.__main__:cg_profile"
 
 [dependency-groups]
 dev = [
@@ -32,6 +34,11 @@ path = "src/dot_bridge/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dot_bridge"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/dot_bridge", "/hatch_build.py", "/pyproject.toml", "/README.md"]
+
+[tool.hatch.build.hooks.custom]
 
 [tool.uv]
 # Hermetic by default: a uv-managed CPython, never whatever is on PATH.

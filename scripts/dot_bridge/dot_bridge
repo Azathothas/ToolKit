@@ -33,11 +33,17 @@ fi
 
 case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*)
+        # No blanket conversion: it would turn an agent name like /root/task into a
+        # Git folder. dot_bridge converts the values of its local path options itself
+        # (msys_paths.py), told so by DOT_BRIDGE_MSYS_ARGS, with cygpath when it has one.
         MSYS_NO_PATHCONV=1
         MSYS2_ARG_CONV_EXCL='*'
-        export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+        DOT_BRIDGE_MSYS_ARGS=1
+        export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL DOT_BRIDGE_MSYS_ARGS
         if command -v cygpath >/dev/null 2>&1; then
             here=$(cygpath -w "$here")
+            DOT_BRIDGE_CYGPATH=$(cygpath -w "$(command -v cygpath)")
+            export DOT_BRIDGE_CYGPATH
         fi
         ;;
     *)

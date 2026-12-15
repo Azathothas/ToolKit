@@ -126,7 +126,9 @@ def test_oauth_refresh_skew_codex_body_terminal_vs_transient_and_plan_expiry(tmp
         term_provider.read()
     assert exc_info.value.code == "reauth_required"
 
-    # Transient 503 OAuth error -> BackendError (not permanent AuthError!).
+    # Transient 503 OAuth error -> BackendError (not permanent AuthError!) once the token is expired.
+    # Inside the proactive window a transient failure keeps the still-valid token (test_auth_resilience.py).
+    write_auth_json(home, access_token=make_test_jwt(exp=int(time.time()) - 10), refresh_token="rt-bad")
     trans_provider = AuthManager(
         home,
         allow_direct_refresh=True,
@@ -366,7 +368,6 @@ def test_http_gateway_error_envelopes_status_mapping_request_id_and_sse_keepaliv
     write_auth_json(home)
     pctx = resolve_profile(codex_home=home, strict_profile_mode=True)
 
-    sse_cancelled = threading.Event()
     sse_started = threading.Event()
 
     state: dict[str, Any] = {"err": None, "slow": False}
@@ -382,26 +383,26 @@ def test_http_gateway_error_envelopes_status_mapping_request_id_and_sse_keepaliv
                 raise state["err"]
             return {"models": [{"id": "gpt-6.2-sol"}]}
 
-        def get_wham_models(self) -> dict[str, Any]:
+        def get_wham_models(self, **_kwargs: Any) -> dict[str, Any]:
             if state["err"]:
                 raise state["err"]
             return {"models": [{"slug": "gpt-6.2-sol", "context_window": 272000, "max_context_window": 872000}]}
 
-        def run_turn(self, prompt: str, **kwargs: Any) -> Any:
-            if state["err"]:
-                raise state["err"]
-            if state["slow"]:
-                sse_started.set()
-                cancel_ev = kwargs.get("cancel_event")
-                deadline = time.monotonic() + 3.0
-                while time.monotonic() < deadline:
-                    if cancel_ev is not None and cancel_ev.is_set():
-                        sse_cancelled.set()
-                        break
-                    time.sleep(0.05)
-                return Mock(text="", thread_id="t-1", status="cancelled", usage={})
-            return Mock(text="ok", thread_id="t-1", status="completed", usage={})
+    # Generation runs on the subagent plane: a real WorkerPool over the scripted ASB.
+    from test_worker_plane import FakeAsb, FakeBackend, make_pool
 
+    fake_asb = FakeAsb()
+    original_add = fake_asb.add_user_message
+
+    def add_user_message(tid: str, text: str, **kw: Any) -> Any:
+        if state["err"]:
+            raise state["err"]
+        if state["slow"]:
+            sse_started.set()
+            fake_asb.script = lambda thread, turn, text: []
+        return original_add(tid, text, **kw)
+
+    fake_asb.add_user_message = add_user_message
     dispatcher = McpDispatcher(pctx, client_factory=lambda ctx: _FakeBundle())
     token = "tok-phase4-test"
     cfg = HttpGatewayConfig(
@@ -409,6 +410,13 @@ def test_http_gateway_error_envelopes_status_mapping_request_id_and_sse_keepaliv
         port=0,
         principals=(TokenPrincipal(principal_id="t", token_sha256=hash_token(token)),),
         sse_keepalive_seconds=0.1,
+        confirm_wait_seconds=0.1,
+        worker_pool_factory=lambda pctx, bundle: make_pool(
+            pctx.codex_home, FakeBackend(), fake_asb, allow_codex_credits=True
+        ),
+        # The subagent plane (Codex credits) is an explicit opt-in; the default is worker.
+        default_plane="subagent",
+        allow_codex_credits=True,
     )
     server = create_http_server(dispatcher, cfg)
     port = server.server_address[1]
@@ -470,7 +478,10 @@ def test_http_gateway_error_envelopes_status_mapping_request_id_and_sse_keepaliv
         assert b": keep-alive" in chunk
         r4.close()
         conn2.close()
-        assert sse_cancelled.wait(timeout=2.5)
+        deadline = time.monotonic() + 2.5
+        while not fake_asb.interrupts and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert fake_asb.interrupts, "an abrupt client disconnect interrupts the worker turn"
     finally:
         server.shutdown()
         server.server_close()
@@ -636,7 +647,17 @@ def test_review_regressions_pem_id_token_default_cw_acp_and_negative_cache(
         if method == RPC_METHODS["ATTACH"]:
             lines = [
                 json.dumps({"result": {"notification": {"itemAgentMessageDelta": {"params": {"delta": "OK"}}}}}),
-                json.dumps({"result": {"notification": {"turnCompleted": {"params": {"turn": {"id": "turn-1"}}}}}}),
+                json.dumps(
+                    {
+                        "result": {
+                            "notification": {
+                                "turnCompleted": {
+                                    "params": {"turn": {"id": "turn-1", "status": "TURN_STATUS_COMPLETED"}}
+                                }
+                            }
+                        }
+                    }
+                ),
             ]
             return httpx.Response(200, content=("\n".join(lines) + "\n").encode("utf-8"))
         if method == RPC_METHODS["ARCHIVE_THREAD"]:
@@ -648,16 +669,16 @@ def test_review_regressions_pem_id_token_default_cw_acp_and_negative_cache(
         http_client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"models": []}))),
     )
     asb_client = AsbClient(AuthManager(home), http_client=httpx.Client(transport=httpx.MockTransport(asb_handler)))
-    smgr = ProjectSessionManager(backend, asb_client)
-    smgr.run("p-optout", "hi", context_window="default", ephemeral=True)
+    smgr = ProjectSessionManager(backend, asb_client, allow_codex_credits=True)
+    smgr.run("p-optout", "hi", plane="subagent", context_window="default", ephemeral=True)
     assert "modelContextWindow" not in seen_prewarms[-1]
 
-    dmgr = DelegationManager(backend, asb_client)
+    dmgr = DelegationManager(backend, asb_client, allow_codex_credits=True)
     dmgr.delegate("hi", mode="subagent", model_context_window="default", wait=True)
     assert "modelContextWindow" not in seen_prewarms[-1]
 
     # 6. AcpAdapter with default_effort=None succeeds on session/new + session/prompt (never "None"!).
-    acp = AcpAdapter(backend, asb_client, default_effort=None)
+    acp = AcpAdapter(backend, asb_client, default_mode="subagent", default_effort=None, allow_codex_credits=True)
     new_resp = acp.handle_message(
         {"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"contextWindow": "default"}}
     )

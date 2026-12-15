@@ -11,7 +11,11 @@ and POSIX (`PR_SET_PDEATHSIG` on Linux + process-group `SIGTERM`/`SIGKILL`):
 
 All non-intercepted `codex` invocations (and invocations already containing `forward`
 or `--listen`) pass straight through to the real `codex` binary with a self-recursion
-guard.
+guard. On POSIX the pass-through replaces this process (`os.execve`) so signals, stdio and
+the exit status belong to codex itself; Windows has no exec, so it runs codex as a child.
+
+The `--listen` executor always gets `--concurrent-requests` (desktop value, else 32), and
+the `start` event records a SHA-256 fingerprint of `--environment-id`, never the id itself.
 
 SPDX-License-Identifier: 0BSD
 """
@@ -29,12 +33,61 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .errors import ValidationError
-from .exec_proxy import ExecWsProxy
+from .errors import ValidationError, redact_text
+from .exec_proxy import ExecWsProxy, short_hash
 from .exec_recorder import ExecPolicyGuard, default_exec_log_dir
-from .runtime_env import find_codex_binary, terminate_process_tree
+from .runtime_env import codex_child_env, find_codex_binary, terminate_process_tree
 
 _WS_URL_RE = re.compile(r"(wss?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+(?:/[^\s]*)?)", re.IGNORECASE)
+
+# The desktop pipelines up to this many requests; codex's own default may be lower.
+DEFAULT_CONCURRENT_REQUESTS = "32"
+
+
+def _flag_value(args: list[str], flag: str) -> str | None:
+    """Return the value of `flag` given as `--flag value` or `--flag=value` (last one wins)."""
+    found: str | None = None
+    for i, tok in enumerate(args):
+        if tok == flag and i + 1 < len(args):
+            found = args[i + 1]
+        elif tok.startswith(flag + "="):
+            found = tok[len(flag) + 1 :]
+    return found
+
+
+def ensure_concurrent_requests(listen_args: list[str]) -> list[str]:
+    """Return `listen_args` with `--concurrent-requests 32` appended when the desktop omitted it."""
+    if _flag_value(listen_args, "--concurrent-requests") is not None:
+        return list(listen_args)
+    return [*listen_args, "--concurrent-requests", DEFAULT_CONCURRENT_REQUESTS]
+
+
+def wrapper_start_info(listen_args: list[str], forward_args: list[str]) -> dict[str, Any]:
+    """Describe this executor registration for the `start` event without exposing the environment id."""
+    env_id = _flag_value(forward_args, "--environment-id")
+    remote = _flag_value(forward_args, "--remote")
+    return {
+        "role": "wrapper",
+        "environment_hash": short_hash(env_id) if env_id else None,
+        "remote": redact_text(remote) if remote else None,
+        "concurrent_requests": _flag_value(listen_args, "--concurrent-requests"),
+        "wrapper_pid": os.getpid(),
+    }
+
+
+def passthrough_exec(real_codex: str, argv: list[str], env: dict[str, str], *, posix: bool | None = None) -> int:
+    """Hand a non-intercepted invocation to the real codex.
+
+    POSIX: `os.execve` replaces this process and never returns. Windows: run as a child and
+    return its exit code.
+    """
+    use_exec = (os.name != "nt") if posix is None else posix
+    if use_exec:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execve(real_codex, [real_codex, *argv], env)
+    res = subprocess.run([real_codex, *argv], env=env, check=False)
+    return int(res.returncode)
 
 
 def should_intercept_exec_server(argv: list[str]) -> bool:
@@ -90,9 +143,13 @@ def format_wiring_instructions(
     remote_url: str = "https://chatgpt.com/backend-api/codex/exec-server",
     environment_id: str = "ENV_ID",
     read_only_fs: bool = False,
+    read_only_mode: str | None = None,
 ) -> str:
     """Return exact stock `codex exec-server` + `dot_bridge exec proxy` wiring commands."""
     ro_flag = " --read-only-fs" if read_only_fs else ""
+    if read_only_fs and read_only_mode:
+        # The printed command must reproduce the guard the caller asked for, not the default mode.
+        ro_flag += f" --read-only-mode {read_only_mode}"
     lines = [
         "# Terminal 1: stock Codex exec-server listener (executes local commands)",
         f"codex exec-server --listen ws://127.0.0.1:{upstream_port}",
@@ -265,16 +322,18 @@ def run_exec_wrapper(
     if not real_codex:
         raise ValidationError("Could not locate real `codex` binary (set DOT_BRIDGE_CODEX_BIN or add codex to PATH).")
 
-    child_env = dict(os.environ)
+    child_env = codex_child_env()
+    if codex_home is not None:
+        child_env["CODEX_HOME"] = str(codex_home)
     child_env["CODEX_APP_RUNTIME_CLI_PATH"] = real_codex
 
     # Non-intercepted invocations pass straight through unchanged.
     if not should_intercept_exec_server(argv):
-        res = subprocess.run([real_codex, *argv], env=child_env, check=False)
-        return int(res.returncode)
+        return passthrough_exec(real_codex, argv, child_env)
 
     exit_on_stdin_close = (child_env.pop("CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE", "") or "").strip().lower() == "true"
     prefix, listen_extra, forward_extra = split_exec_server_args(argv)
+    listen_extra = ensure_concurrent_requests(listen_extra)
     effective_log_dir = log_dir or default_exec_log_dir(codex_home)
 
     job = _Win32JobGuard()
@@ -291,19 +350,15 @@ def run_exec_wrapper(
     proxy: ExecWsProxy | None = None
     stop_ev = threading.Event()
 
-    if exit_on_stdin_close:
-
-        def _watch_stdin() -> None:
-            try:
-                while not stop_ev.is_set():
-                    chunk = sys.stdin.buffer.read(1)
-                    if not chunk:
-                        stop_ev.set()
-                        return
-            except Exception:
-                stop_ev.set()
-
-        threading.Thread(target=_watch_stdin, name="dot-bridge-stdin-eof", daemon=True).start()
+    def _watch_stdin() -> None:
+        try:
+            while not stop_ev.is_set():
+                chunk = sys.stdin.buffer.read(1)
+                if not chunk:
+                    stop_ev.set()
+                    return
+        except Exception:
+            stop_ev.set()
 
     try:
         listen_proc = subprocess.Popen(
@@ -324,6 +379,7 @@ def run_exec_wrapper(
             listen_port=0,
             log_dir=effective_log_dir,
             policy=policy,
+            start_info=wrapper_start_info(listen_extra, forward_extra),
         )
         proxy_url = proxy.start_background(timeout=10.0)
 
@@ -337,6 +393,10 @@ def run_exec_wrapper(
             **popen_extra,
         )
         job.assign(forward_proc)
+
+        # Started after both Popen calls so `preexec_fn` forks one thread fewer; an earlier EOF is seen on first read.
+        if exit_on_stdin_close:
+            threading.Thread(target=_watch_stdin, name="dot-bridge-stdin-eof", daemon=True).start()
 
         while not stop_ev.is_set():
             lrc = listen_proc.poll()

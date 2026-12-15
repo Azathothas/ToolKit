@@ -3,6 +3,8 @@
 
 import json
 
+from .registry import process as bridge_env
+
 
 def _unique(pairs):
     obj = dict(pairs)
@@ -111,10 +113,13 @@ def worker_prompt(s: dict, t: dict) -> str:
     ]
     return (
         "Edit only assigned files in the isolated scratch workspace. No external side effects, secrets, "
-        "network access or host merge. Use workspace_exec with small Python heredocs (python - <<'PY') "
-        "for targeted edits. Avoid large rewrites. Run relevant offline tests via workspace_exec "
-        "(e.g. python -m pytest -q -o addopts= <test_path> for pytest). "
-        "If tests fail or cannot run, set ok to false and explain why. In the final string return JSON only, "
+        "network access or host merge. Use workspace_replace for targeted edits. "
+        + (
+            "Run offline tests via workspace_exec. "
+            if bridge_env.get("DOT_BRIDGE_PODMAN") == "1"
+            else "Test execution unavailable. State tests not run and describe your read-back checks. "
+        )
+        + "If tests fail or cannot run, set ok to false and explain why. In the final string return JSON only, "
         'exactly {"ok":true,"summary":"changed files and outcome",'
         '"tests":"exact commands and observed pass/fail counts"}. '
         "Both strings must be nonblank and at most 2000 characters each.\n"

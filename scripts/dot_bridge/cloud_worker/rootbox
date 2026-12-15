@@ -1,0 +1,51 @@
+#!/bin/sh
+# rootbox: a throwaway Debian container from the rootless Docker daemon, uid 0 inside, with
+# /workspace mounted at /workspace. Use it for a task that needs root: apt-get, a build that wants
+# /usr, a tool that checks for uid 0.
+#
+# It is not root on this machine. uid 0 in the box maps to an unprivileged user outside, the
+# container's capabilities stay inside the rootless daemon's user namespace, and nothing it does
+# reaches the system files of this machine. Files it writes in /workspace can show a different
+# owner here; `rootbox chown -R "$(id -u):$(id -g)" PATH` fixes that from inside.
+#
+# Usage: rootbox [--image IMAGE] [--keep] [--] [COMMAND [ARG...]]   (no command: an interactive shell)
+#   --image  another image (default: the pinned Debian digest in pins.tsv)
+#   --keep   keep the container after it exits (default: removed)
+set -u
+PINS=$HOME/.local/share/dot-bridge-cloud-worker/pins.tsv
+image=''
+rm_flag=--rm
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --image) [ "$#" -ge 2 ] || { echo "rootbox: --image needs a value" >&2; exit 2; }; image=$2; shift 2 ;;
+    --keep) rm_flag=''; shift ;;
+    --) shift; break ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) break ;;
+  esac
+done
+if [ -z "$image" ]; then
+  digest=$(awk -F '\t' '$1 == "rootbox-image" { sub(/^PINNED_SHA256=/, "", $4); print $4; exit }' "$PINS" 2>/dev/null)
+  repo=$(awk -F '\t' '$1 == "rootbox-image" { print $6 ":" $2; exit }' "$PINS" 2>/dev/null)
+  [ -n "$digest" ] || { echo "rootbox: no pinned image in $PINS; pass --image" >&2; exit 2; }
+  image="$repo@sha256:$digest"
+fi
+docker info > /dev/null 2>&1 || { echo "rootbox: the Docker daemon is not reachable" >&2; exit 3; }
+[ "$#" -gt 0 ] || set -- bash
+tty=-i
+[ -t 0 ] && [ -t 1 ] && tty=-it
+wd=/workspace
+case $PWD in /workspace|/workspace/*) wd=$PWD ;; esac
+# The egress proxy and its CA bundle, so apt-get and curl work inside.
+set -- --user 0:0 -v /workspace:/workspace -w "$wd" "$image" "$@"
+for v in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY; do
+  eval "val=\${$v:-}"
+  [ -n "$val" ] && set -- -e "$v=$val" "$@"
+done
+ca=${SSL_CERT_FILE:-}
+if [ -n "$ca" ] && [ -r "$ca" ]; then
+  set -- -v "$ca:/etc/ssl/certs/rootbox-ca.pem:ro" -e SSL_CERT_FILE=/etc/ssl/certs/rootbox-ca.pem \
+    -e CURL_CA_BUNDLE=/etc/ssl/certs/rootbox-ca.pem "$@"
+fi
+# shellcheck disable=SC2086  # rm_flag and tty are single words or empty
+exec docker run $rm_flag $tty --network host "$@"

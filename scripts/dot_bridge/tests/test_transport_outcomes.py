@@ -13,7 +13,8 @@ from dot_bridge import http_server as http
 @pytest.fixture
 def adapter(monkeypatch):
     monkeypatch.setattr(acp, "DelegationManager", Mock())
-    a = acp.AcpAdapter(Mock(), Mock(), ledger=Mock(), sessions=Mock())
+    # The non-project case drives a subagent turn (Codex credits), so the adapter opts in.
+    a = acp.AcpAdapter(Mock(), Mock(), ledger=Mock(), sessions=Mock(), allow_codex_credits=True)
     a._sessions = {sid: acp.AcpSession(sid, project_id="p") for sid in ("a", "b")}
     return a
 
@@ -102,6 +103,7 @@ def test_acp_terminal_status(adapter, project, status):
         adapter.project_sessions.run.return_value = result
     else:
         adapter._sessions["a"].project_id = None
+        adapter._sessions["a"].mode = "subagent"
         adapter.asb.run_turn.return_value = Mock(**result)
     reply = prompt(adapter, "a")
     if status in ("timeout", "cancelled"):
@@ -112,10 +114,11 @@ def test_acp_terminal_status(adapter, project, status):
 
 @pytest.mark.parametrize("route", ["chat_completions", "responses"])
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("source", ["project", "direct", "room"])
+# Worker-plane failures (the old "direct" source) are covered in test_provider_bridge.
+@pytest.mark.parametrize("source", ["project", "room"])
 @pytest.mark.parametrize("status,code", [("failed", 502), ("timeout", 504), ("cancelled", 499)])
 def test_http_terminal_status(monkeypatch, route, stream, source, status, code):
-    monkeypatch.setattr(http, "ThreadingHTTPServer", lambda address, handler: handler)
+    monkeypatch.setattr(http, "GatewayServer", lambda address, handler: handler)
     dispatcher = Mock()
     bundle = dispatcher._get_clients.return_value
     result = {"status": status, "text": "partial", "error": None, "usage": {}, "model": "m"}
@@ -131,7 +134,8 @@ def test_http_terminal_status(monkeypatch, route, stream, source, status, code):
     config = http.HttpGatewayConfig(allow_unauthenticated_loopback=True, sse_keepalive_seconds=0)
     handler = http.create_http_server(dispatcher, config)
     h = object.__new__(handler)
-    body = {"messages": "hello", "input": "hello", "stream": stream}
+    h.headers, h._req_id_cached, h._last_body_bytes = {}, None, 0
+    body = {"messages": [{"role": "user", "content": "hello"}], "input": "hello", "stream": stream}
     if source == "project":
         body["project_id"] = "p"
     if source == "room":
@@ -152,7 +156,7 @@ def test_http_terminal_status(monkeypatch, route, stream, source, status, code):
     frames = [call.args[0] for call in h._write_sse.call_args_list]
     assert "[DONE]" not in frames
     events = [json.loads(frame) for frame in frames]
-    assert "error" in events[-1]
+    assert "error" in (events[-1].get("response") or events[-1])
     assert all(event.get("type") != "response.completed" for event in events)
     assert all(choice.get("finish_reason") != "stop" for event in events for choice in event.get("choices", []))
     if route == "responses":

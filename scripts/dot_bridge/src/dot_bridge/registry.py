@@ -1,0 +1,1093 @@
+# SPDX-License-Identifier: 0BSD
+"""Public state, process inputs and failure vocabulary. Never sample ambient values for documentation."""
+
+import os
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Environment:
+    reader: str
+    purpose: str
+    sensitive: bool = False
+
+
+@dataclass(frozen=True)
+class FileFamily:
+    location: str
+    scope: str
+    source: str
+    purpose: str
+
+
+@dataclass(frozen=True)
+class Failure:
+    family: str
+    source: str
+    recovery: str
+
+
+ENVIRONMENT = {
+    "PROCESSOR_ARCHITECTURE": Environment("install.ps1", "Windows architecture"),
+    "PROCESSOR_ARCHITEW6432": Environment("install.ps1", "Native Windows architecture under emulation"),
+    "ALLUSERSPROFILE": Environment("PS", "Clean mode session copy as ALLUSERSPROFILE", False),
+    "APPDATA": Environment("PS", "Path protection / Clean mode session copy as APPDATA", False),
+    "BRIDGE_PROFILE_DIR": Environment("acceptance", "Internal acceptance probe", False),
+    "BRIDGE_PROFILE_SCRIPT": Environment("acceptance", "Internal acceptance probe", False),
+    "CG_PROFILES_CONFIG": Environment("profiles, PS", "Registry override", False),
+    "CG_PROFILE_BRIDGE": Environment("distribution", "Pin the bridge launcher for the profile shim", False),
+    "CG_PROFILE_PROBE_PIDS": Environment("PS", "Internal console probe", False),
+    "CG_PROFILE_PROBE_SOURCE": Environment("PS", "Internal console probe", False),
+    "CLAUDE_CONFIG_DIR": Environment("hosts, usage_sources", "Config, skills and usage", False),
+    "CLIENTNAME": Environment("PS", "Clean mode session copy as CLIENTNAME", False),
+    "CODEX_ELECTRON_RESOURCES_PATH": Environment("runtime_env", "Codex resources discovery", False),
+    "CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE": Environment("exec_wrapper", "Wrapper lifetime", False),
+    "CODEX_HOME": Environment("profiles, wire, cloud_env", "Profile resolution and home guard", False),
+    "CODEX_THREAD_ID": Environment("exec_store", "Process discovery by tag", False),
+    "CODEX_TOOL_CALL_ID": Environment("exec_store", "Process discovery by tag", False),
+    "CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH": Environment("runtime_env", "Avoid selecting the wrapper as Codex", False),
+    "COMMONPROGRAMFILES": Environment("PS", "Clean mode session copy as CommonProgramFiles", False),
+    "COMMONPROGRAMFILES(X86)": Environment("PS", "Clean mode session copy as CommonProgramFiles(x86)", False),
+    "COMMONPROGRAMW6432": Environment("PS", "Clean mode session copy as CommonProgramW6432", False),
+    "COMPUTERNAME": Environment("PS", "Clean mode session copy as COMPUTERNAME", False),
+    "COMSPEC": Environment("gateway", "Windows child fallback", False),
+    "CURL_CA_BUNDLE": Environment("install.sh", "Worker CA fallback", False),
+    "CW_APT": Environment(
+        "userland.sh", "Worker setup input or internal facts / Worker setup input or internal facts", False
+    ),
+    "CW_AS_ROOT": Environment(
+        "userland.sh", "Worker setup input or internal facts / Worker setup input or internal facts", False
+    ),
+    "CW_DIR": Environment("userland.sh", "Worker setup input or internal facts", False),
+    "CW_DONE": Environment("userland.sh", "Worker setup input or internal facts", False),
+    "CW_FAILED": Environment("userland.sh", "Worker setup input or internal facts", False),
+    "CW_FINISHED": Environment("userland.sh", "Worker setup input or internal facts", False),
+    "CW_SETUP_UID": Environment(
+        "userland.sh", "Worker setup input or internal facts / Worker setup input or internal facts", False
+    ),
+    "CW_SKILL_DIRS": Environment(
+        "userland.sh", "Worker setup input or internal facts / Worker setup input or internal facts", False
+    ),
+    "CW_STARTED": Environment(
+        "userland.sh", "Worker setup input or internal facts / Worker setup input or internal facts", False
+    ),
+    "CW_SUDO": Environment(
+        "userland.sh", "Worker setup input or internal facts / Worker setup input or internal facts", False
+    ),
+    "CW_SYSTEM_FAILED": Environment(
+        "userland.sh", "Worker setup input or internal facts / Worker setup input or internal facts", False
+    ),
+    "CW_TB_PIN": Environment("userland.sh", "Worker setup input or internal facts", False),
+    "CW_TB_STATE": Environment("userland.sh", "Worker setup input or internal facts", False),
+    "CW_UID": Environment("userland.sh", "Worker setup input or internal facts", False),
+    "CW_USER": Environment("userland.sh", "Worker setup input or internal facts", False),
+    "CW_V_CARGO": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_CMAKE": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_DOCKER": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_FD": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_GCC": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_GO": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_JQ": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_NINJA": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_NODE": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_PYTHON": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_RG": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_RUST": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_SHELLCHECK": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_SOAR": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_TMUX": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_UV": Environment("userland.sh", "Export for setup facts", False),
+    "CW_V_YQ": Environment("userland.sh", "Export for setup facts", False),
+    "DOT_BRIDGE_ASB_URL": Environment("asb, gateway", "ASB base override", False),
+    "DOT_BRIDGE_BASE_URL": Environment("backend, gateway", "Room backend base", False),
+    "DOT_BRIDGE_CLOUD_ENV_CONFIG": Environment(
+        "cloud_worker_env", "Online selection before saved choice, wire and named config", False
+    ),
+    "DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE": Environment(
+        "cloud_worker_env", "Owned offline selection by name or ID", False
+    ),
+    "DOT_BRIDGE_CODEX_BIN": Environment("runtime_env, gateway", "Codex executable override", False),
+    "DOT_BRIDGE_CODEX_CLI_VERSION": Environment("runtime_env, contract, gateway", "CLI version override", False),
+    "DOT_BRIDGE_CODEX_DESKTOP_VERSION": Environment("runtime_env, gateway", "Desktop version override", False),
+    "DOT_BRIDGE_CONTEXT_WINDOW": Environment(
+        "asb, analytics, gateway", "Context size or default, otherwise model maximum where supported", False
+    ),
+    "DOT_BRIDGE_CYGPATH": Environment("msys_paths, dot_bridge", "MSYS helper path passed by launcher", False),
+    "DOT_BRIDGE_DEFAULT_EFFORT": Environment(
+        "agents, acceptance",
+        "Agent fallback before catalog when no explicit server effort. Acceptance also reads configured env",
+        False,
+    ),
+    "DOT_BRIDGE_ENV_SYNC_FAILED": Environment(
+        "dot_bridge.ps1, dot_bridge, dot_bridge.cmd",
+        "Internal saved and restored sentinel. Launchers set it on sync failure",
+        False,
+    ),
+    "DOT_BRIDGE_EXEC_LOG_DIR": Environment(
+        "exec_recorder", "Unpinned recorder only. A resolved home takes precedence", False
+    ),
+    "DOT_BRIDGE_FANOUT_JITTER_MS": Environment("sessions", "Fanout delay, 200 ms, constrained to 0..5000", False),
+    "DOT_BRIDGE_FORK_CONCURRENCY": Environment("worker_plane", "Cross-process creation limit, 2, valid 1..8", False),
+    "DOT_BRIDGE_FORK_SEED": Environment(
+        "worker_plane", "Missing source policy, auto then explicit alternatives", False
+    ),
+    "DOT_BRIDGE_HTTP_TOKEN": Environment(
+        "cli, acceptance", "Gateway or probe credential input. Remote helper reads its private file instead", True
+    ),
+    "DOT_BRIDGE_LEAD_EFFORT": Environment("supervise", "Lead override before general effort", False),
+    "DOT_BRIDGE_MANAGED_INSTANCE": Environment("gateway, http_server", "Internal child identity", False),
+    "DOT_BRIDGE_MAX_CONCURRENT": Environment("delegate", "Active delegation cap, 8, clamp 1..32", False),
+    "DOT_BRIDGE_MODEL": Environment("analytics, asb, supervise, gateway", "Model override for these routes", False),
+    "DOT_BRIDGE_MSYS_ARGS": Environment("msys_paths, dot_bridge", "Path conversion marker", False),
+    "DOT_BRIDGE_OAI_CLIENT_VERSION": Environment("backend, gateway", "Catalog client version override", False),
+    "DOT_BRIDGE_PC_ROOT": Environment("cli", "Read-only PC root", False),
+    "DOT_BRIDGE_PODMAN": Environment("workspace, mcp_stdio, supervise_protocol", "Enable sandbox tests with 1", False),
+    "DOT_BRIDGE_PODMAN_DISTRO": Environment("workspace_exec", "Windows distribution, podman-machine-default", False),
+    "DOT_BRIDGE_PODMAN_IMAGE": Environment("workspace_exec", "Image, localhost/dot-python:1", False),
+    "DOT_BRIDGE_PODMAN_PYTHONPATH": Environment("workspace_exec", "Sandbox Python path, /work/src", False),
+    "DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT": Environment("delegate", "Room lock, 2 s, clamp 0..30", False),
+    "DOT_BRIDGE_ROOM_PREPARE": Environment("backend", "Opt-in prepare request", False),
+    "DOT_BRIDGE_ROOM_QUIET_SECONDS": Environment("delegate, ws", "Quiet period, 6 s, clamp 0..120", False),
+    "DOT_BRIDGE_SSH": Environment("tailnet_worker", "SSH executable. SCP is a sibling", False),
+    "DOT_BRIDGE_SUPERVISE_EFFORT": Environment("supervise", "Lead and worker fallback before medium", False),
+    "DOT_BRIDGE_TAILBRIDGE_COMMIT": Environment("tailnet_worker", "Paired full revision override", False),
+    "DOT_BRIDGE_TAILBRIDGE_SHA256": Environment("tailnet_worker", "Paired digest override", False),
+    "DOT_BRIDGE_TAILSCALE_CLI": Environment("tailnet_worker", "PC client path", False),
+    "DOT_BRIDGE_TASKS_ROOT": Environment("workspace_exec", "Podman store, ~/.local/share/dot-tasks", False),
+    "DOT_BRIDGE_TS_CONTROL_RELAY": Environment("tailnet_worker, userland.sh", "Relay override or off", False),
+    "DOT_BRIDGE_TS_DERP_WS_STOCK": Environment("tailnet_worker", "Stock relay mode, on", False),
+    "DOT_BRIDGE_TS_OAUTH_FILE": Environment("tailnet_worker", "OAuth file location, explicit CLI wins", True),
+    "DOT_BRIDGE_TS_TAG": Environment("tailnet_worker", "Tag selection, tag:dot-cloud-workers", False),
+    "DOT_BRIDGE_UV_ARGS": Environment("dot_bridge.ps1", "Internal argument channel for the launcher", False),
+    "DOT_BRIDGE_WIRE_FILE": Environment("wire", "Wire override path", False),
+    "DOT_BRIDGE_WORKER_EFFORT": Environment("supervise", "Worker override before general effort", False),
+    "DOT_BRIDGE_WORKER_SPARES": Environment("worker_plane, gateway", "Spare target, 1, range 0..4", False),
+    "DOT_BRIDGE_WORKER_STRATEGIES": Environment("worker_plane", "Comma-separated creation strategies", False),
+    "DOT_BRIDGE_WORKER_SUBAGENTS": Environment(
+        "worker_plane, gateway", "Native worker collaboration opt-in, default client", False
+    ),
+    "DOT_BRIDGE_WORKER_TURN_REDUNDANCY": Environment("worker_plane", "Redundant turn fields on 1", False),
+    "DOT_BRIDGE_WORKSPACE_ROOT": Environment(
+        "cli, agents, mcp_stdio", "Project callbacks and conditional supervision", False
+    ),
+    "DOT_RECORDER_CODEX": Environment("runtime_env", "Codex binary candidate", False),
+    "DOT_RECORDER_DIR": Environment("exec_recorder", "Legacy log directory", False),
+    "DRIVERDATA": Environment("PS", "Clean mode session copy as DriverData", False),
+    "DTN_ID_HELPER": Environment("tailnet_worker", "Helper recursion sentinel", False),
+    "EDITOR": Environment("PS, env.sh", "Fallback editor", False),
+    "GOPATH": Environment("env.sh", "Go workspace selection", False),
+    "HOME": Environment(
+        "dot_bridge, workspace_exec, cloud_worker_env, tailnet_worker, env.sh, rootbox",
+        "Worker and launcher homes",
+        False,
+    ),
+    "HOMEDRIVE": Environment("PS", "Clean mode session copy as HOMEDRIVE", False),
+    "HOMEPATH": Environment("PS", "Clean mode session copy as HOMEPATH", False),
+    "HTTPS_PROXY": Environment("rootbox", "Proxy pass-through, literal case", False),
+    "HTTP_PROXY": Environment("rootbox", "Proxy pass-through, literal case", False),
+    "LESS": Environment("env.sh", "Pager settings", False),
+    "LOCALAPPDATA": Environment(
+        "acceptance, log_review, PS",
+        "Packages, logs, executable lookup and protected paths / Clean mode session copy as LOCALAPPDATA",
+        False,
+    ),
+    "LOGONSERVER": Environment("PS", "Clean mode session copy as LOGONSERVER", False),
+    "NO_COLOR": Environment("usage_table, PS", "Output color", False),
+    "NO_PROXY": Environment("rootbox", "Proxy pass-through, literal case", False),
+    "NPM_CONFIG_PREFIX": Environment("env.sh", "Node prefix", False),
+    "OS": Environment("dot_bridge.ps1", "Windows_NT launcher branch", False),
+    "PAGER": Environment("env.sh", "Pager", False),
+    "PATH": Environment(
+        "runtime_env, gateway, workspace_exec, dot_bridge.cmd, PS, env.sh, tailnet_worker",
+        "Discovery and child forwarding",
+        False,
+    ),
+    "PATHEXT": Environment("gateway", "Windows child fallback", False),
+    "PROGRAMDATA": Environment("PS", "Clean mode session copy as ProgramData", False),
+    "PROGRAMFILES": Environment(
+        "runtime_env, PS", "Installed application roots / Clean mode session copy as ProgramFiles", False
+    ),
+    "PROGRAMFILES(X86)": Environment("PS", "Clean mode session copy as ProgramFiles(x86)", False),
+    "PROGRAMW6432": Environment("PS", "Clean mode session copy as ProgramW6432", False),
+    "PUBLIC": Environment("PS", "Clean mode session copy as PUBLIC", False),
+    "PWD": Environment("rootbox, workspace_exec", "Shell working directory", False),
+    "REQUESTS_CA_BUNDLE": Environment("install.sh", "Worker CA fallback", False),
+    "RUST_LOG": Environment("acceptance", "Inherit or warn", False),
+    "SESSIONNAME": Environment("PS", "Clean mode session copy as SESSIONNAME", False),
+    "SSL_CERT_FILE": Environment("install.sh, rootbox", "Worker CA file", False),
+    "SYSTEMDRIVE": Environment("PS", "Clean mode session copy as SystemDrive", False),
+    "SYSTEMROOT": Environment(
+        "workspace_exec, gateway, PS", "Windows tools and child fallback / Clean mode session copy as SystemRoot", False
+    ),
+    "TEMP": Environment("PS, gateway", "Temporary path protection and fallback", False),
+    "TMP": Environment("PS, gateway", "Temporary path protection and fallback", False),
+    "TMPDIR": Environment("workspace_exec", "Child temporary files", False),
+    "TZ": Environment("runtime_env", "Time zone override", False),
+    "USERDNSDOMAIN": Environment("PS", "Clean mode session copy as USERDNSDOMAIN", False),
+    "USERDOMAIN": Environment("PS", "Clean mode session copy as USERDOMAIN", False),
+    "USERDOMAIN_ROAMINGPROFILE": Environment("PS", "Clean mode session copy as USERDOMAIN_ROAMINGPROFILE", False),
+    "USERNAME": Environment("PS", "Clean mode session copy as USERNAME", False),
+    "USERPROFILE": Environment(
+        "dot_bridge.ps1, dot_bridge.cmd, PS", "Home resolution / Clean mode session copy as USERPROFILE", False
+    ),
+    "UV_OFFLINE": Environment("install_mcp", "Forward if present", False),
+    "UV_PROJECT_ENVIRONMENT": Environment("dot_bridge", "Shared checkout UV environment", False),
+    "UV_PYTHON_INSTALL_DIR": Environment("install_mcp", "Forward if present", False),
+    "VISUAL": Environment("PS", "Preferred editor", False),
+    "WINDIR": Environment("gateway, PS", "Windows child fallback / Clean mode session copy as windir", False),
+    "XDG_BIN_HOME": Environment("dot_bridge, dot_bridge.ps1, dot_bridge.cmd", "uv lookup", False),
+    "XDG_DATA_HOME": Environment("runtime_env", "Private Codex installation on Unix", False),
+    "XDG_RUNTIME_DIR": Environment("workspace_exec", "Podman pass-through", False),
+    "http_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
+    "https_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
+    "no_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
+}
+FILES = {
+    "~/.cg_profiles.json": FileFamily(
+        "~/.cg_profiles.json",
+        "Profile",
+        "PS profiles",
+        "Registry. ConfigPath / --config or CG_PROFILES_CONFIG override",
+    ),
+    "P/state.json": FileFamily("P/state.json", "Profile", "PS", "Last launch data"),
+    "P/launch.log": FileFamily("P/launch.log", "Profile", "PS", "Over 1 MiB retains last 2000 lines"),
+    "P/backups/cg_profiles.{stamp}.{reason}.json": FileFamily(
+        "P/backups/cg_profiles.{stamp}.{reason}.json", "Profile", "PS", "Most recent 30"
+    ),
+    "P/backups/seed/{stamp-name}*/": FileFamily(
+        "P/backups/seed/{stamp-name}*/", "Profile", "PS", "Displaced seed items"
+    ),
+    "P/backups/powershell-profile.{stamp}-{id}.ps1": FileFamily(
+        "P/backups/powershell-profile.{stamp}-{id}.ps1", "Profile", "PS", "Shell profile backup"
+    ),
+    "P/icons/chatgpt.ico": FileFamily("P/icons/chatgpt.ico", "Profile", "PS", "Stable shortcut icon"),
+    "P/edit-{stamp}-{id}.json": FileFamily("P/edit-{stamp}-{id}.json", "Profile", "PS", "Validated editor scratch"),
+    "U/ and U/.codex/": FileFamily(
+        "U/ and U/.codex/", "Profile", "PS profiles", "Separate app data and home unless custom or shared"
+    ),
+    "U/{Local State,lockfile,browser-sidebar-page-states.json,statsig-state.json}": FileFamily(
+        "U/{Local State,lockfile,browser-sidebar-page-states.json,statsig-state.json}",
+        "Profile",
+        "PS",
+        "Discovery markers",
+    ),
+    "U/{Default,Crashpad,sentry,logs,web/Codex}/": FileFamily(
+        "U/{Default,Crashpad,sentry,logs,web/Codex}/",
+        "Profile",
+        "PS",
+        "App activity input. Stock app owns its default data root",
+    ),
+    "H/{sqlite,.sandbox,logs,plugins,vendor_imports}/": FileFamily(
+        "H/{sqlite,.sandbox,logs,plugins,vendor_imports}/", "Profile", "PS", "Home activity input"
+    ),
+    "U or H sibling .cg-trash/{label}-{leaf?}-{stamp}*": FileFamily(
+        "U or H sibling .cg-trash/{label}-{leaf?}-{stamp}*", "Profile", "PS", "Recoverable purge"
+    ),
+    "H/{AGENTS.md,skills,rules,prompts} or selected seed": FileFamily(
+        "H/{AGENTS.md,skills,rules,prompts} or selected seed",
+        "Profile",
+        "PS",
+        "Seed input and destination, blocked patterns in PS",
+    ),
+    "Desktop or Programs/ChatGPT Profiles/ChatGPT (NAME).lnk": FileFamily(
+        "Desktop or Programs/ChatGPT Profiles/ChatGPT (NAME).lnk", "Profile", "PS", "Per-profile shortcuts"
+    ),
+    "$PROFILE.CurrentUserAllHosts": FileFamily(
+        "$PROFILE.CurrentUserAllHosts", "Profile", "PS", "Managed alias and argument completion"
+    ),
+    "L/cg_profile.ps1 and L/cg_profile.cmd": FileFamily(
+        "L/cg_profile.ps1 and L/cg_profile.cmd", "Profile", "PS", "Installed launcher and companion"
+    ),
+    "L/cg_profile.ps1.previous": FileFamily("L/cg_profile.ps1.previous", "Profile", "PS", "Previous launcher"),
+    "{install}/AppxManifest.xml and app/resources/*.ico": FileFamily(
+        "{install}/AppxManifest.xml and app/resources/*.ico", "Profile", "PS", "MSIX discovery and icon input"
+    ),
+    "%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log": FileFamily(
+        "%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log",
+        "Profile",
+        "acceptance log_review",
+        "Desktop logs",
+    ),
+    "{dir}/.{leaf}.{id}.tmp or {icon}.{id}.tmp": FileFamily(
+        "{dir}/.{leaf}.{id}.tmp or {icon}.{id}.tmp", "Profile", "PS", "Same-directory staged writes"
+    ),
+    "scripts/dot_bridge/pyproject.toml": FileFamily(
+        "scripts/dot_bridge/pyproject.toml", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/uv.lock": FileFamily(
+        "scripts/dot_bridge/uv.lock", "Package", "distribution", "Checkout source"
+    ),
+    "uv tool dir/dot-bridge/uv-receipt.toml": FileFamily(
+        "uv tool dir/dot-bridge/uv-receipt.toml",
+        "Tool installation",
+        "distribution",
+        "Verify public launchers against the selected installation before setup or removal",
+    ),
+    "scripts/dot_bridge/.venv or .venv-{os} or UV_PROJECT_ENVIRONMENT": FileFamily(
+        "scripts/dot_bridge/.venv or .venv-{os} or UV_PROJECT_ENVIRONMENT",
+        "Setup and client",
+        "dot_bridge",
+        "Local sync state, isolated preview on Windows",
+    ),
+    "L/dot_bridge{,.cmd,.ps1}": FileFamily(
+        "L/dot_bridge{,.cmd,.ps1}", "Setup and client", "install_mcp", "Bridge shims"
+    ),
+    "L/dot_executor{,.cmd,.ps1}": FileFamily(
+        "L/dot_executor{,.cmd,.ps1}", "Setup and client", "install_mcp", "Recorder shims"
+    ),
+    "H/config.toml": FileFamily(
+        "H/config.toml", "Setup and client", "install_mcp desktop", "Provider, MCP and user catalog settings"
+    ),
+    "H/auth.json": FileFamily("H/auth.json", "Setup and client", "auth PS", "Sign-in state"),
+    "H/auth.lock": FileFamily("H/auth.lock", "Setup and client", "auth", "Direct refresh lock"),
+    "H/dot_bridge_refresh.lock": FileFamily(
+        "H/dot_bridge_refresh.lock", "Setup and client", "auth", "Refresh coordination"
+    ),
+    "D/refresh-last.json": FileFamily("D/refresh-last.json", "Setup and client", "auth", "Refresh report"),
+    "D/upstream-last.json": FileFamily("D/upstream-last.json", "Setup and client", "upstream", "Failure summary"),
+    "H/models_cache.json": FileFamily(
+        "H/models_cache.json", "Setup and client", "catalog contract", "Codex model cache"
+    ),
+    "D/catalog.json or config model_catalog_json path": FileFamily(
+        "D/catalog.json or config model_catalog_json path", "Setup and client", "catalog install_mcp", "Picker catalog"
+    ),
+    "D/model-aliases.json": FileFamily(
+        "D/model-aliases.json", "Setup and client", "model_aliases", "Optional alias definitions"
+    ),
+    "D/wire.json or DOT_BRIDGE_WIRE_FILE": FileFamily(
+        "D/wire.json or DOT_BRIDGE_WIRE_FILE", "Setup and client", "wire", "Wire overrides"
+    ),
+    "D/contract.json": FileFamily("D/contract.json", "Setup and client", "contract", "Last contract state"),
+    "D/setup.lock": FileFamily("D/setup.lock", "Setup and client", "install_mcp", "Configuration updates"),
+    "D/setup-cloud.json": FileFamily("D/setup-cloud.json", "Setup and client", "install_mcp", "Cloud setup stamp"),
+    "D/setup-cloud.lock": FileFamily(
+        "D/setup-cloud.lock", "Setup and client", "install_mcp", "Background setup serialization"
+    ),
+    "H/AGENTS.md": FileFamily("H/AGENTS.md", "Setup and client", "install_mcp", "Delegation hint block"),
+    "skills/dot-bridge/SKILL.md in checkout": FileFamily(
+        "skills/dot-bridge/SKILL.md in checkout", "Setup and client", "agent_spec hosts", "Source skill"
+    ),
+    "H/skills/dot-bridge/SKILL.md": FileFamily(
+        "H/skills/dot-bridge/SKILL.md", "Setup and client", "install_mcp cli", "Codex install"
+    ),
+    "A/skills/dot-bridge/SKILL.md": FileFamily(
+        "A/skills/dot-bridge/SKILL.md", "Setup and client", "hosts", "Claude Code install"
+    ),
+    "~/.claude.json or {explicit config dir}/.claude.json": FileFamily(
+        "~/.claude.json or {explicit config dir}/.claude.json",
+        "Setup and client",
+        "hosts",
+        "Claude Code config. Also probe ~/claude-profiles/*/.claude (hosts:294)",
+    ),
+    "{cwd}/.mcp.json": FileFamily("{cwd}/.mcp.json", "Setup and client", "hosts", "Claude project config"),
+    "{desktop-dir}/claude_desktop_config.json": FileFamily(
+        "{desktop-dir}/claude_desktop_config.json", "Setup and client", "hosts", "Claude Desktop Chat"
+    ),
+    "{Claude config}.dot_bridge-install.json": FileFamily(
+        "{Claude config}.dot_bridge-install.json", "Setup and client", "hosts", "Installer record"
+    ),
+    "{Claude config}.bridge.lock": FileFamily(
+        "{Claude config}.bridge.lock", "Setup and client", "hosts", "Installer lock"
+    ),
+    "{H,A}/.dot_bridge/backups/skill-link-*": FileFamily(
+        "{H,A}/.dot_bridge/backups/skill-link-*",
+        "Setup and client",
+        "hosts",
+        "Detached directory link under the chosen host root",
+    ),
+    "{changed file}.dot_bridge-backup-{UTC}[-N]": FileFamily(
+        "{changed file}.dot_bridge-backup-{UTC}[-N]",
+        "Setup and client",
+        "install_mcp hosts",
+        "Configuration, catalog, hint or skill backup",
+    ),
+    "{dir}/.{leaf}.{unique}.tmp": FileFamily(
+        "{dir}/.{leaf}.{unique}.tmp", "Setup and client", "fileio backend", "Atomic updates and staged downloads"
+    ),
+    "D/gateway-settings.json": FileFamily(
+        "D/gateway-settings.json", "Managed gateway, remote plan and logs", "gateway", "Saved settings"
+    ),
+    "D/managed.json": FileFamily("D/managed.json", "Managed gateway, remote plan and logs", "gateway", "Active record"),
+    "D/managed-token.txt": FileFamily(
+        "D/managed-token.txt", "Managed gateway, remote plan and logs", "gateway", "Private provider credential"
+    ),
+    "D/gateway.owner": FileFamily("D/gateway.owner", "Managed gateway, remote plan and logs", "gateway", "Child lease"),
+    "D/gateway.lock": FileFamily(
+        "D/gateway.lock", "Managed gateway, remote plan and logs", "gateway", "Lifecycle serialization"
+    ),
+    "D/stop-{instance}": FileFamily(
+        "D/stop-{instance}", "Managed gateway, remote plan and logs", "gateway", "Stop signal"
+    ),
+    "D/gateway-update-{instance}[.draining]": FileFamily(
+        "D/gateway-update-{instance}[.draining]",
+        "Managed gateway, remote plan and logs",
+        "gateway",
+        "Queued replacement",
+    ),
+    "D/gateway-child.log[.1 through .3]": FileFamily(
+        "D/gateway-child.log[.1 through .3]",
+        "Managed gateway, remote plan and logs",
+        "gateway",
+        "Rotating child output",
+    ),
+    "D/gateway-access.jsonl or --log-file": FileFamily(
+        "D/gateway-access.jsonl or --log-file", "Managed gateway, remote plan and logs", "cli gateway", "Request ledger"
+    ),
+    "--token-file or probe file": FileFamily(
+        "--token-file or probe file", "Managed gateway, remote plan and logs", "cli", "Server or probe credential input"
+    ),
+    "D/remote-mcp-{port}-{target-hash}.token[.lock]": FileFamily(
+        "D/remote-mcp-{port}-{target-hash}.token[.lock]",
+        "Managed gateway, remote plan and logs",
+        "remote_mcp",
+        "Prepared private local file and lock",
+    ),
+    "R/.incoming-{nonce}[.installed]/{token,SKILL.md}": FileFamily(
+        "R/.incoming-{nonce}[.installed]/{token,SKILL.md}",
+        "Managed gateway, remote plan and logs",
+        "remote_mcp",
+        "Remote staging and cleanup",
+    ),
+    "R/token": FileFamily(
+        "R/token", "Managed gateway, remote plan and logs", "remote_mcp", "Private remote provider credential"
+    ),
+    "R/mcp-headers.sh": FileFamily(
+        "R/mcp-headers.sh", "Managed gateway, remote plan and logs", "remote_mcp", "Header helper"
+    ),
+    "R/config.toml": FileFamily(
+        "R/config.toml", "Managed gateway, remote plan and logs", "remote_mcp", "Remote provider and required MCP"
+    ),
+    "R/catalog.json": FileFamily(
+        "R/catalog.json", "Managed gateway, remote plan and logs", "remote_mcp", "Remote picker"
+    ),
+    "R/skills/dot-bridge/SKILL.md": FileFamily(
+        "R/skills/dot-bridge/SKILL.md", "Managed gateway, remote plan and logs", "remote_mcp", "Remote skill"
+    ),
+    "R/.install-* and temporary sibling of SKILL.md": FileFamily(
+        "R/.install-* and temporary sibling of SKILL.md",
+        "Managed gateway, remote plan and logs",
+        "remote_mcp",
+        "Atomic staging",
+    ),
+    "~/.cache/dot_bridge-acceptance/run-*": FileFamily(
+        "~/.cache/dot_bridge-acceptance/run-*",
+        "Managed gateway, remote plan and logs",
+        "acceptance",
+        "Disposable probe directory",
+    ),
+    "H/logs_2.sqlite": FileFamily(
+        "H/logs_2.sqlite", "Managed gateway, remote plan and logs", "log_review", "Codex log review"
+    ),
+    "D/sessions.json": FileFamily("D/sessions.json", "Sessions and reporting", "sessions", "Project sessions"),
+    "D/sessions.lock": FileFamily("D/sessions.lock", "Sessions and reporting", "sessions", "Registry lock"),
+    "D/locks/{key}.lock": FileFamily(
+        "D/locks/{key}.lock", "Sessions and reporting", "sessions", "Project serialization"
+    ),
+    "D/room-turn.lock": FileFamily("D/room-turn.lock", "Sessions and reporting", "delegate", "Room turn lock"),
+    "D/room-abandoned.json": FileFamily(
+        "D/room-abandoned.json", "Sessions and reporting", "delegate", "Abandoned turn state"
+    ),
+    "D/delegations/{id}.json": FileFamily(
+        "D/delegations/{id}.json", "Sessions and reporting", "cli delegate", "Background result"
+    ),
+    "D/delegations/{id}.cancel": FileFamily(
+        "D/delegations/{id}.cancel", "Sessions and reporting", "delegate", "Stop request"
+    ),
+    "D/delegations/results.lock": FileFamily(
+        "D/delegations/results.lock", "Sessions and reporting", "delegate", "Result update"
+    ),
+    "H/supervise/{job}.json and {job}.lock": FileFamily(
+        "H/supervise/{job}.json and {job}.lock",
+        "Sessions and reporting",
+        "mcp_stdio supervise_store",
+        "Supervisor job and lock",
+    ),
+    "D/analytics.jsonl": FileFamily("D/analytics.jsonl", "Sessions and reporting", "analytics", "Per-turn telemetry"),
+    "D/analytics.lock": FileFamily("D/analytics.lock", "Sessions and reporting", "analytics", "Ledger lock"),
+    "D/quota-preflight.json": FileFamily(
+        "D/quota-preflight.json", "Sessions and reporting", "quota_cache", "Quota cache"
+    ),
+    "D/pricing.json": FileFamily("D/pricing.json", "Sessions and reporting", "pricing", "Pricing override"),
+    "D/pricing-cache.json": FileFamily("D/pricing-cache.json", "Sessions and reporting", "pricing", "Fetched pricing"),
+    "D/usage-index.json": FileFamily(
+        "D/usage-index.json", "Sessions and reporting", "usage_sources usage_report", "Codex rollout index"
+    ),
+    "D/usage-index-claude.json": FileFamily(
+        "D/usage-index-claude.json", "Sessions and reporting", "usage_sources usage_report", "Claude index"
+    ),
+    "H/{sessions,archived_sessions}/**/rollout-*.jsonl[.zst]": FileFamily(
+        "H/{sessions,archived_sessions}/**/rollout-*.jsonl[.zst]",
+        "Sessions and reporting",
+        "usage_sources",
+        "Codex usage input",
+    ),
+    "A/projects/**/*.jsonl and profile or --claude-dir variants": FileFamily(
+        "A/projects/**/*.jsonl and profile or --claude-dir variants",
+        "Sessions and reporting",
+        "usage_sources",
+        "Claude usage input",
+    ),
+    "D/exec-events-{UTC day}.jsonl or --log-dir": FileFamily(
+        "D/exec-events-{UTC day}.jsonl or --log-dir",
+        "Sessions and reporting",
+        "exec_recorder",
+        "Daily events. Unpinned fallback directories only",
+    ),
+    "{exec log dir}/exec-control.json": FileFamily(
+        "{exec log dir}/exec-control.json",
+        "Sessions and reporting",
+        "exec_proxy",
+        "WebSocket control discovery, private",
+    ),
+    "{task root}/{root,run}/": FileFamily(
+        "{task root}/{root,run}/",
+        "Sessions and reporting",
+        "workspace_exec",
+        "Podman storage under ~/.local/share/dot-tasks by default",
+    ),
+    "D/bindings/{hash40}.json": FileFamily(
+        "D/bindings/{hash40}.json", "Workers and cloud", "provider_bridge", "Conversation mapping"
+    ),
+    "D/agents/{name-sha256}.json": FileFamily(
+        "D/agents/{name-sha256}.json", "Workers and cloud", "agents", "Agent record"
+    ),
+    "D/agents/team.lock": FileFamily("D/agents/team.lock", "Workers and cloud", "agents", "Team serialization"),
+    "D/agents/{session}.owner": FileFamily("D/agents/{session}.owner", "Workers and cloud", "agents", "Session lease"),
+    "D/agents/export-{hash}.lock": FileFamily(
+        "D/agents/export-{hash}.lock", "Workers and cloud", "agents", "Export serialization"
+    ),
+    "D/workers/registry.json": FileFamily(
+        "D/workers/registry.json", "Workers and cloud", "worker_plane", "Worker registry"
+    ),
+    "D/workers/registry.json.bak": FileFamily(
+        "D/workers/registry.json.bak", "Workers and cloud", "worker_plane", "Last good copy"
+    ),
+    "D/workers/registry.corrupt-{stamp}.json": FileFamily(
+        "D/workers/registry.corrupt-{stamp}.json", "Workers and cloud", "worker_plane", "Quarantine"
+    ),
+    "D/workers/registry.lock": FileFamily(
+        "D/workers/registry.lock", "Workers and cloud", "worker_plane", "Serialization"
+    ),
+    "D/workers/{owner}.owner": FileFamily("D/workers/{owner}.owner", "Workers and cloud", "worker_plane", "Pool lease"),
+    "D/workers/sources.json": FileFamily(
+        "D/workers/sources.json", "Workers and cloud", "worker_plane", "Source discovery"
+    ),
+    "D/workers/strategies.json": FileFamily(
+        "D/workers/strategies.json", "Workers and cloud", "worker_plane", "Strategy results"
+    ),
+    "D/workers/drift.json": FileFamily(
+        "D/workers/drift.json", "Workers and cloud", "worker_plane", "Protocol drift counts"
+    ),
+    "D/workers/seed.lock": FileFamily("D/workers/seed.lock", "Workers and cloud", "worker_plane", "Fork seed"),
+    "D/workers/fork-slot-{index}.lock": FileFamily(
+        "D/workers/fork-slot-{index}.lock", "Workers and cloud", "worker_plane", "Fork capacity"
+    ),
+    "D/workers/fork-{hash}.lock": FileFamily(
+        "D/workers/fork-{hash}.lock", "Workers and cloud", "worker_plane", "Per-source lock"
+    ),
+    "D/workers/{hash}.acquire.lock": FileFamily(
+        "D/workers/{hash}.acquire.lock", "Workers and cloud", "worker_plane", "Binding acquisition"
+    ),
+    "D/workers/managed.lock": FileFamily(
+        "D/workers/managed.lock", "Workers and cloud", "worker_plane", "Managed allocation gate"
+    ),
+    "D/managed-container.json[.mutex]": FileFamily(
+        "D/managed-container.json[.mutex]", "Workers and cloud", "container_lock", "Slot and mutex"
+    ),
+    "D/cloud-cooldown.json": FileFamily(
+        "D/cloud-cooldown.json", "Workers and cloud", "container_lock", "Wait estimate"
+    ),
+    "D/cloud_worker_env.json": FileFamily(
+        "D/cloud_worker_env.json", "Workers and cloud", "cloud_worker_env", "Saved selection"
+    ),
+    "D/cloud-snapshot.pending": FileFamily(
+        "D/cloud-snapshot.pending", "Workers and cloud", "cloud_worker_env", "Build marker"
+    ),
+    "D/cloud-config.lock": FileFamily(
+        "D/cloud-config.lock", "Workers and cloud", "cloud_worker_env", "Publication lock"
+    ),
+    "D/env/audit.jsonl": FileFamily("D/env/audit.jsonl", "Workers and cloud", "env_access", "Direct access ledger"),
+    "D/env/audit.lock": FileFamily("D/env/audit.lock", "Workers and cloud", "env_access", "Audit lock"),
+    "{remote-parent}/.dot_bridge-partial.*": FileFamily(
+        "{remote-parent}/.dot_bridge-partial.*", "Workers and cloud", "env_access", "Push/write staging"
+    ),
+    "/tmp/dot_bridge-pull.*/p.* and /tmp/dot_bridge-read.*/head": FileFamily(
+        "/tmp/dot_bridge-pull.*/p.* and /tmp/dot_bridge-read.*/head",
+        "Workers and cloud",
+        "env_access",
+        "Split and bounded read scratch",
+    ),
+    "{local-parent}/.{dest}.{unique}.dot_bridge-partial": FileFamily(
+        "{local-parent}/.{dest}.{unique}.dot_bridge-partial", "Workers and cloud", "env_access", "Pull scratch"
+    ),
+    "{target-parent}/.workspace-* or .dot-bridge-*": FileFamily(
+        "{target-parent}/.workspace-* or .dot-bridge-*",
+        "Workers and cloud",
+        "workspace result_files",
+        "Workspace or result staging",
+    ),
+    "/workspace/.dot-bridge-inputs": FileFamily(
+        "/workspace/.dot-bridge-inputs", "Workers and cloud", "input_files", "Input readiness"
+    ),
+    "/workspace/NOTES.md": FileFamily(
+        "/workspace/NOTES.md", "Workers and cloud", "agents", "Optional continuity notes"
+    ),
+    "~/.config/dot_bridge/control-relay": FileFamily(
+        "~/.config/dot_bridge/control-relay", "Tailnet", "tailnet_worker", "Relay fallback"
+    ),
+    "--tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE": FileFamily(
+        "--tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE", "Tailnet", "tailnet_worker", "User-selected OAuth file"
+    ),
+    "D/tailnet/locks/{hash}.lock": FileFamily(
+        "D/tailnet/locks/{hash}.lock", "Tailnet", "tailnet_worker", "Membership lock"
+    ),
+    "D/tailnet/known_hosts_{node-sha}": FileFamily(
+        "D/tailnet/known_hosts_{node-sha}",
+        "Tailnet",
+        "tailnet_worker",
+        "Host key pin. Node status lives in the worker registry",
+    ),
+    "W/.dtn/{bridge.sh,environment.sh,ssh-user-bin/id}": FileFamily(
+        "W/.dtn/{bridge.sh,environment.sh,ssh-user-bin/id}",
+        "Tailnet",
+        "session-start.sh tailnet_worker",
+        "Rootless node and compatibility helpers",
+    ),
+    "W/.dtn-tailbridge[.part.*]": FileFamily(
+        "W/.dtn-tailbridge[.part.*]", "Tailnet", "tailnet_worker, userland.sh", "Verified helper"
+    ),
+    "W/.dtn-k/{key,install.log,up.log,id-helper}": FileFamily(
+        "W/.dtn-k/{key,install.log,up.log,id-helper}", "Tailnet", "tailnet_worker", "Private ephemeral join state"
+    ),
+    "/tmp/.dtn-id-helper": FileFamily("/tmp/.dtn-id-helper", "Tailnet", "tailnet_worker", "Compatibility staging"),
+    "scripts/dot_bridge/cloud_worker/install.sh": FileFamily(
+        "scripts/dot_bridge/cloud_worker/install.sh", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/cloud_worker/start-skill.md": FileFamily(
+        "scripts/dot_bridge/cloud_worker/start-skill.md", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/cloud_worker/userland.sh": FileFamily(
+        "scripts/dot_bridge/cloud_worker/userland.sh", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/cloud_worker/session-start.sh": FileFamily(
+        "scripts/dot_bridge/cloud_worker/session-start.sh", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/cloud_worker/env.sh": FileFamily(
+        "scripts/dot_bridge/cloud_worker/env.sh", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/cloud_worker/rootbox": FileFamily(
+        "scripts/dot_bridge/cloud_worker/rootbox", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/cloud_worker/pins.tsv": FileFamily(
+        "scripts/dot_bridge/cloud_worker/pins.tsv", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/cloud_worker/AGENTS.md": FileFamily(
+        "scripts/dot_bridge/cloud_worker/AGENTS.md", "Package", "distribution", "Checkout source"
+    ),
+    "scripts/dot_bridge/cloud_worker/skills/cloud-worker-ops/SKILL.md": FileFamily(
+        "scripts/dot_bridge/cloud_worker/skills/cloud-worker-ops/SKILL.md", "Package", "distribution", "Checkout source"
+    ),
+    "/tmp/dot-bridge-cw-install.sh": FileFamily(
+        "/tmp/dot-bridge-cw-install.sh", "Worker installation", "cloud_worker_env", "Bootstrap script"
+    ),
+    "F/bootstrap.{pid,out,rc}": FileFamily(
+        "F/bootstrap.{pid,out,rc}", "Worker installation", "cloud_worker_env", "Bootstrap process, output, result"
+    ),
+    "F/script.sha256": FileFamily("F/script.sha256", "Worker installation", "cloud_worker_env", "Bootstrap stamp"),
+    "F/setup.json and /workspace/.dot-bridge-setup.json": FileFamily(
+        "F/setup.json and /workspace/.dot-bridge-setup.json",
+        "Worker installation",
+        "userland.sh",
+        "Installed facts and workspace copy",
+    ),
+    "F/setup.log": FileFamily("F/setup.log", "Worker installation", "userland.sh", "Per-user log"),
+    "F/install.log or /var/log/dot-bridge-cloud-worker.log": FileFamily(
+        "F/install.log or /var/log/dot-bridge-cloud-worker.log", "Worker installation", "install.sh", "Install log"
+    ),
+    "J/pins.tsv": FileFamily("J/pins.tsv", "Worker installation", "userland.sh", "Local pin data"),
+    "J/installed/{tool}": FileFamily(
+        "J/installed/{tool}", "Worker installation", "userland.sh", "Installed version marks"
+    ),
+    "J/tailbridge.pin": FileFamily("J/tailbridge.pin", "Worker installation", "userland.sh", "Actual pin"),
+    "W/.cache/dot-bridge-cloud-worker/{digest}": FileFamily(
+        "W/.cache/dot-bridge-cloud-worker/{digest}", "Worker installation", "userland.sh", "Download cache"
+    ),
+    "W/.config/dot-bridge-cloud-worker/env.sh": FileFamily(
+        "W/.config/dot-bridge-cloud-worker/env.sh", "Worker installation", "userland.sh", "Shell settings"
+    ),
+    "W/.profile and W/.bashrc": FileFamily(
+        "W/.profile and W/.bashrc", "Worker installation", "userland.sh", "Startup hooks"
+    ),
+    "W/.local/{bin,opt}/ and W/.cargo/bin": FileFamily(
+        "W/.local/{bin,opt}/ and W/.cargo/bin", "Worker installation", "userland.sh", "Installed tools and links"
+    ),
+    "W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md": FileFamily(
+        "W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md",
+        "Worker installation",
+        "cloud_worker_env userland.sh",
+        "Worker skills",
+    ),
+    "/workspace/AGENTS.md or /workspace/AGENTS.dot-bridge.md": FileFamily(
+        "/workspace/AGENTS.md or /workspace/AGENTS.dot-bridge.md",
+        "Worker installation",
+        "userland.sh install.sh",
+        "Worker hint with alternate destination",
+    ),
+    "/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}": FileFamily(
+        "/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}",
+        "Worker installation",
+        "install.sh",
+        "Root branch",
+    ),
+    "/etc/sudoers.d/90-dot-bridge-agent": FileFamily(
+        "/etc/sudoers.d/90-dot-bridge-agent", "Worker installation", "install.sh", "Root branch"
+    ),
+    "/etc/profile.d/dot-bridge-cloud-worker.sh": FileFamily(
+        "/etc/profile.d/dot-bridge-cloud-worker.sh", "Worker installation", "install.sh", "Root branch"
+    ),
+    "H/.dot_bridge/docs.json": FileFamily(
+        "H/.dot_bridge/docs.json", "Install", "documentation", "Installed hashes for skills and instructions"
+    ),
+    "H/.dot_bridge/docs.pending": FileFamily(
+        "H/.dot_bridge/docs.pending", "Install", "documentation", "Interrupted update journal"
+    ),
+    "H/.dot_bridge/docs.lock": FileFamily(
+        "H/.dot_bridge/docs.lock", "Install", "documentation", "Serialize local skill updates"
+    ),
+    "A/CLAUDE.md": FileFamily("A/CLAUDE.md", "Install", "documentation", "Claude Code instructions"),
+    "H/skills/{name}/SKILL.md": FileFamily(
+        "H/skills/{name}/SKILL.md", "Install", "documentation", "Client skills in a selected home"
+    ),
+    "A/skills/{name}/SKILL.md": FileFamily(
+        "A/skills/{name}/SKILL.md", "Install", "documentation", "Claude Code skills"
+    ),
+    "~/.agents/skills/{name}/SKILL.md": FileFamily(
+        "~/.agents/skills/{name}/SKILL.md", "Install", "documentation", "Shared user skills"
+    ),
+    "{data}/skills/{name}/SKILL.md": FileFamily(
+        "{data}/skills/{name}/SKILL.md", "Install", "distribution", "Package skill sources"
+    ),
+    "{data}/cg_profile.ps1": FileFamily("{data}/cg_profile.ps1", "Install", "distribution", "Packaged profile script"),
+    "{data}/cloud_worker/": FileFamily("{data}/cloud_worker/", "Install", "distribution", "Worker payload"),
+    "{data}/SKILL.md": FileFamily("{data}/SKILL.md", "Install", "distribution", "Packaged delegation skill"),
+    "~/.local/share/dot-bridge/tools/codex": FileFamily(
+        "~/.local/share/dot-bridge/tools/codex", "Install", "runtime_env", "Private Unix CLI"
+    ),
+    "%LOCALAPPDATA%/DotBridge/tools/codex.exe": FileFamily(
+        "%LOCALAPPDATA%/DotBridge/tools/codex.exe", "Install", "runtime_env", "Private Windows CLI"
+    ),
+}
+FAILURES = {
+    "admission_denied": Failure("other", "asb", "Verify the selected profile and its permissions."),
+    "admission_rejected": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
+    "admission_unknown": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
+    "batch_aborted": Failure(
+        "diagnostic / outcome", "dots_workers", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "bridge_error": Failure("other", "errors", "Inspect the redacted cause and operation status before retrying."),
+    "catalog_busy": Failure("other", "catalog", "Check pending work and retry only after the indicated delay."),
+    "client_disconnected": Failure("other", "provider_bridge", "Inspect worker status before starting another turn."),
+    "cloud_env_offline": Failure(
+        "alias of cloud_env_connecting",
+        "agent_spec errors",
+        "Inspect the redacted cause and operation status before retrying.",
+    ),
+    "connection_gone": Failure(
+        "diagnostic / outcome", "exec_proxy", "Check the session and recover pending results before reconnecting."
+    ),
+    "conversation_conflict": Failure(
+        "other", "provider_bridge", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "delegation_error": Failure("other", "errors", "Inspect the redacted cause and operation status before retrying."),
+    "disabled": Failure(
+        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "discovery_failed": Failure(
+        "other", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "duplicate_job": Failure("other", "mcp_stdio", "Inspect the redacted cause and operation status before retrying."),
+    "empty_bearer_token": Failure(
+        "other", "http_server", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "env_bad_response": Failure(
+        "other", "cloud_env env_access", "Correct the input or enable the required server feature."
+    ),
+    "env_command_failed": Failure(
+        "other", "env_access", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "env_integrity": Failure(
+        "other", "env_access", "Compare both file hashes. Keep the original until verification passes."
+    ),
+    "env_target_is_directory": Failure("other", "env_access", "Choose a file destination in the remote folder."),
+    "environment": Failure(
+        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "environment_not_found": Failure(
+        "other", "cloud_env", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "environment_not_ready": Failure(
+        "other", "env_access mcp_stdio", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "environment_unverified": Failure(
+        "other", "env_access", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "error": Failure(
+        "diagnostic / outcome", "delegate", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "exec_control_error": Failure(
+        "other", "exec_proxy", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "exec_control_missing_target": Failure(
+        "other", "exec_proxy", "Correct the input or enable the required server feature."
+    ),
+    "exec_control_unknown_method": Failure(
+        "other", "exec_proxy", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "exit_code_missing": Failure(
+        "other", "env_access tailnet_worker", "Correct the input or enable the required server feature."
+    ),
+    "expired": Failure(
+        "diagnostic / outcome", "delegate", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "failed": Failure(
+        "diagnostic / outcome", "sessions", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "forbidden_host": Failure("other", "http_server", "Check the configured host allowlist and request authority."),
+    "forbidden_origin": Failure("other", "http_server", "Use an authorized native client for the loopback endpoint."),
+    "gateway_busy": Failure("other", "gateway", "Check pending work and retry only after the indicated delay."),
+    "gateway_record_invalid": Failure("other", "gateway", "Check ownership and the managed record before repair."),
+    "gateway_running": Failure(
+        "other", "gateway", "Check the lease and active requests before changing gateway settings."
+    ),
+    "gateway_settings_changed": Failure(
+        "other", "gateway", "Compare saved and effective settings before a conditional stop."
+    ),
+    "gateway_start_failed": Failure(
+        "other", "gateway", "Read the managed child log. Verify the configured port is free."
+    ),
+    "gateway_stop_timeout": Failure(
+        "other", "gateway", "Check the managed PID and active requests before another stop."
+    ),
+    "gateway_unhealthy": Failure("other", "gateway", "Check the selected port, ownership and recent child log."),
+    "incomplete": Failure(
+        "diagnostic / outcome", "http_server", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "incomplete_body": Failure(
+        "other", "http_server", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "inherited_history": Failure(
+        "diagnostic / outcome", "worker_plane", "Discard the fork. Check the seed source and its inherited turns."
+    ),
+    "insufficient_quota": Failure(
+        "other", "http_server", "Check pending work and retry only after the indicated delay."
+    ),
+    "internal_error": Failure("other", "delegate", "Inspect the redacted cause and operation status before retrying."),
+    "interrupted": Failure(
+        "other", "asb env_access", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "invalid_argument": Failure("other", "asb", "Correct the input or enable the required server feature."),
+    "invalid_bearer_token": Failure("other", "http_server", "Correct the input or enable the required server feature."),
+    "invalid_binding": Failure("other", "provider_bridge", "Correct the input or enable the required server feature."),
+    "invalid_compressed_body": Failure(
+        "other", "http_server", "Correct the input or enable the required server feature."
+    ),
+    "invalid_json": Failure("other", "http_server", "Correct the input or enable the required server feature."),
+    "invalid_read_only_mode": Failure(
+        "other", "exec_recorder", "Correct the input or enable the required server feature."
+    ),
+    "invalid_request_error": Failure(
+        "other", "http_server", "Correct the input or enable the required server feature."
+    ),
+    "invalid_response": Failure("other", "asb", "Correct the input or enable the required server feature."),
+    "invalid_tool_call": Failure("other", "responses", "Correct the input or enable the required server feature."),
+    "length_required": Failure("other", "http_server", "Send a Content-Length for the complete JSON request."),
+    "local_io": Failure("other", "env_access", "Inspect the redacted cause and operation status before retrying."),
+    "lookup_failed": Failure(
+        "diagnostic / outcome", "capability_cache", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "method_not_allowed": Failure("other", "http_server", "Read the Allow header and select a supported HTTP method."),
+    "missing_bearer_token": Failure("other", "http_server", "Correct the input or enable the required server feature."),
+    "missing_host": Failure("other", "http_server", "Correct the input or enable the required server feature."),
+    "model_not_found": Failure(
+        "other", "catalog http_server", "Read the live catalog for this profile before selecting a model."
+    ),
+    "no_aeon_id": Failure(
+        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "no_source": Failure(
+        "diagnostic / outcome", "worker_plane", "Check available fork sources and the selected seed policy."
+    ),
+    "not_found": Failure(
+        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "not_implemented": Failure(
+        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "payload_too_large": Failure("other", "http_server", "Reduce the encoded and decoded body sizes before retrying."),
+    "pc_ambiguous": Failure("other", "cloud_env", "Inspect the redacted cause and operation status before retrying."),
+    "pc_root_refused": Failure(
+        "other", "cloud_env", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "pc_root_required": Failure("other", "cloud_env", "Correct the input or enable the required server feature."),
+    "port_in_use": Failure("other", "gateway", "Select an unused loopback port and verify the current owner."),
+    "pricing_fetch": Failure("other", "pricing", "Inspect the redacted cause and operation status before retrying."),
+    "pricing_invalid": Failure("other", "pricing", "Correct the input or enable the required server feature."),
+    "profile_isolation_error": Failure(
+        "other", "errors", "Use the selected home or explicitly allow the intended profile."
+    ),
+    "purged": Failure(
+        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "rate_limit_exceeded": Failure(
+        "other", "http_server", "Check pending work and retry only after the indicated delay."
+    ),
+    "refresh_app_server_exited": Failure(
+        "other", "auth", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "refresh_busy": Failure("other", "auth", "Check pending work and retry only after the indicated delay."),
+    "refresh_failed": Failure("other", "auth", "Inspect the redacted cause and operation status before retrying."),
+    "refresh_spawn_failed": Failure(
+        "other", "auth", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "refresh_timeout": Failure("other", "auth", "Check pending work and retry only after the indicated delay."),
+    "refresh_unavailable": Failure(
+        "other", "auth runtime_env", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "request_timeout": Failure(
+        "alias of timeout_error",
+        "agent_spec http_server",
+        "Check pending work and retry only after the indicated delay.",
+    ),
+    "room_conflict": Failure("other", "backend", "Wait for the active room turn. Check its outcome before retrying."),
+    "room_delivery_rejected": Failure(
+        "other", "backend", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "room_empty_reply": Failure("other", "ws", "Read the final turn state and check whether the message arrived."),
+    "room_error": Failure("other", "backend", "Inspect the redacted cause and operation status before retrying."),
+    "room_failed": Failure("other", "http_server", "Inspect the redacted cause and operation status before retrying."),
+    "room_forbidden": Failure("other", "backend", "Check the selected account and room sharing permissions."),
+    "room_not_found": Failure("other", "backend", "Check the Dot identity and room access for this profile."),
+    "room_send_uncertain": Failure("other", "backend", "Read recent room messages before sending again."),
+    "room_temporarily_unavailable": Failure(
+        "other", "backend", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "room_turn_ended": Failure("other", "ws", "Inspect the redacted cause and operation status before retrying."),
+    "room_turn_failed": Failure(
+        "other", "delegate, ws", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "room_turn_interrupted": Failure("other", "ws", "Inspect the redacted cause and operation status before retrying."),
+    "room_unavailable": Failure("other", "backend", "Inspect the redacted cause and operation status before retrying."),
+    "route_not_found": Failure(
+        "other", "http_server", "Check the HTTP method and decoded path against the route table."
+    ),
+    "seed_turn_failed": Failure(
+        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "server_busy": Failure("other", "http_server", "Check pending work and retry only after the indicated delay."),
+    "session_limit": Failure("other", "http_server", "Check pending work and retry only after the indicated delay."),
+    "session_not_found": Failure("other", "http_server", "Initialize a fresh MCP session under the same principal."),
+    "strategy_failed": Failure(
+        "diagnostic / outcome", "worker_plane", "Check pending work and retry only after the indicated delay."
+    ),
+    "stream_lost": Failure("other", "asb", "Inspect the existing turn before starting another request."),
+    "submission_error": Failure(
+        "other", "async_cli", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "thread_prefix_ambiguous": Failure("other", "exec_store", "Select the complete thread ID from the current roster."),
+    "timeout": Failure(
+        "alias of timeout_error",
+        "agent_spec delegate sessions ws",
+        "Check pending work and retry only after the indicated delay.",
+    ),
+    "tool_refusal_failed": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
+    "tool_timeout": Failure("other", "asb", "Check pending work and retry only after the indicated delay."),
+    "turn_failed": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
+    "turn_finished": Failure(
+        "other", "asb provider_bridge", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "turn_stalled": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
+    "unconfirmed": Failure(
+        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "unexpected": Failure(
+        "diagnostic / outcome", "contract", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "unexpected_error": Failure("other", "cli", "Inspect the redacted cause and operation status before retrying."),
+    "unknown": Failure(
+        "diagnostic / outcome", "log_review", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "unknown_tool_call": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
+    "unknown_turn_status": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
+    "unsupported": Failure(
+        "diagnostic / outcome", "worker_plane", "Correct the input or enable the required server feature."
+    ),
+    "unsupported_content_encoding": Failure(
+        "other", "http_server", "Correct the input or enable the required server feature."
+    ),
+    "unsupported_server_request": Failure("other", "asb", "Correct the input or enable the required server feature."),
+    "unsupported_transfer_encoding": Failure(
+        "other", "http_server", "Correct the input or enable the required server feature."
+    ),
+    "wait_deadline": Failure("other", "async_cli", "Inspect the redacted cause and operation status before retrying."),
+    "workspace_missing": Failure("other", "mcp_stdio", "Correct the input or enable the required server feature."),
+}
+RPC_ERRORS = {
+    -32000: "Server busy, application failure or policy refusal",
+    -32700: "Parse error",
+    -32600: "Invalid request",
+    -32601: "Method missing",
+    -32602: "Invalid parameters",
+    -32603: "Internal error",
+    -32800: "Request cancelled",
+}
+
+# Renderers can supply a clean view without mutating the parent or child environment.
+inputs: ContextVar[dict[str, str] | None] = ContextVar("bridge_inputs", default=None)
+
+
+def _checked(name):
+    if name not in ENVIRONMENT and name.upper() not in ENVIRONMENT:
+        raise KeyError(f"Unregistered environment input {name}")
+    return name
+
+
+class ProcessInputs:
+    def get(self, name, default=None):
+        env = inputs.get()
+        return (os.environ if env is None else env).get(_checked(name), default)
+
+    def __getitem__(self, name):
+        env = inputs.get()
+        return (os.environ if env is None else env)[_checked(name)]
+
+    def __contains__(self, name):
+        env = inputs.get()
+        return _checked(name) in (os.environ if env is None else env)
+
+    def pop(self, name, default=None):
+        env = inputs.get()
+        return (os.environ if env is None else env).pop(_checked(name), default)
+
+    def copy(self):
+        """Opaque inheritance. Child launchers filter this map before forwarding it."""
+        env = inputs.get()
+        return (os.environ if env is None else env).copy()
+
+    def items(self):
+        return self.copy().items()
+
+
+process = ProcessInputs()
+
+
+def registered_path(home: Path, key: str, **parts) -> Path:
+    scope, relative = FILES[key].location.split("/", 1)
+    if scope == "D":
+        home = home / ".dot_bridge"
+    return home / relative.format(**parts)
+
+
+def failure_for(code: str) -> Failure:
+    return FAILURES.get(code, Failure("external", "upstream", "Check the redacted provider message."))

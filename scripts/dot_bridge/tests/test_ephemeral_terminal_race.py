@@ -48,7 +48,9 @@ def test_ephemeral_terminal_order(monkeypatch, during_get, during_archive, event
         if not during_get:
             yield {"type": "turnCompleted", "threadId": "other-worker", "turnId": "other-turn"}
         for kind in events:
-            yield {"type": kind, "threadId": thread_id, "turnId": "turn-1"}
+            # A completion names its status; a status-less one is not a success (see test_turn_status).
+            status = {"status": "TURN_STATUS_COMPLETED"} if kind == "turnCompleted" else {}
+            yield {"type": kind, "threadId": thread_id, "turnId": "turn-1", **status}
 
     client = object.__new__(asb.AsbClient)
     client.prewarm = Mock(return_value={"threadId": "worker-1"})

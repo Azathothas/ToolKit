@@ -605,6 +605,199 @@ Add-Case 'a-profile-under-appdata-is-refused' {
     Assert-That (-not [IO.Directory]::Exists($bad)) 'the folder was created'
 }
 
+Add-Case 'gateway-mode-and-port-are-validated' {
+    Assert-Exit (Run 'add' 't-a') 0
+    $c = Read-CaseConfig
+    $c['profiles']['t-a']['gateway'] = @{ mode = 'dots-only'; port = 18426 }
+    Set-CaseConfig $c
+    Assert-Exit (Run 'validate') 0
+    foreach ($bad in @(@{ mode = 'auto'; port = 18426 }, @{ mode = 'worker'; port = 0 }, @{ mode = 'subagent'; port = 18426 })) {
+        $c['profiles']['t-a']['gateway'] = $bad
+        Set-CaseConfig $c
+        $r = Run 'validate'
+        Assert-Exit $r 1
+        Assert-That (($r.Out + $r.Err) -match 'gateway') "wrong refusal $(Format-Snip $r.Out)"
+    }
+}
+
+Add-Case 'gateway-settings-refuse-each-broken-value' {
+    $r = Invoke-Unit {
+        $root = [IO.Path]::GetDirectoryName($script:ConfigFile)
+        $p = $root.Replace('\', '/') + '/profiles'
+        $base = '{ "version": 1, "root": "' + $p + '", "profiles": { "t-a": { "userDataDir": "' + $p + '/t-a" } } }'
+        $J = { param($text) ConvertFrom-JsonText $text 'row' }
+        $good = [ordered]@{
+            'full'      = '{ "mode": "worker", "port": 18426, "fallback": "room", "maxBodyMiB": 64, "rateLimitPerMinute": 600, "defaultModel": "gpt-6.3-astra", "defaultEffort": "xhigh", "defaultContextWindow": 828000 }'
+            'no-mode'   = '{ "port": 18426 }'
+            'room'      = '{ "mode": "room", "port": 18426, "fallback": "none" }'
+            'codex'     = '{ "mode": "subagent", "port": 18426, "fallback": "room", "allowCodexCredits": true }'
+            'dots-only' = '{ "mode": "dots-only", "port": 18426 }'
+            'worker'    = '{ "mode": "worker", "port": 18426, "workerStrategy": ["fork", "prewarm_orbit"], "workerMax": 16, "workerSpares": 0, "workerSubagents": "client", "workerEnvironment": "managed", "exposeCloudModels": true }'
+            'one-strat' = '{ "port": 18426, "workerStrategy": "fork_full" }'
+        }
+        $bad = [ordered]@{
+            'unknown-key'   = @('{ "mode": "worker", "port": 18426, "plane": "x" }', 'gateway\.plane: unknown key')
+            'key-case'      = @('{ "mode": "worker", "port": 18426, "MaxBodyMiB": 8 }', 'gateway\.MaxBodyMiB: unknown key')
+            'mode'          = @('{ "mode": "auto", "port": 18426 }', 'gateway\.mode: must be worker, room or subagent')
+            'port'          = @('{ "mode": "worker", "port": 80 }', 'gateway\.port: must be an integer from 1024')
+            'port-missing'  = @('{ "mode": "worker" }', 'gateway\.port: must be an integer')
+            'fallback'      = @('{ "mode": "worker", "port": 18426, "fallback": "worker" }', 'gateway\.fallback: must be none or room')
+            'fallback-codex' = @('{ "mode": "worker", "port": 18426, "fallback": "subagent", "allowCodexCredits": true }', 'gateway\.fallback: subagent is refused: a fallback never spends Codex credits')
+            'codex-no-opt-in' = @('{ "mode": "subagent", "port": 18426 }', 'gateway\.mode: subagent spends Codex credits; dot_bridge uses Dot credits unless allowCodexCredits is true')
+            'codex-opt-in-false' = @('{ "mode": "subagent", "port": 18426, "allowCodexCredits": false }', 'gateway\.mode: subagent spends Codex credits')
+            'codex-text'    = @('{ "port": 18426, "allowCodexCredits": "yes" }', 'gateway\.allowCodexCredits: must be true or false')
+            'fallback-same' = @('{ "mode": "room", "port": 18426, "fallback": "room" }', 'gateway\.fallback: must differ from mode')
+            'body-low'      = @('{ "port": 18426, "maxBodyMiB": 0 }', 'gateway\.maxBodyMiB: must be an integer from 1 to 256')
+            'body-text'     = @('{ "port": 18426, "maxBodyMiB": "64" }', 'gateway\.maxBodyMiB: must be an integer')
+            'rate'          = @('{ "port": 18426, "rateLimitPerMinute": 6001 }', 'gateway\.rateLimitPerMinute: must be an integer from 1 to 6000')
+            'model'         = @('{ "port": 18426, "defaultModel": "bad model" }', 'gateway\.defaultModel: must be a model slug')
+            'model-line'    = @('{ "port": 18426, "defaultModel": "m\n" }', 'gateway\.defaultModel: must be a model slug')
+            'effort'        = @('{ "port": 18426, "defaultEffort": "turbo" }', 'gateway\.defaultEffort: must be one of')
+            'window'        = @('{ "port": 18426, "defaultContextWindow": 1000 }', 'gateway\.defaultContextWindow: must be an integer of at least 32000')
+            'not-object'    = @('"worker"', 'gateway: must be an object')
+            'strategy'      = @('{ "port": 18426, "workerStrategy": "clone" }', 'gateway\.workerStrategy: must be one of')
+            'strategy-none' = @('{ "port": 18426, "workerStrategy": [] }', 'gateway\.workerStrategy: must be one of')
+            'strategy-dup'  = @('{ "port": 18426, "workerStrategy": ["fork", "fork"] }', 'gateway\.workerStrategy: names a strategy twice')
+            'worker-max'    = @('{ "port": 18426, "workerMax": 0 }', 'gateway\.workerMax: must be an integer from 1 to 64')
+            'spares'        = @('{ "port": 18426, "workerSpares": 5 }', 'gateway\.workerSpares: must be an integer from 0 to 4')
+            'subagents'     = @('{ "port": 18426, "workerSubagents": "both" }', 'gateway\.workerSubagents: must be one of client, worker')
+            'environment'   = @('{ "port": 18426, "workerEnvironment": "dot_workspace" }', 'gateway\.workerEnvironment: must be one of none, managed')
+            'pcRoot'        = @('{ "port": 18426, "workerEnvironment": "pc_readonly" }', 'gateway\.workerEnvironment: must be one of none, managed')
+            'cloud-text'    = @('{ "port": 18426, "exposeCloudModels": "yes" }', 'gateway\.exposeCloudModels: must be true or false')
+        }
+        foreach ($k in $good.Keys) {
+            $c = & $J $base
+            $c['profiles']['t-a']['gateway'] = & $J $good[$k]
+            $t = Test-Config (Add-ConfigDefaults $c)
+            if (@($t.Errors).Count) { "GOOD-REFUSED: $k -> [$(@($t.Errors) -join ' | ')]" }
+            if ($k -eq 'dots-only' -and -not @($t.Warnings | Where-Object { $_ -match 'deprecated' }).Count) { "NO-DEPRECATION: $k" }
+        }
+        foreach ($k in $bad.Keys) {
+            $c = & $J $base
+            $c['profiles']['t-a']['gateway'] = & $J $bad[$k][0]
+            $errs = @((Test-Config (Add-ConfigDefaults $c)).Errors)
+            if (-not @($errs | Where-Object { $_ -match $bad[$k][1] }).Count) { "MISS: $k -> [$($errs -join ' | ')]" }
+        }
+        "ROWS=$($good.Count + $bad.Count)"
+    }
+    Assert-Exit $r 0
+    Assert-That ($r.Out -notmatch 'GOOD-REFUSED|NO-DEPRECATION') "a valid gateway was refused: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -notmatch 'MISS:') "rules that did not refuse: $(Format-Snip (($r.Out -split '\r?\n' | Where-Object { $_ -match 'MISS:' }) -join ' '))"
+    Assert-That ($r.Out -match 'ROWS=35') "the table did not run: $(Format-Snip $r.Out)"
+}
+
+Add-Case 'gateway-argv-carries-each-setting-and-nothing-else' {
+    Assert-Exit (Run 'add' 't-a') 0
+    $u = Invoke-Unit {
+        $view = Get-ProfileView (Read-Config).Config 't-a'
+        $view.Gateway = ConvertFrom-JsonText '{ "mode": "worker", "port": 18426, "fallback": "room", "maxBodyMiB": 96, "rateLimitPerMinute": 900, "defaultModel": "gpt-6.3-astra", "defaultEffort": "xhigh", "defaultContextWindow": 828000 }' 'g'
+        "FULL=$((Get-GatewayArgument $view 'start') -join '|')"
+        $view.Gateway = ConvertFrom-JsonText '{ "mode": "worker", "port": 18426, "workerStrategy": ["fork", "prewarm_orbit"], "workerMax": 16, "workerSpares": 0, "workerSubagents": "client", "workerEnvironment": "managed", "exposeCloudModels": true }' 'g'
+        "WORKER=$((Get-GatewayArgument $view 'start') -join '|')"
+        $view.Gateway = ConvertFrom-JsonText '{ "mode": "worker", "port": 18426, "workerStrategy": "fork", "exposeCloudModels": false }' 'g'
+        "QUIET=$((Get-GatewayArgument $view 'start') -join '|')"
+        $view.Gateway = ConvertFrom-JsonText '{ "port": 18426 }' 'g'
+        "BARE=$((Get-GatewayArgument $view 'status') -join '|')"
+        $view.Gateway = ConvertFrom-JsonText '{ "mode": "dots-only", "port": 18426 }' 'g'
+        "ALIAS=$((Get-GatewayArgument $view 'stop') -join '|')"
+        $view.Gateway = ConvertFrom-JsonText '{ "mode": "subagent", "port": 18426, "allowCodexCredits": true }' 'g'
+        "CODEX=$((Get-GatewayArgument $view 'start') -join '|')"
+        $view.Gateway = ConvertFrom-JsonText '{ "mode": "worker", "port": 18426, "allowCodexCredits": false }' 'g'
+        "NOCODEX=$((Get-GatewayArgument $view 'start') -join '|')"
+        "HOME=$($view.EffectiveCodexDir)"
+    }
+    Assert-Exit $u 0
+    $codexHome = ([regex]::Match($u.Out, 'HOME=(.+)')).Groups[1].Value.Trim()
+    $full = "--codex-home|$codexHome|gateway|start|--port|18426|--mode|worker|--fallback|room|--max-body-mib|96|--rate-limit-per-minute|900|--default-model|gpt-6.3-astra|--default-effort|xhigh|--default-context-window|828000|--json"
+    Assert-That ($u.Out -match [regex]::Escape("FULL=$full")) "full argv: $(Format-Snip $u.Out)"
+    $worker = "--codex-home|$codexHome|gateway|start|--port|18426|--mode|worker|--worker-max|16|--worker-spares|0|--worker-subagents|client|--worker-environment|managed|--worker-strategy|fork|--worker-strategy|prewarm_orbit|--expose-cloud-models|--json"
+    Assert-That ($u.Out -match [regex]::Escape("WORKER=$worker")) "worker argv: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match [regex]::Escape("QUIET=--codex-home|$codexHome|gateway|start|--port|18426|--mode|worker|--worker-strategy|fork|--json")) "false and single values: $(Format-Snip $u.Out)"
+    # No mode is worker (Dot credits); the Codex-credit opt-in reaches dot_bridge only when it is true.
+    Assert-That ($u.Out -match [regex]::Escape("BARE=--codex-home|$codexHome|gateway|status|--port|18426|--mode|worker|--json")) "bare argv: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match [regex]::Escape("CODEX=--codex-home|$codexHome|gateway|start|--port|18426|--mode|subagent|--allow-codex-credits|--json")) "codex argv: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match [regex]::Escape("NOCODEX=--codex-home|$codexHome|gateway|start|--port|18426|--mode|worker|--json")) "false opt-in argv: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match [regex]::Escape("ALIAS=--codex-home|$codexHome|gateway|stop|--port|18426|--mode|room|--json")) "alias argv: $(Format-Snip $u.Out)"
+}
+
+Add-Case 'gateway-health-line-names-codex-credits' {
+    $u = Invoke-Unit {
+        $h = [pscustomobject]@{ mode = 'subagent'; fallback = 'none'; port = 18426; healthy = $true; running = $true; settings = [pscustomobject]@{ allow_codex_credits = $true } }
+        "ON=$(Format-GatewayHealth $h)"
+        $h.mode = 'worker'; $h.settings.allow_codex_credits = $false
+        "OFF=$(Format-GatewayHealth $h)|"
+    }
+    Assert-Exit $u 0
+    Assert-That ($u.Out -match 'ON=subagent \(fallback none\) port 18426 healthy, Codex credits enabled') "opted-in line: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'OFF=worker \(fallback none\) port 18426 healthy\|') "Dot-credit line: $(Format-Snip $u.Out)"
+}
+
+Add-Case 'a-gateway-with-changed-settings-restarts-only-when-the-app-is-idle' {
+    Assert-Exit (Run 'add' 't-a') 0
+    $u = Invoke-Unit {
+        $script:Calls = @()
+        function Invoke-ProfileGateway($View, [string]$Action) {
+            $script:Calls += $Action
+            $running = $Action -eq 'status' -or $Action -eq 'start'
+            [pscustomobject]@{ backend = 'dots'; mode = 'worker'; fallback = 'room'; port = 18426; running = $running; healthy = $running; wired = $true; settings_match = ($Action -ne 'status') }
+        }
+        $view = Get-ProfileView (Read-Config).Config 't-a'
+        $view.Gateway = ConvertFrom-JsonText '{ "mode": "worker", "port": 18426, "fallback": "room" }' 'g'
+        $h = Start-ProfileGateway $view @() 6>$null
+        "IDLE=$($script:Calls -join ',') LINE=$(Format-GatewayHealth $h)"
+        $script:Calls = @()
+        try { [void](Start-ProfileGateway $view @([pscustomobject]@{ Pid = 7 })); 'BUSY=started' }
+        catch { "BUSY=$($script:Calls -join ',') WHY=$($_.Exception.Message)" }
+    }
+    Assert-Exit $u 0
+    Assert-That ($u.Out -match 'IDLE=status,stop,start LINE=worker \(fallback room\) port 18426 healthy') "idle restart: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'BUSY=status WHY=.*-Restart') "a running app must not lose its gateway: $(Format-Snip $u.Out)"
+}
+
+Add-Case 'a-missing-gateway-token-is-a-clean-refusal' {
+    Assert-Exit (Run 'add' 't-a') 0
+    $u = Invoke-Unit {
+        $view = Get-ProfileView (Read-Config).Config 't-a'
+        foreach ($state in @('missing', 'malformed', 'good')) {
+            $dir = Join-Path $view.EffectiveCodexDir '.dot_bridge'
+            [void][IO.Directory]::CreateDirectory($dir)
+            $file = Join-Path $dir 'managed-token.txt'
+            if ($state -eq 'missing') { [IO.File]::Delete($file) }
+            elseif ($state -eq 'malformed') { [IO.File]::WriteAllText($file, 'not a token') }
+            else { [IO.File]::WriteAllText($file, ('ab' * 32) + "`n") }
+            try { $t = Read-GatewayToken $view; "$state=OK:$($t.Length)" }
+            catch { "$state=REFUSED:$($_.Exception.GetType().Name):$($_.Exception.Message)" }
+        }
+    }
+    Assert-Exit $u 0
+    Assert-That ($u.Out -match 'missing=REFUSED:RuntimeException:.*token file is missing or unreadable') "missing: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'malformed=REFUSED:RuntimeException:.*gateway stop') "malformed: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'good=OK:64') "a good token: $(Format-Snip $u.Out)"
+}
+
+Add-Case 'a-non-windows-host-cannot-run-and-says-so' {
+    $u = Invoke-Unit {
+        function Test-HostIsWindows { return $false }
+        $script:ExitCode = 0
+        try { Invoke-Main; 'RAN' } catch { "CODE=$($script:ExitCode) WHY=$($_.Exception.Message)" }
+    }
+    Assert-Exit $u 0
+    Assert-That ($u.Out -match 'CODE=2 WHY=cg_profile runs on Windows only; this host is ') "the guard: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -notmatch 'RAN') 'a non-Windows host went on to run a command'
+}
+
+Add-Case 'backup-and-trash-names-are-utc-with-a-zone' {
+    Assert-Exit (Run 'add' 't-a') 0
+    Assert-Exit (Run 'backup') 0
+    $manual = @(Get-ChildItem (Join-Path $script:Ctx.DataDir 'backups') -File -Filter '*.manual.json')
+    Assert-That ($manual.Count -eq 1 -and $manual[0].Name -match '^cg_profiles\.(\d{8}-\d{6})-\d{3}Z\.manual\.json$') "backup name: $($manual.Name)"
+    $when = [DateTime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    Assert-That ([Math]::Abs(([DateTime]::UtcNow - $when).TotalMinutes) -lt 10) "the stamp is not UTC: $($manual[0].Name)"
+    $u = Invoke-Unit { "STAMP=$(Get-FileStamp) MS=$(Get-FileStamp -Milliseconds)" }
+    Assert-Exit $u 0
+    Assert-That ($u.Out -match 'STAMP=\d{8}-\d{6}Z MS=\d{8}-\d{6}-\d{3}Z') "stamps: $(Format-Snip $u.Out)"
+}
+
 Add-Case 'overlapping-profile-folders-are-refused' {
     Assert-Exit (Run 'add' 't-a') 0
     $r = Run 'add' 't-b' '-UserDataDir' (Join-Path $script:Ctx.Root 't-a\inner')
@@ -667,7 +860,7 @@ Add-Case 'setenv-takes-name-equals-value-and-show-redacts-secrets' {
     $r = Run 'show' 't-a' '-Json'
     Assert-Exit $r 0
     $shown = ($r.Out | ConvertFrom-Json -AsHashtable)['env']
-    Assert-That ($shown['FOO'] -eq 'bar=baz') 'FOO is not shown'
+    Assert-That ($shown['FOO'] -eq '<redacted>') 'arbitrary environment values must be hidden'
     Assert-That ($shown['MY_TOKEN'] -eq '<redacted>') "MY_TOKEN is shown as $($shown['MY_TOKEN'])"
 }
 
@@ -728,7 +921,7 @@ Add-Case 'a-dry-run-carries-isolation-and-none-of-the-callers-variables' {
     $r = Run 't-a' '-DryRun'
     Assert-Exit $r 0
     $udd = (Join-Path $script:Ctx.Root 't-a')
-    Assert-That ($r.Out.Contains("--user-data-dir=$udd")) "no --user-data-dir in $(Format-Snip $r.Out)"
+    Assert-That ($r.Out.Contains("--user-data-dir matches profile")) "no --user-data-dir in $(Format-Snip $r.Out)"
     Assert-That ($r.Out -match [regex]::Escape("CODEX_ELECTRON_USER_DATA_PATH: $udd")) 'CODEX_ELECTRON_USER_DATA_PATH is not the profile one'
     Assert-That ($r.Out -match [regex]::Escape("CODEX_HOME            : $udd\.codex")) 'CODEX_HOME is not the profile one'
     Assert-That ($r.Out -match '(?m)^\s+[+~] ELECTRON_NO_ATTACH_CONSOLE=1\s*$') 'the app is not told to stay off the console'
@@ -1682,6 +1875,8 @@ Add-Case 'a-launch-starts-the-app-once-whatever-cmd-answers' {
 Add-Case 'an-elevated-shell-launches-only-with-allowelevated' {
     Assert-Exit (Run 'add' 't-a') 0
     $r = Invoke-Unit {
+        function Invoke-ProfileSetup {}
+        function Start-ProfileGateway { $null }
         $script:Starts = 0
         function Test-IsElevated { return $true }
         function Find-ChatGptApp { [pscustomobject]@{ Exe = 'C:\x\chatgpt-desktop.exe'; Version = '0'; Source = 'stub'; InstallDir = $null; LogoDirs = @() } }
@@ -1748,6 +1943,8 @@ Add-Case 'a-launch-reads-back-what-it-claims' {
 
 Add-Case 'a-default-launch-is-read-back-too' {
     $r = Invoke-Unit {
+        function Invoke-ProfileSetup {}
+        function Start-ProfileGateway { $null }
         $script:Verified = @()
         function Test-IsElevated { return $false }
         function Find-ChatGptApp { [pscustomobject]@{ Exe = 'C:\x\chatgpt-desktop.exe'; Version = '0'; Source = 'stub'; InstallDir = $null; LogoDirs = @() } }
@@ -1804,6 +2001,10 @@ Add-Case 'default-profile-keeps-start-menu-web-codex-identity' {
 
         # 1a. Clean default launch with empty args uses MSIX AUMID activation.
         $cfg['app']['extraArgs'] = @()
+        $defView.Gateway = @{ mode = 'dots-only'; port = 18426; usagePassthrough = $true }
+        $managedSpec = New-LaunchSpec $cfg $defView $msixAlias
+        if ($managedSpec.Aumid -or $managedSpec.Argv0 -ne $targetExe) { throw 'Gateway must launch with its environment and the default app identity' }
+        $defView.Gateway = $null
         $spec0 = New-LaunchSpec $cfg $defView $msixAlias
         $null = Start-DetachedProcess $spec0 'cmd'
         "EMPTY_CALLS=$($script:AumidCalls -join ';')"
@@ -2069,6 +2270,9 @@ Add-Case 'an-attached-instance-is-named-by-doctor-status-and-focus' {
     Assert-Exit (Run 'add' 't-att') 0
     $r = Invoke-Unit {
         $cfg = (Read-Config).Config
+        function Invoke-ProfileSetup {}
+        function Start-ProfileGateway { $null }
+        function Invoke-ProfileGateway { [pscustomobject]@{ backend = 'codex'; mode = 'worker'; port = 18555; running = $false; healthy = $false } }
         $view = Get-ProfileView $cfg 't-att'
         $ping = [IO.Path]::Combine([Environment]::SystemDirectory, 'PING.EXE')
         $envList = [string[]]@("SystemRoot=$env:SystemRoot", "PATH=$([Environment]::SystemDirectory)")
@@ -2102,6 +2306,90 @@ Add-Case 'an-attached-instance-is-named-by-doctor-status-and-focus' {
     Assert-That ($r.Out -match 'FOCUS_ATTACHED=True') "focusing it did not warn: $(Format-Snip $r.Out)"
 }
 
+# The backend switch: dot_bridge 'use' does the config work; cg_profile adds the gateway and the restart.
+Add-Case 'backend-dots-runs-use-then-restarts-a-running-app' {
+    Assert-Exit (Run 'add' 't-b') 0
+    $u = Invoke-Unit {
+        $script:Log = [Collections.Generic.List[string]]::new()
+        function Invoke-ProfileGateway {}
+        function Invoke-DotBridgeJson([string[]]$Arguments, [string]$What, [string]$Advice) {
+            $script:Log.Add("USE=$($Arguments -join '|')")
+            [pscustomobject]@{ changed = $true; before = 'dots (signed in, local catalog)'; after = 'dots (own token, usage_url, local catalog)'; summary = 'x'; issues = @() }
+        }
+        function Start-ProfileGateway($View, [object[]]$Running) { $script:Log.Add('GATEWAY'); $null }
+        function Invoke-Launch($Cfg, [string]$Name) { $script:Log.Add("LAUNCH=$Name RESTART=$Restart") }
+        $cfg = (Read-Config).Config
+        $cfg['profiles']['t-b']['gateway'] = ConvertFrom-JsonText '{ "mode": "worker", "port": 18555 }' 'g'
+        $view = Get-ProfileView $cfg 't-b'
+        $script:Inst = [pscustomobject]@{ Pid = 9; UserDataDir = $view.UserDataDir; CodexPids = @() }
+        function Get-ChatGptInstances { @($script:Inst) }
+        function Test-InstanceMatch($Instance, $View) { $true }
+        $script:Tgt = 't-b'; $script:RestArgs = @('dots')
+        Invoke-Backend $cfg 6>$null
+        "RUN1=$($script:Log -join ' ; ')"
+        "HOME=$($view.EffectiveCodexDir)"
+        $script:Log.Clear(); $script:Restart = $false
+        $script:Tgt = 't-b'; $script:RestArgs = @('dots')
+        Set-Variable -Name NoRestart -Value $true -Scope Script
+        Invoke-Backend $cfg 6>$null
+        "RUN2=$($script:Log -join ' ; ')"
+        Set-Variable -Name NoRestart -Value $false -Scope Script
+        function Get-ChatGptInstances { @() }
+        $script:Log.Clear()
+        $script:Tgt = 't-b'; $script:RestArgs = @('dots')
+        Invoke-Backend $cfg 6>$null
+        "IDLE=$($script:Log -join ' ; ')"
+        $script:Log.Clear()
+        $script:Tgt = 't-b'; $script:RestArgs = @('codex')
+        Set-Variable -Name DryRun -Value $true -Scope Script
+        Invoke-Backend $cfg 6>$null
+        "DRY=$($script:Log -join ' ; ')"
+    }
+    Assert-Exit $u 0
+    $codexHome = ([regex]::Match($u.Out, 'HOME=(.+)')).Groups[1].Value.Trim()
+    Assert-That ($u.Out -match [regex]::Escape("RUN1=USE=--codex-home|$codexHome|use|dots|--port|18555|--json ; LAUNCH=t-b RESTART=True")) "a running app is restarted after use: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'RUN2=USE=[^\r\n]*\|use\|dots\|' -and $u.Out -notmatch 'RUN2=[^\r\n]*(LAUNCH|GATEWAY)') "-NoRestart must not restart: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'IDLE=USE=[^\r\n]*\|use\|dots\|[^\r\n]* ; GATEWAY' -and $u.Out -notmatch 'IDLE=[^\r\n]*LAUNCH') "an idle profile gets its gateway, not a launch: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'DRY=USE=[^;\r\n]*\|use\|codex\|--dry-run\|--json(\r|\n|$)') "a dry run only asks dot_bridge: $(Format-Snip $u.Out)"
+}
+
+Add-Case 'backend-refuses-what-it-cannot-do' {
+    Assert-Exit (Run 'add' 't-b') 0
+    $u = Invoke-Unit {
+        function Invoke-DotBridgeJson { 'CALLED' }
+        $cfg = (Read-Config).Config
+        $cfg['profiles']['t-b']['gateway'] = $null
+        foreach ($row in @(@('t-b', 'dots', $false), @('t-b', 'sideways', $false), @('t-b', 'codex', $true))) {
+            $script:Tgt = $row[0]; $script:RestArgs = @($row[1])
+            Set-Variable -Name SignedIn -Value $row[2] -Scope Script
+            try { Invoke-Backend $cfg 6>$null; "$($row[1])=RAN" } catch { "$($row[1])=REFUSED:$($_.Exception.Message)" }
+        }
+    }
+    Assert-Exit $u 0
+    Assert-That ($u.Out -match 'dots=REFUSED:.*no gateway object') "dots without a gateway: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match "sideways=REFUSED:.*dots\|codex\|status") "an unknown backend: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'codex=REFUSED:.*-SignedIn applies to dots only') "-SignedIn with codex: $(Format-Snip $u.Out)"
+}
+
+Add-Case 'a-codex-backend-launches-without-its-gateway' {
+    Assert-Exit (Run 'add' 't-b') 0
+    $u = Invoke-Unit {
+        $script:Calls = @()
+        function Invoke-ProfileGateway($View, [string]$Action) {
+            $script:Calls += $Action
+            [pscustomobject]@{ mode = 'worker'; port = 18426; running = $false; healthy = $false; wired = $false; settings_match = $true; backend = 'codex'; explicit_openai = $true }
+        }
+        $view = Get-ProfileView (Read-Config).Config 't-b'
+        $view.Gateway = ConvertFrom-JsonText '{ "port": 18426 }' 'g'
+        $h = try { Start-ProfileGateway $view @() 6>$null } catch { 'THREW' }
+        "CODEX=$($script:Calls -join ',') HEALTH=$($null -eq $h)"
+        "WORDS=$(Format-Backend 'dots')|$(Format-Backend 'codex')|$(Format-Backend '')"
+    }
+    Assert-Exit $u 0
+    Assert-That ($u.Out -match 'CODEX=status HEALTH=True') "a codex profile must not start (or require) its gateway: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match 'WORDS=dots \(Dot credits\)\|codex \(Codex credits\)\|unknown') "backend words: $(Format-Snip $u.Out)"
+}
+
 #endregion
 #region ---------------------------------------------------------------- the guard mutation table
 
@@ -2109,6 +2397,16 @@ Add-Case 'an-attached-instance-is-named-by-doctor-status-and-focus' {
 # CASE must pass unmutated in this run before its row counts, and the mutated case
 # must fail with a detail matching EXPECT: a red that has another cause is misfired.
 $script:Mutations = @(
+    @{ Name = 'codex-backend-skips-gateway'; Case = 'a-codex-backend-launches-without-its-gateway'; Expect = 'must not start'
+        Find = "if ((Get-ObjectProperty `$status 'backend') -ceq 'codex') {"; Replace = 'if ($false) {' }
+    @{ Name = 'gateway-fallback-differs'; Case = 'gateway-settings-refuse-each-broken-value'; Expect = 'rules that did not refuse'
+        Find = 'elseif ($f -ceq $mode) {'; Replace = 'elseif ($false) {' }
+    @{ Name = 'host-guard'; Case = 'a-non-windows-host-cannot-run-and-says-so'; Expect = 'the guard|went on to run'
+        Find = 'if (-not (Test-HostIsWindows)) { Stop-CannotRun'; Replace = 'if ($false) { Stop-CannotRun' }
+    @{ Name = 'token-shape-check'; Case = 'a-missing-gateway-token-is-a-clean-refusal'; Expect = 'malformed'
+        Find = "if (-not `$token -or `$token -notmatch '\A[0-9a-f]{64}\z') {"; Replace = 'if (-not $token) {' }
+    @{ Name = 'gateway-kept-for-a-running-app'; Case = 'a-gateway-with-changed-settings-restarts-only-when-the-app-is-idle'; Expect = 'a running app must not lose its gateway'
+        Find = 'if (@($Running).Count) { throw'; Replace = 'if ($false) { throw' }
     @{ Name = 'appdata-guard'; Case = 'a-profile-under-appdata-is-refused'; Expect = 'exit 0, wanted 1'
         Find = '    & $add $env:LOCALAPPDATA ''AppData\Local (MSIX'; Replace = '    $null = $add; $null = ''AppData\Local (MSIX' }
     @{ Name = 'agents-dir-protected'; Case = 'validation-refuses-each-broken-shape'; Expect = 'MISS: agents-dir'
@@ -2178,7 +2476,7 @@ $script:Mutations = @(
     @{ Name = 'session-variables-over-machine'; Case = 'the-clean-environment-is-the-users-not-systems'; Expect = 'USERNAME differs'
         Find = '        if ($v) { $envd[$n] = $v }'; Replace = '        if ($v -and -not $envd.ContainsKey($n)) { $envd[$n] = $v }' }
     @{ Name = 'secret-redaction'; Case = 'setenv-takes-name-equals-value-and-show-redacts-secrets'; Expect = 'MY_TOKEN is shown'
-        Find = 'if ($Key -match ''(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|AUTH|COOKIE|BEARER|JWT|PAT$)'') { return ''<redacted>'' }'; Replace = 'if ($false) { return ''<redacted>'' }' }
+        Find = "    return '<redacted>'"; Replace = '    return $Value' }
     @{ Name = 'seed-blocklist'; Case = 'seed-copies-settings-and-never-credentials'; Expect = 'exit 0, wanted 1'
         Find = 'if ($script:SeedBlocked -contains $Item) { return $true }'; Replace = 'if ($false) { return $true }' }
     @{ Name = 'seed-wildcard-blocklist'; Case = 'seed-copies-settings-and-never-credentials'; Expect = 'nested blocked sqlite file was copied|exit 0, wanted 1'

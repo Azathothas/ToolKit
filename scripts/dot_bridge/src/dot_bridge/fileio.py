@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: 0BSD
+"""One atomic write path and one private-file path for every file the bridge owns.
+
+`atomic_replace` is the only rename: on Windows a reader, an indexer or Defender that
+holds the target without FILE_SHARE_DELETE makes `os.replace` fail with a sharing
+violation (WinError 5, 32 or 33) for a moment, so it retries those, bounded. Any other
+error, and every error on POSIX, is raised at once.
+
+`restrict_to_owner` is what chmod 0600 means on Windows, where chmod only toggles the
+read-only bit: a protected DACL that grants the current user alone full control, so
+nothing inherited from the folder (Users, CodexSandboxUsers) can read the file.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+REPLACE_ATTEMPTS = 11
+REPLACE_BACKOFF_SECONDS = 0.05
+# ERROR_ACCESS_DENIED (a pending delete or an open handle), ERROR_SHARING_VIOLATION,
+# ERROR_LOCK_VIOLATION: all transient while another process holds the file.
+_TRANSIENT_WINERRORS = frozenset({5, 32, 33})
+
+
+def _transient(exc: OSError) -> bool:
+    return os.name == "nt" and getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS
+
+
+def atomic_replace(
+    src: Path | str,
+    dst: Path | str,
+    *,
+    attempts: int = REPLACE_ATTEMPTS,
+    before_replace: Callable[[], None] | None = None,
+) -> None:
+    """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~3 s)."""
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            if before_replace is not None:
+                before_replace()
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if attempt >= attempts or not _transient(exc):
+                raise
+            time.sleep(REPLACE_BACKOFF_SECONDS * attempt)
+
+
+def atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    private: bool = False,
+    mode: int | None = None,
+    before_replace: Callable[[], None] | None = None,
+) -> bool | None:
+    """Write via a temp file in the same folder, then `atomic_replace`.
+
+    `private` restricts the file to its owner before it becomes visible under its name
+    (returns whether that took effect; None when not asked). `mode` is a POSIX mode for
+    the temp file, so an executable shim is never visible without its x bit.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    restricted: bool | None = None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None and os.name != "nt":
+            os.chmod(tmp_path, mode)
+        if private:
+            restricted = restrict_to_owner(tmp_path)
+        if before_replace is None:
+            atomic_replace(tmp_path, path)
+        else:
+            atomic_replace(tmp_path, path, before_replace=before_replace)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass  # a temp file we could not remove is harmless; the target is intact
+    return restricted
+
+
+def atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    private: bool = False,
+    mode: int | None = None,
+    before_replace: Callable[[], None] | None = None,
+) -> bool | None:
+    """UTF-8 `atomic_write_bytes`. Newlines are written exactly as given."""
+    return atomic_write_bytes(path, text.encode("utf-8"), private=private, mode=mode, before_replace=before_replace)
+
+
+def restrict_to_owner(path: Path) -> bool:
+    """Make `path` readable and writable by the current user only. True when applied.
+
+    POSIX: mode 0600 (0700 for a folder). Windows: a protected DACL with one ACE for the
+    current user (folders: inherited by new children). False means the file system does
+    not support it (FAT, some network shares); the caller reports that, never ignores it.
+    """
+    directory = path.is_dir()
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o700 if directory else 0o600)
+        except OSError:
+            return False
+        return True
+    try:
+        _windows_owner_only(path, directory=directory)
+    except OSError:
+        return False
+    return True
+
+
+def _current_user_sid() -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser; sizes the buffer
+        buf = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(token, 1, buf, size, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        psid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]  # TOKEN_USER.User.Sid
+        text = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(psid, ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return str(text.value)
+        finally:
+            kernel32.LocalFree(text)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _windows_owner_only(path: Path, *, directory: bool) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    advapi32.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    # P: protected (nothing inherited from the folder); FA: full access; OICI: inherited by children.
+    sddl = f"D:P(A;{'OICI' if directory else ''};FA;;;{_current_user_sid()})"
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        present, defaulted, dacl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+        if not advapi32.GetSecurityDescriptorDacl(
+            descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # SE_FILE_OBJECT = 1; DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+        rc = advapi32.SetNamedSecurityInfoW(str(path), 1, 0x00000004 | 0x80000000, None, None, dacl, None)
+        if rc != 0:
+            raise ctypes.WinError(rc)
+    finally:
+        kernel32.LocalFree(descriptor)

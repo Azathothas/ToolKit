@@ -3,7 +3,6 @@
 SPDX-License-Identifier: 0BSD
 """
 
-import os
 import shlex
 import shutil
 import subprocess
@@ -14,6 +13,7 @@ from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
 from uuid import uuid4
 
+from .registry import process as bridge_env
 from .workspace_turn import _command_remaining
 
 _MAX_OUTPUT = 12 * 1024
@@ -40,9 +40,9 @@ _KILL_SCRIPT = _PODMAN + 'kill "$1"'
 
 
 def _build_scripts() -> tuple[str, str, str]:
-    tasks_root = (os.environ.get("DOT_BRIDGE_TASKS_ROOT") or "").strip()
-    image = (os.environ.get("DOT_BRIDGE_PODMAN_IMAGE") or "").strip()
-    py_path = (os.environ.get("DOT_BRIDGE_PODMAN_PYTHONPATH") or "").strip()
+    tasks_root = (bridge_env.get("DOT_BRIDGE_TASKS_ROOT") or "").strip()
+    image = (bridge_env.get("DOT_BRIDGE_PODMAN_IMAGE") or "").strip()
+    py_path = (bridge_env.get("DOT_BRIDGE_PODMAN_PYTHONPATH") or "").strip()
     if not tasks_root and not image and not py_path:
         return _SCRIPT, _NAMED_SCRIPT, _KILL_SCRIPT
     root_expr = shlex.quote(tasks_root) if tasks_root else '"$HOME/.local/share/dot-tasks"'
@@ -124,10 +124,10 @@ def execute(root: Path, command: str) -> dict:
     """Run in a caller-validated root. Return combined output and exit code (124 on host timeout)."""
     script, named_script, kill_script = _build_scripts()
     if sys.platform == "win32":
-        system_root = PureWindowsPath(os.environ.get("SYSTEMROOT") or os.environ["SYSTEMROOT"])
+        system_root = PureWindowsPath(bridge_env.get("SYSTEMROOT") or bridge_env["SYSTEMROOT"])
         if not system_root.is_absolute():
             raise ValueError("SystemRoot must be absolute")
-        distro = (os.environ.get("DOT_BRIDGE_PODMAN_DISTRO") or DEFAULT_PODMAN_DISTRO).strip()
+        distro = (bridge_env.get("DOT_BRIDGE_PODMAN_DISTRO") or DEFAULT_PODMAN_DISTRO).strip()
         wsl = str(system_root / "System32" / "wsl.exe")
         prefix = [wsl, "-d", distro, "--exec", "sh", "-c"]
         env = {"SystemRoot": str(system_root)}
@@ -136,7 +136,7 @@ def execute(root: Path, command: str) -> dict:
         if not shutil.which("podman"):
             raise OSError("Workspace execution requires podman on PATH")
         prefix = [sh_bin, "-c"]
-        env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "XDG_RUNTIME_DIR", "TMPDIR")}
+        env = {k: v for k, v in bridge_env.items() if k in ("HOME", "PATH", "XDG_RUNTIME_DIR", "TMPDIR")}
     remaining = _command_remaining.get()
     if remaining is None:
         argv = [*prefix, script, "sh", command]

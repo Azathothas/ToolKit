@@ -13,21 +13,38 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import json
+import math
 import os
-import shutil
+import queue
 import subprocess
-import tempfile
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
 from filelock import FileLock
+from filelock import Timeout as FileLockTimeout
 
+from . import __version__
 from .errors import AuthError, BackendError
-from .runtime_env import codex_cli_user_agent, make_httpx_client, run_subprocess_tree_safe
+from .fileio import atomic_write_text
+from .runtime_env import (
+    CodexCandidate,
+    clock_skew_report,
+    codex_candidates,
+    codex_child_env,
+    codex_cli_user_agent,
+    make_httpx_client,
+    note_clock_offset,
+    server_clock_offset,
+    terminate_process_tree,
+)
+from .upstream import check_status, current_deadline, request_deadline
 
 OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -89,11 +106,13 @@ class JwtClaims:
     exp: int | None
     chatgpt_subscription_active_until: str | None = None
     chatgpt_residency_requirement: str | None = None
+    iat: int | None = None
 
     def is_expired(self, *, now: float | None = None, skew_seconds: float = EXPIRY_SKEW_SECONDS) -> bool:
+        """Expired on the server's clock as measured (runtime_env.server_clock_offset) when `now` is omitted."""
         if self.exp is None:
             return False
-        current = time.time() if now is None else now
+        current = time.time() + server_clock_offset() if now is None else now
         return current >= (float(self.exp) - skew_seconds)
 
     def plan_days_remaining(self, *, now: float | None = None) -> float | None:
@@ -125,6 +144,7 @@ class AuthCredentials:
     refresh_token: str | None = field(repr=False)
     claims: JwtClaims
     auth_path: Path
+    last_refresh_days: float | None = None
 
     def to_safe_dict(self) -> dict[str, Any]:
         return {
@@ -180,7 +200,9 @@ def extract_claims(access_token: str, id_token: str | None = None) -> JwtClaims:
     residency = auth_ns.get("chatgpt_residency_requirement")
 
     exp_raw = payload.get("exp")
-    exp = int(exp_raw) if isinstance(exp_raw, (int, float)) else None
+    exp = int(exp_raw) if isinstance(exp_raw, (int, float)) and not isinstance(exp_raw, bool) else None
+    iat_raw = payload.get("iat")
+    iat = int(iat_raw) if isinstance(iat_raw, (int, float)) and not isinstance(iat_raw, bool) else None
 
     return JwtClaims(
         email=str(email) if isinstance(email, str) and email else None,
@@ -191,7 +213,13 @@ def extract_claims(access_token: str, id_token: str | None = None) -> JwtClaims:
         exp=exp,
         chatgpt_subscription_active_until=str(active_until) if isinstance(active_until, str) and active_until else None,
         chatgpt_residency_requirement=str(residency) if isinstance(residency, str) and residency else None,
+        iat=iat,
     )
+
+
+def _refresh_age(value: Any) -> float | None:
+    days = _compute_days_until(value) if isinstance(value, str) else None
+    return max(0.0, -days) if days is not None else None
 
 
 def load_auth_file(codex_home: Path) -> AuthCredentials:
@@ -203,6 +231,10 @@ def load_auth_file(codex_home: Path) -> AuthCredentials:
         raw = json.loads(auth_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise AuthError(f"Could not read {auth_path}: {exc}") from exc
+    return _credentials(raw, auth_path)
+
+
+def _credentials(raw: Any, auth_path: Path) -> AuthCredentials:
     if not isinstance(raw, dict):
         raise AuthError(f"Invalid auth.json format in {auth_path}.")
 
@@ -230,45 +262,266 @@ def load_auth_file(codex_home: Path) -> AuthCredentials:
         refresh_token=refresh_token.strip() if refresh_token else None,
         claims=claims,
         auth_path=auth_path,
+        last_refresh_days=_refresh_age(raw.get("last_refresh")),
     )
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    """Write JSON atomically via temp file in same directory + os.replace with Windows IO retry."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
+def _login_changed() -> BackendError:
+    return BackendError("Sign-in changed during refresh. Retry with the current profile.", status_code=409)
+
+
+def _snapshot(path: Path):
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(serialized)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if os.name != "nt":
+        with path.open("rb") as source:
+            data = source.read()
+            stat = os.fstat(source.fileno())
+    except OSError as exc:
+        raise _login_changed() from exc
+    return data, (stat.st_dev, stat.st_ino, stat.st_mtime_ns, hashlib.sha256(data).digest())
+
+
+class _RefreshDocument(dict):
+    """The pre-request generation. Never merge a response into a later sign-in."""
+
+    def __init__(self, current: AuthCredentials):
+        self.path = current.auth_path
+        data, self.generation = _snapshot(self.path)
+        try:
+            raw = json.loads(data)
+            owner = _credentials(raw, self.path)
+        except (ValueError, AuthError, OverflowError) as exc:
+            raise _login_changed() from exc
+        if (owner.account_id, owner.access_token, owner.refresh_token, owner.claims) != (
+            current.account_id,
+            current.access_token,
+            current.refresh_token,
+            current.claims,
+        ):
+            raise _login_changed()
+        super().__init__(raw)
+
+    def verify(self):
+        if _snapshot(self.path)[1] != self.generation:
+            raise _login_changed()
+
+
+def _atomic_write_json(path: Path, payload: _RefreshDocument) -> None:
+    """Check after staging, including on a retry of a Windows sharing violation."""
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    atomic_write_text(path, text, mode=0o600, before_replace=payload.verify)
+    data, generation = _snapshot(path)
+    if data != text.encode():
+        raise _login_changed()
+    payload.generation = generation
+
+
+def _check_rotation_owner(current: AuthCredentials, stored: dict, reply: dict) -> None:
+    # Check each source separately. Merging identity and access claims can mask a conflict.
+    accounts = {current.account_id}
+    users = set()
+    for fields in (stored, reply):
+        sources = [fields]
+        for name in ("access_token", "id_token"):
+            value = fields.get(name)
+            if isinstance(value, str):
+                payload = decode_jwt_payload(value.strip())
+                sources.append(payload)
+                namespace = payload.get("https://api.openai.com/auth")
+                if isinstance(namespace, dict):
+                    sources.append(namespace)
+        for source in sources:
+            for names, values in (
+                (("account_id", "chatgpt_account_id"), accounts),
+                (("user_id", "chatgpt_user_id"), users),
+            ):
+                for name in names:
+                    value = source.get(name)
+                    if value is None:
+                        continue
+                    if not isinstance(value, str) or not value.strip():
+                        raise BackendError("Invalid OAuth identity claim.", status_code=502)
+                    values.add(value.strip())
+    if len(accounts) > 1 or len(users) > 1:
+        raise BackendError("OAuth returned credentials for a different account or user.", status_code=502)
+
+
+class _Flight:
+    __slots__ = ("done", "error", "result")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: AuthCredentials | None = None
+        self.error: BaseException | None = None
+
+
+# One in-process refresh per CODEX_HOME. auth.json stays the source of truth and the
+# cross-process dot_bridge_refresh.lock still serialises processes; this table only lets
+# threads of one process share a refresh instead of queueing a codex child each.
+_FLIGHTS_LOCK = threading.Lock()
+_FLIGHTS: dict[str, _Flight] = {}
+_COOLDOWN_UNTIL: dict[str, float] = {}
+FLIGHT_WAIT_SECONDS = 120.0
+PROACTIVE_REFRESH_SECONDS = EXPIRY_SKEW_SECONDS
+FAILED_REFRESH_COOLDOWN_SECONDS = 60.0
+# A cold MSIX codex.exe under Defender can take well over 20 s to answer.
+APP_SERVER_TIMEOUT_SECONDS = 45.0
+# How long an expired token waits for a running Codex Desktop to rotate auth.json itself.
+DESKTOP_ROTATION_WAIT_SECONDS = 20.0
+DESKTOP_ROTATION_POLL_SECONDS = 0.5
+REFRESH_REPORT_NAME = "refresh-last.json"
+JSONRPC_METHOD_NOT_FOUND = -32601
+# A rotated token issued more than this far from the local clock says the clock is off.
+IAT_SKEW_MIN_SECONDS = 60.0
+
+
+def run_app_server_rpc(
+    argv: list[str],
+    *,
+    env: dict[str, str],
+    requests: list[dict[str, Any]],
+    timeout: float,
+) -> dict[Any, dict[str, Any]]:
+    """Speak JSON-RPC to `codex app-server` over stdio and return the replies by id.
+
+    Each request waits for its own reply before the next is written, and stdin stays
+    open until the last reply (a server that exits on EOF cannot drop a pending refresh).
+    Notifications (no id) are written without waiting. Typed AuthError codes:
+    refresh_spawn_failed, refresh_timeout, refresh_app_server_exited.
+    """
+    deadline = time.monotonic() + timeout
+    kwargs: dict[str, Any] = (
+        {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    )
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            **kwargs,
+        )
+    except OSError as exc:
+        raise AuthError(
+            f"Could not start `{Path(argv[0]).name} app-server`: {exc.strerror or exc}.", code="refresh_spawn_failed"
+        ) from exc
+    lines: queue.Queue[bytes | None] = queue.Queue()
+
+    def pump() -> None:
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                lines.put(raw)
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    replies: dict[Any, dict[str, Any]] = {}
+    try:
+        for message in requests:
+            if time.monotonic() >= deadline:
+                raise AuthError("The app-server request deadline expired.", code="refresh_timeout")
+            assert proc.stdin is not None
             try:
-                os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
-        last_err: OSError | None = None
-        for attempt in range(1, 12):
-            try:
-                os.replace(tmp_path, path)
-                return
+                proc.stdin.write((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode("utf-8"))
+                proc.stdin.flush()
             except OSError as exc:
-                last_err = exc
-                time.sleep(0.05 * attempt)
-        if last_err is not None:
-            raise last_err
+                raise AuthError(
+                    "codex app-server closed its input before the refresh.", code="refresh_app_server_exited"
+                ) from exc
+            want = message.get("id")
+            while want is not None and want not in replies:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AuthError(
+                        f"codex app-server did not answer {message.get('method')} within {timeout:.0f} s.",
+                        code="refresh_timeout",
+                    )
+                try:
+                    raw = lines.get(timeout=remaining)
+                except queue.Empty:
+                    continue
+                if raw is None:
+                    raise AuthError(
+                        f"codex app-server exited before answering {message.get('method')}.",
+                        code="refresh_app_server_exited",
+                    )
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue  # a log line on stdout is not a reply
+                if isinstance(msg, dict) and "method" not in msg and ("result" in msg or "error" in msg):
+                    replies[msg.get("id")] = msg
+        return replies
     finally:
-        if tmp_path.exists():
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except OSError:
+            pass  # already gone: nothing left to tell it
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            terminate_process_tree(proc.pid)
             try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass  # terminate_process_tree already forced it; never block the caller on a zombie
+
+
+def _account_reply_outcome(replies: dict[Any, dict[str, Any]]) -> str:
+    """ok | not_signed_in | refresh_protocol_changed | refresh_rpc_error, from the replies to ids 1 and 2."""
+    for rid in (1, 2):
+        reply = replies.get(rid)
+        if not isinstance(reply, dict):
+            return "refresh_protocol_changed"
+        error = reply.get("error")
+        if error is not None:
+            code = error.get("code") if isinstance(error, dict) else None
+            return "refresh_protocol_changed" if code == JSONRPC_METHOD_NOT_FOUND else "refresh_rpc_error"
+    result = replies[2].get("result")
+    if not isinstance(result, dict) or "account" not in result:
+        return "refresh_protocol_changed"
+    return "ok" if result.get("account") is not None else "not_signed_in"
+
+
+def _auth_stamp(codex_home: Path) -> tuple[int, int] | None:
+    try:
+        st = (codex_home / "auth.json").stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def load_refresh_report(codex_home: Path) -> dict[str, Any] | None:
+    """The last refresh outcome this home recorded (no secrets), or None."""
+    try:
+        data = json.loads((codex_home / ".dot_bridge" / REFRESH_REPORT_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 class AuthManager:
-    """Per-CODEX_HOME credential provider with safe single-flight token refresh."""
+    """Per-CODEX_HOME credential provider with safe single-flight token refresh.
+
+    Contract for callers that send requests:
+    - `read()` refreshes proactively inside `proactive_window` seconds of expiry. A
+      non-terminal failure there returns the still-valid token and backs off for
+      `FAILED_REFRESH_COOLDOWN_SECONDS`; an expired token always raises.
+    - On HTTP 401 call `refresh(previous_access_token=<token sent>)` once and retry
+      once. Concurrent 401s with the same token share one refresh.
+
+    Expiry is judged on the server's clock (runtime_env.server_clock_offset), never on a
+    local clock alone. The refresh ladder, every step reported in `last_refresh` and in
+    `.dot_bridge/refresh-last.json`:
+    1. `codex app-server` account/read {refreshToken: true} with the first codex binary,
+       the reply parsed and the rotation of auth.json verified;
+    2. when the token is already expired, a bounded wait for a running Codex Desktop to
+       rotate auth.json itself;
+    3. the same handshake with every other discovered codex binary;
+    4. direct OAuth refresh, only with --allow-direct-refresh.
+    """
 
     def __init__(
         self,
@@ -278,18 +531,61 @@ class AuthManager:
         codex_bin: str | None = None,
         oauth_url: str = OAUTH_TOKEN_URL,
         http_client: httpx.Client | None = None,
+        clock: Callable[[], float] = time.time,
+        proactive_window: float = PROACTIVE_REFRESH_SECONDS,
+        monotonic: Callable[[], float] | None = None,
+        app_server_timeout: float | None = None,
+        desktop_wait_seconds: float | None = None,
     ) -> None:
         self.codex_home = codex_home
         self.allow_direct_refresh = allow_direct_refresh
         self.codex_bin = codex_bin
         self.oauth_url = oauth_url
         self._http_client = http_client
+        self._clock = clock
+        # Back-off is a duration, so it runs on a monotonic clock (an injected test clock stands in for both).
+        self._monotonic = monotonic or (time.monotonic if clock is time.time else clock)
+        self.proactive_window = max(0.0, float(proactive_window))
+        self.app_server_timeout = float(
+            APP_SERVER_TIMEOUT_SECONDS if app_server_timeout is None else app_server_timeout
+        )
+        wait = DESKTOP_ROTATION_WAIT_SECONDS if desktop_wait_seconds is None else desktop_wait_seconds
+        self.desktop_wait_seconds = max(0.0, float(wait))
+        self.last_refresh: dict[str, Any] | None = None
+        self._key = os.path.normcase(str(Path(codex_home).expanduser().absolute()))
+
+    def _now(self) -> float:
+        """The server's idea of now, as far as it was measured; the local clock otherwise."""
+        return self._clock() + server_clock_offset()
 
     def read(self, *, refresh_if_expired: bool = True) -> AuthCredentials:
         creds = load_auth_file(self.codex_home)
-        if refresh_if_expired and creds.claims.is_expired():
+        if not refresh_if_expired:
+            return creds
+        now = self._now()
+        if creds.claims.is_expired(now=now, skew_seconds=0.0):
             return self.refresh(previous_access_token=creds.access_token, refresh_reason="proactive_expiry")
-        return creds
+        if not creds.claims.is_expired(now=now, skew_seconds=self.proactive_window):
+            return creds
+        with _FLIGHTS_LOCK:
+            if _COOLDOWN_UNTIL.get(self._key, float("-inf")) > self._monotonic():
+                return creds
+        try:
+            return self.refresh(previous_access_token=creds.access_token, refresh_reason="proactive_expiry")
+        except AuthError as exc:
+            if exc.code == "reauth_required":
+                raise
+            # The token still works; the failure is in last_refresh / refresh-last.json.
+            self._cool_down()
+            return creds
+        except BackendError:
+            # Transient network or 5xx failure while the current token still works.
+            self._cool_down()
+            return creds
+
+    def _cool_down(self) -> None:
+        with _FLIGHTS_LOCK:
+            _COOLDOWN_UNTIL[self._key] = self._monotonic() + FAILED_REFRESH_COOLDOWN_SECONDS
 
     def refresh(
         self,
@@ -297,108 +593,321 @@ class AuthManager:
         previous_access_token: str | None = None,
         refresh_reason: str = "unauthorized_recovery",
     ) -> AuthCredentials:
-        """Single-flight refresh.
+        """Single-flight refresh: one per CODEX_HOME in this process, one across processes.
 
-        Uses dot_bridge_refresh.lock around Strategy 1 (`codex app-server`) so the child
-        `codex` process can freely acquire `$CODEX_HOME/auth.lock` without self-deadlocking.
-        Acquires `$CODEX_HOME/auth.lock` strictly inside Strategy 2 (`_refresh_direct_oauth`).
+        A thread that finds a refresh in flight waits and reuses its result or error,
+        unless that result is the very token this caller was refused with.
+        """
+        deadline = current_deadline()
+        for _ in range(2):
+            if deadline is not None and deadline <= time.monotonic():
+                raise BackendError("Token refresh timed out.", status_code=504)
+            with _FLIGHTS_LOCK:
+                flight = _FLIGHTS.get(self._key)
+                leader = flight is None
+                if leader:
+                    flight = _FLIGHTS[self._key] = _Flight()
+            assert flight is not None
+            if leader and deadline is None:
+                return self._lead(flight, previous_access_token, refresh_reason)
+            if leader:
+                # Callers can leave while the owner finishes persisting a single-use rotation.
+                thread = threading.Thread(
+                    target=self._bounded_lead,
+                    args=(flight, previous_access_token, refresh_reason, deadline),
+                    name="bridge-refresh",
+                    daemon=False,
+                )
+                try:
+                    thread.start()
+                except RuntimeError as exc:
+                    with _FLIGHTS_LOCK:
+                        _FLIGHTS.pop(self._key, None)
+                    flight.error = BackendError("Cannot start credential refresh.", status_code=503)
+                    flight.done.set()
+                    raise flight.error from exc
+            wait = FLIGHT_WAIT_SECONDS if deadline is None else max(0.0, deadline - time.monotonic())
+            if not flight.done.wait(wait):
+                if deadline is not None:
+                    raise BackendError("Token refresh timed out.", status_code=504)
+                raise AuthError("Token refresh is still running in another thread. Retry later.", code="refresh_busy")
+            if flight.error is not None:
+                raise flight.error
+            result = flight.result
+            if result is not None and not (previous_access_token and result.access_token == previous_access_token):
+                return result
+            if leader:
+                break
+        raise AuthError("Token refresh returned the rejected token. Run `codex login`.", code="refresh_failed")
+
+    def _bounded_lead(self, flight, previous, reason, deadline):
+        with request_deadline(deadline):
+            try:
+                self._lead(flight, previous, reason)
+            except Exception:
+                # _lead publishes the original failure to all waiters.
+                return
+
+    def _lead(self, flight: _Flight, previous_access_token: str | None, refresh_reason: str) -> AuthCredentials:
+        try:
+            flight.result = self._refresh_locked(previous_access_token, refresh_reason)
+            with _FLIGHTS_LOCK:
+                _COOLDOWN_UNTIL.pop(self._key, None)
+            return flight.result
+        except BaseException as exc:
+            # Waiting threads get the leader's error; an interrupt stays with the leader's thread.
+            flight.error = (
+                exc
+                if isinstance(exc, Exception)
+                else AuthError("Token refresh was interrupted. Retry.", code="refresh_busy")
+            )
+            raise
+        finally:
+            with _FLIGHTS_LOCK:
+                if _FLIGHTS.get(self._key) is flight:
+                    del _FLIGHTS[self._key]
+            flight.done.set()
+
+    @staticmethod
+    def _remaining(limit: float = 30.0):
+        deadline = current_deadline()
+        if deadline is None:
+            return limit
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BackendError("Token refresh timed out.", status_code=504)
+        return min(limit, remaining)
+
+    def _refresh_locked(self, previous_access_token: str | None, refresh_reason: str) -> AuthCredentials:
+        """Uses dot_bridge_refresh.lock around the app-server steps so the child `codex`
+        process can freely acquire `$CODEX_HOME/auth.lock` without self-deadlocking.
+        Acquires `$CODEX_HOME/auth.lock` strictly inside direct OAuth (`_refresh_direct_oauth`).
         """
         self.codex_home.mkdir(parents=True, exist_ok=True)
         coord_lock = self.codex_home / "dot_bridge_refresh.lock"
-        with FileLock(str(coord_lock), timeout=30):
-            # Re-read after acquiring lock: Codex CLI or another worker may already have rotated auth.json.
-            current = load_auth_file(self.codex_home)
+        try:
+            with FileLock(str(coord_lock), timeout=self._remaining()):
+                self._remaining()
+                return self._refresh_strategies(previous_access_token, refresh_reason)
+        except FileLockTimeout as exc:
+            raise AuthError("Another process holds the token refresh lock. Retry later.", code="refresh_busy") from exc
+
+    def _refresh_strategies(self, previous_access_token: str | None, refresh_reason: str) -> AuthCredentials:
+        # Re-read after acquiring lock: Codex CLI or another worker may already have rotated auth.json.
+        current = load_auth_file(self.codex_home)
+        if (
+            previous_access_token
+            and current.access_token != previous_access_token
+            and not current.claims.is_expired(now=self._now(), skew_seconds=0.0)
+        ):
+            return self._succeeded(current, "already_rotated", None, [])
+
+        attempts: list[dict[str, Any]] = []
+        candidates, unavailable = self._codex_candidates()
+        urgent = refresh_reason != "proactive_expiry" or current.claims.is_expired(now=self._now(), skew_seconds=0.0)
+        for index, candidate in enumerate(candidates):
+            self._remaining()
+            if index == 1 and urgent:
+                waited = self._wait_for_external_rotation(previous_access_token, attempts)
+                if waited is not None:
+                    return self._succeeded(waited, "desktop_rotation", None, attempts)
+            self._remaining()
+            refreshed = self._try_app_server(candidate, previous_access_token, attempts)
+            if refreshed is not None:
+                return self._succeeded(refreshed, "app_server", candidate.source, attempts)
+        self._remaining()
+        if len(candidates) <= 1 and urgent:
+            waited = self._wait_for_external_rotation(previous_access_token, attempts)
+            if waited is not None:
+                return self._succeeded(waited, "desktop_rotation", None, attempts)
+
+        self._remaining()
+        # Direct OAuth requires explicit opt-in even if `codex` is absent, preventing
+        # accidental consumption of Codex CLI's rotating refresh_token.
+        if not self.allow_direct_refresh:
+            self._report("failed", None, None, attempts)
+            if not candidates:
+                raise AuthError(
+                    "ChatGPT token needs a refresh and no codex binary is available "
+                    f"({unavailable or 'disabled'}). "
+                    "Run `codex login`, set --codex-bin or DOT_BRIDGE_CODEX_BIN, "
+                    "or pass --allow-direct-refresh to permit direct OAuth refresh.",
+                    code="refresh_unavailable",
+                    details={"attempts": attempts},
+                )
+            outcomes = {a["outcome"] for a in attempts if a["strategy"] == "app_server"}
+            if outcomes == {"not_signed_in"}:
+                raise AuthError(
+                    "codex app-server reports no signed-in account for this home. Run `codex login`.",
+                    code="reauth_required",
+                    details={"attempts": attempts},
+                )
+            summary = ", ".join(f"{a['strategy']}[{a.get('binary_source') or '-'}]={a['outcome']}" for a in attempts)
+            raise AuthError(
+                f"ChatGPT token refresh did not rotate auth.json ({summary}). "
+                "Run `codex login` or pass --allow-direct-refresh to permit direct OAuth refresh.",
+                code="refresh_failed",
+                details={"attempts": attempts},
+            )
+
+        auth_lock = self.codex_home / "auth.lock"
+        with FileLock(str(auth_lock), timeout=self._remaining()):
+            self._remaining()
+            latest = load_auth_file(self.codex_home)
             if (
                 previous_access_token
-                and current.access_token != previous_access_token
-                and not current.claims.is_expired()
+                and latest.access_token != previous_access_token
+                and not latest.claims.is_expired(now=self._now(), skew_seconds=0.0)
             ):
-                return current
-
-            # Strategy 1: Prefer Codex CLI's own app-server refresh so its rotating refresh_token stays intact.
-            codex_exe = self._find_codex_binary()
-            if codex_exe is not None:
-                refreshed = self._refresh_via_codex_app_server(
-                    codex_exe,
-                    previous_access_token=previous_access_token,
-                )
-                if refreshed is not None:
-                    return refreshed
-
-            # Strategy 2: Direct OAuth refresh requires explicit opt-in even if `codex` is absent from PATH,
-            # preventing accidental consumption of Codex CLI's rotating refresh_token.
-            if not self.allow_direct_refresh:
-                if codex_exe is None:
+                return self._succeeded(latest, "already_rotated", None, attempts)
+            try:
+                self._refresh_token_rotated = False
+                refreshed = self._refresh_direct_oauth(latest, refresh_reason=refresh_reason)
+                if previous_access_token and refreshed.access_token == previous_access_token:
                     raise AuthError(
-                        "ChatGPT token expired and `codex` was not found on PATH. "
-                        "Run `codex login` or pass --allow-direct-refresh to permit direct OAuth refresh."
+                        "Token refresh returned the rejected token. Run `codex login`.", code="refresh_failed"
                     )
-                raise AuthError(
-                    "ChatGPT token expired and `codex app-server` refresh did not rotate auth.json. "
-                    "Run `codex login` or pass --allow-direct-refresh to permit direct OAuth refresh."
-                )
+            except (AuthError, BackendError) as exc:
+                attempt = {"strategy": "direct_oauth", "outcome": exc.code}
+                if exc.details.get("rotation_save_failed"):
+                    attempt["warning"] = (
+                        "The rotated refresh credential could not be saved. You may need to sign in again."
+                    )
+                attempts.append(attempt)
+                self._report("failed", None, None, attempts)
+                raise
+            attempts.append({"strategy": "direct_oauth", "outcome": "rotated"})
+            return self._succeeded(refreshed, "direct_oauth", None, attempts)
 
-            auth_lock = self.codex_home / "auth.lock"
-            with FileLock(str(auth_lock), timeout=30):
-                latest = load_auth_file(self.codex_home)
-                if (
-                    previous_access_token
-                    and latest.access_token != previous_access_token
-                    and not latest.claims.is_expired()
-                ):
-                    return latest
-                return self._refresh_direct_oauth(latest, refresh_reason=refresh_reason)
-
-    def _find_codex_binary(self) -> str | None:
-        if self.codex_bin is not None:
-            return self.codex_bin if self.codex_bin else None
-        return shutil.which("codex")
-
-    def _refresh_via_codex_app_server(
-        self,
-        codex_exe: str,
-        *,
-        previous_access_token: str | None = None,
-    ) -> AuthCredentials | None:
-        env = dict(os.environ)
-        env["CODEX_HOME"] = str(self.codex_home)
-        requests_payload = (
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {"clientInfo": {"name": "dot_bridge", "version": "0.1.0"}},
-                }
-            )
-            + "\n"
-            + json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "account/read",
-                    "params": {"refreshToken": True},
-                }
-            )
-            + "\n"
-        )
+    def _codex_candidates(self) -> tuple[list[CodexCandidate], str | None]:
+        """Binaries for the app-server steps, explicit first. An empty `codex_bin` disables them."""
+        if self.codex_bin is not None and not self.codex_bin:
+            return [], "disabled"
+        found: list[CodexCandidate] = []
+        if self.codex_bin:
+            found.append(CodexCandidate(self.codex_bin, "explicit"))
         try:
-            proc = run_subprocess_tree_safe(
-                [codex_exe, "app-server"],
-                input_text=requests_payload,
+            discovered = codex_candidates()
+        except OSError as exc:
+            discovered, error = [], str(exc)
+        else:
+            error = None
+        for candidate in discovered:
+            if not any(os.path.normcase(candidate.path) == os.path.normcase(f.path) for f in found):
+                found.append(candidate)
+        if not found:
+            return [], error or "none configured, none on PATH, no OpenAI.Codex package"
+        return found, None
+
+    def _try_app_server(
+        self, candidate: CodexCandidate, previous_access_token: str | None, attempts: list[dict[str, Any]]
+    ) -> AuthCredentials | None:
+        attempt: dict[str, Any] = {"strategy": "app_server", "binary_source": candidate.source}
+        env = codex_child_env()
+        env["CODEX_HOME"] = str(self.codex_home)
+        before = _auth_stamp(self.codex_home)
+        try:
+            replies = run_app_server_rpc(
+                [candidate.path, "app-server"],
                 env=env,
-                timeout=20.0,
+                requests=[
+                    {
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {"clientInfo": {"name": "dot_bridge", "version": __version__}},
+                    },
+                    {"method": "initialized"},
+                    {"id": 2, "method": "account/read", "params": {"refreshToken": True}},
+                ],
+                timeout=self._remaining(self.app_server_timeout),
             )
-        except (OSError, subprocess.SubprocessError):
+        except AuthError as exc:
+            attempts.append(dict(attempt, outcome=exc.code))
             return None
-        if proc.returncode != 0 and not proc.stdout:
+        outcome = _account_reply_outcome(replies)
+        if outcome != "ok":
+            attempts.append(dict(attempt, outcome=outcome))
             return None
-        updated = load_auth_file(self.codex_home)
-        if updated.claims.is_expired():
+        rotated = self._rotated(previous_access_token, before)
+        attempts.append(dict(attempt, outcome="rotated" if rotated is not None else "not_rotated"))
+        return rotated
+
+    def _rotated(self, previous_access_token: str | None, before: tuple[int, int] | None) -> AuthCredentials | None:
+        """auth.json now holds a different, usable token; None otherwise.
+
+        A new token that looks expired on this clock is judged by its own issue time:
+        the server just minted it, so `iat` measures how far the local clock is off.
+        """
+        try:
+            updated = load_auth_file(self.codex_home)
+        except AuthError:
             return None
-        if previous_access_token and updated.access_token == previous_access_token:
+        if previous_access_token is not None:
+            if updated.access_token == previous_access_token:
+                return None
+        elif _auth_stamp(self.codex_home) == before:
             return None
-        return updated
+        if not updated.claims.is_expired(now=self._now(), skew_seconds=0.0):
+            return updated
+        iat = updated.claims.iat
+        if iat is not None and abs(iat - self._clock()) >= IAT_SKEW_MIN_SECONDS:
+            note_clock_offset(iat - self._clock(), "token_iat")
+            if not updated.claims.is_expired(now=self._now(), skew_seconds=0.0):
+                return updated
+        return None
+
+    def _wait_for_external_rotation(
+        self, previous_access_token: str | None, attempts: list[dict[str, Any]]
+    ) -> AuthCredentials | None:
+        """Codex Desktop refreshes the shared auth.json on its own; give it a bounded chance."""
+        if self.desktop_wait_seconds <= 0:
+            return None
+        before = _auth_stamp(self.codex_home)
+        wait = self._remaining(self.desktop_wait_seconds)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            time.sleep(min(DESKTOP_ROTATION_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+            if _auth_stamp(self.codex_home) == before:
+                continue
+            rotated = self._rotated(previous_access_token, before)
+            if rotated is not None:
+                attempts.append({"strategy": "desktop_rotation", "outcome": "rotated"})
+                return rotated
+            before = _auth_stamp(self.codex_home)
+        attempts.append({"strategy": "desktop_rotation", "outcome": "not_rotated", "waited_s": wait})
+        return None
+
+    def _succeeded(
+        self, creds: AuthCredentials, strategy: str, binary_source: str | None, attempts: list[dict[str, Any]]
+    ) -> AuthCredentials:
+        self._report("ok", strategy, binary_source, attempts)
+        return creds
+
+    def _report(
+        self, status: str, strategy: str | None, binary_source: str | None, attempts: list[dict[str, Any]]
+    ) -> None:
+        """Record the outcome for doctor and gateway status. No token or account data."""
+        report = {
+            "status": status,
+            "strategy": strategy,
+            "binary_source": binary_source,
+            "fallback_used": (bool(strategy) and strategy not in ("app_server", "already_rotated"))
+            or any(a["outcome"] != "rotated" for a in attempts),
+            "attempts": attempts,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "clock": clock_skew_report(),
+        }
+        if attempts and attempts[-1]["strategy"] == "direct_oauth":
+            report["refresh_token_rotated"] = self._refresh_token_rotated
+            if warning := attempts[-1].get("warning"):
+                report["warning"] = warning
+        self.last_refresh = report
+        try:
+            atomic_write_text(
+                self.codex_home / ".dot_bridge" / REFRESH_REPORT_NAME, json.dumps(report, indent=2) + "\n"
+            )
+        except OSError:
+            pass  # the report is diagnostics only; the refresh result stands either way
 
     def _refresh_direct_oauth(
         self,
@@ -411,6 +920,10 @@ class AuthManager:
                 f"Cannot refresh token for {current.auth_path}: no refresh_token present. Run `codex login`.",
                 code="reauth_required",
             )
+        auth_path = current.auth_path
+        raw = _RefreshDocument(current)
+        target_dict = raw.get("tokens") if isinstance(raw.get("tokens"), dict) else raw
+        _check_rotation_owner(current, target_dict, {})
         reason = (
             refresh_reason if refresh_reason in ("proactive_expiry", "unauthorized_recovery", "forced") else "forced"
         )
@@ -435,6 +948,7 @@ class AuthManager:
                 self.oauth_url,
                 json=body,
                 headers=headers,
+                timeout=self._remaining(20.0),
             )
         except httpx.HTTPError as exc:
             raise BackendError(
@@ -446,8 +960,9 @@ class AuthManager:
                 client.close()
 
         if resp.status_code != 200:
+            check_status(self, resp)
             err_code = _extract_oauth_error_code(resp)
-            if resp.status_code in (400, 401, 403) and err_code in TERMINAL_OAUTH_ERROR_CODES:
+            if resp.status_code in (400, 401) and err_code in TERMINAL_OAUTH_ERROR_CODES:
                 raise AuthError(
                     f"OAuth token refresh rejected ({err_code}; HTTP {resp.status_code}). "
                     "Run `codex login` for this profile.",
@@ -467,27 +982,74 @@ class AuthManager:
                 f"OAuth token refresh returned HTTP {resp.status_code}"
                 + (f" ({err_code})" if err_code else "")
                 + ". Run `codex login` for this profile.",
-                code="reauth_required" if resp.status_code in (400, 401, 403) else "auth_error",
+                code="reauth_required" if resp.status_code in (400, 401) else "auth_error",
             )
         try:
             token_data = resp.json()
         except ValueError as exc:
             raise BackendError("OAuth token refresh returned non-JSON payload.", status_code=502) from exc
 
+        if not isinstance(token_data, dict):
+            raise BackendError("OAuth token refresh response must be an object.", status_code=502)
+
+        raw.verify()
+        _check_rotation_owner(current, target_dict, token_data)
+        # Under auth.lock the issuer may already have revoked the previous single-use credential.
+        rotated = token_data.get("refresh_token")
+        if isinstance(rotated, str) and rotated.strip() and rotated.strip() != current.refresh_token:
+            target_dict["refresh_token"] = rotated.strip()
+            try:
+                _atomic_write_json(auth_path, raw)
+            except OSError as exc:
+                raise BackendError(
+                    "Could not save the rotated refresh credential. Check disk space and permissions. "
+                    "You may need to sign in again.",
+                    status_code=503,
+                    details={"rotation_save_failed": True},
+                ) from exc
+            self._refresh_token_rotated = True
+
         new_access = token_data.get("access_token")
         if not isinstance(new_access, str) or not new_access.strip():
             raise BackendError("OAuth token refresh response did not contain access_token.", status_code=502)
-
-        auth_path = self.codex_home / "auth.json"
-        raw = json.loads(auth_path.read_text(encoding="utf-8-sig"))
-        target_dict = raw.get("tokens") if isinstance(raw.get("tokens"), dict) else raw
+        identity = token_data.get("id_token")
+        now = self._now()
+        for is_identity, value in ((False, new_access), (True, identity)):
+            if value is None:
+                continue
+            claims = decode_jwt_payload(value.strip()) if isinstance(value, str) else {}
+            if is_identity and not claims:
+                raise BackendError("OAuth returned an invalid identity token.", status_code=502)
+            if "exp" in claims:
+                expiry = claims["exp"]
+                if type(expiry) is not int and not (type(expiry) is float and math.isfinite(expiry)):
+                    raise BackendError("OAuth returned an invalid expiry.", status_code=502)
+                if expiry <= now:
+                    raise BackendError("OAuth returned expired credentials.", status_code=502)
+        if new_access.strip() == current.access_token:
+            # Only the recoverable rotation may survive this failure.
+            raise AuthError("Token refresh returned unchanged access. Run `codex login`.", code="refresh_failed")
+        if identity is not None:
+            target_dict["id_token"] = identity.strip()
         target_dict["access_token"] = new_access.strip()
-        # Preserve existing refresh_token if the OAuth response omits a rotated one.
-        if isinstance(token_data.get("refresh_token"), str) and token_data["refresh_token"].strip():
-            target_dict["refresh_token"] = token_data["refresh_token"].strip()
-        if isinstance(token_data.get("id_token"), str) and token_data["id_token"].strip():
-            target_dict["id_token"] = token_data["id_token"].strip()
+        try:
+            candidate = _credentials(raw, auth_path)
+        except (AuthError, ValueError, OverflowError) as exc:
+            raise BackendError("OAuth returned unusable credentials.", status_code=502) from exc
+        if candidate.account_id != current.account_id or candidate.claims.chatgpt_account_id not in (
+            None,
+            current.account_id,
+        ):
+            raise BackendError("OAuth returned credentials for a different account.", status_code=502)
+        if candidate.claims.is_expired(now=self._now(), skew_seconds=0.0):
+            raise BackendError("OAuth returned expired access.", status_code=502)
         raw["last_refresh"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
-        _atomic_write_json(auth_path, raw)
-        return load_auth_file(self.codex_home)
+        try:
+            _atomic_write_json(auth_path, raw)
+        except OSError as exc:
+            raise BackendError(
+                "Could not save refreshed access. Check disk space and permissions.", status_code=503
+            ) from exc
+        raw.verify()
+        return _credentials(raw, auth_path)

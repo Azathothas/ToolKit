@@ -4,22 +4,22 @@ SPDX-License-Identifier: 0BSD
 """
 
 import hashlib
-import os
 from collections.abc import Callable
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from threading import Event
 from typing import Any
 
+from .registry import process as bridge_env
 from .supervise_protocol import decide, evidence, lead_prompt, worker_prompt
 
 
 def _default_model() -> str | None:
-    return (os.environ.get("DOT_BRIDGE_MODEL") or "").strip() or None
+    return (bridge_env.get("DOT_BRIDGE_MODEL") or "").strip() or None
 
 
 def _default_effort(env_var: str) -> str:
-    return (os.environ.get(env_var) or os.environ.get("DOT_BRIDGE_SUPERVISE_EFFORT") or "medium").strip().lower()
+    return (bridge_env.get(env_var) or bridge_env.get("DOT_BRIDGE_SUPERVISE_EFFORT") or "medium").strip().lower()
 
 
 def _default_turn_opts() -> dict[str, Any]:

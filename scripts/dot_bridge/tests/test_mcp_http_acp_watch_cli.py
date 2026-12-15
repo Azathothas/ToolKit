@@ -112,7 +112,12 @@ def _make_mock_bundle(codex_home: Path, *, dot_name: str = "Intern", delay_asb: 
                 ),
             ]
             return httpx.Response(200, content="\n".join(lines).encode())
-        if m == RPC_METHODS["INTERRUPT_TURN"]:
+        if m in (
+            RPC_METHODS["INTERRUPT_TURN"],
+            RPC_METHODS["RESUME"],
+            RPC_METHODS["UPDATE_CONFIG"],
+            RPC_METHODS["ARCHIVE_THREAD"],
+        ):
             return httpx.Response(200, json={})
         return httpx.Response(404)
 
@@ -133,7 +138,9 @@ def test_mcp_stdio_protocol_hygiene_tools_and_annotations(two_profiles_env: dict
         config_path=two_profiles_env["config"],
     )
     dispatcher = McpDispatcher(
-        pctx, client_factory=lambda ctx: _make_mock_bundle(ctx.codex_home, dot_name=f"Dot-{ctx.name}")
+        pctx,
+        tool_set="legacy",
+        client_factory=lambda ctx: _make_mock_bundle(ctx.codex_home, dot_name=f"Dot-{ctx.name}"),
     )
 
     stdin_lines = (
@@ -209,7 +216,9 @@ def test_http_gateway_security_mcp_and_openai_endpoints(two_profiles_env: dict[s
         config_path=two_profiles_env["config"],
     )
     dispatcher = McpDispatcher(
-        pctx, client_factory=lambda ctx: _make_mock_bundle(ctx.codex_home, dot_name=f"Dot-{ctx.name}")
+        pctx,
+        tool_set="legacy",
+        client_factory=lambda ctx: _make_mock_bundle(ctx.codex_home, dot_name=f"Dot-{ctx.name}"),
     )
 
     # Refuses to start with zero tokens by default.
@@ -227,6 +236,9 @@ def test_http_gateway_security_mcp_and_openai_endpoints(two_profiles_env: dict[s
         principals=principals,
         rate_limit_per_min=20,
         max_body_bytes=4096,
+        # The chat turns below run on the subagent plane (Codex credits): an explicit opt-in.
+        default_plane="subagent",
+        allow_codex_credits=True,
     )
     server = create_http_server(dispatcher, cfg)
     port = server.server_address[1]
@@ -376,7 +388,7 @@ def test_acp_stdio_initialize_session_prompt_and_streaming(tmp_path: Path) -> No
     home = tmp_path / "codex"
     write_auth_json(home)
     bundle = _make_mock_bundle(home, dot_name="AcpDot")
-    adapter = AcpAdapter(bundle.backend, bundle.asb, default_mode="subagent")
+    adapter = AcpAdapter(bundle.backend, bundle.asb, default_mode="subagent", allow_codex_credits=True)
 
     # Step 1: initialize + session/new directly to capture dynamic sessionId.
     init_res = adapter.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
@@ -508,6 +520,9 @@ def test_install_mcp_atomic_toml_and_launcher_shims(two_profiles_env: dict[str, 
     alpha_cfg = two_profiles_env["alpha"] / "config.toml"
     alpha_cfg.write_text('model = "gpt-5.3-codex"\n', encoding="utf-8")
 
+    from dot_bridge.profiles import discover_profiles
+
+    assert all(p.codex_home.is_relative_to(tmp_path) for p in discover_profiles(two_profiles_env["config"]))
     results = install_mcp_for_targets(
         all_profiles=True,
         config_path=two_profiles_env["config"],

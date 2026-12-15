@@ -1,0 +1,3980 @@
+# SPDX-License-Identifier: 0BSD
+"""Dot worker plane: one forked Dot worker thread per conversation key.
+
+A worker is a fork of an existing Dot-managed worker thread (originator `orbit_cca*`) through its
+first turn, with no environment. Turns on it are admitted on the Dot's quota, honour per-turn model
+and effort, and call client tools natively through UpdateConfig dynamic tools. The same session and
+turn machinery also drives a Prewarm thread (`origin="prewarm"`, Codex credits), which a pool refuses
+unless it was built with `allow_codex_credits=True` (the operator's explicit opt-in, see credits.py).
+
+Local state lives in `$CODEX_HOME/.dot_bridge/workers/`: a versioned registry keyed by the sha256 of
+the caller's key, and a cached source list. Thread ids are stored there (local operational state)
+and are shown elsewhere only as short hashes.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import functools
+import hashlib
+import json
+import logging
+import os
+import random
+import secrets
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from contextvars import copy_context
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from filelock import FileLock, Timeout
+from websockets.exceptions import WebSocketException
+
+from .analytics import _ensure_private_dir
+from .asb import (
+    CLOUD_BUILTIN_NAMESPACES,
+    DEFAULT_APPROVAL_POLICY,
+    DEFAULT_TURN_TIMEOUT_S,
+    NEVER_APPROVAL_POLICY,
+    TERMINAL_TURN_STATES,
+    TURN_AWAITING_TOOLS,
+    TURN_COMPLETED,
+    AsbInvalidArgumentError,
+    AsbTurnDriver,
+    ToolCall,
+    TurnEvent,
+    WorkerStartup,
+    _validate_context_window,
+    _validate_effort,
+    alias_tool_name,
+    auto_compact_limit,
+    classify_turn_error,
+    note_drift,
+    rejected_before_commit,
+    restore_drift,
+    retry_rpc,
+    startup_timeout,
+    take_drift,
+    transient_rpc,
+    unalias_tool_name,
+    worker_startup,
+)
+from .cloud_env import (
+    NONE,
+    EnvironmentSpec,
+    EnvService,
+    computer_environment,
+    remember_target,
+    validate_pc_root,
+    wait_stopped,
+)
+from .credits import require_codex_credits
+from .errors import (
+    CLOUD_ENV_BUSY_RETRY_S,
+    AsbRpcError,
+    AuthError,
+    BridgeError,
+    CloudEnvBusyError,
+    RegistryUnavailableError,
+    RpcUnavailableError,
+    ThreadNotFoundError,
+    ToolNotAdvertisedError,
+    UpstreamForbidden,
+    UsageLimitExceededError,
+    ValidationError,
+)
+from .fileio import atomic_replace
+from .registry import process as bridge_env
+from .sessions import _atomic_write_json
+from .upstream import request_deadline
+
+_log = logging.getLogger(__name__)
+
+# HTTP sessions, background capability probes and the provider can all have
+# different pools reading the same profile. Only actual scans change this state.
+_discovery_lock = threading.Lock()
+_discovery_warnings: dict[Path, tuple[str, ...]] = {}
+
+__all__ = [
+    "ORBIT_ORIGINATORS",
+    "DotWorkerLimitError",
+    "ToolCall",
+    "TurnEvent",
+    "TurnHandle",
+    "WorkerPool",
+    "WorkerSession",
+    "WorkerSource",
+    "WorkerUnavailable",
+    "map_tools",
+    "pool_options_from_env",
+    "short_hash",
+]
+
+ORBIT_ORIGINATORS: tuple[str, ...] = ("orbit_cca", "orbit_cca_web", "orbit_cca_desktop", "orbit_cca_mobile")
+ROUTE_DOT_WORKER = "dot_worker"
+ROUTE_CODEX_PREWARM = "codex_prewarm"
+# A Dot worker thread used in place, sharing history with the Dot's own worker (direct_source).
+ROUTE_DOT_WORKER_SHARED = "dot_worker_shared"
+# Creation strategies. Each is a `_strategy_<name>` method on WorkerPool; the pool tries its chain in order.
+KNOWN_STRATEGIES: tuple[str, ...] = ("prewarm_orbit", "fork", "fork_full", "direct_source", "worker_tool_create")
+# Direct worker creation via prewarm_orbit remains opt-in. Source seeding has its own policy.
+CREATION_STRATEGIES: tuple[str, ...] = ("fork", "fork_full", "direct_source", "worker_tool_create")
+# What the Dot quota admission rests on, per strategy, so an operator can see which label is load-bearing.
+BILLING_BASIS: dict[str, str] = {
+    "prewarm_orbit": "client_service_label",
+    "fork": "forked_dot_thread",
+    "fork_full": "forked_dot_thread",
+    "direct_source": "shared_dot_thread",
+    "prewarm": "codex_credits",
+}
+# prewarm_orbit labels (measured 2026-12-14): admission follows serviceName alone.
+ORBIT_SERVICE_NAME = "orbit_cca_desktop"
+ORBIT_CLIENT_METADATA: dict[str, str] = {"aeon_kind": "orbit"}
+AEON_ID_PATHS: tuple[tuple[str, ...], ...] = (("selection", "aeon_id"), ("profile", "id"), ("id",))
+STRATEGIES_ENV = "DOT_BRIDGE_WORKER_STRATEGIES"
+SUBAGENTS_ENV = "DOT_BRIDGE_WORKER_SUBAGENTS"
+SPARES_ENV = "DOT_BRIDGE_WORKER_SPARES"
+SUBAGENT_POLICIES: tuple[str, ...] = ("client", "worker")
+# No server setting disables the worker's built-in collaboration tools (measured 2026-12-14: agents.max_threads
+# and agents.max_depth must be > 0; guessed feature flags are accepted and ignored). `client` therefore applies
+# the server minimum and says so in the developer preamble.
+WORKSPACE_WRITE_SANDBOX_MODE = "SANDBOX_MODE_WORKSPACE_WRITE"
+# A turn whose first request is below this share of the previous turn's final context lost its history.
+CONTEXT_RESET_RATIO = 0.6
+
+SUBAGENT_LIMIT_CONFIG: dict[str, Any] = {"agents": {"max_threads": 1, "max_depth": 1}}
+SUBAGENT_CLIENT_PREAMBLE = (
+    "You run without a cloud environment. The client's tools are the only way to read or change files or to "
+    "run commands; never use built-in shell, exec, patch or environment tools. Never use the built-in "
+    "collaboration or multi-agent tools (spawn_agent, send_message, wait_agent, followup_task, list_agents, "
+    "interrupt_agent). Delegate only through a delegation tool the client provides; otherwise do the work yourself."
+)
+MAX_SPARES = 4
+TURN_REDUNDANCY_ENV = "DOT_BRIDGE_WORKER_TURN_REDUNDANCY"
+ORIGINS: dict[str, str] = {"fork": ROUTE_DOT_WORKER, "prewarm": ROUTE_CODEX_PREWARM}
+REGISTRY_SCHEMA_VERSION = 1
+SOURCE_TTL_S = 600.0
+SEED_TIMEOUT_S = 90.0
+FORK_QUEUE_TIMEOUT_S = 90.0
+FORK_BACKOFF_S = (0.5, 1.5)
+SEED_RETRY_S = 300.0
+SEED_TASK = "Reply only READY. Do not use tools, read files, or take any other action."
+SOURCE_PAGE_LIMIT = 50  # the /tbo threads endpoint caps a page at 50
+MAX_SOURCE_PAGES = 10
+# ListTurns pages read to find a source's true first turn (ListTurnsRequest has cursor and sort_direction).
+TURN_PAGE_LIMIT = 100
+MAX_TURN_PAGES = 20
+# A fork through the first turn inherits exactly that turn; more means lastTurnId was not honoured.
+MAX_INHERITED_TURNS = 1
+# UpdateConfig attempts on a retryable error before the per-turn alternative is used.
+UPDATE_CONFIG_ATTEMPTS = 3
+UPDATE_CONFIG_BACKOFF_S = 0.5
+# Admission: sessions awaiting a client tool do not count against max_workers, so a main agent paused on
+# its sub-agents never blocks them. Live threads (paused ones included) stay under this multiple.
+HARD_CAP_FACTOR = 2
+# Janitor: rows of dead owners unused this long are archived; a managed row sooner (it holds the
+# account's one container slot). At most JANITOR_MAX_ARCHIVES archive RPCs per pass.
+JANITOR_IDLE_S = 86400.0
+JANITOR_MANAGED_IDLE_S = 1800.0
+JANITOR_INTERVAL_S = 600.0
+JANITOR_MAX_ARCHIVES = 8
+CLOSE_CONCURRENCY = 8
+MAX_FORK_SOURCES = 3
+DISCOVERY_CONCURRENCY = 8
+ARCHIVED_ROW_RETENTION_S = 86400.0
+# Root Dot threads; never forkable as workers.
+ROOT_THREAD_SOURCES: frozenset[str] = frozenset({"aeon"})
+# Server wording for a fork of a thread that still has an external environment attached.
+ENVIRONMENT_REFUSAL = "forking a thread with an external environment is not supported"
+CUSTOM_TOOL_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"input": {"type": "string"}},
+    "required": ["input"],
+}
+MAX_CUSTOM_FORMAT_CHARS = 4000
+ACTIVE_STATES = ("active", "idle")
+# Rows that may still hold the account's one managed container session.
+CONTAINER_HOLDING_STATES = ("active", "idle", "archive_failed", "archiving")
+# Seconds `workers close` and agent_close wait for ReadEnvironmentStatuses to report the container stopped
+# (measured: about 30 s after archiving).
+CONTAINER_STOP_WAIT_S = 90.0
+# The account's container slot stays taken for a while after a container reports stopped.
+CONTAINER_COOLDOWN_S = 90.0
+
+
+class WorkerUnavailable(BridgeError):
+    """No Dot worker could be created. `details["reasons"]` lists one short reason per attempt."""
+
+    code = "worker_unavailable"
+
+    def __init__(self, message: str, reasons: list[str]) -> None:
+        super().__init__(message, details={"reasons": list(reasons)})
+        self.reasons = list(reasons)
+
+
+class StrategyFailed(BridgeError):
+    """A creation strategy did not produce a thread; the pool moves on to the next one."""
+
+    code = "strategy_failed"
+
+    def __init__(self, message: str, *, code: str, reasons: list[str] | None = None, outcome: str = "failed") -> None:
+        super().__init__(message, code=code)
+        self.reasons = list(reasons or [])
+        self.outcome = outcome
+
+
+@dataclass(frozen=True)
+class ClientToolPolicy:
+    """Codex's execution context for a single provider turn with no attached environment."""
+
+    sandbox: str
+    network: bool
+    never: bool
+
+    def sandbox_policy(self) -> dict[str, Any]:
+        if self.sandbox == "danger-full-access":
+            return {"danger_full_access": {}}
+        kind = "workspace_write" if self.sandbox == "workspace-write" else "read_only"
+        return {kind: {"network_access": self.network}}
+
+
+@dataclass(frozen=True)
+class CreateRequest:
+    model: str
+    context_window: int | None
+    specs: list[dict[str, Any]]
+    developer_instructions: str | None
+    base_instructions: str | None = None
+    environment: EnvironmentSpec = NONE
+
+
+@dataclass(frozen=True)
+class Created:
+    thread_id: str
+    strategy: str
+    source_originator: str | None
+    isolation: str = "isolated"
+    archive_on_release: bool = True
+    tools_applied: bool = False
+    subagents: dict[str, Any] = field(default_factory=dict)
+    # How tools and instructions reached the thread: update_config, update_config_retry,
+    # per_turn_instructions (UpdateConfig unavailable, no client tools) or creation (Prewarm).
+    config_path: str | None = None
+    # Turns the fork inherited from its source at fork time (verified by ListTurns); None when unverified.
+    # Reported as `fork_inherited_turns`: fixed for the worker's life, not a count of its own turns.
+    inherited_turns: int | None = None
+    fork_history: str | None = None
+    # The fork's thread-level reasoningEffort (ReadThread at creation). A turn that asks for this effort
+    # gets no configurationUpdate, so it is the evidence for that effort.
+    thread_effort: str | None = None
+    # Which environment config a managed fork was created on: {source, config, name?, detail?}.
+    environment_config: dict[str, Any] | None = None
+
+
+def fork_seed_policy(value: str | None = None) -> str:
+    policy = (value or bridge_env.get("DOT_BRIDGE_FORK_SEED") or "auto").strip().lower()
+    if policy not in ("auto", "room", "prewarm", "off"):
+        raise ValidationError("fork_seed must be auto, room, prewarm or off.")
+    return policy
+
+
+def pool_options_from_env(
+    environ: dict[str, str] | None = None,
+    *,
+    strategies: list[str] | tuple[str, ...] | None = None,
+    spares: int | None = None,
+) -> dict[str, Any]:
+    """Operator settings. Explicit `strategies` (CLI) win over the environment's comma list; listing
+    direct_source or prewarm_orbit is the only way to enable either."""
+    env = bridge_env if environ is None else environ
+    out: dict[str, Any] = {}
+    raw = (env.get(STRATEGIES_ENV) or "").strip()
+    names = tuple(strategies) if strategies else tuple(n.strip() for n in raw.split(",") if n.strip())
+    if names:
+        out["strategies"] = names
+        out["allow_direct_source"] = "direct_source" in names
+    if (env.get(TURN_REDUNDANCY_ENV) or "").strip() == "1":
+        out["turn_redundancy"] = True
+    policy = (env.get(SUBAGENTS_ENV) or "").strip()
+    if policy:
+        out["subagents"] = policy
+    spares_override = spares
+    spares = (env.get(SPARES_ENV) or "").strip()
+    if spares:
+        if not spares.isdigit():
+            raise ValidationError(f"{SPARES_ENV} must be a whole number.")
+        out["spares"] = int(spares)
+    if spares_override is not None:
+        out["spares"] = spares_override
+    return out
+
+
+class DotWorkerLimitError(UsageLimitExceededError):
+    """The Dot refused a worker turn for quota. Subclass of UsageLimitExceededError on purpose."""
+
+    code = "dot_worker_limit"
+
+
+def short_hash(value: str, length: int = 12) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:length]
+
+
+def key_hash(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def _iso(ts: float) -> str:
+    return dt.datetime.fromtimestamp(ts, dt.UTC).isoformat().replace("+00:00", "Z")
+
+
+def _effort_of(thread: Any) -> str | None:
+    """A thread's own reasoning effort (`reasoningEffort`, proto enum or plain), lowercased; else None."""
+    if not isinstance(thread, dict):
+        return None
+    for key in ("reasoningEffort", "reasoning_effort", "effort"):
+        value = thread.get(key)
+        if isinstance(value, str) and value.strip():
+            text = value.strip().lower().removeprefix("reasoning_effort_")
+            if text and text not in ("unspecified", "none") and all(c.isalnum() or c in "_-" for c in text):
+                return text
+    return None
+
+
+# Skills the dot-bridge cloud worker config installs (cloud_worker/README.md). A forked worker's own skill
+# list comes from its source thread, so it is told where they are.
+MANAGED_SKILL_PATHS = ("~/.agents/skills/cloud-worker-ops/SKILL.md", "~/.agents/skills/tailbridge/SKILL.md")
+
+
+@functools.lru_cache(maxsize=1)
+def managed_setup_note() -> str:
+    """The start skill of the dot-bridge cloud worker config plus where its skills are, for the preamble."""
+    from .cloud_worker_env import start_skill_text
+
+    try:
+        start = start_skill_text().strip()
+    except Exception:  # An installed copy may ship without cloud_worker/: the paths still help.
+        start = "Run `cw-session-start` once at the start of the task and read /workspace/AGENTS.md."
+    return (
+        "This container comes from the operator's dot-bridge cloud worker environment. Its start "
+        "instructions:\n\n"
+        + start
+        + "\n\nSkills installed in the container (read the file with your shell when the task needs it): "
+        + ", ".join(MANAGED_SKILL_PATHS)
+        + ". Machine notes: /workspace/AGENTS.md."
+    )
+
+
+def _parse_iso(value: Any) -> float | None:
+    """Epoch seconds of a stored ISO stamp. A stamp without a zone is UTC, as every writer here emits."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed.timestamp()
+
+
+def _turn_sort_key(turn: dict[str, Any]) -> tuple[int, float, str]:
+    """Order turns by start time: an int64 (number or digit string) or an ISO stamp; unknown sorts last."""
+    raw = turn.get("startedAt", turn.get("started_at"))
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return (0, float(raw), "")
+    if isinstance(raw, str) and raw.strip().lstrip("-").isdigit():
+        return (0, float(raw.strip()), "")
+    parsed = _parse_iso(raw)
+    if parsed is not None:
+        return (0, parsed, "")
+    return (1, 0.0, str(raw or ""))
+
+
+def _config_path(attempts: int) -> str:
+    return "update_config" if attempts <= 1 else "update_config_retry"
+
+
+def _turn_values(res: dict[str, Any]) -> list[dict[str, Any]]:
+    data = res.get("data")
+    turns = data.get("values") if isinstance(data, dict) else res.get("turns")
+    return [t for t in turns or [] if isinstance(t, dict) and isinstance(t.get("id"), str)]
+
+
+# --- tool mapping ---
+
+
+def _function_spec(name: str, description: str, schema: Any) -> dict[str, Any]:
+    if not isinstance(schema, dict):
+        schema = {"type": "object", "properties": {}}
+    return {"function": {"name": name, "description": description, "inputSchema": schema}}
+
+
+def _custom_description(tool: dict[str, Any]) -> str:
+    text = str(tool.get("description") or "")
+    fmt = tool.get("format")
+    note = "Pass the raw tool input as the `input` string."
+    if isinstance(fmt, dict) and fmt.get("type") == "grammar" and isinstance(fmt.get("definition"), str):
+        syntax = fmt.get("syntax") or "grammar"
+        note += f" It must match this {syntax}:\n" + fmt["definition"][:MAX_CUSTOM_FORMAT_CHARS]
+    return (text + "\n\n" + note).strip()
+
+
+def map_tools(
+    tools: list[dict[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str | None], tuple[str, str | None, str]], list[str]]:
+    """Map Responses-style tool specs to DynamicToolSpec wrappers.
+
+    Returns (specs, meta, skipped) where meta maps (server name, server namespace) to
+    (client name, client namespace, kind) and skipped lists unsupported tool types.
+    """
+    specs: list[dict[str, Any]] = []
+    meta: dict[tuple[str, str | None], tuple[str, str | None, str]] = {}
+    skipped: list[str] = []
+
+    def one(tool: dict[str, Any], namespace: str | None, server_ns: str | None) -> dict[str, Any] | None:
+        kind = tool.get("type")
+        if kind not in ("function", "custom"):
+            skipped.append(str(kind))
+            return None
+        if kind == "function" and isinstance(tool.get("function"), dict):
+            tool = {"type": "function", **tool["function"]}
+        name = tool.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValidationError("Every tool needs a name.")
+        if kind == "function":
+            server_name = name if server_ns else alias_tool_name(name)
+            meta[(server_name, server_ns)] = (name, namespace, "function")
+            return _function_spec(server_name, str(tool.get("description") or ""), tool.get("parameters"))
+        server_name = name if server_ns else alias_tool_name(name)
+        meta[(server_name, server_ns)] = (name, namespace, "custom")
+        return _function_spec(server_name, _custom_description(tool), dict(CUSTOM_TOOL_INPUT_SCHEMA))
+
+    def order(tool):
+        if not isinstance(tool, dict):
+            raise ValidationError("Each tool must be an object.")
+        function = tool.get("function")
+        name = function.get("name") if isinstance(function, dict) else tool.get("name")
+        kind = str(tool.get("type"))
+        return ({"function": 0, "custom": 1, "namespace": 2}.get(kind, 3), kind, str(name))
+
+    for tool in sorted(tools or [], key=order):
+        if tool.get("type") == "namespace":
+            ns = tool.get("name")
+            if not isinstance(ns, str) or not ns.strip():
+                raise ValidationError("A namespace tool needs a name.")
+            server_ns = "local__" + ns if ns in CLOUD_BUILTIN_NAMESPACES else ns
+            inner = [one(t, ns, server_ns) for t in sorted(tool.get("tools") or [], key=order)]
+            values = [spec for spec in inner if spec is not None]
+            if values:
+                specs.append(
+                    {
+                        "namespace": {
+                            "name": server_ns,
+                            "description": str(tool.get("description") or ""),
+                            "tools": {"values": values},
+                        }
+                    }
+                )
+            continue
+        spec = one(tool, None, None)
+        if spec is not None:
+            specs.append(spec)
+    return specs, meta, skipped
+
+
+def tools_fingerprint(
+    specs: list[dict[str, Any]], developer_instructions: str | None, environment: str = "none"
+) -> str:
+    payload: dict[str, Any] = {"tools": specs, "instructions": developer_instructions or ""}
+    if environment != "none":
+        payload["environment"] = environment
+    blob = json.dumps(payload, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+# --- sources ---
+
+
+@dataclass
+class WorkerSource:
+    thread_id: str
+    originator: str
+    turn_count: int
+    first_turn_id: str | None
+    archived: bool = False
+    prewarm_seed: bool = False
+
+    def to_dict(self, *, show_ids: bool = False) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "thread": self.thread_id if show_ids else short_hash(self.thread_id),
+            "originator": self.originator,
+            "turn_count": self.turn_count,
+        }
+        if show_ids and self.first_turn_id:
+            out["first_turn"] = self.first_turn_id
+        return out
+
+
+def _thread_id_of(res: dict[str, Any]) -> str:
+    thread = res.get("thread") if isinstance(res.get("thread"), dict) else {}
+    tid = thread.get("id") or res.get("threadId")
+    return tid if isinstance(tid, str) else ""
+
+
+def _environment_refused(exc: AsbRpcError) -> bool:
+    # Only choose an alternate request shape after an independently confirmed rejection.
+    return (
+        exc.__cause__ is None
+        and exc.status_code in (None, 200, 400)
+        and exc.rpc_code in (None, 3, "3", "INVALID_ARGUMENT")
+        and str(exc).lower().strip().rstrip(".").endswith(ENVIRONMENT_REFUSAL)
+    )
+
+
+def _unknown_creation(message):
+    startup = worker_startup.get()
+    if startup:
+        startup.thread_created, startup.archive = None, "unknown"
+    return BridgeError(message, code="worker_unavailable")
+
+
+# --- registry ---
+
+
+class _CorruptRegistry(ValueError):
+    pass
+
+
+def _parse_registry(text: str) -> dict[str, dict[str, Any]]:
+    """Rows of a registry document. Raises _CorruptRegistry for damage, BridgeError for a schema this
+    code does not know (a newer writer's file is never overwritten or quarantined)."""
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise _CorruptRegistry("not JSON") from exc
+    if not isinstance(data, dict):
+        raise _CorruptRegistry("not an object")
+    if data.get("schema_version") != REGISTRY_SCHEMA_VERSION:
+        if isinstance(data.get("schema_version"), int):
+            raise BridgeError("Unsupported worker registry version.", code="invalid_registry")
+        raise _CorruptRegistry("no schema_version")
+    rows = data.get("workers")
+    if not isinstance(rows, dict) or not all(isinstance(v, dict) for v in rows.values()):
+        raise _CorruptRegistry("malformed workers table")
+    return rows
+
+
+class WorkerRegistry:
+    """`registry.json` with a schema version, written atomically under a file lock.
+
+    Every save also writes `registry.json.bak` (the last good copy). A damaged registry is moved
+    aside to `registry.corrupt-<stamp>.json` and the backup is loaded, loudly (warning log and
+    `recovered`); with no usable backup the load fails with `invalid_registry`.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.path = root / "registry.json"
+        self.backup = root / "registry.json.bak"
+        self.lock = FileLock(str(root / "registry.lock"), timeout=10)
+        self.recovered: list[dict[str, Any]] = []
+
+    def load(self) -> dict[str, dict[str, Any]]:
+        """Callers hold `lock` (recovery rewrites the file)."""
+        if not self.path.exists():
+            return {}
+        try:
+            return _parse_registry(self.path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise BridgeError("Unreadable worker registry. Preserve it for recovery.", code="invalid_registry") from exc
+        except _CorruptRegistry as exc:
+            return self._recover(str(exc))
+
+    def _recover(self, reason: str) -> dict[str, dict[str, Any]]:
+        try:
+            rows = _parse_registry(self.backup.read_text(encoding="utf-8"))
+        except (OSError, _CorruptRegistry, BridgeError) as exc:
+            raise BridgeError(
+                f"Worker registry is damaged ({reason}) and has no usable backup. Preserve it for recovery.",
+                code="invalid_registry",
+            ) from exc
+        stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        quarantine = self.root / f"registry.corrupt-{stamp}.json"
+        atomic_replace(self.path, quarantine)
+        self.save(rows)
+        event = {"at": _iso(time.time()), "reason": reason, "quarantined": quarantine.name, "rows": len(rows)}
+        self.recovered.append(event)
+        _log.warning(
+            "worker registry damaged (%s): moved to %s, restored %d rows from the last good backup",
+            reason,
+            quarantine.name,
+            len(rows),
+        )
+        return rows
+
+    def save(self, rows: dict[str, dict[str, Any]]) -> None:
+        payload = {"schema_version": REGISTRY_SCHEMA_VERSION, "workers": rows}
+        _atomic_write_json(self.path, payload)
+        # The primary is the commit point. Never compensate a committed fork or spare transfer.
+        try:
+            _atomic_write_json(self.backup, payload)
+        except OSError:
+            _log.warning("Worker registry committed but backup refresh failed. The next save will retry.")
+            try:
+                self.backup.unlink(missing_ok=True)
+            except OSError:
+                _log.warning("Could not remove the stale registry backup.")
+
+    def update(self, khash: str, fn: Callable[[dict[str, Any] | None], dict[str, Any] | None]) -> dict[str, Any] | None:
+        try:
+            self.lock.acquire()
+        except Timeout as exc:
+            raise RegistryUnavailableError(
+                "The worker registry is locked by another process; retry shortly.", code="registry_busy"
+            ) from exc
+        try:
+            rows = self.load()
+            row = fn(rows.get(khash))
+            if row is None:
+                rows.pop(khash, None)
+            else:
+                rows[khash] = row
+            self.save(rows)
+            return row
+        finally:
+            self.lock.release()
+
+
+# --- sessions and turns ---
+
+
+class TurnHandle:
+    """A running turn. Events are resumable across calls; tool outputs may come from any thread."""
+
+    def __init__(self, session: WorkerSession, driver: AsbTurnDriver) -> None:
+        self.session = session
+        self._driver = driver
+
+    @property
+    def status(self) -> str:
+        return self._driver.status
+
+    @property
+    def turn_id(self) -> str | None:
+        return self._driver.turn_id
+
+    @property
+    def text(self) -> str:
+        return self._driver.text
+
+    @property
+    def text_complete(self) -> bool:
+        return self._driver.text_complete
+
+    @property
+    def partial_text(self) -> str:
+        return getattr(self._driver, "partial_text", "") or self._driver.text
+
+    @property
+    def usage(self) -> dict[str, Any]:
+        return dict(self._driver.usage)
+
+    @property
+    def signals(self) -> dict[str, Any]:
+        return dict(self._driver.signals)
+
+    @property
+    def error_code(self) -> str | None:
+        return self.session._map_code(self._driver.error_code)
+
+    @property
+    def error_message(self) -> str | None:
+        return self._driver.error_message
+
+    @property
+    def upstream_error(self):
+        return self._driver.upstream_error
+
+    @property
+    def run_ms(self) -> int:
+        return self._driver.run_ms
+
+    @property
+    def first_event_ms(self) -> int | None:
+        return self._driver.first_event_ms
+
+    @property
+    def first_output_ms(self) -> int | None:
+        return self._driver.first_output_ms
+
+    def events(self, *, timeout: float | None = None) -> Iterator[TurnEvent]:
+        for event in self._driver.events(timeout=timeout):
+            if event.kind == "subAgentActivity" and self.session.subagents.get("policy") == "client":
+                event = dataclasses.replace(event, data={**event.data, "policy_violation": "cloud_subagent"})
+            if event.type == "failed" and event.code:
+                mapped = self.session._map_code(event.code)
+                if mapped != event.code:
+                    event = dataclasses.replace(event, code=mapped)
+            yield event
+
+    def pending_tool_calls(self) -> list[ToolCall]:
+        return self._driver.pending_tool_calls()
+
+    def submit_tool_output(self, request_id: str, output: str, *, success: bool = True) -> None:
+        self._driver.submit_tool_output(request_id, output, success=success)
+
+    def interrupt(self) -> None:
+        self._driver.interrupt("interrupted")
+
+    def wait(self, timeout: float | None = None) -> str:
+        return self._driver.wait(timeout)
+
+
+class WorkerSession:
+    """One bound worker thread. At most one turn runs at a time."""
+
+    def __init__(
+        self,
+        pool: WorkerPool,
+        *,
+        key: str,
+        thread_id: str,
+        generation: int,
+        origin: str,
+        source_originator: str | None,
+        requested: dict[str, Any],
+        confirmed: dict[str, Any],
+        tool_meta: dict[tuple[str, str | None], tuple[str, str | None, str]],
+        fingerprint: str,
+        strategy: str = "fork",
+        isolation: str = "isolated",
+        archive_on_release: bool = True,
+        developer_instructions: str | None = None,
+        subagents: dict[str, Any] | None = None,
+        environment: EnvironmentSpec = NONE,
+    ) -> None:
+        self.pool = pool
+        self.key = key
+        self.key_hash = key_hash(key)
+        self.thread_id = thread_id
+        self.generation = generation
+        self.origin = origin
+        self.route = ROUTE_DOT_WORKER_SHARED if isolation == "shared" else ORIGINS[origin]
+        self.strategy = strategy
+        self.isolation = isolation
+        self.archive_on_release = archive_on_release
+        self.source_originator = source_originator
+        self.requested = requested
+        self.confirmed = confirmed
+        self.confirmed.setdefault("route", self.route)
+        self.confirmed.setdefault("isolation", isolation)
+        self.subagents = dict(subagents or confirmed.get("subagents") or {})
+        if self.subagents:
+            self.confirmed["subagents"] = dict(self.subagents)
+        # Effort the server last confirmed; a configurationUpdate is emitted only when it changes.
+        self.effective_effort: str | None = confirmed.get("effort") if confirmed.get("effort_evidence") else None
+        self.environment = environment
+        # Kept in memory only (environment ids are never persisted); resolved per process.
+        self.pc_environment_id: str | None = None
+        # A shared thread's instructions travel per turn; an isolated one keeps them via UpdateConfig.
+        self.turn_instructions = developer_instructions if isolation == "shared" else None
+        # Client instructions of an environment worker; its preamble is rebuilt per turn (writes, network).
+        self.client_instructions = developer_instructions
+        self.tool_meta = tool_meta
+        self.fingerprint = fingerprint
+        # Reported on every turn: how tools/instructions were applied, and the turns the fork inherited
+        # from its source when it was created (fixed for the worker's life; older rows say inherited_turns).
+        self.config_path: str | None = confirmed.get("config_path")
+        self.inherited_turns: int | None = confirmed.get("fork_inherited_turns", confirmed.get("inherited_turns"))
+        self.confirmed.pop("inherited_turns", None)
+        if self.inherited_turns is not None:
+            self.confirmed["fork_inherited_turns"] = self.inherited_turns
+        self.thread_effort: str | None = confirmed.get("thread_effort")
+        self.environment_config: dict[str, Any] | None = confirmed.get("environment_config")
+        # The previous turn's context report (compactions, context_tokens) for reset detection.
+        self.last_context: dict[str, Any] | None = (
+            confirmed.get("context") if isinstance(confirmed.get("context"), dict) else None
+        )
+        # In-process recency (monotonic): LRU eviction must not follow a wall-clock step.
+        self.last_used = pool.monotonic()
+        self._lock = threading.Lock()
+        self._turn: TurnHandle | None = None
+        self._usage_baseline = None
+
+    @property
+    def busy(self) -> bool:
+        with self._lock:
+            return self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES
+
+    @property
+    def awaiting_tools(self) -> bool:
+        """The turn is paused on client tool calls: the server does no work for it meanwhile."""
+        with self._lock:
+            return self._turn is not None and self._turn.status == TURN_AWAITING_TOOLS
+
+    def settings(self) -> dict[str, Any]:
+        return {
+            "requested": dict(self.requested),
+            "confirmed": dict(self.confirmed),
+            "route": self.route,
+            "environment": self.environment.to_dict(),
+        }
+
+    def container_status(self) -> dict[str, Any] | None:
+        """The managed container's registry status and phase (measured: `starting`/connecting while it
+        provisions, `running`/connected once ready), or None for a worker without one."""
+        if self.environment.mode != "managed":
+            return None
+        env_id = self.pool._container_env_id(self)
+        if env_id is None:
+            return {"status": "not_attached", "phase": None}
+        try:
+            return EnvService(self.pool.asb).status(env_id)
+        except BridgeError as exc:
+            if exc.code == "cloud_env_offline":
+                return {"status": "connecting", "phase": "starting", "retry_after_s": 5}
+            return {"status": "unreadable", "phase": None, "error": exc.code}
+
+    def upload_files(
+        self,
+        files: list[Any],
+        *,
+        timeout_s: float,
+        marker: bool = True,
+        cancel_event: threading.Event | None = None,
+        poll_s: float = 3.0,
+    ) -> dict[str, Any]:
+        """Write input files into the managed container under /workspace (EnvironmentService WriteFile),
+        then the ready marker listing them. On a first turn the container appears only once the turn
+        starts, so this waits (up to `timeout_s`) for it to be attached, connected and running."""
+        from .input_files import MANAGED_ROOT, READY_MARKER, marker_text
+
+        if self.environment.mode != "managed":
+            raise ValidationError("Input files are uploaded only to a managed container.")
+        svc = EnvService(self.pool.asb)
+        started = time.monotonic()
+        deadline = started + timeout_s
+
+        def remaining(cap: float) -> float:
+            if cancel_event is not None and cancel_event.is_set():
+                raise BridgeError("The upload was cancelled.", code="cancelled")
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise BridgeError("Input upload deadline exceeded.", code="input_upload_failed")
+            return min(left, cap)
+
+        env_id: str | None = None
+        while True:
+            remaining(poll_s)
+            env_id = env_id or self.pool._managed_target(self)
+            if env_id is not None:
+                try:
+                    st = svc.status(env_id, timeout=remaining(30))
+                except BridgeError:
+                    st = {}
+                if st.get("status") == "connected" and st.get("phase") in (None, "running"):
+                    break
+            if time.monotonic() >= deadline:
+                raise BridgeError(
+                    "The container did not come up in time for the input files.", code="input_upload_failed"
+                )
+            if cancel_event is not None:
+                cancel_event.wait(remaining(poll_s))
+            else:
+                time.sleep(remaining(poll_s))
+        try:
+            folders = sorted({MANAGED_ROOT + "/" + f.path.rsplit("/", 1)[0] for f in files if "/" in f.path})
+            if folders:
+                result = svc.execute(
+                    env_id,
+                    ["mkdir", "-p", *folders],
+                    cwd=MANAGED_ROOT,
+                    timeout_ms=max(1, int(remaining(30) * 1000)),
+                    rpc_timeout=remaining(60),
+                )
+                if result["exit_code"] != 0:
+                    raise BridgeError("Cannot create input folders.", code="input_upload_failed")
+            for f in files:
+                svc.write_file(env_id, f"{MANAGED_ROOT}/{f.path}", f.data, timeout=remaining(300))
+            if marker:
+                svc.write_file(env_id, f"{MANAGED_ROOT}/{READY_MARKER}", marker_text(files), timeout=remaining(300))
+        except BridgeError as exc:
+            if marker:
+                try:
+                    svc.write_file(
+                        env_id, f"{MANAGED_ROOT}/{READY_MARKER}", marker_text(files, exc.code), timeout=remaining(30)
+                    )
+                except BridgeError:
+                    pass
+            raise BridgeError(
+                "The input files could not be written into the container.",
+                code="input_upload_failed",
+                details={"cause": exc.code},
+            ) from exc
+        return {
+            "delivery": "managed_upload",
+            "count": len(files),
+            "bytes": sum(len(f.data) for f in files),
+            "seconds": round(time.monotonic() - started, 1),
+        }
+
+    def _turn_fields(self, client_policy: ClientToolPolicy | None = None) -> dict[str, Any]:
+        """Per-turn AddUserMessage fields: the context window (re-asserted every turn, see
+        TOOL-57 anomaly b), the environment's sandbox policy and, for pc_readonly, the PC itself."""
+        fields: dict[str, Any] = {}
+        window = self.requested.get("context_window")
+        if self.origin == "fork" and self.isolation == "isolated" and isinstance(window, int):
+            # The auto-compact limit goes with the window: left alone it stays the model's default (sized
+            # for the default window), so a tool loop on a smaller window overshoots it and the server
+            # compacts late, from far beyond the window (QA round 3: 190k on a 128k window, then the
+            # worker's next turn had lost its whole conversation).
+            config: dict[str, Any] = {
+                "model_context_window": window,
+                "model_auto_compact_token_limit": auto_compact_limit(window),
+            }
+            if self.subagents.get("mechanism") == "preamble+agents_limit":
+                config.update(SUBAGENT_LIMIT_CONFIG)
+            fields["config"] = config
+        env = self.environment
+        if not env.own_tools:
+            # Only the isolated client-tool path has no worker filesystem. Reassert
+            # the empty environment alongside the policy, even on a reused fork.
+            if client_policy and self.isolation == "isolated" and self.tool_meta:
+                fields["environments"] = []
+                fields["developer_instructions"] = self.pool.effective_instructions(self.client_instructions)
+                fields["sandbox_policy"] = client_policy.sandbox_policy()
+                fields["approval_policy"] = NEVER_APPROVAL_POLICY if client_policy.never else DEFAULT_APPROVAL_POLICY
+                fields["allow_danger_sandbox"] = client_policy.never or client_policy.sandbox == "danger-full-access"
+            return fields
+        fields["sandbox_policy"] = env.sandbox_policy()
+        fields["developer_instructions"] = self.pool.effective_instructions(
+            self.client_instructions, env, setup=self.environment_config
+        )
+        if env.mode == "pc_readonly":
+            # The worker reads only the operator's selected root (never the home folder by default).
+            root = validate_pc_root(env.pc_cwd)
+            if self.pc_environment_id is None:
+                self.pc_environment_id = computer_environment(self.pool.backend, "user")
+                _log.warning(
+                    "pc_readonly worker %s: a remote model reads files on THIS PC under the selected root",
+                    short_hash(self.thread_id, 8),
+                )
+            fields["environments"] = [{"existing": {"environment_id": self.pc_environment_id, "cwd": root}}]
+        return fields
+
+    def _map_code(self, code: str | None) -> str | None:
+        if code == "usage_limit_exceeded" and self.route in (ROUTE_DOT_WORKER, ROUTE_DOT_WORKER_SHARED):
+            return DotWorkerLimitError.code
+        return code
+
+    def _resolve_tool(self, raw_name: str, namespace: str | None) -> tuple[str, str | None, str]:
+        """Map a worker tool call to the client tool it names. Only (name, namespace) pairs advertised in
+        this worker's current tool list resolve; anything else is refused (ToolNotAdvertisedError) and
+        answered to the worker, never forwarded: a client may dispatch by name from a wider registry."""
+        found = self.tool_meta.get((raw_name, namespace))
+        if found is not None:
+            return found
+        if namespace is None:
+            # The server dropped the namespace: accept only an unambiguous advertised name, and count it.
+            named = [meta for (name, _ns), meta in self.tool_meta.items() if name == raw_name]
+            if len(named) == 1:
+                note_drift("toolCallNamespace", ["missing"], home=self.pool.home)
+                return named[0]
+        raise ToolNotAdvertisedError(
+            f"Tool {unalias_tool_name(raw_name)!r}"
+            + (f" in namespace {namespace!r}" if namespace else "")
+            + " was not offered in this request; use only the tools you were given."
+        )
+
+    def binding(self) -> dict[str, Any]:
+        return {
+            "generation": self.generation,
+            "key_hash": self.key_hash[:12],
+            "thread_hash": short_hash(self.thread_id, 32),
+        }
+
+    def matches_binding(self, expected: dict[str, Any]) -> bool:
+        current = self.binding()
+        return all(expected.get(k, v) == v for k, v in current.items())
+
+    def _mark_provisioning(self, possible: bool) -> bool:
+        """Persist possible first dispatch before sending, even if admission loses its reply."""
+        changed = False
+
+        def mark(row):
+            nonlocal changed
+            if (
+                not row
+                or row.get("thread_id") != self.thread_id
+                or row.get("generation") != self.generation
+                or row.get("owner") != self.pool.owner
+                or row.get("status") not in ACTIVE_STATES
+            ):
+                raise BridgeError("Managed worker changed before dispatch.", code="worker_lost")
+            if row.get("provisioning_possible") is False or not possible:
+                row["provisioning_possible"] = possible
+                changed = True
+            return row
+
+        self.pool.registry.update(self.key_hash, mark)
+        return changed
+
+    def start_turn(
+        self,
+        text: str,
+        *,
+        model: str,
+        effort: str | None,
+        client_policy: ClientToolPolicy | None = None,
+        developer_instructions: str | None = None,
+        output_schema: dict[str, Any] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> TurnHandle:
+        if not isinstance(model, str) or not model.strip():
+            raise ValidationError("model is required.")
+        norm_effort = _validate_effort(effort) if effort is not None else None
+        driver = AsbTurnDriver(
+            self.pool.asb,
+            self.thread_id,
+            drift_home=self.pool.home,
+            tool_resolver=self._resolve_tool,
+            tool_deadline_s=self.pool.tool_deadline_s,
+            turn_timeout_s=self.pool.turn_timeout_s,
+            on_finish=self._on_finish,
+        )
+        handle = TurnHandle(self, driver)
+        with self._lock:
+            if self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES:
+                raise BridgeError("A turn is already running on this worker.", code="busy")
+            if self.pool._released(self):
+                raise BridgeError("Worker was released.", code="worker_released")
+            fields = self._turn_fields(client_policy)
+            if self.pool._released(self):
+                raise BridgeError("Worker released during preflight.", code="worker_released")
+            if self._usage_baseline is not None:
+                driver.meter.baseline = dict(self._usage_baseline)
+            self._turn = handle
+        self.requested.update(model=model.strip(), effort=norm_effort)
+        self.last_used = self.pool.monotonic()
+        redundancy: dict[str, Any] = {}
+        if self.pool.turn_redundancy and self.route != ROUTE_CODEX_PREWARM:
+            redundancy = {
+                "turn_context": {
+                    "originator": self.source_originator or ORBIT_SERVICE_NAME,
+                    "modelSlug": model.strip(),
+                },
+                "mode": "start_if_idle",
+            }
+        try:
+            if developer_instructions or self.turn_instructions:
+                fields["developer_instructions"] = developer_instructions or self.turn_instructions
+            first_dispatch = self.environment.mode == "managed" and self._mark_provisioning(True)
+            try:
+                driver.start(
+                    text,
+                    model=model.strip(),
+                    effort=norm_effort,
+                    output_schema=output_schema,
+                    resume=True,
+                    cancel_event=cancel_event,
+                    **fields,
+                    **redundancy,
+                )
+            except BaseException as exc:
+                startup = worker_startup.get()
+                if first_dispatch and (rejected_before_commit(exc) or (startup and startup.submission == "rejected")):
+                    self._mark_provisioning(False)
+                raise
+        except UsageLimitExceededError as exc:
+            self.pool._record(self, status="idle")
+            if self.route != ROUTE_CODEX_PREWARM and not isinstance(exc, DotWorkerLimitError):
+                raise DotWorkerLimitError(
+                    str(exc),
+                    method=exc.method,
+                    rpc_code=exc.rpc_code,
+                    status_code=exc.status_code,
+                    codex_error_info=exc.codex_error_info,
+                    retry_after=exc.retry_after,
+                ) from exc
+            raise
+        except ThreadNotFoundError:
+            self.pool._record(self, status="lost")
+            raise
+        self.pool._record(self, status="active")
+        return handle
+
+    def _on_finish(self, driver: AsbTurnDriver) -> None:
+        """Rebuild `confirmed` for the turn that just ended, from server-side signals only."""
+        self._usage_baseline = driver.meter.baseline if driver.status == TURN_COMPLETED and driver.meter.calls else None
+        signals = driver.signals
+        confirmed: dict[str, Any] = {
+            "route": self.route,
+            "isolation": self.isolation,
+            "strategy": self.strategy,
+            "billing_basis": BILLING_BASIS.get(self.strategy),
+        }
+        if self.subagents:
+            confirmed["subagents"] = dict(self.subagents)
+        if self.config_path:
+            confirmed["config_path"] = self.config_path
+        if self.confirmed.get("fork_history"):
+            confirmed["fork_history"] = self.confirmed["fork_history"]
+        if self.inherited_turns is not None or "fork_history" in confirmed:
+            confirmed["fork_inherited_turns"] = self.inherited_turns
+        if self.thread_effort is not None:
+            confirmed["thread_effort"] = self.thread_effort
+            confirmed["inherited_thread_effort"] = self.thread_effort
+        if signals.get("tool_not_advertised"):
+            # Calls the worker made to tools the client did not offer; refused, never forwarded.
+            confirmed["tool_not_advertised"] = list(signals["tool_not_advertised"])
+        if signals.get("subAgentActivity"):
+            confirmed["subagent_activity"] = list(signals["subAgentActivity"])[-8:]
+            if self.subagents.get("policy") == "client":
+                # Cloud sub-agents ran although the client policy forbids them: report, never hide.
+                confirmed["policy_violation"] = "cloud_subagent"
+        update = signals.get("configurationUpdate")
+        asked = self.requested.get("effort")
+        if isinstance(update, dict) and update.get("effort"):
+            self.effective_effort = update["effort"]
+            confirmed["effort_evidence"] = "configuration_update"
+        elif self.effective_effort is not None:
+            confirmed["effort_evidence"] = "unchanged_since_confirmed"
+        elif (
+            self.thread_effort is not None
+            and driver.status == TURN_COMPLETED
+            and (asked is None or asked == self.thread_effort)
+        ):
+            # The server emits a configurationUpdate only when the effort differs from the thread's own
+            # (measured): a completed turn at the thread's effort ran at that effort.
+            self.effective_effort = self.thread_effort
+            confirmed["effort_evidence"] = "thread_default"
+        else:
+            confirmed["effort_evidence"] = "unverified"
+        # Always present (None when unproven), so every worker's confirmed block has the same keys.
+        confirmed["effort"] = self.effective_effort
+        if signals.get("modelContextWindow"):
+            confirmed["context_window"] = signals["modelContextWindow"]
+            confirmed["context_window_evidence"] = "turn"
+        elif self.confirmed.get("context_window"):
+            confirmed["context_window"] = self.confirmed["context_window"]
+            confirmed["context_window_evidence"] = "previous_turn"
+        asked = self.requested.get("context_window")
+        effective = confirmed.get("context_window")
+        if isinstance(asked, int) and asked > 0 and isinstance(effective, int):
+            confirmed["effective_window_percent"] = round(100 * effective / asked, 2)
+            if effective < asked * 0.9:
+                confirmed["context_window_mismatch"] = True
+        if self.environment.own_tools:
+            confirmed["environment"] = self.environment.to_dict()
+            if self.environment_config:
+                confirmed["environment_config"] = dict(self.environment_config)
+            if signals.get("environmentActivity"):
+                confirmed["environment_activity"] = signals["environmentActivity"]
+        if driver.first_output_ms is not None:
+            confirmed["first_output_ms"] = driver.first_output_ms
+        confirmed["model_accepted"] = driver.status == TURN_COMPLETED
+        if driver.status == TURN_COMPLETED:
+            confirmed["model"] = self.requested.get("model")
+        rerouted = signals.get("modelRerouted")
+        if isinstance(rerouted, dict) and rerouted.get("to_model"):
+            confirmed["rerouted_to"] = rerouted["to_model"]
+            confirmed["model"] = rerouted["to_model"]
+        if driver.usage:
+            confirmed["usage"] = dict(driver.usage)
+        context = driver.context_report() if hasattr(driver, "context_report") else {}
+        if context:
+            previous = self.last_context or {}
+            # The conversation was lost: the previous turn compacted, and this turn starts far below where
+            # it ended without compacting first (QA round 3: a managed worker's next turn knew nothing).
+            reset = bool(
+                previous.get("compactions")
+                and previous.get("context_tokens")
+                and not context.get("compacted_before_first_request")
+                and context["first_input_tokens"] < previous["context_tokens"] * CONTEXT_RESET_RATIO
+            )
+            context["context_reset"] = reset
+            confirmed["context"] = context
+            self.last_context = context
+        self.confirmed = confirmed
+        self.last_used = self.pool.monotonic()
+        status = "lost" if driver.error_code == "thread_not_found" else "idle"
+        self.pool._record(self, status=status, turn_finished=True)
+        self.pool.flush_drift()
+
+
+class WorkerPool:
+    """Binds caller keys to worker threads; see module docstring."""
+
+    def __init__(
+        self,
+        home: Path,
+        backend: Any,
+        asb: Any,
+        *,
+        max_workers: int = 4,
+        source_originators: tuple[str, ...] = ORBIT_ORIGINATORS,
+        state_dir: Path | None = None,
+        clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
+        tool_deadline_s: float = 900.0,
+        turn_timeout_s: float | None = None,
+        source_ttl_s: float = SOURCE_TTL_S,
+        fork_seed: str | None = None,
+        strategies: tuple[str, ...] | None = None,
+        allow_direct_source: bool = False,
+        turn_redundancy: bool = False,
+        subagents: str = "client",
+        spares: int = 1,
+        janitor_interval_s: float | None = None,
+        diagnostics_only: bool = False,
+        update_config_backoff_s: float = UPDATE_CONFIG_BACKOFF_S,
+        allow_codex_credits: bool = False,
+    ) -> None:
+        """`clock` stamps stored rows (UTC wall time); `monotonic` measures in-process ages. A
+        `janitor_interval_s` starts a background gc (bounded per pass) for long-lived processes."""
+        if max_workers < 1:
+            raise ValidationError("max_workers must be at least 1.")
+        if not source_originators:
+            raise ValidationError("source_originators must not be empty.")
+        if subagents not in SUBAGENT_POLICIES:
+            raise ValidationError(f"subagents must be one of {SUBAGENT_POLICIES}.")
+        if not 0 <= int(spares) <= MAX_SPARES:
+            raise ValidationError(f"spares must be between 0 and {MAX_SPARES}.")
+        if strategies is None:
+            strategies = CREATION_STRATEGIES
+        unknown = [name for name in strategies if name not in KNOWN_STRATEGIES]
+        if unknown or not strategies:
+            raise ValidationError(f"Unknown creation strategies {unknown}; expected some of {KNOWN_STRATEGIES}.")
+        self.home = home
+        self.backend = backend
+        self.asb = asb
+        self.max_workers = int(max_workers)
+        self.source_originators = tuple(source_originators)
+        self.root = state_dir or (home / ".dot_bridge" / "workers")
+        limit = bridge_env.get("DOT_BRIDGE_FORK_CONCURRENCY", "2").strip()
+        if limit not in {str(n) for n in range(1, 9)}:
+            raise ValidationError("DOT_BRIDGE_FORK_CONCURRENCY must be between 1 and 8.")
+        self.fork_concurrency = int(limit)
+        self._scan_lock = threading.Lock()
+        self.clock = clock
+        self.monotonic = monotonic
+        self.tool_deadline_s = float(tool_deadline_s)
+        if turn_timeout_s is None:
+            client_cap = getattr(asb, "turn_timeout_s", None)
+            turn_timeout_s = client_cap if isinstance(client_cap, (int, float)) else DEFAULT_TURN_TIMEOUT_S
+        # Passed to every turn driver explicitly; counted over server time only (asb.AsbTurnDriver).
+        self.turn_timeout_s = float(turn_timeout_s)
+        self.update_config_backoff_s = float(update_config_backoff_s)
+        self.source_ttl_s = float(source_ttl_s)
+        self.fork_seed = fork_seed_policy(fork_seed)
+        self.strategies = tuple(strategies)
+        self.allow_direct_source = bool(allow_direct_source)
+        # origin="prewarm" spends Codex credits: refused unless the operator opted in.
+        self.allow_codex_credits = bool(allow_codex_credits)
+        # Optional AddUserMessage redundancy (turnContext + START_IF_IDLE); off unless the operator asks.
+        self.turn_redundancy = bool(turn_redundancy)
+        self._aeon_id: str | None = None
+        self.subagents = subagents
+        # Unbound pre-created workers, keyed by the context window they were made with. They do not count
+        # against max_workers (at most MAX_SPARES exist), are registry rows (status "spare") and are
+        # archived on close.
+        self.spares_target = int(spares)
+        self._spares: dict[int | None, list[tuple[Created, str]]] = {}
+        self._refilling: set[int | None] = set()
+        self._refill_threads: list[threading.Thread] = []
+        self._closing = False
+        self.last_scan: dict[str, Any] = {}
+        # A seam for the Fork environments field: [] is required today; None retries with [] on the
+        # external-environment refusal.
+        self.fork_environments: list[dict[str, Any]] | None = []
+        # Which environment config a managed worker forks onto (a seam for tests).
+        from .cloud_worker_env import resolve as _resolve_env_config
+        from .cloud_worker_env import resolve_offline as _resolve_offline
+
+        self.env_config_resolver: Callable[[Any, Path], Any] = lambda client, path: _resolve_env_config(
+            client, path, use_cache=False
+        )
+        self.offline_config_resolver: Callable[[Any, Path], Any] = lambda client, path: _resolve_offline(
+            client, path, use_cache=False
+        )
+        self.registry = WorkerRegistry(self.root)
+        self.owner = secrets.token_hex(16)
+        self._lock = threading.RLock()
+        self._key_locks: dict[str, threading.Lock] = {}
+        self._sessions: dict[str, WorkerSession] = {}
+        self._reserved = 0
+        self._sources: list[WorkerSource] | None = None
+        self._sources_at = 0.0  # monotonic
+        self._sources_wall = 0.0  # the wall stamp the source cache file carries
+        self._turn_sort_supported = True
+        self.last_janitor: dict[str, Any] = {}
+        self._janitor_stop = threading.Event()
+        self._janitor: threading.Thread | None = None
+        _ensure_private_dir(self.root)
+        self._lease = FileLock(str(self.root / (self.owner + ".owner")), thread_local=False)
+        self._diagnostics_only = diagnostics_only
+        if diagnostics_only:
+            return
+        self._lease.acquire(timeout=0)
+        self.reconcile()
+        if janitor_interval_s is not None:
+            self.start_janitor(float(janitor_interval_s))
+
+    # --- lifecycle ---
+
+    def close(self, *, keep_adoptable: bool = False) -> dict[str, int]:
+        """Archive every spare and release every session.
+
+        Default: every session is archived. `keep_adoptable=True` (the gateway, whose restart must
+        resume a conversation mid tool call, and agent_adopt) detaches environment-free sessions so the
+        next process adopts them with their history; the janitor archives any nobody adopts within
+        JANITOR_IDLE_S. A managed session is archived either way: it holds the account's one container
+        slot, which a dead owner must never keep."""
+        self._janitor_stop.set()
+        janitor, self._janitor = self._janitor, None
+        if janitor is not None:
+            janitor.join(timeout=30)
+        with self._lock:
+            self._closing = True
+            refills = list(self._refill_threads)
+        for t in refills:
+            t.join(timeout=120)
+        with self._lock:
+            spares = [item for lst in self._spares.values() for item in lst]
+            self._spares.clear()
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
+        counts = {"archived": 0, "failed": 0, "detached": 0}
+
+        def release(session: WorkerSession) -> str:
+            if keep_adoptable and session.environment.mode != "managed":
+                self._record(session, status="idle", detach=True)
+                return "detached"
+            turn = session._turn
+            if turn is not None and session.busy:
+                turn.interrupt()
+            try:
+                outcome, _ = self._retire(session)
+            except (BridgeError, Timeout, OSError) as exc:
+                _log.warning("worker %s not released on close: %s", short_hash(session.thread_id, 8), exc)
+                return "failed"
+            return "archived" if outcome in ("confirmed", "not_needed") else "failed"
+
+        jobs: list[Callable[[], str]] = [
+            lambda item=item: "archived" if self._discard_spare(item) == "archived" else "failed" for item in spares
+        ]
+        jobs += [lambda s=s: release(s) for s in sessions]
+        if jobs:
+            # Shutdown makes one archive RPC per worker; run them side by side so it stays short.
+            with ThreadPoolExecutor(max_workers=min(CLOSE_CONCURRENCY, len(jobs))) as ex:
+                for result in ex.map(lambda job: job(), jobs):
+                    counts[result] += 1
+        if self._lease.is_locked:
+            self._lease.release()
+        (self.root / (self.owner + ".owner")).unlink(missing_ok=True)
+        return counts
+
+    # --- janitor ---
+
+    def start_janitor(self, interval_s: float = JANITOR_INTERVAL_S) -> None:
+        """Run `janitor_pass` now and then every `interval_s` on a daemon thread (gateway, MCP server)."""
+        if interval_s <= 0:
+            raise ValidationError("janitor interval must be positive.")
+        with self._lock:
+            if self._janitor is not None or self._closing:
+                return
+            t = threading.Thread(target=self._janitor_loop, args=(interval_s,), name="worker-gc", daemon=True)
+            self._janitor = t
+        t.start()
+
+    def _janitor_loop(self, interval_s: float) -> None:
+        while True:
+            self.janitor_pass()
+            if self._janitor_stop.wait(interval_s):
+                return
+
+    def janitor_pass(self, *, limit: int = JANITOR_MAX_ARCHIVES) -> dict[str, Any]:
+        """One bounded gc: dead owners' rows idle for JANITOR_IDLE_S (managed: JANITOR_MANAGED_IDLE_S).
+        Never raises: the outcome is kept in `last_janitor` and logged."""
+        try:
+            # reconcile also prunes archived rows past retention, so a long-lived registry stays small.
+            pruned = self.reconcile()["pruned"]
+            out = self.gc(older_than_s=JANITOR_IDLE_S, managed_older_than_s=JANITOR_MANAGED_IDLE_S, limit=limit)
+            if pruned:
+                out["pruned"] = pruned
+        except Exception as exc:  # noqa: BLE001 - the janitor must outlive one failed pass
+            out = {"error": exc.code if isinstance(exc, BridgeError) else type(exc).__name__}
+            _log.warning("worker janitor pass failed: %s", out["error"])
+        else:
+            if out.get("archived") or out.get("failed"):
+                _log.info("worker janitor: %s", out)
+        self.last_janitor = {"at": _iso(self.clock()), **out}
+        return out
+
+    def _owner_alive(self, owner: Any) -> bool:
+        if not isinstance(owner, str) or len(owner) != 32:
+            return False
+        if owner == self.owner:
+            return True
+        path = self.root / (owner + ".owner")
+        if not path.exists():
+            return False
+        try:
+            with FileLock(str(path), timeout=0):
+                return False
+        except Timeout:
+            return True
+
+    def reconcile(self) -> dict[str, int]:
+        """Release rows whose owner process is gone; prune archived rows past retention."""
+        now = self.clock()
+        counts = {"orphaned": 0, "pruned": 0}
+        with self.registry.lock:
+            rows = self.registry.load()
+            for khash in list(rows):
+                row = rows[khash]
+                if row.get("status") in ("archived", "released"):
+                    archived_at = _parse_iso(row.get("archived_at") or row.get("last_used_at")) or 0.0
+                    if now - archived_at >= ARCHIVED_ROW_RETENTION_S:
+                        rows.pop(khash)
+                        counts["pruned"] += 1
+                    continue
+                if row.get("owner") and not self._owner_alive(row.get("owner")):
+                    row.update(owner=None, owner_pid=None)
+                    if row.get("status") == "active":
+                        row["status"] = "idle"
+                    counts["orphaned"] += 1
+            self.registry.save(rows)
+        for path in self.root.glob("*.owner"):
+            if len(path.stem) == 32 and path.stem != self.owner and not self._owner_alive(path.stem):
+                path.unlink(missing_ok=True)
+        return counts
+
+    def flush_drift(self) -> None:
+        """Add this process's new drift counts to `drift.json` so doctor in another process sees them."""
+        delta = take_drift(self.home)
+        if not delta:
+            return
+        try:
+            add_drift(self.root, delta)
+        except (OSError, Timeout):
+            restore_drift(self.home, delta)
+
+    def _released(self, session: WorkerSession) -> bool:
+        # Read without the pool lock (one dict lookup is atomic): start_turn calls this while holding the
+        # session lock, and admission takes the pool lock before session locks, so locking here would
+        # invert that order.
+        return self._sessions.get(session.key) is not session
+
+    def _record(
+        self, session: WorkerSession, *, status: str, turn_finished: bool = False, detach: bool = False
+    ) -> None:
+        now = _iso(self.clock())
+
+        def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
+            if (
+                row is None
+                or row.get("thread_id") != session.thread_id
+                or row.get("owner") != self.owner
+                or row.get("status") in ("archived", "released", "archive_failed", "archiving")
+            ):
+                return row
+            row.update(
+                status=status,
+                last_used_at=now,
+                requested=dict(session.requested),
+                confirmed=dict(session.confirmed),
+                tools_fingerprint=session.fingerprint,
+            )
+            if turn_finished:
+                row["turns"] = int(row.get("turns") or 0) + 1
+            if detach:
+                row.update(owner=None, owner_pid=None)
+            return row
+
+        try:
+            self.registry.update(session.key_hash, apply)
+        except (BridgeError, Timeout, OSError) as exc:
+            # The in-memory session stays authoritative for this process; the row is healed on next write.
+            session.confirmed.setdefault("registry_error", type(exc).__name__)
+
+    # --- sources ---
+
+    def discover_sources(self, *, refresh: bool = False) -> list[WorkerSource]:
+        """Forkable Dot worker threads, best first. Memory (monotonic TTL), then the disk cache (wall
+        TTL), then a scan. When the scan fails or finds nothing, the last good list is used whatever
+        its age, reported as `last_scan.sources_stale`. An empty child list is normal for a prewarm seed."""
+        mono, now = self.monotonic(), self.clock()
+        with self._lock:
+            if not refresh and self._sources is not None and 0 <= mono - self._sources_at < self.source_ttl_s:
+                return list(self._sources)
+        if not refresh:
+            cached = self._load_source_cache(now)
+            if cached is not None:
+                with self._lock:
+                    self._sources, self._sources_at, self._sources_wall = cached[0], mono, cached[1]
+                return list(cached[0])
+        # Keep diagnostics local until publication. Concurrent scans of this pool
+        # must not classify a seed against another scan's errors.
+        try:
+            sources, scan = self._scan_sources()
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            raise
+        except BridgeError as exc:
+            stale = self._load_source_cache(now, allow_stale=True)
+            if not stale or not stale[0]:
+                raise
+            return self._use_stale(stale, f"scan_{exc.code}", mono, {})
+        cached = self._load_source_cache(now, allow_stale=True)
+        if cached and sources:
+            # A dedicated parentless seed is invisible to the normal child listers.
+            seeds = [source for source in cached[0] if source.prewarm_seed]
+            if seeds:
+                sources = seeds + [source for source in sources if source.thread_id != seeds[0].thread_id]
+        if not sources:
+            stale = cached
+            if stale and stale[0]:
+                return self._use_stale(stale, "scan_empty", mono, scan)
+        with self._lock:
+            self._report_discovery(scan)
+            self._sources, self._sources_at, self._sources_wall = sources, mono, now
+        # A concurrent empty scan must never overwrite a just-published parentless seed.
+        # Only _drop_source may explicitly remove the last known source.
+        if sources:
+            self._save_source_cache(sources, now)
+        return list(sources)
+
+    def _report_discovery(self, scan: dict[str, Any], stale_reason: str | None = None) -> None:
+        self.last_scan = scan
+        reasons = tuple(scan.get("degraded_reasons", ()))
+        state = (stale_reason, *reasons) if stale_reason else reasons
+        with _discovery_lock:
+            if not state:
+                _discovery_warnings.pop(self.root, None)
+                return
+            if _discovery_warnings.get(self.root) == state:
+                return
+            _discovery_warnings[self.root] = state
+        if stale_reason:
+            _log.warning(
+                "Dot worker source discovery degraded (%s): using the last good list from %s",
+                ", ".join(state),
+                scan["stale_since"],
+            )
+        else:
+            _log.warning("Dot worker source discovery degraded: %s (lister %s)", ", ".join(reasons), scan["lister"])
+
+    def _use_stale(
+        self, stale: tuple[list[WorkerSource], float], reason: str, mono: float, scan: dict[str, Any]
+    ) -> list[WorkerSource]:
+        sources, at = stale
+        # Both listers enumerate children only. Errors reading unrelated children
+        # (e.g. purged threads) cannot explain the absence of a parentless seed.
+        expected = reason == "scan_empty" and len(sources) == 1 and self._is_prewarm_seed(sources[0], at)
+        if expected:
+            _log.debug("Empty child scan: using the parentless prewarm seed from %s", _iso(at))
+        scan = {
+            **scan,
+            "degraded": not expected or bool(scan.get("degraded_reasons")),
+            "sources_stale": True,
+            "stale_reason": reason,
+            "stale_since": _iso(at),
+            "sources": len(sources),
+        }
+        with self._lock:
+            self._report_discovery(scan, None if expected else reason)
+            # Kept for one TTL so a failing lister is not hammered; the disk stamp stays the old one.
+            self._sources, self._sources_at, self._sources_wall = list(sources), mono, at
+        return list(sources)
+
+    def _is_prewarm_seed(self, source: WorkerSource, at: float) -> bool:
+        if source.prewarm_seed:
+            return True
+        # Older caches lack the marker. A successful prewarm records its outcome just
+        # after publishing the source. A subsequent child scan has a newer cache stamp.
+        seed = self.strategy_status()["fork_seed"]["last"] or {}
+        recorded = _parse_iso(seed.get("at"))
+        return (
+            seed.get("outcome") == "ok"
+            and seed.get("reasons") in (["auto", "prewarm"], ["prewarm"])
+            and recorded is not None
+            and 0 <= recorded - at <= SEED_RETRY_S
+        )
+
+    def _source_cache_path(self) -> Path:
+        return self.root / "sources.json"
+
+    def _load_source_cache(self, now: float, *, allow_stale: bool = False) -> tuple[list[WorkerSource], float] | None:
+        try:
+            data = json.loads(self._source_cache_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or data.get("schema_version") != REGISTRY_SCHEMA_VERSION:
+            return None
+        at = _parse_iso(data.get("refreshed_at"))
+        if at is None or data.get("originators") != list(self.source_originators):
+            return None
+        # A stamp in the future (clock stepped back) is not fresh.
+        if not allow_stale and not 0 <= now - at < self.source_ttl_s:
+            return None
+        out: list[WorkerSource] = []
+        for row in data.get("sources") or []:
+            try:
+                out.append(
+                    WorkerSource(
+                        thread_id=str(row["thread_id"]),
+                        originator=str(row["originator"]),
+                        turn_count=int(row["turn_count"]),
+                        first_turn_id=row.get("first_turn_id"),
+                        prewarm_seed=row.get("prewarm_seed") is True,
+                    )
+                )
+            except (KeyError, TypeError, ValueError):
+                return None
+        return out, at
+
+    def _save_source_cache(self, sources: list[WorkerSource], now: float, *, required: bool = False) -> None:
+        payload = {
+            "schema_version": REGISTRY_SCHEMA_VERSION,
+            "refreshed_at": _iso(now),
+            "originators": list(self.source_originators),
+            "sources": [dataclasses.asdict(s) for s in sources],
+        }
+        try:
+            _atomic_write_json(self._source_cache_path(), payload)
+        except OSError:
+            # A parentless seed cannot be rediscovered by the child listers.
+            if required:
+                raise
+
+    def _list_tbo_children(self) -> tuple[int, list[str]]:
+        """Plane 1 `/tbo/{dot}/threads` (hidden included): (threads seen, child thread ids)."""
+        items: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(MAX_SOURCE_PAGES):
+            startup = worker_startup.get()
+            with request_deadline(startup.deadline) if startup else nullcontext():
+                startup_timeout(90)
+                res = self.backend.list_threads(limit=SOURCE_PAGE_LIMIT, cursor=cursor, include_hidden=True)
+                startup_timeout(90)
+            items.extend(t for t in res.get("items") or [] if isinstance(t, dict))
+            cursor = res.get("cursor") or res.get("next_cursor")
+            if not cursor:
+                break
+        children = [t["thread_id"] for t in items if t.get("parent_thread_id") and isinstance(t.get("thread_id"), str)]
+        return len(items), children
+
+    def _list_asb_children(self) -> tuple[int, list[str]]:
+        """ASB ListThreads filtered by originator (server side): Dot child threads that are not our own
+        forks. The alternative lister when `/tbo` fails or lists none."""
+        values: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(MAX_SOURCE_PAGES):
+            res = self.asb.list_threads(limit=TURN_PAGE_LIMIT, cursor=cursor, originators=self.source_originators)
+            data = res.get("data")
+            page = data.get("values") if isinstance(data, dict) else res.get("threads")
+            values.extend(t for t in page or [] if isinstance(t, dict))
+            cursor = res.get("nextCursor") or res.get("next_cursor")
+            if not cursor:
+                break
+        with self.registry.lock:
+            ours = {r.get("thread_id") for r in self.registry.load().values()}
+        children = [
+            t["id"]
+            for t in values
+            if isinstance(t.get("id"), str)
+            and (t.get("parentThreadId") or t.get("parent_thread_id"))
+            and not (t.get("forkedFromId") or t.get("forked_from_id"))
+            and t["id"] not in ours
+        ]
+        return len(values), children
+
+    def _list_turns_page(self, tid: str, cursor: str | None) -> dict[str, Any]:
+        """One ListTurns page, oldest first when the server takes sort_direction. A server that refuses the
+        field is asked again without it (then the order is checked page by page) and remembered."""
+        if self._turn_sort_supported:
+            try:
+                return self.asb.list_turns(tid, limit=TURN_PAGE_LIMIT, cursor=cursor, sort_direction="asc")
+            except AsbInvalidArgumentError:
+                self._turn_sort_supported = False
+                note_drift("listTurnsSort", ["refused"], home=self.home)
+        return self.asb.list_turns(tid, limit=TURN_PAGE_LIMIT, cursor=cursor)
+
+    def _first_turn(self, tid: str, call: Callable[[Callable[[], dict[str, Any]]], dict[str, Any] | None]) -> Any:
+        """(turn count, first turn id, complete) from ListTurns, paged oldest first. A source can hold more
+        than one page of turns; a page sorted newest first, or a truncated walk whose order the server did
+        not honour, never yields a guessed first turn (None)."""
+        turns: list[dict[str, Any]] = []
+        cursor: str | None = None
+        ascending: bool | None = None
+        complete = False
+        for _ in range(MAX_TURN_PAGES):
+            res = call(lambda c=cursor: self._list_turns_page(tid, c))
+            if res is None:
+                return None
+            page = _turn_values(res)
+            if ascending is None and len(page) > 1:
+                keys = [_turn_sort_key(t) for t in page]
+                ascending = keys == sorted(keys)
+            turns.extend(page)
+            cursor = res.get("nextCursor") or res.get("next_cursor")
+            if not cursor or not page:
+                complete = True
+                break
+        if not turns:
+            return 0, None, complete
+        ordered = sorted(turns, key=_turn_sort_key)
+        if complete:
+            return len(ordered), ordered[0]["id"], True
+        return len(ordered), (turns[0]["id"] if ascending else None), False
+
+    def _scan_sources(self) -> tuple[list[WorkerSource], dict[str, Any]]:
+        lister = "tbo"
+        degraded: list[str] = []
+        tbo_failed = False
+        try:
+            seen, children = self._list_tbo_children()
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            raise
+        except BridgeError as exc:
+            tbo_failed = True
+            degraded.append(f"tbo_{exc.code}")
+            seen, children = 0, []
+        if not children:
+            try:
+                alt_seen, alt_children = self._list_asb_children()
+            except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+                raise
+            except BridgeError as exc:
+                if tbo_failed:
+                    raise BridgeError(
+                        "Neither Dot thread lister answered.",
+                        code="discovery_failed",
+                        details={"reasons": [*degraded, f"asb_list_threads_{exc.code}"]},
+                    ) from exc
+                degraded.append(f"asb_list_threads_{exc.code}")
+                alt_seen, alt_children = 0, []
+            if alt_children or tbo_failed:
+                lister, seen, children = "asb_list_threads", alt_seen, alt_children
+        errors: dict[str, int] = {}
+        errors_lock = threading.Lock()
+        read_errors = []
+
+        def call(fn: Callable[[], dict[str, Any]]) -> dict[str, Any] | None:
+            # retry_rpc suppresses the transport's own retries and honors Retry-After.
+            try:
+                return retry_rpc(fn)
+            except ThreadNotFoundError:
+                code = "purged"
+            except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+                raise
+            except AsbRpcError as exc:
+                code = exc.code
+                with errors_lock:
+                    read_errors.append(exc)
+            with errors_lock:
+                errors[code] = errors.get(code, 0) + 1
+            return None
+
+        def read(tid: str) -> WorkerSource | None:
+            res = call(lambda: self.asb.read_thread(tid))
+            if res is None:
+                return None
+            thread = res.get("thread") if isinstance(res.get("thread"), dict) else {}
+            originator = thread.get("originator")
+            if originator not in self.source_originators:
+                return None
+            if res.get("archived") or thread.get("archived") or thread.get("threadSource") in ROOT_THREAD_SOURCES:
+                return None
+            first = self._first_turn(tid, call)
+            if first is None or not first[0]:
+                return None
+            count, first_id, complete = first
+            if not complete:
+                with errors_lock:
+                    errors["turns_truncated"] = errors.get("turns_truncated", 0) + 1
+            return WorkerSource(tid, str(originator), count, first_id)
+
+        context = copy_context()
+
+        def read_scoped(tid):
+            return context.copy().run(read, tid)
+
+        with ThreadPoolExecutor(max_workers=DISCOVERY_CONCURRENCY) as pool:
+            found = [s for s in pool.map(read_scoped, children) if s is not None]
+            # Only a usable alternative source shows that TBO missed one.
+            if found and lister == "asb_list_threads" and not tbo_failed:
+                degraded.append("tbo_empty")
+            # A profile can list only purged or empty children while a new coding worker is
+            # already visible through ASB. Recheck before asking the room to create anything.
+            if not found and children and lister == "tbo":
+                try:
+                    alt_seen, alt_children = self._list_asb_children()
+                except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+                    raise
+                except BridgeError as exc:
+                    degraded.append(f"asb_list_threads_{exc.code}")
+                else:
+                    more = set(alt_children).difference(children)
+                    found.extend(s for s in pool.map(read_scoped, more) if s is not None)
+                    if found:
+                        degraded.append("tbo_no_sources")
+                        lister, seen, children = "asb_list_threads", alt_seen, alt_children
+        if not found and read_errors and (startup := worker_startup.get()):
+            startup.cause = read_errors[0]
+        rank = {o: i for i, o in enumerate(self.source_originators)}
+        found.sort(key=lambda s: (rank.get(s.originator, len(rank)), s.turn_count, s.thread_id))
+        return found, {
+            "lister": lister,
+            "threads": seen,
+            "children": len(children),
+            "sources": len(found),
+            "errors": errors,
+            **({"degraded": True, "degraded_reasons": degraded} if degraded else {}),
+        }
+
+    def _drop_source(self, source: WorkerSource) -> None:
+        with self._lock:
+            if self._sources is not None:
+                self._sources = [s for s in self._sources if s.thread_id != source.thread_id]
+                self._save_source_cache(self._sources, self._sources_wall or self.clock())
+
+    # --- creation strategies ---
+
+    def strategy_status(self) -> dict[str, Any]:
+        """The configured chain and each strategy's last recorded outcome (also from other processes)."""
+        try:
+            data = json.loads((self.root / "strategies.json").read_text(encoding="utf-8"))
+            outcomes = data.get("outcomes") if data.get("schema_version") == REGISTRY_SCHEMA_VERSION else {}
+        except (OSError, ValueError, AttributeError):
+            outcomes = {}
+        chain = []
+        for name in self.strategies:
+            enabled = (name != "direct_source" or self.allow_direct_source) and name != "worker_tool_create"
+            chain.append({"name": name, "enabled": enabled, "last": (outcomes or {}).get(name)})
+        for name in KNOWN_STRATEGIES:
+            if name not in self.strategies:
+                chain.append({"name": name, "enabled": False, "configured": False, "last": (outcomes or {}).get(name)})
+        return {
+            "chain": chain,
+            "billing_basis": dict(BILLING_BASIS),
+            "fork_seed": {"mode": self.fork_seed, "last": (outcomes or {}).get("fork_seed")},
+        }
+
+    def _note_strategy(self, name: str, outcome: str, code: str | None, reasons: list[str]) -> None:
+        path = self.root / "strategies.json"
+        entry = {"outcome": outcome, "code": code, "reasons": reasons[:8], "at": _iso(self.clock())}
+        try:
+            with self.registry.lock:
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(data, dict) or data.get("schema_version") != REGISTRY_SCHEMA_VERSION:
+                        data = {}
+                except (OSError, ValueError):
+                    data = {}
+                outcomes = data.get("outcomes") if isinstance(data.get("outcomes"), dict) else {}
+                outcomes[name] = entry
+                _atomic_write_json(path, {"schema_version": REGISTRY_SCHEMA_VERSION, "outcomes": outcomes})
+        except (OSError, Timeout):
+            # Diagnostics only; creation itself already succeeded or failed on its own terms.
+            pass
+
+    def _room_seed(self, deadline: float) -> list[WorkerSource]:
+        from .dots_workers import room_lock
+
+        with room_lock(self.home, max(0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            key = secrets.token_hex(16)
+            with request_deadline(deadline):
+                sent = retry_rpc(
+                    lambda: self.backend.send_message(
+                        "Use your Dot background coding worker feature to start one new cloud coding worker on Dot "
+                        "credits. Name it dot-bridge-fork-seed. Leave its thread open. Its entire task is: "
+                        + SEED_TASK,
+                        idempotency_token=key,
+                    )
+                )
+            if not sent.get("message_id"):
+                raise StrategyFailed("Seed submission unconfirmed.", code="unconfirmed")
+        while not self._closing:
+            sources = self.discover_sources(refresh=True)
+            if sources:
+                return sources
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(2, left))
+        raise TimeoutError
+
+    def _prewarm_seed(self, model: str, deadline: float) -> list[WorkerSource]:
+        created = self._strategy_prewarm_orbit(CreateRequest(model, None, [], None))
+        startup = worker_startup.get()
+
+        def seed_turn():
+            try:
+                return self.asb.run_turn(
+                    SEED_TASK,
+                    thread_id=created.thread_id,
+                    model=model,
+                    ephemeral=False,
+                    timeout=startup_timeout(max(0.01, deadline - time.monotonic())),
+                )
+            except (AsbRpcError, WebSocketException, ConnectionError, TimeoutError) as exc:
+                # A transport adapter can lose the method along with the reply.
+                # Only a known pre-send operation or explicit refusal permits replay.
+                method = str(getattr(exc, "method", "") or "")
+                if (
+                    startup
+                    and startup.turn_created is False
+                    and not method.endswith(("Attach", "Resume"))
+                    and not rejected_before_commit(exc)
+                ):
+                    startup.turn_created = None
+                raise
+
+        try:
+            result = retry_rpc(seed_turn, admission=True)
+            if result.status != "completed":
+                raise StrategyFailed("Seed turn failed.", code="seed_turn_failed")
+            # A prewarm has no parent, so neither child lister is required to return it.
+            first = self._first_turn(created.thread_id, retry_rpc)
+            if not first or not first[1] or created.source_originator not in self.source_originators:
+                raise StrategyFailed("Prewarm has no forkable turn.", code="no_source")
+            sources = [
+                WorkerSource(created.thread_id, created.source_originator, first[0], first[1], prewarm_seed=True)
+            ]
+            now = self.clock()
+            self._save_source_cache(sources, now, required=True)
+            with self._lock:
+                self._sources, self._sources_at, self._sources_wall = sources, self.monotonic(), now
+            return list(sources)
+        except BaseException as exc:
+            self._discard_unregistered(created.thread_id, NONE)
+            if startup and (startup.archive == "failed" or startup.turn_created is None):
+                raise BridgeError("Seed admission or cleanup unconfirmed.", code="worker_unavailable") from exc
+            raise
+
+    def _seed_locked(self, model: str, deadline: float, attempts: list[str], *, clean=False) -> list[WorkerSource]:
+        """Recheck after acquiring the profile lock, including other servers' published seeds."""
+        sources = self.discover_sources(refresh=True)
+        if clean:
+            sources = [s for s in sources if s.prewarm_seed]
+        if sources or time.monotonic() >= deadline or self._closing:
+            return sources
+        last = self.strategy_status()["fork_seed"]["last"] or {}
+        at = _parse_iso(last.get("at"))
+        if (
+            last.get("reasons", [])[:1] == [self.fork_seed]
+            and at is not None
+            and 0 <= self.clock() - at < SEED_RETRY_S
+            and last.get("outcome") in ("failed", "starting")
+        ):
+            return []
+
+        attempts.append(self.fork_seed)
+        if self.fork_seed != "room":
+            if self.fork_seed == "auto":
+                attempts.append("prewarm")
+            self._note_strategy("fork_seed", "starting", None, attempts)
+            try:
+                return self._prewarm_seed(model, deadline)
+            except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+                raise
+            except CancelledError:
+                raise
+            except Exception as exc:
+                if (
+                    getattr(exc, "code", None) == "worker_unavailable"
+                    or self.fork_seed != "auto"
+                    or self._closing
+                    or time.monotonic() >= deadline
+                ):
+                    raise
+                attempts.append(getattr(exc, "code", type(exc).__name__))
+                sources = self.discover_sources(refresh=True)
+                if sources:
+                    attempts.append("existing")
+                    return sources
+                attempts.append("room")
+        self._note_strategy("fork_seed", "starting", None, attempts)
+        return self._room_seed(deadline)
+
+    def _seed_sources(self, model: str, *, clean=False) -> list[WorkerSource]:
+        # The caller's bound includes the lock and discovery RPCs. A late RPC keeps the file lock
+        # until it settles, so a concurrent process cannot send a second room request.
+        parent = worker_startup.get()
+        deadline = time.monotonic() + startup_timeout(SEED_TIMEOUT_S)
+        found: list[WorkerSource] = []
+        failures = []
+        budget = WorkerStartup(
+            deadline,
+            parent.stop if parent else threading.Event(),
+            lambda *_: None,
+            registry_key=parent.registry_key if parent else None,
+        )
+
+        def seed():
+            try:
+                with budget.activate(), FileLock(str(self.root / "seed.lock"), timeout=startup_timeout(SEED_TIMEOUT_S)):
+                    attempts: list[str] = []
+                    try:
+                        found.extend(self._seed_locked(model, deadline, attempts, clean=clean))
+                        if found and attempts:
+                            self._note_strategy("fork_seed", "ok", None, attempts)
+                    except Exception as exc:
+                        failures.append(exc)
+                        self._note_strategy(
+                            "fork_seed",
+                            "failed",
+                            getattr(exc, "code", type(exc).__name__),
+                            attempts or [self.fork_seed],
+                        )
+            except Timeout:
+                return  # The active seeder owns the outcome.
+            except (CancelledError, BridgeError) as exc:
+                failures.append(exc)
+
+        thread = threading.Thread(target=seed, name="dot-fork-seed", daemon=True)
+        thread.start()
+        thread.join(max(0, deadline - time.monotonic()))
+        if thread.is_alive():
+            raise _unknown_creation("Seed deadline expired. Check discovery before retrying.")
+        if parent:
+            parent.attempts = max(parent.attempts, budget.attempts)
+            parent.peak_attempts = max(parent.peak_attempts, budget.peak_attempts)
+            if failures:
+                parent.cause = failures[0]
+                parent.thread_created, parent.archive = budget.thread_created, budget.archive
+                parent.turn_created = budget.turn_created
+                parent.cleanup_binding = budget.cleanup_binding
+                parent.timings.update(budget.timings)
+        if failures and (
+            getattr(failures[0], "code", None) == "worker_unavailable"
+            or isinstance(failures[0], (CancelledError, AuthError, UpstreamForbidden, UsageLimitExceededError))
+        ):
+            raise failures[0]
+        return list(found)
+
+    def _sources_or_fail(self, model: str) -> list[WorkerSource]:
+        try:
+            # Recheck the cache after the first cold scan, rather than scanning once per helper.
+            if not self._scan_lock.acquire(timeout=startup_timeout(FORK_QUEUE_TIMEOUT_S)):
+                raise BridgeError("Source discovery queue timed out.", code="worker_unavailable")
+            try:
+                sources = self.discover_sources()
+            finally:
+                self._scan_lock.release()
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            raise
+        except BridgeError as exc:
+            if exc.code in ("worker_unavailable", "turn_timeout"):
+                raise
+            raise StrategyFailed("Sources could not be listed.", code="discovery_" + exc.code) from exc
+        startup = worker_startup.get()
+        if not sources and startup and startup.cause:
+            raise BridgeError("Source discovery failed.", code="worker_unavailable") from startup.cause
+        if not sources and self.fork_seed != "off":
+            sources = self._seed_sources(model)
+        startup_timeout(FORK_QUEUE_TIMEOUT_S)
+        if not sources:
+            raise StrategyFailed("No Dot worker thread is available.", code="no_source")
+        return sources
+
+    @contextmanager
+    def _fork_slot(self):
+        """Profile-wide counting semaphore, including other stdio servers and spare refills."""
+        startup = worker_startup.get()
+        queued = time.monotonic()
+        if startup:
+            startup.phase("queue")
+        while True:
+            left = startup_timeout(FORK_QUEUE_TIMEOUT_S)
+            left = min(left, queued + FORK_QUEUE_TIMEOUT_S - time.monotonic())
+            if left <= 0:
+                raise BridgeError("Profile fork queue timed out.", code="worker_unavailable")
+            for index in range(self.fork_concurrency):
+                slot = FileLock(str(self.root / f"fork-slot-{index}.lock"))
+                try:
+                    slot.acquire(timeout=0)
+                except Timeout:
+                    continue
+                try:
+                    yield
+                finally:
+                    slot.release()
+                return
+            if startup and startup.stop.is_set():
+                raise CancelledError
+            time.sleep(min(0.05, left))
+
+    def _fork_sources(self, request: CreateRequest, *, strategy: str, through_first_turn: bool) -> Created:
+        sources = self._sources_or_fail(request.model)
+        try:
+            with self._fork_slot():
+                return self._fork_available(request, sources, strategy, through_first_turn)
+        except StrategyFailed as exc:
+            if exc.code != "inherited_history" or self.fork_seed == "off" or not through_first_turn:
+                raise
+        clean = self._seed_sources(request.model, clean=True)
+        with self._fork_slot():
+            return self._fork_available(request, clean, strategy, through_first_turn)
+
+    def _fork_available(self, request, sources, strategy, through_first_turn) -> Created:
+        startup = worker_startup.get()
+        last_error = None
+        config = (
+            {
+                "model_context_window": request.context_window,
+                "model_auto_compact_token_limit": auto_compact_limit(request.context_window),
+            }
+            if request.context_window
+            else None
+        )
+        reasons: list[str] = []
+        codes: list[str] = []
+        env_record: dict[str, Any] | None = None
+        managed_envs: list[dict[str, Any]] = []
+        for source in sources[:MAX_FORK_SOURCES]:
+            label = short_hash(source.thread_id, 8)
+            if through_first_turn and not source.first_turn_id:
+                reasons.append(f"{label}:no_first_turn")
+                continue
+            # Only one Fork RPC per source across pools/processes sharing this profile. Release
+            # before checking history, binding tools or sleeping so peers can proceed.
+            gate = FileLock(
+                str(self.root / f"fork-{short_hash(source.thread_id, 32)}.lock"), timeout=FORK_QUEUE_TIMEOUT_S
+            )
+            envs = self.fork_environments
+            retries = 0
+            while True:
+                try:
+                    if startup and startup.stage != "queue":
+                        startup.phase("queue", retries + 1)
+                    with gate.acquire(timeout=startup_timeout(FORK_QUEUE_TIMEOUT_S)):
+                        startup_timeout(FORK_QUEUE_TIMEOUT_S)
+                        if request.environment.mode == "managed":
+                            if env_record is None or request.environment.offline:
+                                # Recheck isolation after queueing and before every retry.
+                                managed_envs, env_record = self.resolve_environment_config(
+                                    offline=request.environment.offline
+                                )
+                            envs = managed_envs
+                        if startup:
+                            startup.phase("fork", retries + 1)
+                            startup.remaining(90)
+                        began = time.monotonic()
+                        try:
+                            res = self.asb.fork_thread(
+                                source.thread_id,
+                                last_turn_id=source.first_turn_id if through_first_turn else None,
+                                ephemeral=False,
+                                environments=envs,
+                                config=config,
+                            )
+                        finally:
+                            if startup:
+                                timings = startup.timings
+                                timings["fork_ms"] = timings.get("fork_ms", 0) + int((time.monotonic() - began) * 1000)
+                except Timeout as exc:
+                    raise BridgeError("Fork source is busy. Retry shortly.", code="worker_unavailable") from exc
+                except (UsageLimitExceededError, CloudEnvBusyError) as exc:
+                    if startup and not rejected_before_commit(exc):
+                        startup.thread_created, startup.archive = None, "unknown"
+                    elif isinstance(exc, CloudEnvBusyError) and rejected_before_commit(exc):
+                        exc.platform_refusal = True
+                    raise
+                except ThreadNotFoundError as exc:
+                    if not rejected_before_commit(exc):
+                        raise _unknown_creation("Fork outcome unknown.") from exc
+                    reasons.append(f"{label}:source_not_found")
+                    codes.append("not_found")
+                    self._drop_source(source)
+                    break
+                except AsbRpcError as exc:
+                    last_error = exc
+                    if not rejected_before_commit(exc):
+                        failure = _unknown_creation("Fork outcome unknown.")
+                        if request.environment.offline:
+                            # Check whether the isolation guarantee changed during admission.
+                            self.resolve_offline_config()
+                        raise failure from exc
+                    env = _environment_refused(exc)
+                    if env and envs is None:
+                        reasons.append(f"{label}:environment_retry")
+                        envs = []
+                        continue
+                    if not env and transient_rpc(exc):
+                        if retries < len(FORK_BACKOFF_S):
+                            jitter = random.uniform(0, 0.25) if startup else 0
+                            delay = max(FORK_BACKOFF_S[retries] + jitter, exc.retry_after or 0)
+                            if delay < startup_timeout(FORK_QUEUE_TIMEOUT_S):
+                                retries += 1
+                                if startup:
+                                    if startup.stop.wait(delay):
+                                        raise CancelledError from exc
+                                else:
+                                    time.sleep(delay)
+                                continue
+                            raise BridgeError("Fork retry exceeds deadline.", code="worker_unavailable") from exc
+                        if startup:
+                            raise BridgeError("Fork retries exhausted.", code="worker_unavailable") from exc
+                        reasons.append(f"{label}:fork_retry_exhausted")
+                    code = "environment" if env else exc.code
+                    reasons.append(f"{label}:{code}")
+                    codes.append(code)
+                    break
+                except (WebSocketException, ConnectionError, TimeoutError) as exc:
+                    if startup and startup.stage == "fork":
+                        startup.thread_created, startup.archive = None, "unknown"
+                    raise BridgeError("Fork outcome unknown.", code="worker_unavailable") from exc
+                thread_id = _thread_id_of(res).strip() if isinstance(res, dict) else ""
+                if thread_id:
+                    if startup:
+                        startup.thread_created, startup.archive = True, "pending"
+                    try:
+                        if startup:
+                            startup.phase("verify")
+                        inherited = self._inherited_turns(thread_id)
+                        if self._history_allowed(inherited, thread_id, source.prewarm_seed and through_first_turn):
+                            thread = res.get("thread") if isinstance(res.get("thread"), dict) else {}
+                            return Created(
+                                thread_id=thread_id,
+                                strategy=strategy,
+                                source_originator=str(thread.get("originator") or source.originator),
+                                inherited_turns=inherited,
+                                fork_history="bounded",
+                                thread_effort=self._thread_effort(thread_id, thread),
+                                environment_config=env_record,
+                            )
+                    except BaseException:
+                        self._discard_unregistered(thread_id, request.environment)
+                        raise
+                    self._discard_unregistered(thread_id, request.environment)
+                    if startup and startup.archive == "failed":
+                        raise BridgeError("Fork cleanup unconfirmed.", code="cleanup_pending")
+                    reasons.append(f"{label}:inherited_turns_{inherited}")
+                    codes.append("inherited_history")
+                    break
+                if startup:
+                    startup.thread_created, startup.archive = None, "unknown"
+                raise BridgeError("Fork returned no thread identity.", code="worker_unavailable")
+        raise StrategyFailed(
+            "No source could be forked.", code=codes[-1] if codes else "no_source", reasons=reasons
+        ) from last_error
+
+    def _thread_effort(self, thread_id: str, thread: dict[str, Any]) -> str | None:
+        """The fork's thread-level reasoning effort: from the Fork reply, else ReadThread; None if unknown."""
+        value = _effort_of(thread)
+        if value is None:
+            try:
+                res = self.asb.read_thread(thread_id)
+            except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+                raise
+            except Exception as exc:  # Unknown effort only means "unverified" later; never fail the fork.
+                _log.debug("thread effort of a new fork unread: %s", getattr(exc, "code", type(exc).__name__))
+                return None
+            if isinstance(res, dict):
+                value = _effort_of(res.get("thread") if isinstance(res.get("thread"), dict) else res)
+        return value
+
+    def _history_allowed(self, count: int | None, thread_id: str, verified_prewarm: bool) -> bool:
+        """All fork strategies must prove an empty history or a single inert seed."""
+        return count == 0 or (count == 1 and (verified_prewarm or self._clean_seed(thread_id)))
+
+    def _clean_seed(self, thread_id: str) -> bool:
+        """A single inherited assignment can still leak. Accept only the inert seed dialogue."""
+        try:
+            result = retry_rpc(lambda: self.asb.list_items(thread_id, limit=10))
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, CancelledError):
+            raise
+        except BridgeError:
+            return False
+        if result.get("nextCursor") or result.get("next_cursor"):
+            return False
+        items = (result.get("data") or {}).get("values") or []
+        if len(items) != 2 or not all(isinstance(i, dict) for i in items):
+            return False
+        user = next((i.get("userMessage") for i in items if i.get("userMessage")), {})
+        reply = next((i.get("agentMessage") for i in items if i.get("agentMessage")), {})
+        if not isinstance(user, dict) or not isinstance(reply, dict) or reply.get("text") != "READY":
+            return False
+        content = user.get("content")
+        return content in ([{"type": "text", "text": SEED_TASK}], [{"text": SEED_TASK}]) or (
+            content is None and user.get("text") == SEED_TASK
+        )
+
+    def _inherited_turns(self, thread_id: str) -> int | None:
+        """Turns a new fork holds (ListTurns, at most MAX_INHERITED_TURNS + 1 read); None when unreadable,
+        which disqualifies a bounded fork. Never report a truncated page as an exact count."""
+        try:
+            res = retry_rpc(lambda: self.asb.list_turns(thread_id, limit=MAX_INHERITED_TURNS + 1))
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, CancelledError):
+            raise
+        except (BridgeError, WebSocketException, ConnectionError, TimeoutError) as exc:
+            raise BridgeError("Inherited turn count unverified.", code="worker_unavailable") from exc
+        data = res.get("data")
+        values = data.get("values") if isinstance(data, dict) else res.get("turns")
+        if not isinstance(values, list) or res.get("nextCursor") or res.get("next_cursor"):
+            return None
+        return len(values)
+
+    def _primary_aeon_id(self) -> str:
+        if self._aeon_id is None:
+            primary = self.backend.get_primary_dot()
+            for path in AEON_ID_PATHS:
+                value: Any = primary
+                for part in path:
+                    value = value.get(part) if isinstance(value, dict) else None
+                if isinstance(value, str) and value.strip():
+                    self._aeon_id = value.strip()
+                    break
+            else:
+                raise StrategyFailed("The primary Dot has no id.", code="no_aeon_id")
+        return self._aeon_id
+
+    def _strategy_prewarm_orbit(self, request: CreateRequest) -> Created:
+        if request.environment.own_tools:
+            raise StrategyFailed("Environment workers are forks only.", code="unsupported")
+        try:
+            startup = worker_startup.get()
+            with request_deadline(startup.deadline) if startup else nullcontext():
+                aeon_id = retry_rpc(self._primary_aeon_id)
+        except StrategyFailed:
+            raise
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            raise
+        except BridgeError as exc:
+            raise StrategyFailed("The primary Dot could not be read.", code="primary_" + exc.code) from exc
+        try:
+            res, subagents = retry_rpc(
+                lambda: self._prewarm_with_policy(
+                    model=request.model,
+                    dynamic_tools=request.specs or None,
+                    model_context_window=request.context_window,
+                    ephemeral=False,
+                    instructions=request.base_instructions,
+                    developer_instructions=request.developer_instructions,
+                    service_name=ORBIT_SERVICE_NAME,
+                    product_metadata={"aeon": {"aeon_id": aeon_id}},
+                    client_metadata=dict(ORBIT_CLIENT_METADATA),
+                ),
+                mutation=True,
+            )
+        except (AsbRpcError, WebSocketException, ConnectionError, TimeoutError) as exc:
+            if not rejected_before_commit(exc):
+                raise _unknown_creation("Prewarm outcome unknown.") from exc
+            if isinstance(exc, (AsbInvalidArgumentError, RpcUnavailableError)):
+                raise StrategyFailed("Prewarm with Dot labels failed.", code=exc.code) from exc
+            raise StrategyFailed("Prewarm rejected.", code="admission_refused") from exc
+        thread_id = _thread_id_of(res).strip() if isinstance(res, dict) else ""
+        if not thread_id:
+            raise _unknown_creation("Prewarm returned no thread identity.")
+        if startup:
+            startup.thread_created, startup.archive = True, "pending"
+        thread = res.get("thread") if isinstance(res.get("thread"), dict) else {}
+        return Created(
+            thread_id=thread_id,
+            strategy="prewarm_orbit",
+            source_originator=str(thread.get("originator") or ORBIT_SERVICE_NAME),
+            tools_applied=True,
+            subagents=subagents,
+        )
+
+    def _strategy_fork(self, request: CreateRequest) -> Created:
+        return self._fork_sources(request, strategy="fork", through_first_turn=True)
+
+    def _strategy_fork_full(self, request: CreateRequest) -> Created:
+        return self._fork_sources(request, strategy="fork_full", through_first_turn=False)
+
+    def _strategy_direct_source(self, request: CreateRequest) -> Created:
+        if not self.allow_direct_source:
+            raise StrategyFailed("Direct source use is disabled.", code="disabled", outcome="disabled")
+        if request.environment.own_tools:
+            raise StrategyFailed("A shared source keeps its own environment.", code="unsupported")
+        if request.specs:
+            # Dynamic tools on the Dot's own worker would change that worker for the Dot as well.
+            raise StrategyFailed("A shared source cannot take client tools.", code="unsupported")
+        if request.context_window:
+            raise StrategyFailed("A shared source keeps its own context window.", code="unsupported")
+        with self.registry.lock:
+            rows = self.registry.load()
+        with self._lock:
+            used = {s.thread_id for s in self._sessions.values()}
+        used |= {r.get("thread_id") for r in rows.values() if r.get("status") in ACTIVE_STATES}
+        for source in self._sources_or_fail(request.model):
+            if source.thread_id not in used:
+                return Created(
+                    thread_id=source.thread_id,
+                    strategy="direct_source",
+                    source_originator=source.originator,
+                    isolation="shared",
+                    archive_on_release=False,
+                )
+        raise StrategyFailed("Every source is already bound.", code="no_source")
+
+    def _strategy_worker_tool_create(self, request: CreateRequest) -> Created:
+        # Reserved hook: a worker creating a durable thread through its own tool. Under evaluation.
+        raise StrategyFailed("Not implemented.", code="not_implemented", outcome="not_implemented")
+
+    def _create_worker(self, request: CreateRequest) -> Created:
+        reasons: list[str] = []
+        last_error = None
+        for name in self.strategies:
+            startup_timeout(FORK_QUEUE_TIMEOUT_S)
+            strategy = getattr(self, "_strategy_" + name)
+            try:
+                created = strategy(request)
+            except UsageLimitExceededError as exc:
+                self._note_strategy(name, "failed", exc.code, [])
+                if isinstance(exc, DotWorkerLimitError):
+                    raise
+                raise DotWorkerLimitError(
+                    str(exc),
+                    method=exc.method,
+                    rpc_code=exc.rpc_code,
+                    status_code=exc.status_code,
+                    codex_error_info=exc.codex_error_info,
+                    retry_after=exc.retry_after,
+                ) from exc
+            except (AuthError, UpstreamForbidden) as exc:
+                self._note_strategy(name, "failed", exc.code, [])
+                raise
+            except StrategyFailed as exc:
+                last_error = exc
+                self._note_strategy(name, exc.outcome, exc.code, exc.reasons)
+                reasons.extend(f"{name}:{r}" for r in (exc.reasons or [exc.code]))
+                if exc.code == "inherited_history":
+                    break
+                if exc.code == "no_source" and "prewarm_orbit" not in self.strategies:
+                    # Every fork strategy shares the same bound and the same source requirement.
+                    break
+                continue
+            except BridgeError as exc:
+                self._note_strategy(name, "failed", exc.code, [])
+                last_error = exc
+                startup = worker_startup.get()
+                if startup and startup.archive == "failed":
+                    raise
+                if exc.code in (
+                    "cleanup_pending",
+                    "network_isolation_unsupported",
+                    "worker_unavailable",
+                    "cloud_env_busy",
+                    "turn_timeout",
+                ):
+                    raise
+                reasons.append(f"{name}:{exc.code}")
+                continue
+            self._note_strategy(name, "ok", None, [])
+            return created
+        if any(r.endswith(":fork_retry_exhausted") for r in reasons):
+            raise BridgeError("Fork retries exhausted.", code="worker_unavailable") from last_error
+        if request.environment.mode == "managed" and worker_startup.get() is not None:
+            # WorkerUnavailable invites coordinator fallback. A room cannot supply a managed container.
+            reason = (
+                "No fork source was available. Check agent_capabilities(refresh=true) for fork_seed."
+                if any(r.endswith(":no_source") for r in reasons)
+                else "Managed worker creation failed. Check agent_result for acquisition and cleanup details."
+            )
+            raise BridgeError(reason, code="worker_unavailable") from last_error
+        raise WorkerUnavailable("No worker creation strategy succeeded.", reasons) from last_error
+
+    # --- sub-agent policy ---
+
+    @staticmethod
+    def _bridge_setup(environment, setup):
+        from .cloud_worker_env import CONFIG_NAME
+
+        return (
+            environment.mode == "managed"
+            and not environment.offline
+            and setup
+            and setup.get("name") == CONFIG_NAME
+            and str(setup.get("source")).endswith(":named")
+            and setup.get("bridge_setup", True)
+        )
+
+    def effective_instructions(
+        self,
+        developer_instructions: str | None,
+        environment: EnvironmentSpec = NONE,
+        *,
+        setup: dict[str, Any] | None = None,
+    ) -> str | None:
+        """`setup` is a managed worker's environment_config: a container built from the dot-bridge cloud
+        worker config gets its start skill and skill paths (a fork does not list the config's skills)."""
+        preamble = environment.preamble()
+        if preamble is None:
+            if self.subagents != "client":
+                return developer_instructions
+            preamble = SUBAGENT_CLIENT_PREAMBLE
+        elif self._bridge_setup(environment, setup):
+            preamble += "\n\n" + managed_setup_note()
+        return preamble + ("\n\n" + developer_instructions if developer_instructions else "")
+
+    def prepare_managed(self, *, offline: bool) -> dict[str, Any]:
+        """Run on the queue head, outside the MCP request and team lock."""
+        from . import cloud_worker_env as cloud
+
+        if offline:
+            try:
+                self.resolve_offline_config()
+            except BridgeError as exc:
+                if not exc.details.get("needs_setup"):
+                    raise
+                cloud.ensure_config(self.asb, self.home, offline=True, timeout_s=900)
+                self.resolve_offline_config()
+            return {}
+        res = self._managed_resolution()
+        if res.needs_setup or (res.name == cloud.CONFIG_NAME and cloud._snapshot_pending(self.home).exists()):
+            cloud.ensure_config(self.asb, self.home)
+            res = self._managed_resolution()
+            if res.config_id == cloud.BASE_CONFIG_ID:
+                raise cloud.CloudEnvConfigError("The prepared cloud environment is unavailable.")
+        record = res.public()
+        record["fallback"] = res.config_id == cloud.BASE_CONFIG_ID
+        return record
+
+    def resolve_offline_config(self) -> Any:
+        """The network-disabled config (cloud_worker_env.resolve_offline); raises network_isolation_unsupported."""
+        return self.offline_config_resolver(self.asb, self.home)
+
+    def resolve_environment_config(self, *, offline: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """The Fork `environments` of a managed worker and its public record. The operator's own config
+        ("dot-bridge cloud worker", cloud_worker_env.resolve) is used when it resolves; otherwise the
+        fork falls back to the base config and the record says so. Never fails the fork, except
+        `offline=True` (network=false): only the network-disabled config will do, and its absence raises."""
+        if offline:
+            res = self.resolve_offline_config()
+            record = res.public()
+            record.update(fallback=False, network="disabled", network_description="disabled (proxy refuses data)")
+            return [{"managed": {"environment_config_id": res.config_id, "cwd": res.cwd}}], record
+        from .cloud_worker_env import BASE_CONFIG_ID
+
+        res = self._managed_resolution()
+        record = res.public()
+        record["fallback"] = res.config_id == BASE_CONFIG_ID
+        envs = [{"managed": {"environment_config_id": res.config_id, "cwd": res.cwd}}]
+        return envs, record
+
+    def _managed_resolution(self):
+        from . import cloud_worker_env
+
+        try:
+            return self.env_config_resolver(self.asb, self.home)
+        except cloud_worker_env.CloudEnvConfigError:
+            raise
+        except Exception as exc:  # A lookup failure must never stop a worker: the base config works.
+            return cloud_worker_env.Resolution(
+                cloud_worker_env.BASE_CONFIG_ID,
+                cloud_worker_env.WORKSPACE_CWD,
+                "fallback:base",
+                f"lookup failed: {getattr(exc, 'code', type(exc).__name__)}",
+            )
+
+    def _subagent_info(self, mechanism: str | None) -> dict[str, Any]:
+        if self.subagents == "worker":
+            return {"policy": "worker", "mechanism": "cloud_delegation_on"}
+        return {"policy": "client", "mechanism": mechanism, "native_disable": "unavailable"}
+
+    def _prewarm_with_policy(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        startup_timeout(90)
+        kwargs["developer_instructions"] = self.effective_instructions(kwargs.get("developer_instructions"))
+        if self.subagents == "client":
+            try:
+                return self.asb.prewarm(extra_config=dict(SUBAGENT_LIMIT_CONFIG), **kwargs), self._subagent_info(
+                    "preamble+agents_limit"
+                )
+            except AsbInvalidArgumentError:
+                startup_timeout(90)
+                return self.asb.prewarm(**kwargs), self._subagent_info("preamble")
+        return self.asb.prewarm(**kwargs), self._subagent_info(None)
+
+    def _update_config(self, thread_id: str, **kwargs: Any) -> int:
+        """UpdateConfig with a bounded retry on retryable errors. Returns the attempts used. Invalid
+        arguments, a missing thread or method, quota and auth errors are raised at once."""
+        for attempt in range(1, UPDATE_CONFIG_ATTEMPTS + 1):
+            try:
+                startup_timeout(90)
+                self.asb.update_config(thread_id, **kwargs)
+                return attempt
+            except (AsbInvalidArgumentError, ThreadNotFoundError, RpcUnavailableError, UsageLimitExceededError):
+                raise
+            except AsbRpcError:
+                if attempt >= UPDATE_CONFIG_ATTEMPTS:
+                    raise
+                delay = self.update_config_backoff_s * attempt
+                startup = worker_startup.get()
+                if startup:
+                    delay *= random.uniform(1, 1.25)
+                    startup.phase("verify", attempt + 1)
+                if delay >= startup_timeout(90):
+                    raise
+                time.sleep(delay)
+        raise AssertionError("unreachable")
+
+    def _bind(
+        self,
+        thread_id: str,
+        specs: list[dict[str, Any]],
+        developer_instructions: str | None,
+        *,
+        origin: str,
+        environment: EnvironmentSpec = NONE,
+        setup: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        """Apply tools, instructions and the sub-agent policy to an isolated thread via UpdateConfig.
+        A managed worker's environments field is never sent: [] would detach its container.
+
+        Returns (sub-agent info, config path). When UpdateConfig stays unavailable after its retries
+        and there are no client tools, the instructions travel on every AddUserMessage instead
+        (`per_turn_instructions`; AddUserMessageRequest has developer_instructions but no dynamic
+        tools). With client tools there is no per-turn alternative: `update_config_unavailable`."""
+        envs = [] if origin == "fork" and environment.mode != "managed" else None
+        instructions = self.effective_instructions(developer_instructions, environment, setup=setup) or ""
+        try:
+            if self.subagents == "client":
+                try:
+                    attempts = self._update_config(
+                        thread_id,
+                        dynamic_tools=specs,
+                        developer_instructions=instructions,
+                        environments=envs,
+                        config=dict(SUBAGENT_LIMIT_CONFIG),
+                    )
+                    return self._subagent_info("preamble+agents_limit"), _config_path(attempts)
+                except AsbInvalidArgumentError:
+                    mechanism: str | None = "preamble"
+            else:
+                mechanism = None
+            attempts = self._update_config(
+                thread_id, dynamic_tools=specs, developer_instructions=instructions, environments=envs
+            )
+            return self._subagent_info(mechanism), _config_path(attempts)
+        except (ThreadNotFoundError, UsageLimitExceededError):
+            raise
+        except AsbRpcError as exc:
+            if specs:
+                raise BridgeError(
+                    "UpdateConfig is unavailable, and client tools cannot be attached any other way.",
+                    code="update_config_unavailable",
+                    details={"cause": exc.code},
+                ) from exc
+            _log.warning("UpdateConfig unavailable (%s): instructions go on every turn instead", exc.code)
+            mechanism = "preamble" if self.subagents == "client" else None
+            return self._subagent_info(mechanism), "per_turn_instructions"
+
+    def _create(
+        self,
+        origin: str,
+        *,
+        model: str,
+        context_window: int | None,
+        specs: list[dict[str, Any]],
+        developer_instructions: str | None,
+        base_instructions: str | None = None,
+        environment: EnvironmentSpec = NONE,
+    ) -> Created:
+        if origin == "prewarm" and environment.own_tools:
+            raise ValidationError("Worker environments are available on the worker plane only.")
+        if origin == "prewarm":
+            res, subagents = self._prewarm_with_policy(
+                model=model,
+                dynamic_tools=specs or None,
+                model_context_window=context_window,
+                ephemeral=False,
+                instructions=base_instructions,
+                developer_instructions=developer_instructions,
+            )
+            thread_id = _thread_id_of(res)
+            if not thread_id:
+                raise AsbRpcError("Prewarm did not return a thread id.", method="ThreadService/Prewarm")
+            return Created(
+                thread_id=thread_id,
+                strategy="prewarm",
+                source_originator=None,
+                subagents=subagents,
+                config_path="creation",
+            )
+        created = self._create_worker(
+            CreateRequest(model, context_window, specs, developer_instructions, base_instructions, environment)
+        )
+        if created.isolation == "shared":
+            mechanism = "preamble" if self.subagents == "client" else None
+            return dataclasses.replace(created, subagents=self._subagent_info(mechanism))
+        if created.tools_applied:
+            return dataclasses.replace(created, config_path=created.config_path or "creation")
+        try:
+            subagents, path = self._bind(
+                created.thread_id,
+                specs,
+                developer_instructions,
+                origin="fork",
+                environment=environment,
+                setup=created.environment_config,
+            )
+            if environment.mode == "managed" and environment.allow_writes and created.environment_config is not None:
+                created = dataclasses.replace(
+                    created,
+                    environment_config={**created.environment_config, "thread_sandbox": self._thread_sandbox(created)},
+                )
+            return dataclasses.replace(created, subagents=subagents, config_path=path)
+        except BaseException:
+            self._discard_unregistered(created.thread_id, environment)
+            raise
+
+    def _discard_unregistered(self, thread_id: str, environment: EnvironmentSpec) -> None:
+        """Keep failed cleanup visible to gc even before the caller's key has a row."""
+        startup = worker_startup.get()
+        started = time.monotonic()
+        # Cleanup must still run after cancellation or expiry of the admission budget.
+        token = worker_startup.set(None)
+        try:
+            outcome = self._archive_quietly(thread_id)
+        finally:
+            worker_startup.reset(token)
+        if startup:
+            startup.archive = outcome
+            startup.timings["close_ms"] = int((time.monotonic() - started) * 1000)
+        if outcome == "confirmed":
+            return
+        row = {
+            "thread_id": thread_id,
+            "status": "archive_failed",
+            "origin": "fork",
+            "environment": environment.to_dict(),
+            "last_used_at": _iso(self.clock()),
+        }
+        try:
+            # Keep a failed, unregistered MCP fork reachable by agent_close.
+            if startup and startup.registry_key:
+
+                def save_failed(old):
+                    if old and old.get("status") not in ("archived", "released"):
+                        return old
+                    row["generation"] = int((old or {}).get("generation") or 0) + 1
+                    if environment.mode == "managed":
+                        row["provisioning_possible"] = startup.turn_created is not False
+                    return row
+
+                saved = self.registry.update(startup.registry_key, save_failed)
+                if saved == row:
+                    startup.cleanup_binding = {
+                        "generation": row["generation"],
+                        "key_hash": startup.registry_key[:12],
+                        "thread_hash": short_hash(thread_id, 32),
+                    }
+                    return
+            self.registry.update(key_hash("cleanup:" + thread_id), lambda _: row)
+        except Exception as exc:
+            _log.error("Could not record failed fork cleanup (%s)", type(exc).__name__)
+
+    def _thread_sandbox(self, created: Created) -> str:
+        """Set the writable worker's thread-level sandbox mode to workspace-write (best effort).
+
+        QA 2026-12-14 saw /workspace turn read-only mid-turn on a writable worker, the whole file system read
+        only (the read_only sandbox's signature), while each turn sends a workspace_write sandbox policy.
+        The thread's own mode is otherwise the forked source's read-only default, and anything that rebuilds
+        the turn context from the thread config mid-turn would fall back to it. Setting the thread mode too
+        removes that fallback. A refusal is recorded, never fatal; the worker still detects WRITE_ACCESS_LOST."""
+        try:
+            self._update_config(created.thread_id, sandbox=WORKSPACE_WRITE_SANDBOX_MODE)
+            return "workspace_write"
+        except (ThreadNotFoundError, UsageLimitExceededError):
+            raise
+        except AsbRpcError as exc:
+            return f"refused:{exc.code}"
+
+    def _archive_quietly(self, thread_id: str) -> str:
+        try:
+            self.asb.archive_thread(thread_id)
+            return "confirmed"
+        except ThreadNotFoundError:
+            return "confirmed"
+        except Exception:
+            return "failed"
+
+    # --- public API ---
+
+    def _key_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            return self._key_locks.setdefault(key, threading.Lock())
+
+    def _acquisition_lock(self, khash: str):
+        # Hold only this key across remote creation. Other keys can still start in parallel.
+        lock = FileLock(str(self.root / f"{khash}.acquire.lock"))
+        try:
+            return lock.acquire(timeout=0)
+        except Timeout as exc:
+            raise BridgeError("Another process is acquiring this worker key.", code="busy") from exc
+
+    def _occupancy(self) -> tuple[int, int]:
+        """(slots counted against max_workers, live threads). Callers hold `_lock`. Spares are not
+        counted, and neither is a session whose turn waits on client tools (it uses no server time)."""
+        counted = sum(1 for s in self._sessions.values() if not s.awaiting_tools) + self._reserved
+        return counted, len(self._sessions) + self._reserved
+
+    def _reserve_slot(self, key: str) -> None:
+        with self._lock:
+            if key in self._sessions:
+                return
+            counted, live = self._occupancy()
+            if counted < self.max_workers and live < self.max_workers * HARD_CAP_FACTOR:
+                self._reserved += 1
+                return
+            victim, victim_lock = None, None
+            for cand in sorted((s for s in self._sessions.values() if not s.busy), key=lambda s: s.last_used):
+                # Its key lock keeps a concurrent acquire of that key from adopting it mid-archive.
+                cand_lock = self._key_locks.setdefault(cand.key, threading.Lock())
+                if cand_lock.acquire(blocking=False):
+                    victim, victim_lock = cand, cand_lock
+                    break
+            if victim is None or victim_lock is None:
+                raise BridgeError(
+                    f"All {self.max_workers} workers are busy (live {live}, cap {self.max_workers * HARD_CAP_FACTOR}).",
+                    code="busy",
+                )
+            self._sessions.pop(victim.key, None)
+            self._reserved += 1
+        # The least recently used idle worker gives way: archived (its container released), never only
+        # detached, so an evicted fork cannot linger on the account.
+        try:
+            self._retire(victim)
+        except (BridgeError, Timeout, OSError) as exc:
+            _log.warning("evicted worker %s not released: %s", short_hash(victim.thread_id, 8), exc)
+        finally:
+            victim_lock.release()
+
+    def acquire(
+        self,
+        key: str,
+        *,
+        model: str,
+        effort: str | None,
+        context_window: int | None,
+        tools: list[dict[str, Any]],
+        developer_instructions: str | None,
+        fresh: bool = False,
+        origin: str = "fork",
+        base_instructions: str | None = None,
+        environment: EnvironmentSpec | None = None,
+        binding: dict[str, Any] | None = None,
+    ) -> WorkerSession:
+        """Bind `key` to a worker. `base_instructions` reach only Prewarm-created threads (forks keep the Dot's).
+
+        An `environment` other than none runs the worker's own tools there: client `tools` are not
+        registered, and a different environment mode needs a new fork."""
+        if self._diagnostics_only:
+            raise BridgeError("Diagnostics cannot acquire workers.", code="worker_unavailable")
+        env = environment or NONE
+        if not isinstance(key, str) or not key:
+            raise ValidationError("key is required.")
+        if origin not in ORIGINS:
+            raise ValidationError(f"origin must be one of {sorted(ORIGINS)}.")
+        if origin == "prewarm":
+            require_codex_credits(self.allow_codex_credits, "A Prewarm worker (origin prewarm)")
+        if not isinstance(model, str) or not model.strip():
+            raise ValidationError("model is required.")
+        norm_effort = _validate_effort(effort) if effort is not None else None
+        window = _validate_context_window(context_window)
+        if env.own_tools and origin != "fork":
+            raise ValidationError("Worker environments are available on the worker plane only.")
+        if env.own_tools:
+            specs, meta, skipped = [], {}, []
+            fingerprint = tools_fingerprint([], developer_instructions, env.mode)
+        else:
+            specs, meta, skipped = map_tools(tools)
+            fingerprint = tools_fingerprint(specs, developer_instructions)
+        khash = key_hash(key)
+        startup = worker_startup.get()
+        if startup:
+            startup.registry_key = khash
+        with self._key_lock(key), self._acquisition_lock(khash):
+            with self._lock:
+                session = self._sessions.get(key)
+            if binding is not None:
+                self._check_binding(self._row(khash), binding)
+            if session is None and not fresh:
+                session = self._adopt(key, khash, origin, meta, fingerprint, binding)
+            if binding is not None and (session is None or not session.matches_binding(binding)):
+                raise BridgeError("Worker history is unavailable.", code="worker_lost")
+            if session is not None:
+                # A different context window needs a new fork: the window is fixed when the thread is made.
+                compatible = (
+                    session.origin == origin
+                    and (window is None or session.requested.get("context_window") == window)
+                    and not (session.isolation == "shared" and specs)
+                    and session.environment.mode == env.mode
+                    and session.environment.offline == env.offline
+                    and (session.strategy != "fork_full" or session.confirmed.get("fork_history") == "bounded")
+                )
+                if fresh or not compatible:
+                    if binding is not None:
+                        raise BridgeError("Worker history is incompatible.", code="worker_lost")
+                    if session.busy:
+                        raise BridgeError("A turn is running on this worker.", code="busy")
+                    generation = session.generation + 1
+                    if self._retire(session)[0] == "failed":
+                        raise BridgeError("Retry worker cleanup before replacement.", code="cleanup_pending")
+                    session = None
+                else:
+                    # Writes and network are per-turn settings of the same environment.
+                    session.environment = env
+                    session.client_instructions = developer_instructions
+                    if session.fingerprint != fingerprint and session.isolation == "shared":
+                        session.turn_instructions = self.effective_instructions(developer_instructions)
+                        session.fingerprint = fingerprint
+                    elif session.fingerprint != fingerprint:
+                        if session.busy:
+                            raise BridgeError("A turn is running on this worker.", code="busy")
+                        session.subagents, session.config_path = self._bind(
+                            session.thread_id,
+                            specs,
+                            developer_instructions,
+                            origin=origin,
+                            environment=env,
+                            setup=session.environment_config,
+                        )
+                        session.fingerprint = fingerprint
+                        session.tool_meta = meta
+                    if session.isolation != "shared" and not env.own_tools:
+                        # UpdateConfig was unavailable: the instructions ride on every turn instead.
+                        per_turn = session.config_path == "per_turn_instructions"
+                        session.turn_instructions = (
+                            self.effective_instructions(developer_instructions) if per_turn else None
+                        )
+                    session.requested.update(
+                        model=model.strip(), effort=norm_effort, tools=len(meta), skipped_tools=skipped
+                    )
+                    self._record(session, status="idle" if not session.busy else "active")
+                    return session
+            else:
+                previous = self._row(khash)
+                generation = int(previous.get("generation") or 0) + 1 if previous else 1
+                if previous and previous.get("status") in ("archiving", "archive_failed"):
+                    raise BridgeError("Worker cleanup in progress.", code="busy")
+                if previous and previous.get("status") in ACTIVE_STATES and previous.get("thread_id"):
+                    if self._owner_alive(previous.get("owner")) and previous.get("owner") != self.owner:
+                        raise BridgeError("This worker key is held by another live process.", code="busy")
+                    detached = self._session_from_row(key, previous, {})
+                    if self._retire(detached, detached=previous)[0] == "failed":
+                        raise BridgeError("Retry worker cleanup before replacement.", code="cleanup_pending")
+            expected = self._row(khash)
+            if expected and (
+                expected.get("status") in (*ACTIVE_STATES, "archiving", "archive_failed")
+                or int(expected.get("generation") or 0) != generation - 1
+            ):
+                raise BridgeError("Worker binding changed.", code="busy")
+            # Spares have no environment, so only environment-free workers use them.
+            spare = (
+                self._pop_spare(window) if origin == "fork" and not base_instructions and not env.own_tools else None
+            )
+            gate = self._managed_gate(khash) if env.mode == "managed" else None
+            try:
+                self._reserve_slot(key)
+            except BaseException:
+                if spare is not None:
+                    self._return_spare(window, spare)
+                if gate is not None:
+                    gate.release()
+                raise
+            try:
+                created = self._lease_spare(spare, specs, developer_instructions) if spare else None
+                if created is None:
+                    created = self._create(
+                        origin,
+                        model=model.strip(),
+                        context_window=window,
+                        specs=specs,
+                        developer_instructions=developer_instructions,
+                        base_instructions=base_instructions,
+                        environment=env,
+                    )
+            except BaseException:
+                with self._lock:
+                    self._reserved -= 1
+                if gate is not None:
+                    gate.release()
+                raise
+            requested = {
+                "model": model.strip(),
+                "effort": norm_effort,
+                "context_window": window,
+                "tools": len(meta),
+                "skipped_tools": skipped,
+                "origin": origin,
+                "base_instructions": bool(base_instructions),
+            }
+            if env.own_tools:
+                requested.update(environment=env.mode, client_tools="not_registered", client_tools_offered=len(tools))
+            session = WorkerSession(
+                self,
+                key=key,
+                thread_id=created.thread_id,
+                generation=generation,
+                origin=origin,
+                source_originator=created.source_originator,
+                requested=requested,
+                confirmed={
+                    "strategy": created.strategy,
+                    "billing_basis": BILLING_BASIS.get(created.strategy),
+                    **({"config_path": created.config_path} if created.config_path else {}),
+                    **(
+                        {"fork_history": created.fork_history, "fork_inherited_turns": created.inherited_turns}
+                        if created.fork_history
+                        else {}
+                    ),
+                    **({"thread_effort": created.thread_effort} if created.thread_effort else {}),
+                    **({"environment_config": created.environment_config} if created.environment_config else {}),
+                },
+                tool_meta=meta,
+                fingerprint=fingerprint,
+                strategy=created.strategy,
+                isolation=created.isolation,
+                archive_on_release=created.archive_on_release,
+                developer_instructions=self.effective_instructions(developer_instructions),
+                subagents=created.subagents,
+                environment=env,
+            )
+            if created.inherited_turns == 0:
+                # Only a freshly verified empty fork has a known zero total.
+                session._usage_baseline = {}
+            session.client_instructions = developer_instructions
+            if created.config_path == "per_turn_instructions" and not env.own_tools:
+                session.turn_instructions = self.effective_instructions(developer_instructions)
+            now = _iso(self.clock())
+            row = {
+                "key_hash": khash,
+                "thread_id": created.thread_id,
+                "generation": generation,
+                "origin": origin,
+                "route": session.route,
+                "strategy": created.strategy,
+                "isolation": created.isolation,
+                "billing_basis": BILLING_BASIS.get(created.strategy),
+                "archive_on_release": created.archive_on_release,
+                "source_originator": created.source_originator,
+                "created_at": now,
+                "last_used_at": now,
+                "requested": dict(requested),
+                "confirmed": dict(session.confirmed),
+                "tools_fingerprint": fingerprint,
+                "status": "idle",
+                "owner": self.owner,
+                "owner_pid": os.getpid(),
+                "turns": 0,
+            }
+            if env.own_tools:
+                row["environment"] = env.to_dict()
+            if env.mode == "managed":
+                row["provisioning_possible"] = False
+            try:
+                if spare and spare[0].thread_id == created.thread_id:
+                    with self.registry.lock:
+                        rows = self.registry.load()
+                        source = rows.get(spare[1]) or {}
+                        if (
+                            source.get("status") != "spare"
+                            or source.get("owner") != self.owner
+                            or source.get("thread_id") != created.thread_id
+                            or rows.get(khash) != expected
+                        ):
+                            raise BridgeError("Spare binding changed.", code="busy")
+                        del rows[spare[1]]
+                        rows[khash] = row
+                        self.registry.save(rows)
+                else:
+
+                    def commit(current):
+                        if current != expected:
+                            raise BridgeError("Worker binding changed.", code="busy")
+                        return row
+
+                    self.registry.update(khash, commit)
+            except BaseException as exc:
+                # Unregistered, the fork would be invisible to gc and its slot (and a managed container)
+                # held forever: archive it, give the slot back, and fail typed.
+                with self._lock:
+                    self._reserved -= 1
+                if spare and spare[0].thread_id == created.thread_id:
+                    # The registry still owns cleanup, even if the write outcome is uncertain.
+                    raise RegistryUnavailableError("Could not commit the spare transfer.") from exc
+                if startup and created.archive_on_release:
+                    self._discard_unregistered(created.thread_id, env)
+                    outcome = startup.archive
+                else:
+                    outcome = self._archive_quietly(created.thread_id) if created.archive_on_release else "not_needed"
+                _log.warning(
+                    "worker registry write failed after creation (%s); remote archive %s",
+                    type(exc).__name__,
+                    outcome,
+                )
+                if isinstance(exc, (BridgeError, Timeout, OSError)):
+                    raise RegistryUnavailableError(
+                        f"The worker registry could not be written. Remote archive: {outcome}. Check cleanup.",
+                        details={"remote_archive": outcome, "cause": getattr(exc, "code", type(exc).__name__)},
+                    ) from exc
+                raise
+            finally:
+                if gate is not None:
+                    gate.release()
+            with self._lock:
+                self._reserved -= 1
+                self._sessions[key] = session
+            if origin == "fork" and created.isolation == "isolated" and not env.own_tools:
+                self._schedule_refill(window, model.strip())
+            return session
+
+    def _row(self, khash: str) -> dict[str, Any] | None:
+        with self.registry.lock:
+            return self.registry.load().get(khash)
+
+    # --- managed containers ---
+
+    def container_holder(self, khash: str | None = None) -> str | None:
+        """The key hash of a live managed worker (other than `khash`), or None."""
+        with self.registry.lock:
+            rows = self.registry.load()
+        for h, row in rows.items():
+            if h == khash:
+                continue
+            env = row.get("environment") if isinstance(row.get("environment"), dict) else {}
+            if env.get("mode") == "managed" and row.get("status") in CONTAINER_HOLDING_STATES:
+                return h
+        return None
+
+    def managed_resume_key(self, key, binding):
+        """Exclude only the exact managed history this turn can adopt."""
+        khash = key_hash(key)
+        row = self._row(khash)
+        self._check_binding(row, binding)
+        if (
+            binding.get("key_hash") != khash[:12]
+            or not binding.get("thread_hash")
+            or (row.get("environment") or {}).get("mode") != "managed"
+            or row.get("origin") != "fork"
+            or (row.get("owner") != self.owner and self._owner_alive(row.get("owner")))
+        ):
+            raise BridgeError("Managed worker history is unavailable.", code="worker_lost")
+        return khash
+
+    def managed_slot_busy(self, khash: str | None = None) -> dict[str, Any] | None:
+        """Why a new managed worker would be refused now, or None. A live managed worker (other than
+        `khash`) holds the account's one container session; a container archived less than
+        CLOUD_ENV_BUSY_RETRY_S ago and not verified stopped may still hold it."""
+        from .container_lock import ContainerLock
+
+        with self.registry.lock:
+            rows = self.registry.load()
+        now = self.clock()
+        cooldown = ContainerLock(self.home).cooldown_estimate()
+        for h, row in rows.items():
+            env = row.get("environment") if isinstance(row.get("environment"), dict) else {}
+            if h == khash or env.get("mode") != "managed":
+                continue
+            if row.get("status") in CONTAINER_HOLDING_STATES:
+                return {"holder": h[:12], "reason": "live_managed_worker", "retry_after_s": int(CLOUD_ENV_BUSY_RETRY_S)}
+            archived = _parse_iso(row.get("archived_at"))
+            if row.get("status") != "archived" or archived is None or row.get("container") == "not_provisioned":
+                continue
+            # Measured (QA 2026-12-14): a managed spawn 40 s after a close got caas_session_limit_reached
+            # although the container read `stopped`; one at 75 s worked. Unverified stops wait longer.
+            # The learned cool-down (container_lock): QA round 3 measured more than the 90 s once assumed.
+            window = max(
+                cooldown, CONTAINER_COOLDOWN_S if row.get("container") == "stopped" else CLOUD_ENV_BUSY_RETRY_S
+            )
+            if 0 <= now - archived < window:
+                left = max(1, int(window - (now - archived)) + 1)
+                return {"holder": h[:12], "reason": "container_stopping", "retry_after_s": left}
+        return None
+
+    def post_provision(self, key: str) -> dict[str, Any] | None:
+        """After a managed worker's first turn: the cloud worker config's bootstrap and start hook, as a
+        safety net (cloud_worker_env.post_provision). None when the worker is not on that config."""
+        from .cloud_worker_env import post_provision
+
+        session = self.get(key)
+        if session is None or session.environment.mode != "managed":
+            return None
+        setup = session.environment_config or {}
+        if not self._bridge_setup(session.environment, setup):
+            return {"state": "skipped", "reason": "base_config"}
+        env_id = self._managed_target(session)
+        if env_id is None:
+            return {"state": "skipped", "reason": "not_provisioned"}
+        return post_provision(self.asb, env_id)
+
+    def _managed_gate(self, khash: str) -> FileLock:
+        """Held while a managed worker is created and registered. The account allows one container
+        session at a time, so a second managed worker is refused at once instead of hanging on 429s."""
+        gate = FileLock(str(self.root / "managed.lock"))
+        try:
+            gate.acquire(timeout=0)
+        except Timeout as exc:
+            raise CloudEnvBusyError(
+                "Another managed cloud worker is being created in this profile; the account allows one "
+                "container at a time.",
+                retry_after=CLOUD_ENV_BUSY_RETRY_S,
+            ) from exc
+        try:
+            holder = self.container_holder(khash)
+        except BaseException:
+            gate.release()
+            raise
+        if holder is not None:
+            gate.release()
+            raise CloudEnvBusyError(
+                f"Managed cloud worker {holder[:12]} holds this account's one container session. Close it "
+                f"(`dot_bridge workers close {holder[:12]}` or agent_close) and retry in a few minutes: an "
+                "archived worker's container frees its slot only after it stops.",
+                retry_after=CLOUD_ENV_BUSY_RETRY_S,
+            )
+        return gate
+
+    def _managed_target(self, session: WorkerSession) -> str | None:
+        from .env_access import managed_environment_id
+
+        target = managed_environment_id(self.asb, self.backend, session.thread_id)
+        if target:
+            remember_target(session, target)
+        return target
+
+    def _container_env_id(self, session: WorkerSession, *, strict: bool = False) -> str | None:
+        if session.environment.mode != "managed":
+            return None
+        try:
+            if not strict:
+                return self._managed_target(session)
+            row = self._row(session.key_hash)
+            if not row or row.get("thread_id") != session.thread_id or row.get("generation", 1) != session.generation:
+                raise BridgeError("Managed worker changed before retirement.", code="worker_lost")
+            if row.get("stop_environment_id"):
+                return row["stop_environment_id"]
+            from .env_access import managed_environment_id
+
+            target = managed_environment_id(self.asb, self.backend, session.thread_id)
+            if not target and row.get("provisioning_possible") is not False:
+                raise BridgeError("Managed attachment unknown.", code="environment_unverified")
+            return target
+        except (BridgeError, OSError):
+            if strict:
+                raise
+            return None
+
+    def _container_after_archive(self, env_id: str | None, outcome: str, verify_s: float) -> str:
+        """stopped | stopping | still_running | unverified | not_provisioned | not_archived."""
+        if outcome != "confirmed":
+            return "not_archived"
+        if env_id is None:
+            return "not_provisioned"
+        if verify_s <= 0:
+            return "stopping"
+        return wait_stopped(EnvService(self.asb), env_id, timeout_s=verify_s)
+
+    @staticmethod
+    def _check_binding(row, binding):
+        thread = (row or {}).get("thread_id")
+        if (
+            not thread
+            or row.get("status") not in ACTIVE_STATES
+            or row.get("generation") != binding.get("generation")
+            or binding.get("thread_hash", short_hash(thread, 32)) != short_hash(thread, 32)
+        ):
+            raise BridgeError("Worker history is unavailable.", code="worker_lost")
+
+    def _adopt(
+        self,
+        key: str,
+        khash: str,
+        origin: str,
+        meta: dict[tuple[str, str | None], tuple[str, str | None, str]],
+        fingerprint: str,
+        binding: dict[str, Any] | None = None,
+    ) -> WorkerSession | None:
+        """Rebind a key whose previous owner process exited, keeping the thread and its history."""
+        row = self._row(khash)
+        if (
+            row is None
+            or row.get("status") not in ACTIVE_STATES
+            or row.get("origin") != origin
+            or not isinstance(row.get("thread_id"), str)
+        ):
+            return None
+        self._reserve_slot(key)
+        try:
+            with self.registry.lock:
+                rows = self.registry.load()
+                row = rows.get(khash)
+                if binding is not None:
+                    self._check_binding(row, binding)
+                if row is None or row.get("status") not in ACTIVE_STATES or row.get("origin") != origin:
+                    with self._lock:
+                        self._reserved -= 1
+                    return None
+                if row.get("owner") and row.get("owner") != self.owner and self._owner_alive(row.get("owner")):
+                    raise BridgeError("This worker key is held by another live process.", code="busy")
+                row.update(owner=self.owner, owner_pid=os.getpid())
+                self.registry.save(rows)
+        except BaseException:
+            with self._lock:
+                self._reserved -= 1
+            raise
+        session = self._session_from_row(key, row, meta if row.get("tools_fingerprint") == fingerprint else {})
+        with self._lock:
+            self._reserved -= 1
+            self._sessions[key] = session
+        return session
+
+    def _session_from_row(
+        self, key: str, row: dict[str, Any], meta: dict[tuple[str, str | None], tuple[str, str | None, str]]
+    ) -> WorkerSession:
+        origin = row.get("origin") if row.get("origin") in ORIGINS else "fork"
+        shared = row.get("isolation") == "shared"
+        return WorkerSession(
+            self,
+            key=key,
+            thread_id=row["thread_id"],
+            generation=int(row.get("generation") or 1),
+            origin=origin,
+            source_originator=row.get("source_originator"),
+            requested=dict(row.get("requested") or {}),
+            confirmed=dict(row.get("confirmed") or {}),
+            tool_meta=meta,
+            fingerprint=row.get("tools_fingerprint") or "",
+            strategy=str(row.get("strategy") or "fork"),
+            isolation="shared" if shared else "isolated",
+            # Never archive a shared Dot thread, whatever an older row says.
+            archive_on_release=not shared and row.get("archive_on_release", True) is not False,
+            environment=EnvironmentSpec.from_dict(row.get("environment")),
+        )
+
+    def _claim_archive(self, khash, snapshot):
+        """Exclude adoption before touching a detached worker, including its tailnet."""
+        with self.registry.lock:
+            rows = self.registry.load()
+            current = rows.get(khash)
+            if not current or current != snapshot or self._owner_alive(current.get("owner")):
+                return None
+            if current.get("status") == "spare" and any(
+                other.get("thread_id") == current["thread_id"] and other.get("status") in ACTIVE_STATES
+                for other in rows.values()
+            ):
+                return None
+            claim = secrets.token_hex(16)
+            current.update(status="archiving", owner=self.owner, owner_pid=os.getpid(), archive_claim=claim)
+            self.registry.save(rows)
+            return claim
+
+    def _retire(
+        self, session: WorkerSession, *, verify_container_s: float = 0.0, detached=None
+    ) -> tuple[str, str | None]:
+        """Archive (or release) a session. Returns (remote_archive, container); container is None for
+        workers without a managed container."""
+        claim = None
+        if detached is not None:
+            claim = self._claim_archive(session.key_hash, detached)
+            if not claim:
+                raise BridgeError("Worker ownership changed. Retry close.", code="not_owner")
+        with self._lock:
+            if self._sessions.get(session.key) is session:
+                self._sessions.pop(session.key)
+        lookup_failed = False
+        try:
+            env_id = self._container_env_id(session, strict=True)
+        except (BridgeError, OSError):
+            lookup_failed = True
+            env_id = None
+        if session.environment.mode == "managed":
+            # An opt-in tailnet node leaves (and is verified gone) while the container still runs.
+            from .tailnet_worker import leave_before_archive
+
+            leave_before_archive(self, session.key_hash, env_id)
+        if session.archive_on_release:
+            outcome = self._archive_quietly(session.thread_id)
+            status = "archived" if outcome == "confirmed" else "archive_failed"
+        else:
+            outcome, status = "not_needed", "released"
+        container = (
+            "unverified"
+            if lookup_failed and outcome == "confirmed"
+            else self._container_after_archive(env_id, outcome, verify_container_s)
+            if session.environment.mode == "managed"
+            else None
+        )
+        now = _iso(self.clock())
+
+        def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
+            if row is None or row.get("thread_id") != session.thread_id:
+                return row
+            if claim:
+                if row.get("status") != "archiving" or row.get("archive_claim") != claim:
+                    return row
+                row.pop("archive_claim")
+            row.update(status=status, owner=None, owner_pid=None, last_used_at=now)
+            if status == "archived":
+                row["archived_at"] = now
+            if container is not None:
+                row["container"] = container
+                if env_id and container in ("stopping", "still_running", "unverified", "not_archived"):
+                    row["stop_environment_id"] = env_id
+            return row
+
+        self.registry.update(session.key_hash, apply)
+        return outcome, container
+
+    # --- warm spares ---
+
+    def _spare_total(self) -> int:
+        return sum(len(lst) for lst in self._spares.values())
+
+    def spare_status(self) -> dict[str, Any]:
+        with self._lock:
+            ready = {str(w or "default"): len(lst) for w, lst in self._spares.items() if lst}
+        return {"target": self.spares_target, "ready": ready}
+
+    def _pop_spare(self, window: int | None) -> tuple[Created, str] | None:
+        with self._lock:
+            lst = self._spares.get(window)
+            return lst.pop(0) if lst else None
+
+    def _return_spare(self, window: int | None, spare: tuple[Created, str]) -> None:
+        with self._lock:
+            if not self._closing:
+                self._spares.setdefault(window, []).insert(0, spare)
+                return
+        self._discard_spare(spare)
+
+    def _discard_spare(self, spare: tuple[Created, str]) -> str:
+        created, khash = spare
+        outcome = self._archive_quietly(created.thread_id)
+        final = "archived" if outcome == "confirmed" else "archive_failed"
+        stamp = _iso(self.clock())
+
+        def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
+            if row is None or row.get("thread_id") != created.thread_id:
+                return row
+            row.update(status=final, owner=None, owner_pid=None, archived_at=stamp)
+            return row
+
+        try:
+            self.registry.update(khash, apply)
+        except (BridgeError, Timeout, OSError):
+            # The archive already happened or is recorded as failed for gc; the row heals on next write.
+            pass
+        return final
+
+    def _lease_spare(
+        self, spare: tuple[Created, str], specs: list[dict[str, Any]], developer_instructions: str | None
+    ) -> Created | None:
+        """Re-check a spare and bind tools/instructions to it. None (spare archived) when it is unusable."""
+        created, khash = spare
+        try:
+            res = self.asb.read_thread(created.thread_id)
+            if res.get("archived"):
+                raise ThreadNotFoundError("spare archived")
+            origin = "prewarm" if created.strategy == "prewarm_orbit" else "fork"
+            subagents, path = self._bind(created.thread_id, specs, developer_instructions, origin=origin)
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            self._discard_spare(spare)
+            raise
+        except BridgeError:
+            self._discard_spare(spare)
+            return None
+        return dataclasses.replace(created, subagents=subagents, tools_applied=True, config_path=path)
+
+    def _schedule_refill(self, window: int | None, model: str) -> None:
+        if self.spares_target <= 0:
+            return
+        with self._lock:
+            if self._closing or window in self._refilling:
+                return
+            self._refilling.add(window)
+            t = threading.Thread(target=self._refill, args=(window, model), name="worker-spare", daemon=True)
+            self._refill_threads = [r for r in self._refill_threads if r.is_alive()] + [t]
+        t.start()
+
+    def _refill(self, window: int | None, model: str) -> None:
+        try:
+            while True:
+                with self._lock:
+                    # Spares sit outside max_workers; MAX_SPARES bounds them across every window.
+                    full = self._spare_total() >= MAX_SPARES
+                    if self._closing or full or len(self._spares.get(window, [])) >= self.spares_target:
+                        return
+                    self._reserved += 1
+                try:
+                    created = self._create(
+                        "fork", model=model, context_window=window, specs=[], developer_instructions=None
+                    )
+                except Exception:
+                    # Creation outcomes are already recorded per strategy; a failed refill waits for the next bind.
+                    return
+                finally:
+                    with self._lock:
+                        self._reserved -= 1
+                if created.isolation == "shared":
+                    return
+                khash = key_hash("spare:" + secrets.token_hex(16))
+                now = _iso(self.clock())
+                row = {
+                    "key_hash": khash,
+                    "thread_id": created.thread_id,
+                    "generation": 1,
+                    "origin": "fork",
+                    "route": ROUTE_DOT_WORKER,
+                    "strategy": created.strategy,
+                    "isolation": created.isolation,
+                    "billing_basis": BILLING_BASIS.get(created.strategy),
+                    "source_originator": created.source_originator,
+                    "created_at": now,
+                    "last_used_at": now,
+                    "requested": {"context_window": window},
+                    "confirmed": {},
+                    "status": "spare",
+                    "owner": self.owner,
+                    "owner_pid": os.getpid(),
+                    "turns": 0,
+                }
+                try:
+                    self.registry.update(khash, lambda _old, row=row: row)
+                except (BridgeError, Timeout, OSError):
+                    self._archive_quietly(created.thread_id)
+                    return
+                with self._lock:
+                    if not self._closing:
+                        self._spares.setdefault(window, []).append((created, khash))
+                        continue
+                self._discard_spare((created, khash))
+                return
+        finally:
+            with self._lock:
+                self._refilling.discard(window)
+
+    def get(self, key: str) -> WorkerSession | None:
+        with self._lock:
+            return self._sessions.get(key)
+
+    def _recheck_stop(self, khash, row, timeout_s):
+        state = row["container"]
+        if state in ("stopping", "still_running", "unverified"):
+            env_id = row.get("stop_environment_id")
+            if not env_id:
+                try:
+                    from .env_access import managed_environment_id
+
+                    env_id = managed_environment_id(self.asb, self.backend, row["thread_id"])
+                except (BridgeError, OSError):
+                    env_id = None
+            state = wait_stopped(EnvService(self.asb), env_id, timeout_s=timeout_s) if env_id else "unverified"
+
+            def record(current):
+                if current == row:
+                    current["container"] = state
+                    if state == "stopped":
+                        current.pop("stop_environment_id", None)
+                    elif env_id:
+                        current["stop_environment_id"] = env_id
+                return current
+
+            self.registry.update(khash, record)
+        return {"remote_archive": "confirmed", "container": state}
+
+    def release(
+        self, key: str, *, archive: bool = True, verify_container_s: float = 0.0, binding: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Archive (or detach) a key's worker. A managed worker's result carries `container`, verified
+        stopped through ReadEnvironmentStatuses for up to `verify_container_s` seconds."""
+        khash = key_hash(key)
+        with self._key_lock(key):
+            with self._lock:
+                session = self._sessions.get(key)
+            if binding and session is not None and not session.matches_binding(binding):
+                raise BridgeError("Worker binding changed before close.", code="worker_lost")
+            if session is not None and session._turn is not None and session.busy:
+                session._turn.interrupt()
+                session._turn.wait(timeout=15)
+            detached = None
+            if session is None:
+                row = self._row(khash)
+                if (
+                    binding
+                    and row
+                    and (
+                        row.get("generation") != binding.get("generation")
+                        or (
+                            binding.get("thread_hash")
+                            and binding["thread_hash"] != short_hash(row.get("thread_id") or "", 32)
+                        )
+                    )
+                ):
+                    raise BridgeError("Worker binding changed before close.", code="worker_lost")
+                if (
+                    archive
+                    and verify_container_s > 0
+                    and row
+                    and row.get("status") == "archived"
+                    and row.get("container")
+                ):
+                    return self._recheck_stop(khash, row, verify_container_s)
+                if not row or row.get("status") in ("archived", "released") or not row.get("thread_id"):
+                    return {"remote_archive": "not_needed"}
+                if self._owner_alive(row.get("owner")) and row.get("owner") != self.owner:
+                    raise BridgeError("This worker key is held by another live process.", code="not_owner")
+                if not archive:
+                    return {"remote_archive": "not_needed"}
+                detached = row
+                session = self._session_from_row(key, row, {})
+            if not archive:
+                with self._lock:
+                    self._sessions.pop(key, None)
+                self._record(session, status="idle", detach=True)
+                return {"remote_archive": "not_needed"}
+            outcome, container = self._retire(session, verify_container_s=verify_container_s, detached=detached)
+            out: dict[str, Any] = {"remote_archive": outcome}
+            if container is not None:
+                out["container"] = container
+            return out
+
+    def gc(
+        self, *, older_than_s: float, managed_older_than_s: float | None = None, limit: int | None = None
+    ) -> dict[str, Any]:
+        """Archive idle forks unused for `older_than_s` (managed: `managed_older_than_s`) whose owner is
+        gone; retry failed archives. At most `limit` archive RPCs (the rest wait for the next pass).
+
+        Ages come from stored UTC stamps. A stamp in the future (the clock stepped back, or another
+        host's clock) never ages a row: it is kept and counted as `clock_skew`."""
+        now = self.clock()
+        with self.registry.lock:
+            rows = self.registry.load()
+        with self._lock:
+            live = {s.key_hash for s in self._sessions.values()}
+        out: dict[str, Any] = {"archived": 0, "failed": 0, "kept": 0, "released": 0}
+        budget = limit
+        for khash, row in rows.items():
+            status = row.get("status")
+            if status not in ("idle", "active", "archive_failed", "lost", "spare", "archiving") or not row.get(
+                "thread_id"
+            ):
+                continue
+            if budget is not None and budget <= 0:
+                out["deferred"] = out.get("deferred", 0) + 1
+                continue
+            last = _parse_iso(row.get("last_used_at")) or 0.0
+            age = now - last
+            managed = (row.get("environment") or {}).get("mode") == "managed"
+            threshold = managed_older_than_s if managed and managed_older_than_s is not None else older_than_s
+            owner_alive = self._owner_alive(row.get("owner")) and row.get("owner") != self.owner
+            # A spare is useless to anyone but its owner, so a dead owner's spare is archived at once.
+            orphan_spare = status == "spare" and not self._owner_alive(row.get("owner"))
+            if status == "spare" and not orphan_spare:
+                out["kept"] += 1
+                continue
+            if age < 0 and not orphan_spare:
+                out["kept"] += 1
+                out["clock_skew"] = out.get("clock_skew", 0) + 1
+                continue
+            if not orphan_spare and (khash in live or owner_alive or age < threshold):
+                out["kept"] += 1
+                continue
+            # Adoption preserves the thread id. Recheck the entire snapshot and
+            # claim the row under the same lock used by _adopt, before any RPC.
+            claim = self._claim_archive(khash, row)
+            if not claim:
+                out["kept"] += 1
+                continue
+            if budget is not None:
+                budget -= 1
+            shared = row.get("isolation") == "shared"
+            if managed and isinstance(row.get("tailnet"), dict):
+                from .tailnet_worker import leave_before_archive
+
+                leave_before_archive(self, khash, None)
+            outcome = "not_needed" if shared else self._archive_quietly(row["thread_id"])
+            if managed and outcome == "confirmed":
+                # Archiving stops the container within about 30 s; gc does not wait for it.
+                out["containers_stopping"] = out.get("containers_stopping", 0) + 1
+            stamp = _iso(self.clock())
+            final = "released" if shared else "archived" if outcome == "confirmed" else "archive_failed"
+
+            def apply(current, *, claim=claim, final=final, stamp=stamp):
+                if current is None or current.get("archive_claim") != claim or current.get("status") != "archiving":
+                    return current
+                current.pop("archive_claim")
+                current.update(status=final, owner=None, owner_pid=None)
+                if final == "archived":
+                    current["archived_at"] = stamp
+                    if (current.get("environment") or {}).get("mode") == "managed":
+                        current["container"] = "stopping"
+                return current
+
+            self.registry.update(khash, apply)
+            out["released" if shared else "archived" if outcome == "confirmed" else "failed"] += 1
+        return out
+
+    def list_registry(self, *, show_ids: bool = False) -> list[dict[str, Any]]:
+        with self.registry.lock:
+            rows = self.registry.load()
+        out = []
+        for khash, row in sorted(rows.items(), key=lambda kv: str(kv[1].get("created_at") or "")):
+            tid = row.get("thread_id") or ""
+            out.append(
+                {
+                    "key": khash if show_ids else khash[:12],
+                    "thread": tid if show_ids else (short_hash(tid) if tid else None),
+                    "generation": row.get("generation"),
+                    "route": row.get("route"),
+                    "strategy": row.get("strategy"),
+                    "billing_basis": row.get("billing_basis"),
+                    "isolation": row.get("isolation"),
+                    "source_originator": row.get("source_originator"),
+                    "status": row.get("status"),
+                    "owner_live": self._owner_alive(row.get("owner")),
+                    "created_at": row.get("created_at"),
+                    "last_used_at": row.get("last_used_at"),
+                    "turns": row.get("turns", 0),
+                    "environment": (row.get("environment") or {}).get("mode", "none"),
+                    "container": row.get("container"),
+                    **({"tailnet": _tailnet_view(row.get("tailnet"))} if row.get("tailnet") else {}),
+                    "requested": {k: v for k, v in (row.get("requested") or {}).items() if k != "skipped_tools"},
+                    "confirmed": {k: v for k, v in (row.get("confirmed") or {}).items() if k != "usage"},
+                }
+            )
+        return out
+
+    def resolve_key_hash(self, token: str) -> str:
+        """Map a caller key, or a registry key-hash prefix of at least 8 characters, to a key hash."""
+        with self.registry.lock:
+            rows = self.registry.load()
+        direct = key_hash(token)
+        if direct in rows:
+            return direct
+        if len(token) >= 8 and all(c in "0123456789abcdef" for c in token):
+            matches = [h for h in rows if h.startswith(token)]
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                raise ValidationError("Ambiguous worker key prefix.")
+        raise BridgeError("Unknown worker key.", code="unknown_id")
+
+    def release_hash(self, khash: str, *, verify_container_s: float = CONTAINER_STOP_WAIT_S) -> dict[str, Any]:
+        """Archive a registry row by key hash (CLI `workers close`); refuses rows of a live owner."""
+        with self._lock:
+            local = next((s for s in self._sessions.values() if s.key_hash == khash), None)
+        if local is not None:
+            return self.release(local.key, verify_container_s=verify_container_s)
+        row = self._row(khash)
+        if not row or row.get("status") in ("archived", "released") or not row.get("thread_id"):
+            return {"remote_archive": "not_needed"}
+        session = self._session_from_row("hash:" + khash, row, {})
+        session.key_hash = khash
+        outcome, container = self._retire(session, verify_container_s=verify_container_s, detached=row)
+        out: dict[str, Any] = {"remote_archive": outcome}
+        if container is not None:
+            out["container"] = container
+        return out
+
+
+@dataclass
+class ProbeReport:
+    ok: bool
+    timings_ms: dict[str, int] = field(default_factory=dict)
+    requested: dict[str, Any] = field(default_factory=dict)
+    confirmed: dict[str, Any] = field(default_factory=dict)
+    checks: dict[str, bool] = field(default_factory=dict)
+    remote_archive: str = "not_needed"
+    error_code: str | None = None
+    error: str | None = None
+    source_originator: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+def probe_worker(
+    pool: WorkerPool,
+    *,
+    model: str,
+    effort: str | None,
+    context_window: int | None,
+    timeout: float = 180.0,
+) -> ProbeReport:
+    """Fork one worker, run one synthetic marker turn, verify server-side signals, archive."""
+    marker = "PROBE-" + secrets.token_hex(4).upper()
+    key = "probe:" + secrets.token_hex(8)
+    report = ProbeReport(ok=False, requested={"model": model, "effort": effort, "context_window": context_window})
+    t0 = time.monotonic()
+    try:
+        session = pool.acquire(
+            key,
+            model=model,
+            effort=effort,
+            context_window=context_window,
+            tools=[],
+            developer_instructions="Connectivity probe. Answer exactly as instructed.",
+            fresh=True,
+        )
+        report.source_originator = session.source_originator
+        report.timings_ms["acquire"] = int((time.monotonic() - t0) * 1000)
+        t1 = time.monotonic()
+        # The marker is split so the prompt never contains it literally; only a real reply joins it.
+        head, tail = marker[:9], marker[9:]
+        handle = session.start_turn(
+            f"Synthetic probe. Reply with only the concatenation of '{head}' and '{tail}', no spaces.",
+            model=model,
+            effort=effort,
+        )
+        report.timings_ms["admission"] = int((time.monotonic() - t1) * 1000)
+        for _ in handle.events(timeout=timeout):
+            pass
+        if handle.status not in TERMINAL_TURN_STATES:
+            handle.interrupt()
+            handle.wait(15)
+        report.timings_ms["turn"] = int((time.monotonic() - t1) * 1000)
+        report.confirmed = dict(session.confirmed)
+        evidence = session.confirmed.get("effort_evidence")
+        report.checks = {
+            "completed": handle.status == TURN_COMPLETED,
+            "marker": marker in "".join((handle.text or "").split()),
+            # Unverified (no configurationUpdate and no baseline) is reported, not failed; a mismatch fails.
+            "effort_not_contradicted": effort is None
+            or evidence == "unverified"
+            or session.confirmed.get("effort") == effort,
+            "context_window_reported": bool(session.confirmed.get("context_window")),
+            "not_rerouted": "rerouted_to" not in session.confirmed,
+        }
+        report.confirmed["effort_verified"] = evidence != "unverified" and session.confirmed.get("effort") == effort
+        if handle.status != TURN_COMPLETED:
+            report.error_code, report.error = handle.error_code, handle.error_message
+        report.ok = all(report.checks.values())
+    except BridgeError as exc:
+        report.error_code, report.error = exc.code, str(exc)
+        if isinstance(exc, WorkerUnavailable):
+            report.confirmed = {"reasons": exc.reasons}
+    except Exception as exc:
+        report.error_code, report.error = classify_turn_error(exc)
+    finally:
+        try:
+            report.remote_archive = pool.release(key)["remote_archive"]
+        except BridgeError as exc:
+            report.remote_archive = "failed:" + exc.code
+        report.timings_ms["total"] = int((time.monotonic() - t0) * 1000)
+    return report
+
+
+# --- operator surfaces (CLI `workers`, doctor) ---
+
+
+def _tailnet_view(record: Any) -> dict[str, Any] | None:
+    from .tailnet_worker import safe_view
+
+    return safe_view(record)
+
+
+def _status_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[str(row.get("status"))] = counts.get(str(row.get("status")), 0) + 1
+    return counts
+
+
+def add_drift(root: Path, delta: dict[str, int]) -> None:
+    """Merge category counts across room and worker processes under the same lock."""
+    root.mkdir(parents=True, exist_ok=True)
+    with WorkerRegistry(root).lock.acquire(timeout=0.05, poll_interval=0.01):
+        stored = read_drift(root)
+        for kind, count in delta.items():
+            stored[kind] = stored.get(kind, 0) + count
+        _atomic_write_json(root / "drift.json", {"schema_version": REGISTRY_SCHEMA_VERSION, "counts": stored})
+
+
+def read_drift(root: Path) -> dict[str, int]:
+    """Drift counters flushed by every process that ran worker turns, plus this process's unflushed ones."""
+    try:
+        data = json.loads((root / "drift.json").read_text(encoding="utf-8"))
+        stored = data.get("counts") if data.get("schema_version") == REGISTRY_SCHEMA_VERSION else {}
+    except (OSError, ValueError, AttributeError):
+        stored = {}
+    return {k: int(v) for k, v in (stored if isinstance(stored, dict) else {}).items() if isinstance(v, int)}
+
+
+def workers_command(
+    pool: WorkerPool,
+    action: str,
+    *,
+    show_ids: bool = False,
+    refresh: bool = False,
+    model: str = "gpt-6.2-sol",
+    effort: str | None = "low",
+    context_window: int | None = None,
+    older_than_s: float = 86400.0,
+    key: str | None = None,
+) -> dict[str, Any]:
+    if action == "list":
+        out: dict[str, Any] = {}
+        try:
+            out["sources"] = [s.to_dict(show_ids=show_ids) for s in pool.discover_sources(refresh=refresh)]
+            out["scan"] = pool.last_scan or {"cached": True}
+        except BridgeError as exc:
+            out["sources_error"] = exc.code
+        rows = pool.list_registry(show_ids=show_ids)
+        out.update(
+            registry=rows, counts=_status_counts(rows), strategies=pool.strategy_status(), spares=pool.spare_status()
+        )
+        if pool.registry.recovered:
+            out["registry_recovered"] = list(pool.registry.recovered)
+        if pool.last_janitor.get("archived") or pool.last_janitor.get("failed") or pool.last_janitor.get("error"):
+            out["janitor"] = dict(pool.last_janitor)
+        return out
+    if action == "probe":
+        return probe_worker(pool, model=model, effort=effort, context_window=context_window).to_dict()
+    if action == "gc":
+        return pool.gc(older_than_s=older_than_s)
+    if action == "close":
+        if not key:
+            raise ValidationError("A worker key or key-hash prefix is required.")
+        return pool.release_hash(pool.resolve_key_hash(key))
+    raise ValidationError(f"Unknown workers action {action!r}.")
+
+
+def doctor_section(pool: WorkerPool, *, probe: bool = False) -> tuple[dict[str, Any], list[str]]:
+    """`doctor --live` worker_plane section and its advisories. Runs a live probe only when asked."""
+    advisories: list[str] = []
+    section: dict[str, Any] = {}
+    try:
+        sources = pool.discover_sources(refresh=True)
+        section["source_count"] = len(sources)
+        section["source_originators"] = sorted({s.originator for s in sources})
+        section["scan"] = pool.last_scan
+        if not sources and "prewarm_orbit" not in pool.strategies:
+            advisories.append("No Dot worker source to fork. The room fallback cannot guarantee model or effort.")
+    except BridgeError as exc:
+        section["source_error"] = exc.code
+        advisories.append(f"Dot worker sources unavailable ({exc.code}).")
+    section["registry"] = _status_counts(pool.list_registry())
+    if pool.registry.recovered:
+        section["registry_recovered"] = list(pool.registry.recovered)
+        advisories.append("The worker registry was damaged and restored from its last good backup.")
+    if pool.last_scan.get("degraded"):
+        advisories.append(
+            "Dot worker source discovery is degraded ("
+            + ", ".join(pool.last_scan.get("degraded_reasons") or [pool.last_scan.get("stale_reason") or "stale"])
+            + ")."
+        )
+    section["strategies"] = pool.strategy_status()
+    section["subagents"] = pool.subagents
+    section["drift"] = read_drift(pool.root)
+    if section["drift"]:
+        advisories.append("ASB or room wire drift seen (unknown event or field names); see worker_plane.drift.")
+    if probe:
+        report = probe_worker(pool, model="gpt-6.2-sol", effort="low", context_window=None).to_dict()
+        section["probe"] = report
+        if not report["ok"]:
+            advisories.append(f"Dot worker probe failed ({report.get('error_code') or 'checks'}).")
+    return section, advisories

@@ -46,15 +46,15 @@ def test_auth_codex_app_server_can_acquire_auth_lock_without_deadlock(
 
     child_acquired_auth_lock = False
 
-    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def fake_rpc(argv: list[str], **kwargs: Any) -> dict[Any, Any]:
         nonlocal child_acquired_auth_lock
         # Acquire $CODEX_HOME/auth.lock non-blocking just like real codex.exe does!
         with FileLock(str(home / "auth.lock"), timeout=0):
             child_acquired_auth_lock = True
             write_auth_json(home, account_id="acct-lock", exp=int(time.time() + 3600))
-        return subprocess.CompletedProcess(cmd, 0, stdout='{"id":2,"result":{}}\n', stderr="")
+        return {1: {"id": 1, "result": {}}, 2: {"id": 2, "result": {"account": {"type": "chatgpt"}}}}
 
-    monkeypatch.setattr("dot_bridge.auth.run_subprocess_tree_safe", fake_run)
+    monkeypatch.setattr("dot_bridge.auth.run_app_server_rpc", fake_rpc)
     mgr = AuthManager(home, codex_bin="fake-codex", allow_direct_refresh=False)
     refreshed = mgr.read(refresh_if_expired=True)
     assert child_acquired_auth_lock is True
@@ -68,11 +68,10 @@ def test_auth_401_with_future_exp_rejects_unrotated_token_and_gates_direct_refre
     write_auth_json(home, account_id="acct-401", exp=int(time.time() + 3600))
     initial = load_auth_file(home)
 
-    # Case 1: codex app-server exits 0 without rotating access_token -> must NOT return stale token.
+    # Case 1: codex app-server answers without rotating access_token -> must NOT return stale token.
     monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout='{"id":2,"result":{}}\n', stderr=""),
+        "dot_bridge.auth.run_app_server_rpc",
+        lambda argv, **kw: {1: {"id": 1, "result": {}}, 2: {"id": 2, "result": {"account": {"type": "chatgpt"}}}},
     )
     mgr = AuthManager(home, codex_bin="fake-codex", allow_direct_refresh=False)
     with pytest.raises(AuthError, match="did not rotate"):
@@ -355,7 +354,7 @@ def test_asb_attach_before_add_user_message_premature_eof_and_live_interrupt(tmp
     backend_dummy = DotsBackendClient(
         AuthManager(home), base_url="https://chatgpt.example.com/backend-api", http_client=c3
     )
-    mgr = DelegationManager(backend_dummy, asb3)
+    mgr = DelegationManager(backend_dummy, asb3, allow_codex_credits=True)
     d = mgr.delegate("long work", mode="subagent", wait=False)
     # Wait briefly until thread_id is registered via on_thread_ready.
     for _ in range(30):
@@ -410,7 +409,9 @@ def test_mcp_file_root_destructive_gate_and_no_danger_sandbox_override(
         return _ProfileClients(backend=b, asb=a, ws=ws, delegates=DelegationManager(b, a, ws_client=ws))
 
     # Locked-down serve-style dispatcher: no file root, destructive tools off.
-    disp = McpDispatcher(pctx, allowed_file_root=None, enable_destructive_tools=False, client_factory=_dummy_bundle)
+    disp = McpDispatcher(
+        pctx, tool_set="full", allowed_file_root=None, enable_destructive_tools=False, client_factory=_dummy_bundle
+    )
 
     # Verify dot_delegate schema does NOT expose allow_danger_sandbox or depth.
     tools_list = disp.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -489,7 +490,9 @@ def test_http_gateway_bound_token_cannot_escape_and_rejects_transfer_encoding_an
         ws = DotsWsClient(b)
         return _ProfileClients(backend=b, asb=a, ws=ws, delegates=DelegationManager(b, a, ws_client=ws))
 
-    dispatcher = McpDispatcher(pctx, allowed_file_root=None, enable_destructive_tools=False, client_factory=_bundle)
+    dispatcher = McpDispatcher(
+        pctx, tool_set="full", allowed_file_root=None, enable_destructive_tools=False, client_factory=_bundle
+    )
     tok_file = tmp_path / "tokens.txt"
     tok_file.write_text("# comment\nalpha=secret_alpha_tok\n", encoding="utf-8")
     principals = load_token_file(tok_file) + parse_token_specs(["beta=secret_beta_tok"])
@@ -723,6 +726,8 @@ def test_acp_adapter_cancels_first_turn_with_interrupt(tmp_path: Path) -> None:
     adapter = AcpAdapter(
         DotsBackendClient(AuthManager(home), base_url="https://chatgpt.example.com/backend-api", http_client=c),
         AsbClient(AuthManager(home), asb_url="https://asb.example.com/grpc", http_client=c),
+        default_mode="subagent",
+        allow_codex_credits=True,
     )
     sid = adapter.handle_message({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {}})["result"][
         "sessionId"

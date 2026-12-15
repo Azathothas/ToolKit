@@ -98,14 +98,35 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_real_codex_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refresh ladder tries every discovered codex binary; a test must never reach the host's
+    real codex (it would refresh against auth.openai.com) nor wait for a Desktop rotation."""
+    from dot_bridge import auth, runtime_env
+
+    monkeypatch.setattr(auth, "codex_candidates", lambda *args, **kwargs: [])
+    monkeypatch.setattr(auth, "DESKTOP_ROTATION_WAIT_SECONDS", 0.0)
+    runtime_env.reset_clock_skew()
+
+
+@pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Ensure tests never read the host user's real ~/.codex or ~/.cg_profiles.json."""
+    # Discovery always adds Path.home()/.codex, even when the fixture omits "default".
+    # Redirect both platform home variables before any installer can resolve that implicit target.
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     fake_cfg = tmp_path / "cg_profiles.json"
     monkeypatch.setenv("CG_PROFILES_CONFIG", str(fake_cfg))
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("DOT_BRIDGE_BASE_URL", raising=False)
     monkeypatch.delenv("DOT_BRIDGE_ASB_URL", raising=False)
     monkeypatch.delenv("DOT_BRIDGE_HTTP_TOKEN", raising=False)
+    # Wire overrides: never the host's wire.json, never a home bound by an earlier test's CLI run.
+    from dot_bridge import wire
+
+    monkeypatch.delenv(wire.ENV_WIRE_FILE, raising=False)
+    monkeypatch.setattr(wire, "_bound_home", None)
+    wire.reload()
     return tmp_path
 
 

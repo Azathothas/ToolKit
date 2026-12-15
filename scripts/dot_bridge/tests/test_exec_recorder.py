@@ -585,7 +585,7 @@ def test_exec_cli_and_mcp_tools_including_destructive_gate(tmp_path: Path, capsy
     )
     assert "dot_exec_kill" in DESTRUCTIVE_GATED_TOOLS
     pctx = resolve_profile(codex_home=home, strict_profile_mode=True)
-    disp_safe = McpDispatcher(pctx, enable_destructive_tools=False)
+    disp_safe = McpDispatcher(pctx, tool_set="full", enable_destructive_tools=False)
     res_agents = disp_safe.handle_message(
         {
             "jsonrpc": "2.0",
@@ -607,7 +607,7 @@ def test_exec_cli_and_mcp_tools_including_destructive_gate(tmp_path: Path, capsy
     )
     assert res_kill_blocked is not None and res_kill_blocked["result"]["isError"] is True
 
-    disp_allow = McpDispatcher(pctx, enable_destructive_tools=True)
+    disp_allow = McpDispatcher(pctx, tool_set="full", enable_destructive_tools=True)
     res_kill_ok = disp_allow.handle_message(
         {
             "jsonrpc": "2.0",
@@ -682,7 +682,7 @@ def test_exec_proxy_cswsh_origin_batch_binary_allowlist_and_profile_isolation(
     )
     proxy.start_background()
     try:
-        from websockets.exceptions import ConnectionClosed, InvalidStatus
+        from websockets.exceptions import InvalidStatus
 
         # 3a. Cross-origin browser handshake MUST be rejected with HTTP 403.
         async def _origin_attack() -> None:
@@ -734,14 +734,16 @@ def test_exec_proxy_cswsh_origin_batch_binary_allowlist_and_profile_isolation(
         assert "fs/rename" not in joined_up
         assert "evil_cmd" not in joined_up
 
-        # 3c. Opaque non-JSON binary frame under active policy is closed (1008) without reaching upstream.
-        async def _opaque_binary() -> None:
+        # 3c. Opaque non-JSON binary frame under active policy is forwarded unchanged; the link stays open.
+        async def _opaque_binary() -> dict[str, Any]:
             async with ws_connect(proxy.listen_url) as ws:
                 await ws.send(b"\xff\xfe\x00\x01")
-                await asyncio.wait_for(ws.recv(), timeout=2.0)
+                await ws.send(json.dumps({"jsonrpc": "2.0", "id": 13, "method": "fs/readFile", "params": {}}))
+                return json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
 
-        with pytest.raises((ConnectionClosed, TimeoutError)):
-            asyncio.run(_opaque_binary())
+        after_binary = asyncio.run(_opaque_binary())
+        assert after_binary["id"] == 13 and after_binary["result"]["ok"] is True
+        assert b"\xff\xfe\x00\x01" in upstream_received
     finally:
         proxy.stop()
         up_stop_ev.set()

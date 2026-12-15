@@ -1,8 +1,17 @@
 # cg_profile
 
+<!-- bridge-docs:begin index -->
+Read this index before choosing a tool. Check tools/list and agent_capabilities when offered. Verify profile, route, fallback, credits, model, effort and file roots. Run operator commands on the gateway host. Workers use their own shell.
+- dot-bridge: Client delegation, agent_spawn, waits, results, recovery and close.
+- dot-bridge-operator: Gateway, room messages, projects, recorder, logs, doctor, usage and acceptance.
+- dot-bridge-cloud: Managed workers, slots, keep-alive, env, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
+- dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
+- cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
+<!-- bridge-docs:end index -->
+
 Manages multiple isolated profiles of the Windows ChatGPT/Codex desktop app (`OpenAI.Codex`), one account per profile, from a single PowerShell script.
 
-⚠ **Windows only, and PowerShell 7.5 or later.** `#Requires -Version 7.5` rejects older PowerShell with exit 1; on Linux or macOS under PowerShell 7.5+ it exits 2.
+⚠ **Use PowerShell 7.5 or later on Windows.** Older versions exit with code 1. On Linux or macOS, supported versions exit with code 2.
 PowerShell 7.5 introduced `ConvertFrom-Json -DateKind`, preventing date-like strings in notes or configuration values from silently mutating on rewrite.
 
 ---
@@ -10,7 +19,7 @@ PowerShell 7.5 introduced `ConvertFrom-Json -DateKind`, preventing date-like str
 ## How profile isolation works
 
 The ChatGPT/Codex desktop app splits its state between an Electron/Owl user-data directory and a Codex home directory (`CODEX_HOME`).
-Each non-default profile isolates three boundaries simultaneously:
+By default, a new profile has its own app data and Codex home.
 
 | boundary | default app | isolated profile |
 | --- | --- | --- |
@@ -21,7 +30,7 @@ Each non-default profile isolates three boundaries simultaneously:
 
 The desktop app's `early-bootstrap` overwrites Electron's `userData` path unless `CODEX_ELECTRON_USER_DATA_PATH` is set.
 Its `app-server-host` also preserves `CODEX_HOME` across shell environment reloads only when `CODEX_ELECTRON_USER_DATA_PATH` is present.
-Passing all three (`--user-data-dir`, `CODEX_ELECTRON_USER_DATA_PATH`, and `CODEX_HOME`) keeps every instance strictly separated.
+The launcher passes all three settings for an isolated profile. `-ShareCodexHome` opts into the default Codex state.
 
 Launching through the MSIX execution alias (`chatgpt-desktop.exe`) keeps package identity intact so the primary runtime framework loads cleanly and startup stays fast.
 
@@ -41,32 +50,61 @@ These belong to the Windows MSIX package or host services and cannot be separate
 
 ## Install
 
+Install the packaged command with uv and PowerShell 7.5+ (`winget install --id Microsoft.PowerShell`). From the ToolKit root:
+
 ```powershell
+uv tool install --python 3.13 ./scripts/dot_bridge
+& (Join-Path (uv tool dir --bin) 'cg_profile.exe') install -DryRun
+& (Join-Path (uv tool dir --bin) 'cg_profile.exe') install
+```
+
+Sign in once with Codex before profile setup. The [bridge install guide](../dot_bridge/README.md#install) covers a published Git ref, bootstraps, single-home MCP setup and removal. Keep the uv tool directory first on PATH. The packaged manager points profiles at the installed bridge.
+
+For development, run the checkout directly and keep it in place:
+
+```powershell
+pwsh -NoProfile -File scripts/cg_profile/cg_profile.ps1 install -DryRun
 pwsh -NoProfile -File scripts/cg_profile/cg_profile.ps1 install
 ```
 
+The installer checks for uv and the Codex app or CLI. It installs the bridge launchers and runs [profile setup](#profile-setup) for each home with `auth.json`.
+The stock home is `~/.codex`. With an alternate registry, include `default` explicitly to manage that home. Otherwise launch skips automatic setup there and explicit setup and backend changes refuse. Backend status and previews stay available.
+
+Review the first command's per-profile plan before running the second. `-WhatIf` gives the same preview. To limit both runs, append `-Profile NAME` or `-Profile NAME,OTHER` to each command. Use `default` for a shared home.
+
+**Switching installations.** Install updates the shared launchers and repoints every selected signed-in home's MCP command and any managed provider command to the selected installation. By default that includes all signed-in homes. The preview and install show the count and paths for each move. An MCP `cwd` matching the old launcher folder moves with it. Setup preserves custom working directories.
+
+Running clients keep the old path until restarted. Restart them before removing the old checkout, and keep any checkout still used by other profiles. Identical files report `no change`.
+
+**Claude Code requires one extra step.** Run `& "$HOME/bin/dot_bridge.ps1" install-mcp --target claude-code --profile NAME` for the desired Codex home. Repeat after switching checkouts. Install leaves Claude Code settings alone. Claude Code wiring includes skills and a `CLAUDE.md` hint. Reconnect after updates.
+
+Without a `gateway` object, setup adds MCP workers and keeps your chat provider. Setup stops an unused managed gateway only if its owner still matches. It warns if the active provider uses the gateway or another gateway took over. To use Dot credits for chats, [add a gateway](#loopback-gateway) first.
+
 `install` copies `cg_profile.ps1` into `~/bin` and writes a companion `cg_profile.cmd` wrapper for `cmd.exe` and the Run dialog.
 It never modifies your `PATH` automatically, and tells you whether `~/bin` is already on `PATH`.
-Pass `-Destination DIR` to install elsewhere.
-Existing shortcuts owned by this configuration are updated to point at the installed path.
+If necessary, run `& "$HOME/bin/cg_profile.ps1" help` by path. Pass `-Destination DIR` to install both tools elsewhere.
+
+Install updates this configuration's shortcuts for the selected profiles. Packaged shortcuts launch the matching `cg_profile.exe` in the uv tool bin. Checkout shortcuts use PowerShell and the installed script.
 
 Running `install -AddToProfile` writes a `cgp` alias and tab completion block into your PowerShell profile inside `# >>> cg_profile >>>` markers.
 Repeated runs update that block in place after backing up the previous profile file.
-If the resulting profile fails to parse, `cg_profile` aborts the write without modifying your shell startup file.
+The write stops if the number of parse errors increases. Existing errors can remain.
 
 ## Usage
 
 ```powershell
-cg_profile set default -Email PRIMARY-EMAIL -Alias primary
-cg_profile add work -Email WORK-EMAIL -Alias w
-cg_profile w
+cg_profile add NAME
+cg_profile launch NAME
 ```
+
+Sign in once in the new window. Run `cg_profile setup NAME` after sign-in. Use `cg_profile help` for all options.
 
 | command | summary |
 | --- | --- |
 | `cg_profile` or `cg_profile list [-Json]` | show every profile, active PID, Codex home, app data path, and last launch |
 | `cg_profile NAME` | launch a profile by name, alias, or email (shorthand for `launch NAME`) |
-| `launch NAME -DryRun` | display the resolved executable, arguments, and environment diff without starting the app |
+| `launch NAME -NoSetup` | Skip automatic bridge setup for this launch. Set `"setup": "off"` in `profiles.NAME` to skip it on every launch, including shortcuts. The default is `"auto"`. Explicit setup, installation and a configured gateway operate independently. |
+| `launch NAME -DryRun` | display the executable, argument count and changed environment names. Both preview and `show` hide argument and environment values |
 | `launch NAME -Restart -Force` | stop a running instance and its `codex.exe` workers, then start fresh |
 | `launch NAME -AllowElevated` | permit launching from an elevated administrator shell |
 | `stop NAME [-Force]` | close a profile window cleanly, or terminate its full process tree with `-Force` |
@@ -78,6 +116,8 @@ cg_profile w
 | `seed NAME [-SeedFrom default]` | copy safe Codex settings into an isolated profile without copying credentials |
 | `discover [-Register]` | locate unregistered profile folders or running instances and optionally add them |
 | `show NAME`, `status`, `path NAME` | inspect account status, running processes, console state, and folder paths (`-Json` supported) |
+| `backend NAME dots\|codex\|status` | switch the profile between Dot credits (its `dot_bridge` gateway) and Codex credits, then restart a running app (see Switching backends) |
+| `setup NAME [-DryRun] [-Json]` | update the bridge configuration for one profile without starting the app or its gateway |
 | `shortcut NAME` or `shortcut -All` | create or update Desktop and Start Menu shortcuts for isolated profiles |
 | `doctor`, `validate` | run full diagnostics across app, profiles, consoles, and shortcuts, or check config syntax |
 | `edit`, `backup`, `restore [N]` | edit a validated copy, take a manual snapshot, or roll back to a backup |
@@ -90,7 +130,7 @@ For standard launches, `cg_profile` activates the MSIX package by its AppUserMod
 That activation keeps the `web\Codex` user-data path and shares the same Dots device identity as Start Menu launches.
 When `default` scrubs registry variables, sets custom environment variables, uses `inherit` mode, or launches elevated with `-AllowElevated`, `cg_profile` starts `chatgpt-desktop.exe` with `ChatGPT.exe` in `argv[0]`.
 That preserves MSIX package identity and lets Owl read `resources\owl-app.ini` so `default` still opens `web\Codex` instead of `web\chatgpt-desktop`.
-Assign an email or alias to it with `cg_profile set default -Email PRIMARY-EMAIL -Alias main`.
+Assign an email or alias to it with `cg_profile set default -Email demo@example.org -Alias main`.
 
 Custom folder flags (`-UserDataDir`, `-CodexHomeDir`, `-ShareCodexHome`) are refused on `default`.
 
@@ -115,9 +155,10 @@ Pass `-Include config.toml` to copy `config.toml` explicitly (it warns because `
 Symlinks and junctions inside the source are never followed during seeding.
 Passing `-Force` overwrites existing destination items after saving a backup copy under `~/.cg_profiles.d/backups/seed/`.
 
-Credentials, databases, locks, memories, and session histories are blocked at every directory depth, even when passed to `-Include`.
+The filter checks file names at every depth, including `-Include`. Check custom files for secrets before you copy them.
+It blocks `.npmrc`, `.netrc`, `_netrc`, `.pypirc`, `.ssh`, SSH key names such as `id_ed25519` and `id_rsa`, and `config.toml.dot_bridge-backup-*`.
 The refusal list covers `auth.json`, `auth.*`, `.auth*`, `.env*`, `*credential*`, `*oauth*`, `*token*`, `*.key`, `*.pem`, `*.sqlite*`, and `*.db*`.
-It also blocks `*.lock`, `*.guard`, `.codex-global-state*`, `sessions`, `logs`, `archived_sessions`, `history.jsonl`, `memories`, `sqlite`, `tmp`, `.sandbox`, `worktrees`, `shell_snapshots`, `vendor_imports`, and `models_cache.json`.
+It also blocks `.dot_bridge`, `agents`, `supervise`, `*.lock`, `*.guard`, `.codex-global-state*`, `sessions`, `logs`, `archived_sessions`, `history.jsonl`, `memories`, `sqlite`, `tmp`, `.sandbox`, `worktrees`, `shell_snapshots`, `vendor_imports`, and `models_cache.json`.
 Trailing dots, trailing spaces, and path separators are refused, and disk lookup uses long names only so short 8.3 aliases never match blocked files.
 
 ### Shortcuts
@@ -131,7 +172,7 @@ Creating shortcuts from a temporary script path under `%TEMP%` is refused unless
 ## Configuration file
 
 Profiles are stored in `~/.cg_profiles.json` (override with `CG_PROFILES_CONFIG` or `-ConfigPath`).
-Sidecar data moves alongside the configuration path as `<configuration>.d`.
+The sidecar replaces the extension. For example, `work.json` uses `work.d`.
 
 ```json
 {
@@ -187,6 +228,9 @@ Sidecar data moves alongside the configuration path as `<configuration>.d`.
 | `launch.via` | `cmd` starts orphaned through `cmd.exe /c start`; `direct` spawns directly via `CreateProcessW` |
 | `profiles.<name>.codexHomeDir` | custom `CODEX_HOME` directory (defaults to `<userDataDir>/.codex`) |
 | `profiles.<name>.shareCodexHome` | set `true` to opt into sharing `~/.codex` with the default profile |
+| `profiles.<name>.gateway` | the managed `dot_bridge` gateway, described under Loopback gateway |
+| `profiles.<name>.delegateEffort` | effort for MCP workers when the request omits it. Defaults to `xhigh` and accepts the same values as the gateway's `defaultEffort` |
+| `profiles.<name>.notes` | free text |
 
 ### Validation and atomic writes
 
@@ -203,6 +247,120 @@ Every save passes through `Test-Config` and `Save-ConfigText` under a per-config
 
 ---
 
+## Profile setup
+
+Run `cg_profile setup NAME -DryRun` to preview local changes. Use `cg_profile setup NAME -Json` to apply them and read the result.
+
+Setup pins the Codex MCP entry to the profile home. It refreshes owned client skills and the managed `AGENTS.md` hint. Review warnings for changed guidance or shared folders.
+Run `cg_profile doctor` to compare installed content. Reconnect after repairs.
+
+New entries and older entries without a tool selection get `--tool-set agents`. Setup keeps an explicit selection.
+Use `dot_bridge --profile NAME install-mcp --tool-set full` to enable the room, project, quota and environment tools.
+The full set hides personal account and contact fields by default. For a single call, set `include_personal` to `true` on a tool that offers it.
+
+A new MCP entry requires startup. Setup respects an explicit opt-out. For a shared home, run `cg_profile setup default`.
+
+The profile key `delegateEffort` defaults to `xhigh` for MCP workers. A request can override it.
+The gateway key `defaultEffort` applies to provider requests that omit an effort.
+
+| Profile state | What setup does |
+| --- | --- |
+| No gateway | Keeps the current provider and catalog. Updates an active bridge provider's managed command when the installation changes. |
+| Gateway and no provider selection | Selects Dots in own-token mode. Sets up a local catalog with eligible Max entries. |
+| Explicit OpenAI or another provider | Keeps that selection. Use [backend](#switching-backends) to switch. |
+| Existing bridge provider with a gateway | Keeps its authentication mode and any user catalog. Custom credentials can block automatic setup. |
+
+`launch` runs the local checks before it starts the app. After sign-in, setup can fetch missing catalog rows and prepare online and offline configurations in the background.
+Workers can retry missing prerequisites and seed a fork source on first use. Check `agent_capabilities` for readiness.
+See the [bridge guide](../dot_bridge/README.md#operator-diagnostics) for `watch-codex`, `logs review`, `mcp-probe` and `remote-mcp`.
+
+## Loopback gateway
+
+Run `cg_profile edit`. Add this field inside `profiles.NAME`, including `profiles.default` for the stock home. Save the file and run `cg_profile validate`. Then use `cg_profile backend NAME dots` to select the bridge. A missing or null `gateway` selects MCP-only setup.
+
+`cg_profile backend NAME dots` runs `dot_bridge use dots` for the profile's home and port. See [Switching backends](#switching-backends) for the alternatives.
+Use a separate loopback port per profile. A profile with `shareCodexHome` cannot have a gateway, and a secondary profile needs its own Codex home.
+Review the [room history rules](../dot_bridge/README.md#security) before you select a room route.
+
+```json
+{"gateway":{"mode":"worker","port":18426,"fallback":"none"}}
+```
+
+### Modes
+
+The gateway defaults to Dot credits. A Codex-credit route requires explicit permission. A fallback never selects it.
+
+| `mode` | route |
+| --- | --- |
+| `worker` | a forked Dot worker per conversation, with the requested model, effort and context window, on Dot credits. The default when `mode` is omitted |
+| `room` | the persistent Dot room, on Dot credits; the model, effort and window are not sent. `dots-only` is a deprecated alias that validation warns about |
+| `subagent` | an `aeon_child` thread on Codex credits. Refused unless `allowCodexCredits` is `true` |
+
+### Keys
+
+Validation rejects unknown keys. Each gateway requires a port.
+
+| key | accepted | meaning |
+| --- | --- | --- |
+| `mode` | `worker`, `room`, `subagent` | the route above |
+| `port` | integer 1024 to 65535, required | loopback port |
+| `fallback` | `none`, `room`; must differ from `mode` | plane used when the first one refuses; default `none`. `subagent` is refused: a fallback never spends Codex credits |
+| `allowCodexCredits` | `true`, `false` | the explicit opt-in for `mode: subagent`, passed to the gateway as `--allow-codex-credits`; default `false`. It also lets the gateway honour `x-dot-bridge-plane: subagent` and the Codex-credit `/mcp` tools |
+| `maxBodyMiB` | integer 1 to 256 | request body cap |
+| `rateLimitPerMinute` | integer 1 to 6000 | requests per minute |
+| `defaultModel` | model slug: letters, digits, `.` `_` `:` `/` `-`, up to 128 characters | model for requests that name none |
+| `defaultEffort` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` | effort for requests that name none |
+| `defaultContextWindow` | integer of at least 32000 | override the advertised and default window. Otherwise each model uses its catalog maximum, falling back to 872000 |
+| `workerStrategy` | one of `prewarm_orbit`, `fork`, `fork_full`, `direct_source`, `worker_tool_create`, or a list tried in order, with no repeats | Both fork strategies require empty history or one verified seed turn, even in an explicit list. |
+| `workerMax` | integer 1 to 64 | worker turns running at once |
+| `workerSpares` | integer 0 to 4 | warm spare workers |
+| `workerSubagents` | `client`, `worker` | where Codex sub-agents run: in the client, or natively in the worker |
+| `workerEnvironment` | `none`, `managed` | For read-only PC access run `dot_bridge serve --worker-environment pc_readonly --worker-pc-root PATH` separately. |
+| `exposeCloudModels` | `true`, `false` | adds `<slug>-cloud` catalog entries |
+| `exposeMaxModels` | `true` (default), `false` | shows Max entries for models that offer `max` |
+| `usagePassthrough` | `true`, `false` | experimental, off by default even with `-SignedIn` |
+
+### Lifecycle
+
+- `launch` checks the provider wiring, then starts the gateway before the app. An explicit OpenAI selection skips the gateway. The stock profile can also request a token from the Start menu or taskbar. Use a profile shortcut for an isolated home.
+- The launcher restarts a gateway with old settings when the profile is idle. For a running profile, `launch NAME -Restart` stops the instance, applies the new gateway settings and starts the app.
+- The managed provider calls the absolute launcher with `--codex-home HOME gateway token`. It reads the saved settings under a lock and verifies gateway health. It can start a stopped gateway or replace an unhealthy managed child. The only stdout is the bearer. Codex reads the new token after rotation. No `DOT_BRIDGE_HTTP_TOKEN` export is needed.
+- The owner-only token lives in `<home>/.dot_bridge/managed-token.txt`. Stop the gateway before `gateway start --rotate-token`. Update any client using a static bearer.
+- A healthy gateway with older code continues serving active requests. A pending update takes effect after five idle seconds with no requests in flight. Older versions without this support need a planned idle restart.
+- `status` prints `MODE (fallback F) port P` followed by `healthy`, `UNHEALTHY` or `stopped`. It appends `, Codex credits enabled` when the running gateway has the opt-in, and `, settings changed: restart to apply` when the profile's keys no longer match the running gateway. `status -Json` carries the same object.
+- `doctor` fails when the provider is not wired, or the gateway is unhealthy while an instance runs. It warns when the settings changed. `validate` warns that `dots-only` is deprecated.
+- `stop NAME` stops the app, then the gateway. The gateway stop is skipped under `-WhatIf`. The gateway also stops when the app has already exited.
+- The gateway keeps its state, lease, token and request log (`gateway-access.jsonl`) under `.dot_bridge` in the profile's Codex home.
+
+To remove the gateway, stop the profile first, set `gateway` to `null`, then run `dot_bridge --codex-home HOME install-provider --uninstall`.
+
+### Switching backends
+
+Check the current selection and preview a switch before you apply it.
+
+```powershell
+cg_profile backend NAME status
+cg_profile backend NAME dots -DryRun
+```
+
+Choose one target for `cg_profile backend NAME status`. A switch can restart a running app.
+
+| backend | what the app uses | Send in the app |
+| --- | --- | --- |
+| `dots` or `dots -OwnToken` | the gateway's own token, `usage_url` and eligible `-max` picker entries | follows Dot quota |
+| `dots -SignedIn` | the profile's ChatGPT login | follows the Codex account by default |
+| `codex` | the built-in provider on Codex credits. The `dot_bridge` provider table is kept, so `backend NAME dots` switches back. Choosing it is the explicit choice of Codex credits | follows the Codex account |
+
+- A backend switch writes a timestamped backup beside `config.toml` before each change. Repeating the same switch leaves the file in place.
+- `dots` requires a gateway. With the app closed, the switch starts the gateway. A provider or gateway settings change restarts a running app by default.
+- `-NoRestart` saves the change without starting the gateway or restarting the app. Use `cg_profile launch NAME -Restart` to apply it to a running app.
+- `codex` restarts a running app the same way. A launch of a profile on the `codex` backend does not start its gateway.
+- `-DryRun` shows the switch without changing anything. `status` (also the default when no backend is named) prints the current backend.
+- `status` shows a `Backend` column, and `doctor` names each gateway profile's backend.
+- Own-token mode turns off Remote Control and other account-linked features. Use `cg_profile backend NAME codex` to return to the built-in provider.
+- ⚠ Keep `gateway.usagePassthrough` off. This experimental signed-in relay can break workspace loading and block Send. `TOOL-58` records the live failure.
+- Only a healthy, matching gateway gets `CODEX_API_BASE_URL=http://127.0.0.1:PORT/backend-api` in the app environment. Both authentication modes require a healthy provider with matching billing settings. If only the optional usage relay is unavailable, signed-in launch warns and uses the normal Desktop API. The [bridge guide](../dot_bridge/README.md#desktop-acceptance) covers Max entries, WebSockets and remote control.
+
 ## Launch mechanics and verification
 
 **App discovery.** Each launch finds the app again. It tries `-AppExe` or `app.exePath` first, then the MSIX execution alias (`chatgpt-desktop.exe`) paired with `OpenAI.Codex` package metadata.
@@ -217,10 +375,12 @@ Clean `default` launches activate the discovered MSIX AppUserModelID through `IA
 
 **Post-launch read-back.** After starting a new instance, `Confirm-Isolation` verifies from the live system that:
 
-1. A main `ChatGPT.exe` process carrying the profile's `--user-data-dir` is running.
-2. Fresh files were written inside the profile's `UserDataDir`.
+1. Match the main process by `--user-data-dir`. The default process can omit that override.
+2. Check recent writes in `UserDataDir` for nondefault profiles.
 3. Fresh files were written inside the profile's `CodexHomeDir` (unless `default` or `shareCodexHome`).
 4. A separate read-only child probe confirms the running PID has no attached console (`State = none`).
+
+`-NoVerify` skips this check. Some failures produce warnings. Read the launch log.
 
 **Account detection.** `show` and `doctor` decode non-secret `email`, `chatgpt_plan_type`, `chatgpt_subscription_active_until`, `chatgpt_account_id`, and `chatgpt_user_id` claims from `<codexHomeDir>/auth.json`.
 Both commands report `plan_active_until` and warn when a subscription expires within 7 days.
@@ -233,7 +393,7 @@ In `doctor`, email mismatches and duplicate `chatgpt_account_id` bindings across
 
 ## Limitations
 
-- `cg_profile` cannot detach a ChatGPT/Codex process started outside the tool; `status`, `doctor`, and focus commands report it so you can restart it detached with `-Restart -Force`.
+- `cg_profile` cannot detach a ChatGPT/Codex process started outside the tool; `status` and `doctor` report it so you can restart it detached with `-Restart -Force`.
 - Job objects that forbid `BREAKAWAY_OK` prevent breaking out of the caller's job; `cg_profile` logs that fact in `launch.log`.
 - `clean` environment mode drops variables set only in the current shell session. Put intentional overrides in `env`.
 - Calling through `pwsh -File` or `cg_profile.cmd` delivers comma-separated lists as a single string; `-Alias`, `-RemoveAlias`, `-UnsetEnv`, `-Include`, `alias`, and `unalias` split on commas, while `-AppArgs` and `-ProfileArgs` preserve commas.
@@ -266,7 +426,8 @@ Read exit codes unpiped from the process.
 pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1
 ```
 
-Offline cases (68 offline, 73 total with `-Live`) run `cg_profile.ps1` in isolated subprocesses against temporary configurations under `.tmp/cg_profile-tests`, never touching `~/.cg_profiles.json`.
+The offline suite skips cases that require `-Live`. See `TOOL-57` for the measured results.
+The harness runs `cg_profile.ps1` in isolated subprocesses with temporary configurations under `.tmp/cg_profile-tests`.
 Unit cases dot-source the script in a child process and stub native app discovery/launch helpers so every guard runs offline.
 
 ```powershell
@@ -280,3 +441,284 @@ They also test ConPTY terminal close (`cmd` and `direct`) and clean teardown of 
 
 `-Mutate` injects single-guard defects into temporary copies of `cg_profile.ps1` and verifies each target case turns red for the expected reason.
 The final output line reports fixed machine-readable counters (`cases`, `passed`, `failed`, `skipped`, `mutations`, `proved`, `theatre`, `misfired`, `broken`, `unrun`).
+
+<!-- bridge-docs:begin profile -->
+## Profile reference
+
+PowerShell binds the parameters first. The table shows the options each handler consumes. An unknown command selects launch by name, alias or email.
+
+Use `-ConfigPath` for a separate registry. Use `-AppExe` to select the executable. Only install accepts `-Profile`.
+
+### Profile add
+
+Register a profile. `add [NAME] [-Email E] [-Alias A] [-UserDataDir DIR] [-CodexHomeDir DIR \| -ShareCodexHome] [-SetEnv K=V] [-ProfileArgs ARGS] [-Notes TEXT] [-SeedFrom SRC]`. Aliases include `create, new`.
+
+```powershell
+cg_profile add demo -Email demo@example.org -WhatIf
+```
+
+### Profile alias
+
+Add shorthand names. `alias PROFILE ALIAS... or -Alias A`.
+
+```powershell
+cg_profile alias demo blue -WhatIf
+```
+
+### Profile backend
+
+Inspect or switch the provider. `backend PROFILE [status (default)\|dots\|codex] [-SignedIn \| -OwnToken] [-NoRestart] [-DryRun] [-Json]`.
+
+```powershell
+cg_profile backend demo status -Json
+```
+
+### Profile backup
+
+Save a registry snapshot. `backup`.
+
+```powershell
+cg_profile backup -WhatIf
+```
+
+### Profile discover
+
+Find existing profile folders. `discover [-Register]`. Aliases include `adopt`.
+
+```powershell
+cg_profile discover
+```
+
+### Profile doctor
+
+Inspect isolation, wiring and installed instructions. `doctor`. Aliases include `check`.
+
+```powershell
+cg_profile doctor
+```
+
+### Profile edit
+
+Validate edits before saving. `edit`.
+
+```powershell
+cg_profile edit -WhatIf
+```
+
+### Profile help
+
+Show command help. `help`. Aliases include `?`.
+
+```powershell
+cg_profile help
+```
+
+### Profile install
+
+Install launchers and refresh selected homes. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
+
+```powershell
+cg_profile install -Profile demo -DryRun
+```
+
+### Profile launch
+
+Start the selected desktop instance. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
+
+```powershell
+cg_profile launch demo -DryRun
+```
+
+### Profile list
+
+Show profiles and running instances. `list [-Json]`. Aliases include `ls`.
+
+```powershell
+cg_profile list -Json
+```
+
+### Profile path
+
+Show profile folders. `path PROFILE [-Json]`.
+
+```powershell
+cg_profile path demo
+```
+
+### Profile remove
+
+Unregister a profile. `remove PROFILE [-PurgeData [-Force]]`. Aliases include `delete, rm`.
+
+```powershell
+cg_profile remove trial -WhatIf
+```
+
+### Profile rename
+
+Rename the profile and update shortcuts. `rename OLD NEW`. Aliases include `mv`.
+
+```powershell
+cg_profile rename demo trial -WhatIf
+```
+
+### Profile restore
+
+List backups or restore a snapshot. `restore [N \| FILE] (list if omitted)`.
+
+```powershell
+cg_profile restore
+```
+
+### Profile seed
+
+Copy selected safe settings. `seed PROFILE [-SeedFrom SRC] [-Include ITEMS] [-Force]`.
+
+```powershell
+cg_profile seed demo -WhatIf
+```
+
+### Profile set
+
+Change profile settings. `set PROFILE [-Email E] [-Alias A] [-RemoveAlias A] [-SetEnv K=V] [-UnsetEnv K] [-ProfileArgs ARGS] [-Notes TEXT] [-UserDataDir DIR -Force] [-CodexHomeDir DIR \| -ShareCodexHome \| -IsolateCodexHome]`. Aliases include `update`.
+
+```powershell
+cg_profile set demo -Notes review -WhatIf
+```
+
+### Profile setup
+
+Refresh the bridge without launching the app. `setup PROFILE [-DryRun] [-Json]`.
+
+```powershell
+cg_profile setup demo -DryRun
+```
+
+### Profile shortcut
+
+Manage launch shortcuts. `shortcut PROFILE \| -All [-Location Desktop\|StartMenu\|Both] [-Remove] [-Force]`.
+
+```powershell
+cg_profile shortcut demo -WhatIf
+```
+
+### Profile show
+
+Show folders and account status. `show PROFILE [-Json]`. Aliases include `info`.
+
+```powershell
+cg_profile show demo -Json
+```
+
+### Profile status
+
+List matching processes. `status [-Json]`. Aliases include `ps`.
+
+```powershell
+cg_profile status -Json
+```
+
+### Profile stop
+
+Close a running instance. `stop PROFILE [-Force]`.
+
+```powershell
+cg_profile stop demo -WhatIf
+```
+
+### Profile unalias
+
+Remove aliases across all profiles. `unalias ALIAS... (search all profiles)`.
+
+```powershell
+cg_profile unalias blue -WhatIf
+```
+
+### Profile validate
+
+Check configuration. `validate`.
+
+```powershell
+cg_profile validate
+```
+
+### Profile version
+
+Show version and schema. `version`.
+
+```powershell
+cg_profile version
+```
+
+| Parameter | Declaration |
+| --- | --- |
+| `-Command` | `[Parameter(Position = 0)][string]$Command` |
+| `-Target` | `[Parameter(Position = 1)][string]$Target` |
+| `-Rest` | `[Parameter(Position = 2, ValueFromRemainingArguments)][string[]]$Rest` |
+| `-Email` | `[string]$Email` |
+| `-Alias` | `[string[]]$Alias` |
+| `-RemoveAlias` | `[string[]]$RemoveAlias` |
+| `-UserDataDir` | `[string]$UserDataDir` |
+| `-CodexHomeDir` | `[string]$CodexHomeDir` |
+| `-ShareCodexHome` | `[switch]$ShareCodexHome` |
+| `-IsolateCodexHome` | `[switch]$IsolateCodexHome` |
+| `-SetEnv` | `[object[]]$SetEnv` |
+| `-UnsetEnv` | `[string[]]$UnsetEnv` |
+| `-ProfileArgs` | `[string[]]$ProfileArgs` |
+| `-Notes` | `[string]$Notes` |
+| `-SeedFrom` | `[string]$SeedFrom` |
+| `-Include` | `[string[]]$Include` |
+| `-AppArgs` | `[string[]]$AppArgs` |
+| `-Location` | `[ValidateSet('Desktop', 'StartMenu', 'Both')][string]$Location = 'Both'` |
+| `-Destination` | `[string]$Destination` |
+| `-InstallProfile` | `[Alias('Profile')][string[]]$InstallProfile` |
+| `-FunctionName` | `[string]$FunctionName = 'cgp'` |
+| `-AppExe` | `[string]$AppExe` |
+| `-ConfigPath` | `[string]$ConfigPath` |
+| `-Restart` | `[switch]$Restart` |
+| `-Force` | `[switch]$Force` |
+| `-DryRun` | `[switch]$DryRun` |
+| `-NoVerify` | `[switch]$NoVerify` |
+| `-NoSetup` | `[switch]$NoSetup` |
+| `-Json` | `[switch]$Json` |
+| `-PurgeData` | `[switch]$PurgeData` |
+| `-Remove` | `[switch]$Remove` |
+| `-AddToProfile` | `[switch]$AddToProfile` |
+| `-All` | `[switch]$All` |
+| `-Register` | `[switch]$Register` |
+| `-AllowElevated` | `[switch]$AllowElevated` |
+| `-SignedIn` | `[switch]$SignedIn` |
+| `-OwnToken` | `[switch]$OwnToken` |
+| `-NoRestart` | `[switch]$NoRestart` |
+| `-FromShortcut` | `[switch]$FromShortcut` |
+
+Common parameters include `-Verbose, -Debug, -ErrorAction, -WarningAction, -InformationAction, -ProgressAction, -ErrorVariable, -WarningVariable, -InformationVariable, -OutVariable, -OutBuffer, -PipelineVariable, -WhatIf, -Confirm`.
+
+| Configuration | Keys or accepted values |
+| --- | --- |
+| `TopKeys` | `version, root, envMode, scrubEnv, env, app, launch, profiles` |
+| `AppKeys` | `exePath, extraArgs` |
+| `LaunchKeys` | `verifySeconds, via` |
+| `ProfileKeys` | `email, aliases, userDataDir, codexHomeDir, shareCodexHome, env, args, gateway, delegateEffort, setup, notes` |
+| `GatewayKeys` | `mode, port, fallback, maxBodyMiB, rateLimitPerMinute, defaultModel, defaultEffort, defaultContextWindow, workerStrategy, workerMax, workerSpares, workerSubagents, workerEnvironment, exposeCloudModels, allowCodexCredits, usagePassthrough, exposeMaxModels` |
+| `GatewayModes` | `worker, room, subagent` |
+| `GatewayFallbacks` | `none, room` |
+| `GatewayStrategies` | `prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` |
+| `GatewaySubagents` | `client, worker` |
+| `GatewayEnvironments` | `none, managed` |
+| `GatewayEfforts` | `low, medium, high, xhigh, max, ultra, persistent` |
+
+| Gateway setting | Forwarded flag |
+| --- | --- |
+| `defaultContextWindow` | `--default-context-window` |
+| `defaultEffort` | `--default-effort` |
+| `defaultModel` | `--default-model` |
+| `fallback` | `--fallback` |
+| `maxBodyMiB` | `--max-body-mib` |
+| `rateLimitPerMinute` | `--rate-limit-per-minute` |
+| `workerEnvironment` | `--worker-environment` |
+| `workerMax` | `--worker-max` |
+| `workerSpares` | `--worker-spares` |
+| `workerSubagents` | `--worker-subagents` |
+
+All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --tool-set, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.
+<!-- bridge-docs:end profile -->

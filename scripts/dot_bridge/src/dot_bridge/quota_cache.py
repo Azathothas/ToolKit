@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: 0BSD
+"""Last Codex quota preflight per CODEX_HOME, so `doctor` can advise without a live call.
+
+File: `$CODEX_HOME/.dot_bridge/quota-preflight.json`, version 1. It keeps only the
+admission fields (no headers, no account data).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Any
+
+from .analytics import _ensure_private_dir
+from .fileio import atomic_write_text as _atomic_write_text
+
+CACHE_VERSION = 1
+_KEYS = (
+    "source",
+    "allowed",
+    "limit_reached",
+    "primary_used_percent",
+    "secondary_used_percent",
+    "five_hour_window",
+    "weekly_window",
+    "rate_limit_reached_type",
+)
+
+
+def cache_path(codex_home: Path) -> Path:
+    return codex_home / ".dot_bridge" / "quota-preflight.json"
+
+
+def store_preflight(codex_home: Path, snapshot: dict[str, Any], *, now: dt.datetime | None = None) -> None:
+    stamp = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload = {
+        "version": CACHE_VERSION,
+        "fetched_at": stamp,
+        "preflight": {k: snapshot.get(k) for k in _KEYS},
+    }
+    _ensure_private_dir(cache_path(codex_home).parent)
+    _atomic_write_text(cache_path(codex_home), json.dumps(payload, indent=2) + "\n")
+
+
+def load_preflight(codex_home: Path) -> dict[str, Any] | None:
+    """Return {"fetched_at", "preflight"} or None. An unreadable or foreign file reads as absent."""
+    try:
+        payload = json.loads(cache_path(codex_home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(payload, dict)
+        or payload.get("version") != CACHE_VERSION
+        or not isinstance(payload.get("fetched_at"), str)
+        or not isinstance(payload.get("preflight"), dict)
+    ):
+        return None
+    return {"fetched_at": payload["fetched_at"], "preflight": payload["preflight"]}
+
+
+def reset_passed(reset_at: str | None, *, now: dt.datetime | None = None) -> bool:
+    if not reset_at:
+        return False
+    try:
+        when = dt.datetime.fromisoformat(reset_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.UTC)
+    return when <= (now or dt.datetime.now(dt.UTC))

@@ -1,0 +1,1512 @@
+# SPDX-License-Identifier: 0BSD
+"""A profile owns a loopback `dot_bridge serve` via a process-held lease and a stop file.
+
+The managed child is `python -P -m dot_bridge.gateway --codex-home H --instance I -- <serve argv>`.
+It holds `.dot_bridge/gateway.owner` for its whole life and runs the ordinary `serve`
+command in-process, so every serve flag has one implementation. Settings reach the child
+as explicit flags built by `serve_argv`, plus the validated `ENV_OVERRIDES` (versions,
+URLs, worker spares and sub-agent policy that `serve` reads from the environment). Every
+other inherited DOT_BRIDGE_* variable (an inherited token above all) is scrubbed, and every
+override in force is recorded in the settings and reported by status.
+
+On Windows the child leaves the caller's job object (CREATE_BREAKAWAY_FROM_JOB, as
+cg_profile launches the app), so closing the IDE terminal that ran `gateway start` does not
+end it; a job that forbids breakaway is reported as `job_breakaway: false`.
+"""
+
+import _thread
+import argparse
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.parse
+from collections.abc import Mapping
+from contextlib import contextmanager, nullcontext
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import Any
+
+import httpx
+from filelock import FileLock
+
+from . import __version__
+from .analytics import _ensure_private_dir
+from .asb import MIN_MODEL_CONTEXT_WINDOW, known_efforts
+from .auth import load_refresh_report
+from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, require_codex_credits
+from .errors import AuthError, BridgeError, ValidationError
+from .fileio import atomic_replace, atomic_write_text
+from .registry import process as bridge_env
+from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories
+
+GATEWAY_PLANES = ("worker", "room", "subagent")
+DEPRECATED_MODES = {"dots-only": "room"}
+# Dot credits (credits.py): worker is the default; subagent (Codex credits) needs allow_codex_credits and is
+# never a fallback.
+DEFAULT_MODE = "worker"
+FALLBACK_PLANES = ("none", "room")
+DEFAULT_FALLBACK = "none"
+DEFAULT_MAX_BODY_MIB = 64
+MAX_BODY_MIB_LIMITS = (1, 256)
+DEFAULT_RATE_LIMIT_PER_MINUTE = 600
+RATE_LIMIT_LIMITS = (1, 6000)
+PORT_LIMITS = (1024, 65535)
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_INSTANCE_RE = re.compile(r"^[0-9a-f]{32}$")
+RECORD_VERSION = 3
+START_TIMEOUT_SECONDS = 20.0
+STOP_TIMEOUT_SECONDS = 10.0
+UPDATE_IDLE_SECONDS = 5.0
+STARTUP_STOP_GRACE_SECONDS = 3.0
+CHILD_LOG_KEEP = 3
+# The choices of `serve --worker-strategy` / `--worker-environment`, and worker_plane's limits
+# (a test holds them equal to the serve parser and to worker_plane).
+WORKER_STRATEGIES = ("prewarm_orbit", "fork", "fork_full", "direct_source", "worker_tool_create")
+WORKER_ENVIRONMENTS = ("none", "managed", "pc_readonly")
+WORKER_SUBAGENT_POLICIES = ("client", "worker")
+WORKER_MAX_LIMITS = (1, 64)
+WORKER_SPARES_LIMITS = (0, 4)
+_SEMVER_RE = re.compile(r"^\d{1,6}\.\d{1,6}\.\d{1,6}(?:\.\d{1,6})?$")
+
+# Environment variables a managed gateway honours, each translated into one explicit setting.
+ENV_TRANSLATIONS = {
+    "DOT_BRIDGE_MODEL": "default_model",
+    "DOT_BRIDGE_CONTEXT_WINDOW": "default_context_window",
+    "DOT_BRIDGE_CODEX_BIN": "codex_bin",
+}
+# Settings `serve` reads only from its environment: setting name -> the variable the child
+# gets. Each is validated, taken from an explicit option first and the caller's environment
+# second, recorded in the settings (a change is a settings mismatch) and listed by status.
+# Nothing secret is here; DOT_BRIDGE_HTTP_TOKEN and every other DOT_BRIDGE_* stay scrubbed.
+ENV_OVERRIDES = {
+    "codex_cli_version": "DOT_BRIDGE_CODEX_CLI_VERSION",
+    "desktop_version": "DOT_BRIDGE_CODEX_DESKTOP_VERSION",
+    "client_version": "DOT_BRIDGE_OAI_CLIENT_VERSION",
+    "base_url": "DOT_BRIDGE_BASE_URL",
+    "asb_url": "DOT_BRIDGE_ASB_URL",
+    "worker_spares": "DOT_BRIDGE_WORKER_SPARES",
+    "worker_subagents": "DOT_BRIDGE_WORKER_SUBAGENTS",
+}
+
+
+@dataclass(frozen=True)
+class GatewaySettings:
+    """Validated managed-gateway settings. `codex_bin` is launch environment, not a serve flag."""
+
+    mode: str
+    port: int
+    fallback: str = DEFAULT_FALLBACK
+    max_body_mib: int = DEFAULT_MAX_BODY_MIB
+    rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE
+    default_model: str | None = None
+    default_effort: str | None = None
+    default_context_window: int | None = None
+    codex_bin: str | None = None
+    worker_strategy: tuple[str, ...] | None = None
+    worker_max: int | None = None
+    worker_environment: str | None = None
+    expose_cloud_models: bool = False
+    codex_cli_version: str | None = None
+    desktop_version: str | None = None
+    client_version: str | None = None
+    base_url: str | None = None
+    asb_url: str | None = None
+    worker_spares: int | None = None
+    worker_subagents: str | None = None
+    # Operator opt-in for mode subagent (Codex credits); passed to serve as --allow-codex-credits.
+    allow_codex_credits: bool = False
+    usage_passthrough: bool = False
+    expose_max_models: bool = True
+
+    def serve_settings(self) -> dict[str, Any]:
+        out = asdict(self)
+        out.pop("codex_bin")
+        if out["worker_strategy"] is not None:
+            out["worker_strategy"] = list(out["worker_strategy"])
+        return out
+
+    def overrides(self) -> dict[str, str]:
+        """The child's environment overrides: canonical variable -> value, only those set."""
+        return {var: str(getattr(self, name)) for name, var in ENV_OVERRIDES.items() if getattr(self, name) is not None}
+
+
+_SETTING_DEFAULTS = {f.name: f.default for f in fields(GatewaySettings) if f.name not in ("mode", "port", "codex_bin")}
+
+
+def _int_setting(name: str, value: Any, limits: tuple[int, int]) -> int:
+    if isinstance(value, bool):
+        raise ValidationError(f"Gateway {name} must be an integer from {limits[0]} to {limits[1]}.")
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if not isinstance(value, int) or not limits[0] <= value <= limits[1]:
+        raise ValidationError(f"Gateway {name} must be an integer from {limits[0]} to {limits[1]}.")
+    return value
+
+
+def _version_setting(name: str, value: Any) -> str:
+    if not isinstance(value, str) or not _SEMVER_RE.match(value.strip()):
+        raise ValidationError(f"Gateway {name} must be a dotted version such as 0.177.4.")
+    return value.strip()
+
+
+def _url_setting(name: str, value: Any) -> str:
+    """https://host[:port][/path], or http only to a loopback host. No credentials, query or fragment."""
+    text = value.strip() if isinstance(value, str) else ""
+    parts = urllib.parse.urlsplit(text) if text and len(text) <= 512 else None
+    host = (parts.hostname or "") if parts else ""
+    loopback = host == "localhost"
+    try:
+        loopback = loopback or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        pass  # a name, not an address
+    if (
+        parts is None
+        or not host
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+        or any(c.isspace() for c in text)
+        or not (parts.scheme == "https" or (parts.scheme == "http" and loopback))
+    ):
+        raise ValidationError(
+            f"Gateway {name} must be an https URL (http only for a loopback host), without credentials or a query."
+        )
+    return text.rstrip("/")
+
+
+def _choice_setting(name: str, value: Any, choices: tuple[str, ...]) -> str:
+    if not isinstance(value, str) or value not in choices:
+        raise ValidationError(f"Gateway {name} must be one of {', '.join(choices)}.")
+    return value
+
+
+def gateway_settings(
+    mode: str | None,
+    port: Any,
+    *,
+    fallback: str | None = None,
+    max_body_mib: Any = None,
+    rate_limit_per_minute: Any = None,
+    default_model: str | None = None,
+    default_effort: str | None = None,
+    default_context_window: Any = None,
+    codex_bin: str | None = None,
+    worker_strategy: Any = None,
+    worker_max: Any = None,
+    worker_environment: str | None = None,
+    expose_cloud_models: Any = None,
+    usage_passthrough: bool = False,
+    expose_max_models: bool = True,
+    codex_cli_version: str | None = None,
+    desktop_version: str | None = None,
+    client_version: str | None = None,
+    base_url: str | None = None,
+    asb_url: str | None = None,
+    worker_spares: Any = None,
+    worker_subagents: str | None = None,
+    allow_codex_credits: Any = None,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[GatewaySettings, list[str]]:
+    """Validate settings, filling unset ones from ENV_TRANSLATIONS and ENV_OVERRIDES.
+
+    Returns (settings, deprecations)."""
+    notes: list[str] = []
+    mode = DEFAULT_MODE if mode is None else mode
+    if mode in DEPRECATED_MODES:
+        notes.append(f"Gateway mode {mode!r} is deprecated; use {DEPRECATED_MODES[mode]!r}.")
+        mode = DEPRECATED_MODES[mode]
+    if mode not in GATEWAY_PLANES:
+        raise ValidationError(f"Gateway mode must be one of {', '.join(GATEWAY_PLANES)}.")
+    if allow_codex_credits is not None and not isinstance(allow_codex_credits, bool):
+        raise ValidationError(f"Gateway {GATEWAY_OPT_IN_KEY} must be true or false.")
+    if billing_of(mode) == "codex":
+        require_codex_credits(
+            bool(allow_codex_credits),
+            f"Gateway mode {mode!r}",
+            opt_in=f"gateway key {GATEWAY_OPT_IN_KEY}: true (dot_bridge gateway --allow-codex-credits)",
+        )
+    port = _int_setting("port", port, PORT_LIMITS)
+    env = bridge_env if environ is None else environ
+    explicit = dict(default_model=default_model, default_context_window=default_context_window, codex_bin=codex_bin)
+    for var, name in ENV_TRANSLATIONS.items():
+        raw = (env.get(var) or "").strip()
+        if explicit[name] is None and raw:
+            explicit[name] = raw
+    fallback = DEFAULT_FALLBACK if fallback is None else fallback
+    refuse_codex_fallback(fallback, "Gateway fallback")
+    if fallback not in FALLBACK_PLANES:
+        raise ValidationError(f"Gateway fallback must be one of {', '.join(FALLBACK_PLANES)}.")
+    if fallback == mode:
+        raise ValidationError("Gateway fallback must differ from its mode.")
+    body = (
+        DEFAULT_MAX_BODY_MIB if max_body_mib is None else _int_setting("maxBodyMiB", max_body_mib, MAX_BODY_MIB_LIMITS)
+    )
+    rate = (
+        DEFAULT_RATE_LIMIT_PER_MINUTE
+        if rate_limit_per_minute is None
+        else _int_setting("rateLimitPerMinute", rate_limit_per_minute, RATE_LIMIT_LIMITS)
+    )
+    model = explicit["default_model"]
+    if model is not None and (not isinstance(model, str) or not _MODEL_RE.match(model)):
+        raise ValidationError("Gateway defaultModel must be a model slug (letters, digits, . _ : / -).")
+    efforts = known_efforts()
+    if default_effort is not None and (not isinstance(default_effort, str) or default_effort not in efforts):
+        raise ValidationError(f"Gateway defaultEffort must be one of {', '.join(sorted(efforts))}.")
+    window = explicit["default_context_window"]
+    if window is not None:
+        if isinstance(window, str) and window.strip().isdigit():
+            window = int(window)
+        if type(window) is not int or window < MIN_MODEL_CONTEXT_WINDOW:
+            raise ValidationError(f"Gateway defaultContextWindow must be an integer >= {MIN_MODEL_CONTEXT_WINDOW}.")
+    binary = explicit["codex_bin"]
+    if binary is not None and (not isinstance(binary, str) or not binary.strip()):
+        raise ValidationError("Gateway codex binary must be a nonempty path.")
+    strategies: tuple[str, ...] | None = None
+    if worker_strategy is not None:
+        items = [worker_strategy] if isinstance(worker_strategy, str) else worker_strategy
+        if not isinstance(items, (list, tuple)) or not items:
+            raise ValidationError(f"Gateway workerStrategy must be one or more of {', '.join(WORKER_STRATEGIES)}.")
+        strategies = tuple(_choice_setting("workerStrategy", item, WORKER_STRATEGIES) for item in items)
+        if len(set(strategies)) != len(strategies):
+            raise ValidationError("Gateway workerStrategy names a strategy twice.")
+    wmax = None if worker_max is None else _int_setting("workerMax", worker_max, WORKER_MAX_LIMITS)
+    if worker_environment == "pc_readonly":
+        raise ValidationError(
+            "Gateway workerEnvironment must be none or managed. Use serve --worker-environment pc_readonly "
+            "--worker-pc-root PATH."
+        )
+    wenv = (
+        None
+        if worker_environment is None
+        else _choice_setting("workerEnvironment", worker_environment, WORKER_ENVIRONMENTS)
+    )
+    if expose_cloud_models is not None and not isinstance(expose_cloud_models, bool):
+        raise ValidationError("Gateway exposeCloudModels must be true or false.")
+    if not isinstance(usage_passthrough, bool) or not isinstance(expose_max_models, bool):
+        raise ValidationError("Gateway usagePassthrough and exposeMaxModels must be true or false.")
+    given = dict(
+        codex_cli_version=codex_cli_version,
+        desktop_version=desktop_version,
+        client_version=client_version,
+        base_url=base_url,
+        asb_url=asb_url,
+        worker_spares=worker_spares,
+        worker_subagents=worker_subagents,
+    )
+    for name, var in ENV_OVERRIDES.items():
+        raw = (env.get(var) or "").strip()
+        if given[name] is None and raw:
+            given[name] = raw
+    for name in ("codex_cli_version", "desktop_version", "client_version"):
+        if given[name] is not None:
+            given[name] = _version_setting(name, given[name])
+    for name in ("base_url", "asb_url"):
+        if given[name] is not None:
+            given[name] = _url_setting(name, given[name])
+    if given["worker_spares"] is not None:
+        given["worker_spares"] = _int_setting("workerSpares", given["worker_spares"], WORKER_SPARES_LIMITS)
+    if given["worker_subagents"] is not None:
+        given["worker_subagents"] = _choice_setting(
+            "workerSubagents", given["worker_subagents"], WORKER_SUBAGENT_POLICIES
+        )
+    settings = GatewaySettings(
+        mode,
+        port,
+        fallback,
+        body,
+        rate,
+        model,
+        default_effort,
+        window,
+        binary,
+        worker_strategy=strategies,
+        worker_max=wmax,
+        worker_environment=wenv,
+        expose_cloud_models=bool(expose_cloud_models),
+        usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
+        expose_max_models=expose_max_models,
+        allow_codex_credits=bool(allow_codex_credits),
+        **given,
+    )
+    return settings, notes
+
+
+def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
+    """The exact `dot_bridge serve` arguments for a managed gateway. No secret is in argv."""
+    argv = [
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(settings.port),
+        "--token-file",
+        str(root / "managed-token.txt"),
+        "--log-file",
+        str(root / "gateway-access.jsonl"),
+        "--force-plane",
+        settings.mode,
+        "--fallback-plane",
+        settings.fallback,
+        "--max-body-mib",
+        str(settings.max_body_mib),
+        "--rate-limit-per-minute",
+        str(settings.rate_limit_per_minute),
+    ]
+    if settings.default_model is not None:
+        argv += ["--default-model", settings.default_model]
+    if settings.default_effort is not None:
+        argv += ["--default-effort", settings.default_effort]
+    if settings.default_context_window is not None:
+        argv += ["--default-context-window", str(settings.default_context_window)]
+    for strategy in settings.worker_strategy or ():
+        argv += ["--worker-strategy", strategy]
+    if settings.worker_max is not None:
+        argv += ["--worker-max", str(settings.worker_max)]
+    if settings.worker_environment is not None:
+        argv += ["--worker-environment", settings.worker_environment]
+    if settings.expose_cloud_models:
+        argv.append("--expose-cloud-models")
+    if not settings.expose_max_models:
+        argv.append("--no-max-models")
+    if settings.usage_passthrough:
+        argv.append("--usage-passthrough")
+    if settings.allow_codex_credits:
+        argv.append("--allow-codex-credits")
+    return argv
+
+
+def child_argv(home: Path, instance: str, settings: GatewaySettings) -> list[str]:
+    root = home / ".dot_bridge"
+    return [
+        sys.executable,
+        "-P",
+        "-m",
+        "dot_bridge.gateway",
+        "--codex-home",
+        str(home),
+        "--instance",
+        instance,
+        "--",
+        *serve_argv(settings, root),
+    ]
+
+
+_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _reusable_token(token_path: Path) -> str | None:
+    """The existing managed token, if well formed; None means mint a new one."""
+    try:
+        value = token_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    return value if _TOKEN_RE.fullmatch(value) else None
+
+
+def child_env(
+    home: Path,
+    refresh_codex: str | None,
+    environ: Mapping[str, str] | None = None,
+    overrides: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """The caller's environment without any DOT_BRIDGE_*, plus CODEX_HOME, the refresh
+    binary and the validated overrides (GatewaySettings.overrides)."""
+    env = {
+        k: v for k, v in (bridge_env if environ is None else environ).items() if not k.upper().startswith("DOT_BRIDGE_")
+    }
+    env["CODEX_HOME"] = str(home)
+    if refresh_codex:
+        env["DOT_BRIDGE_CODEX_BIN"] = refresh_codex
+    for var, value in (overrides or {}).items():
+        if var not in ENV_OVERRIDES.values():
+            raise ValidationError(f"{var} is not a managed gateway override.")
+        env[var] = value
+    if os.name == "nt":
+        # A Windows child cannot start Python (or resolve sockets/crypto DLLs) without these,
+        # even when the caller passed a scrubbed or empty environment.
+        for key in ("SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"):
+            value = (environ or {}).get(key) or bridge_env.get(key)
+            if value and not any(k.upper() == key.upper() for k in env):
+                env[key] = value
+    return env
+
+
+def _child(argv: list[str]) -> int:
+    """Managed child entry: hold the lease, watch the stop file, run `serve` in-process."""
+    if "--" not in argv:
+        raise SystemExit("dot_bridge.gateway: expected -- before the serve arguments")
+    split = argv.index("--")
+    parser = argparse.ArgumentParser(prog="dot_bridge.gateway")
+    parser.add_argument("--codex-home", required=True)
+    parser.add_argument("--instance", required=True)
+    ns = parser.parse_args(argv[:split])
+    if not _INSTANCE_RE.match(ns.instance):
+        raise SystemExit("dot_bridge.gateway: invalid instance")
+    home = Path(ns.codex_home)
+    root = home / ".dot_bridge"
+    # The parent briefly takes the lease to poll for startup.
+    with FileLock(str(root / "gateway.owner"), timeout=1):
+        stop = root / f"stop-{ns.instance}"
+        done = threading.Event()
+
+        def watch_stop() -> None:
+            while not done.wait(0.25):
+                if stop.exists():
+                    # serve treats KeyboardInterrupt as a clean shutdown and closes its dispatcher.
+                    _thread.interrupt_main()
+                    return
+
+        threading.Thread(target=watch_stop, daemon=True).start()
+        from .cli import main
+
+        os.environ["DOT_BRIDGE_MANAGED_INSTANCE"] = ns.instance
+        try:
+            return main(["--codex-home", str(home), "serve", *argv[split + 1 :]])
+        except KeyboardInterrupt:
+            return 0
+        finally:
+            done.set()
+            stop.unlink(missing_ok=True)
+
+
+class GatewayActivity:
+    """Serialize admission and the final idle check in the serving process."""
+
+    def __init__(self, instance: str, root: Path | None = None) -> None:
+        self._pending: Path | None = None
+        if root is None:
+            self.code_version = _code_version()
+        else:
+            # Freeze the same source snapshot the launcher took before spawning.
+            record = _read_record(root / "managed.json")
+            if record["instance"] != instance:
+                raise BridgeError("Gateway ownership changed during startup.", code="gateway_record_invalid")
+            self.code_version = record.get("code_version") or _code_version()
+            self._pending = root / f"gateway-update-{instance}"
+        self._lock = threading.Lock()
+        self._in_flight = 0
+        self._last_finished = time.monotonic()
+        self._draining = False
+
+    @contextmanager
+    def request(self):
+        with self._lock:
+            admitted = not self._draining
+            if admitted:
+                self._in_flight += 1
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with self._lock:
+                    self._in_flight -= 1
+                    self._last_finished = time.monotonic()
+
+    def background(self, delta: int) -> None:
+        """Transfer admission to a job before its parent request or job exits."""
+        with self._lock:
+            self._in_flight += delta
+            if delta < 0:
+                self._last_finished = time.monotonic()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(
+                code_version=self.code_version,
+                in_flight=self._in_flight,
+                idle_seconds=0.0 if self._in_flight else time.monotonic() - self._last_finished,
+            )
+
+    def begin_drain(self) -> bool:
+        pending = self._pending
+        if pending is None or not pending.exists():
+            return False
+        with self._lock:
+            if self._in_flight or time.monotonic() - self._last_finished < UPDATE_IDLE_SECONDS:
+                return False
+            # A token caller can withdraw a pending request until this atomic claim.
+            try:
+                if time.monotonic() < float(pending.read_text(encoding="utf-8")):
+                    return False
+                pending.replace(pending.with_suffix(".draining"))
+            except (OSError, ValueError):
+                return False
+            self._draining = True
+            return True
+
+
+def activity_proof(key: bytes, instance: str, nonce: str, stats: dict[str, Any]) -> str:
+    payload = json.dumps(stats, sort_keys=True)
+    return hmac.digest(key, f"activity:{instance}:{nonce}:{payload}".encode(), "sha256").hex()
+
+
+def _valid_proof(health: Any, token: str, instance: str | None, nonce: str) -> bool:
+    if not isinstance(health, dict) or health.get("status") != "ok" or health.get("instance") != instance:
+        return False
+    if not isinstance(health.get("proof"), str) or not re.fullmatch("[0-9a-f]{64}", health["proof"]):
+        return False
+    key = hashlib.sha256(token.encode()).digest()
+    proof = hmac.digest(key, f"health:{instance or ''}:{nonce}".encode(), "sha256").hex()
+    return hmac.compare_digest(health.get("proof", ""), proof)
+
+
+def _probe(port: int, token: str | None, instance: str | None = None) -> dict[str, Any] | bool | None:
+    """None means the listener was busy. Only a failed proof permits replacement."""
+    if not token:
+        return False
+    with httpx.Client(trust_env=False, timeout=1) as client:
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.15 * attempt)
+            nonce = secrets.token_hex(32)
+            try:
+                response = client.get(f"http://127.0.0.1:{port}/healthz", headers={"X-Bridge-Challenge": nonce})
+                if response.status_code in (429, 503):
+                    continue
+                if response.status_code != 200:
+                    return False
+                health = response.json()
+                if not _valid_proof(health, token, instance, nonce):
+                    return False
+                # Legacy children prove identity but cannot prove idleness.
+                stats = health.get("activity")
+                signature = health.get("activity_proof")
+                if instance and isinstance(stats, dict) and isinstance(signature, str) and signature.isascii():
+                    expected = activity_proof(hashlib.sha256(token.encode()).digest(), instance, nonce, stats)
+                    if hmac.compare_digest(signature, expected):
+                        return stats or True
+                return True
+            except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError):
+                continue
+            except (httpx.HTTPError, ValueError, TypeError):
+                return False
+    return None
+
+
+def _managed_record(home: Path, base: str, dot_only: bool) -> dict[str, Any]:
+    root = home / ".dot_bridge"
+    record = _read_record(root / "managed.json")
+    port = record["port"]
+    if base != f"http://127.0.0.1:{port}/v1" or not _active(root):
+        raise ValidationError("No matching gateway lease.")
+    if dot_only and (
+        record["mode"] not in ("worker", "room")
+        or record["settings"].get("allow_codex_credits")
+        or not _wired(home, port)
+    ):
+        raise ValidationError("Expected a managed Dot-only gateway.")
+    return record
+
+
+def verified_gateway(home: Path, base: str, *, dot_only: bool = False) -> bool:
+    try:
+        record = _managed_record(home, base, dot_only)
+        token = _reusable_token(home / ".dot_bridge" / "managed-token.txt")
+        return bool(_probe(record["port"], token, record["instance"]))
+    except (BridgeError, OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def managed_request(
+    home: Path, base: str, path: str, *, timeout: float, dot_only: bool = False, body: dict[str, Any] | None = None
+) -> httpx.Response:
+    """Send a managed bearer only on the socket that answered the challenge."""
+    record = _managed_record(home, base, dot_only)
+    token = _reusable_token(home / ".dot_bridge" / "managed-token.txt")
+    if not token:
+        raise ValidationError("No managed gateway credential.")
+    nonce = secrets.token_hex(32)
+    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=min(timeout, 3))
+    try:
+        conn.request("GET", "/healthz", headers={"X-Bridge-Challenge": nonce})
+        health = conn.getresponse()
+        data = health.read(65537)
+        if (
+            health.status != 200
+            or len(data) > 65536
+            or conn.sock is None
+            or not _valid_proof(json.loads(data), token, record["instance"], nonce)
+        ):
+            raise ValidationError("Gateway identity check failed.")
+        conn.auto_open = False
+        conn.sock.settimeout(timeout)
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        payload = json.dumps(body).encode() if body is not None else None
+        conn.request("POST" if body is not None else "GET", "/v1" + path, payload, headers)
+        result = conn.getresponse()
+        return httpx.Response(
+            result.status,
+            headers=result.getheaders(),
+            content=result.read(),
+            extensions={"gateway_mode": record["mode"]},
+        )
+    except (http.client.HTTPException, OSError, ValueError, TypeError) as exc:
+        raise ValidationError("Managed gateway request failed.") from exc
+    finally:
+        conn.close()
+
+
+def passthrough_health(port: int, instance: str) -> dict[str, bool]:
+    """Bind the public health check to the profile's current managed child."""
+    try:
+        with httpx.Client(trust_env=False, timeout=2) as client:
+            response = client.get(f"http://127.0.0.1:{port}/healthz")
+            health = response.json()
+            healthy = (
+                response.status_code == 200
+                and isinstance(health, dict)
+                and health.get("status") == "ok"
+                and health.get("instance") == instance
+                and health.get("usage_passthrough") is True
+            )
+            return {"healthy": healthy, "dot_limited": healthy and health.get("dot_limited") is True}
+    except (httpx.HTTPError, ValueError):
+        return {"healthy": False}
+
+
+def _answers_healthz(port: int) -> bool:
+    try:
+        with httpx.Client(trust_env=False, timeout=1) as client:
+            return client.get(f"http://127.0.0.1:{port}/healthz").status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _listener_pid(port: int) -> int | None:
+    """Best effort only. Inspect listeners without signalling any process."""
+    windows = os.name == "nt"
+    if windows:
+        cmd = ["netstat.exe", "-ano", "-p", "tcp"]
+    elif sys.platform == "darwin":
+        cmd = ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"]
+    else:
+        cmd = ["ss", "-H", "-ltnp", f"sport = :{port}"]
+    try:
+        output = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=2,
+            creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in output.splitlines():
+        parts = line.split()
+        if windows:
+            if (
+                len(parts) == 5
+                and parts[1] in (f"127.0.0.1:{port}", f"0.0.0.0:{port}", f"[::]:{port}")
+                and parts[2].endswith(":0")
+                and parts[-1].isdigit()
+            ):
+                return int(parts[-1])
+        elif line.isdigit():
+            return int(line)
+        elif match := re.search(r"\bpid=(\d+)", line):
+            return int(match[1])
+    return None
+
+
+def _port_in_use(port: int) -> BridgeError:
+    pid = _listener_pid(port)
+    owner = f" (PID {pid})" if pid else ""
+    if _answers_healthz(port):
+        return BridgeError(
+            f"Port {port} already serves another dot_bridge gateway (another Codex home or a manual serve){owner}. "
+            "Choose a different gateway port, or stop that gateway.",
+            code="port_in_use",
+        )
+    return BridgeError(
+        f"Port {port} on 127.0.0.1 is in use by another program{owner}. Choose a different gateway port or stop it.",
+        code="port_in_use",
+    )
+
+
+def _active(root: Path) -> bool:
+    """Probe an existing lease without FileLock's create, truncate or unlink behavior."""
+    try:
+        lease = (root / "gateway.owner").open("rb")
+    except FileNotFoundError:
+        return False
+    with lease:
+        # Match FileLock's byte range on Windows and its whole-file flock on Unix.
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                msvcrt.locking(lease.fileno(), msvcrt.LK_NBLCK, 1)
+            except PermissionError:
+                return True
+            msvcrt.locking(lease.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+
+
+def managed_owner(home: Path) -> dict[str, Any]:
+    """Check the child lease even with no saved port or a broken health endpoint."""
+    root = home / ".dot_bridge"
+    if not (root / "managed.json").is_file() or not _active(root):
+        return {"running": False}
+    record = _read_record(root / "managed.json")
+    status = {"running": True, "port": record["port"]}
+    if _provider_uses_gateway(home, record["port"]):
+        status["in_use"] = True
+    return status
+
+
+def _provider_uses_gateway(home: Path, port: int) -> bool:
+    from .desktop import _provider_entry, read_config_strict
+    from .install_mcp import DEFAULT_MODEL_PROVIDER_ID
+
+    config = read_config_strict(home)
+    provider = config.get("model_provider", "openai")
+    # Even a partial or older Dot installation can be serving a running client.
+    if provider == DEFAULT_MODEL_PROVIDER_ID:
+        return True
+    base = _provider_entry(config, provider).get("base_url")
+    if not isinstance(base, str):
+        return False
+    endpoint = urllib.parse.urlsplit(base)
+    return endpoint.hostname in ("127.0.0.1", "localhost", "::1") and endpoint.port == port
+
+
+def _wait_inactive(root: Path, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while _active(root):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def _read_record(path: Path) -> dict[str, Any]:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        instance = record["instance"]
+        mode = DEPRECATED_MODES.get(record["mode"], record["mode"])
+        if not isinstance(instance, str) or not instance.isalnum() or len(instance) != 32:
+            raise ValueError
+        if mode not in GATEWAY_PLANES or not isinstance(record["port"], int):
+            raise ValueError
+        settings = record.get("settings")
+        if settings is None:  # version 1: mode and port only
+            settings = GatewaySettings(mode, record["port"]).serve_settings()
+        if not isinstance(settings, dict):
+            raise ValueError
+        # A record written before a setting existed ran with that setting's default.
+        settings = {**_SETTING_DEFAULTS, **settings}
+        return dict(record, mode=mode, settings=settings)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise BridgeError(
+            "Gateway record is unreadable while its owner runs. Check .dot_bridge/managed.json.",
+            code="gateway_record_invalid",
+        ) from exc
+
+
+def _saved_settings(home: Path) -> dict[str, Any]:
+    root = home / ".dot_bridge"
+    try:
+        settings = json.loads((root / "gateway-settings.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # Upgrade a profile last launched before settings survived an orderly stop.
+        try:
+            record = json.loads((root / "managed.json").read_text(encoding="utf-8"))
+            settings = record.get("settings", {}) if isinstance(record, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise ValidationError("Cannot read the previous gateway settings.") from exc
+    except (OSError, ValueError) as exc:
+        raise ValidationError("Cannot read gateway-settings.json. Run profile setup again.") from exc
+    if not isinstance(settings, dict) or settings.keys() - {f.name for f in fields(GatewaySettings)}:
+        raise ValidationError("Invalid saved gateway settings. Run profile setup again.")
+    return settings
+
+
+def _save_settings(root: Path, settings: GatewaySettings) -> bool:
+    path = root / "gateway-settings.json"
+    text = json.dumps(asdict(settings), sort_keys=True)
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return False
+    atomic_write_text(path, text)
+    return True
+
+
+@contextmanager
+def provider_port(home: Path, port: int, *, dry_run: bool, max_models: bool | None = None, check_port: bool = False):
+    """Serialize a provider port move with token reads. Caller holds the config lock."""
+    port = _int_setting("port", port, PORT_LIMITS)
+    root = home / ".dot_bridge"
+    path = root / "gateway-settings.json"
+    with FileLock(str(root / "gateway.lock"), timeout=30) if not dry_run else nullcontext():
+        saved = _saved_settings(home)
+        running = _active(root)
+        if running and _read_record(root / "managed.json")["port"] != port:
+            raise ValidationError("Stop this home's running gateway before changing its port.")
+        moving = bool(saved) and saved.get("port") != port
+        if not running and (moving or check_port) and not _port_free(port):
+            raise _port_in_use(port)
+        if (
+            not moving
+            and (max_models is None or saved.get("expose_max_models", True) == max_models)
+            and (saved or not check_port)
+        ):
+            yield False
+            return
+        values = {"mode": DEFAULT_MODE, **saved, "port": port}
+        if max_models is not None:
+            values["expose_max_models"] = max_models
+        settings, _ = gateway_settings(**values, environ={})
+        if dry_run:
+            yield True
+            return
+        previous = path.read_text(encoding="utf-8") if path.exists() else None
+        _save_settings(root, settings)
+        try:
+            yield True
+        except BaseException:
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_write_text(path, previous)
+            raise
+
+
+def advertise_options(home: Path) -> dict[str, Any]:
+    """The catalog-shaping settings of this home's managed gateway (ModelCatalog.advertise keywords).
+
+    Read from the recorded settings without the lease; a home whose gateway never ran gets the
+    defaults a managed start would use, so a local catalog snapshot matches the catalog route.
+    """
+    settings = _saved_settings(home)
+    mode = DEPRECATED_MODES.get(settings.get("mode"), settings.get("mode"))
+    window = settings.get("default_context_window")
+    return {
+        "plane": mode if mode in GATEWAY_PLANES else DEFAULT_MODE,
+        "default_context_window": window if type(window) is int else None,
+        "cloud_aliases": settings.get("expose_cloud_models") is True,
+        "max_aliases": settings.get("expose_max_models") is not False,
+    }
+
+
+def _clean_stale(root: Path) -> bool:
+    """Remove the record and lifecycle signals of a dead owner under gateway.lock."""
+    stale = [root / "managed.json", *root.glob("stop-*"), *root.glob("gateway-update-*")]
+    removed = False
+    for path in stale:
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            removed = True
+    return removed
+
+
+def _wired(home: Path, port: int) -> bool:
+    from .install_mcp import managed_auth, managed_usage_matches
+
+    try:
+        config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return False
+    except ValueError as exc:
+        raise ValidationError("Invalid provider configuration.") from exc
+    entry = config.get("model_providers", {}).get("dot_bridge", {})
+    base = f"http://127.0.0.1:{port}/v1"
+    return bool(
+        config.get("model_provider") == "dot_bridge"
+        and entry.get("base_url") == base
+        and managed_usage_matches(entry, base)
+        and not entry.get("experimental_bearer_token")
+        and (
+            ("auth" not in entry and entry.get("env_key") == "DOT_BRIDGE_HTTP_TOKEN")
+            or (
+                entry.get("auth") == managed_auth(home)
+                and entry.get("requires_openai_auth") is False
+                and "env_key" not in entry
+            )
+            or (entry.get("requires_openai_auth") is True and "env_key" not in entry and "auth" not in entry)
+        )
+        and entry.get("model_catalog_url") in (base + "/codex/models", base + "/codex/models/all")
+    )
+
+
+def _rotate_child_log(path: Path, keep: int = CHILD_LOG_KEEP) -> bool:
+    """gateway-child.log -> .1 -> ... -> .keep, oldest dropped. False when a file is held open
+    (the next start appends instead: crash history is never truncated)."""
+    try:
+        if not path.exists():
+            return True
+        oldest = path.with_name(f"{path.name}.{keep}")
+        oldest.unlink(missing_ok=True)
+        for n in range(keep - 1, 0, -1):
+            older = path.with_name(f"{path.name}.{n}")
+            if older.exists():
+                atomic_replace(older, path.with_name(f"{path.name}.{n + 1}"))
+        atomic_replace(path, path.with_name(f"{path.name}.1"))
+    except OSError:
+        return False
+    return True
+
+
+def _spawn_child(argv: list[str], log: Any, env: dict[str, str]) -> tuple[subprocess.Popen, bool | None]:
+    """Start the managed child outside the caller's job when Windows allows it.
+
+    Returns (process, job_breakaway): True broke away, False the job forbids it (ERROR_ACCESS_DENIED,
+    retried inside the job and reported), None on POSIX (its own session instead).
+    """
+    common: dict[str, Any] = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)
+    if os.name != "nt":
+        return subprocess.Popen(argv, start_new_session=True, **common), None
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **common), True
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 5:
+            raise
+    return subprocess.Popen(argv, creationflags=flags, **common), False
+
+
+def _advisories(settings: GatewaySettings, extra: dict[str, Any], home: Path) -> list[str]:
+    """Every fallback, override or degraded seam in force, in words (status and start)."""
+    out = list(version_advisories())
+    if settings.fallback != "none":
+        out.append(f"Fallback plane {settings.fallback} is on: refused turns are re-routed (each response says so).")
+    overrides = settings.overrides()
+    if overrides:
+        out.append("Environment overrides in force: " + ", ".join(f"{k}={v}" for k, v in sorted(overrides.items())))
+    if extra.get("job_breakaway") is False:
+        out.append("The caller's job forbids breakaway: closing the terminal that started the gateway ends it.")
+    refresh = extra.get("token_refresh") or {}
+    if refresh.get("available") is False:
+        out.append(f"No codex binary for token refresh ({refresh.get('error_code')}); expiry will be an outage.")
+    if extra.get("token_private") is False:
+        out.append("managed-token.txt could not be restricted to this user (file system without ACLs?).")
+    last = load_refresh_report(home)
+    if last and last.get("status") == "failed":
+        out.append(f"The last token refresh failed at {last.get('at')}: see .dot_bridge/refresh-last.json.")
+    elif last and last.get("fallback_used"):
+        out.append(f"The last token refresh needed a fallback ({last.get('strategy')}): see refresh-last.json.")
+    return out
+
+
+def _child_log_tail(path: Path) -> str:
+    try:
+        lines = [line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines()]
+    except OSError:
+        return ""
+    lines = [line for line in lines if line]
+    return lines[-1][:400] if lines else ""
+
+
+def _code_version() -> str:
+    """Distinguish checkout updates even when the package version hasn't changed."""
+    digest = hashlib.sha256()
+    package = Path(__file__).parent
+    for path in sorted(package.rglob("*")):
+        if path.suffix in {".py", ".json", ".toml", ".txt", ".yaml", ".yml"} and path.is_file():
+            digest.update(path.relative_to(package).as_posix().encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return f"{__version__}+{digest.hexdigest()}"
+
+
+def _wait_for_drain(root: Path) -> None:
+    if not _wait_inactive(root, STOP_TIMEOUT_SECONDS):
+        raise BridgeError("Gateway is finishing shutdown. Retry shortly.", code="gateway_busy")
+
+
+def _request_update(pending: Path, proof: dict[str, Any] | bool) -> bool:
+    """Ask this instance to drain. Only a released lease permits a new child."""
+    idle = (
+        isinstance(proof, dict) and proof.get("in_flight") == 0 and proof.get("idle_seconds", 0) >= UPDATE_IDLE_SECONDS
+    )
+    # A token issued just before the idle boundary needs time for its POST to arrive.
+    # The monotonic clock is shared by processes on this host.
+    atomic_write_text(pending, "0" if idle else str(time.monotonic() + UPDATE_IDLE_SECONDS))
+    if not idle:
+        return False
+    # A request arriving after the probe vetoes the drain. Don't block auth on that turn.
+    if not _wait_inactive(pending.parent, 1.0):
+        if not pending.with_suffix(".draining").exists():
+            return False
+        _wait_for_drain(pending.parent)
+    return True
+
+
+def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
+    """Stop the active lease holder under gateway.lock. Return whether force was needed."""
+    (root / f"stop-{record['instance']}").touch()
+    forced = not _wait_inactive(root, STOP_TIMEOUT_SECONDS)
+    if forced:
+        pid = record.get("pid")
+        if isinstance(pid, int) and pid > 0 and _active(root):
+            terminate_process_tree(pid)
+        if not _wait_inactive(root, 5.0):
+            raise BridgeError("Gateway has not confirmed shutdown.", code="gateway_stop_timeout")
+    _clean_stale(root)
+    return forced
+
+
+def _stop_if_unused(home: Path) -> dict[str, Any]:
+    """Observe and compare privately so setup never needs an instance identifier."""
+    from .install_mcp import config_lock
+
+    root = home / ".dot_bridge"
+    path = root / "managed.json"
+    if not path.is_file() or not _active(root):
+        return {"stopped": False}
+    expected = _read_record(path)["instance"]
+    # Same lock order as provider_port. A provider switch cannot race the final check.
+    with config_lock(home), FileLock(root / "gateway.lock", timeout=30):
+        if not _active(root):
+            return {"stopped": False}
+        record = _read_record(path)
+        if record["instance"] != expected:
+            return {"stopped": False, "warning": "Gateway ownership changed during setup. Kept the new gateway."}
+        if _provider_uses_gateway(home, record["port"]):
+            return {"stopped": False, "warning": "The active provider uses this gateway. Kept it running."}
+        _stop_managed(root, record)
+        return {"stopped": True}
+
+
+def _owner_revision(record: dict[str, Any]) -> str:
+    return hashlib.sha256(record["instance"].encode()).hexdigest()
+
+
+def manage(
+    home: Path,
+    action: str,
+    mode: str | None = None,
+    port: Any = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    rotate_token: bool = False,
+    expected_owner: str | None = None,
+    **options: Any,
+) -> dict[str, Any]:
+    """Serialize lifecycle and token reads under the same per-home lock."""
+    if action not in ("start", "status", "stop", "configure", "token"):
+        raise ValidationError("Expected gateway start, status, stop, configure or token.")
+    if rotate_token and action != "start":
+        raise ValidationError("--rotate-token applies to gateway start only.")
+    if expected_owner is not None and action != "configure":
+        raise ValidationError("--expected-owner applies to gateway configure only.")
+    from .catalog import read_home_config
+    from .desktop import backend_state
+
+    root = home / ".dot_bridge"
+    _ensure_private_dir(root)
+    with FileLock(str(root / "gateway.lock"), timeout=30):
+        if action == "stop":
+            # Validate explicit requests independently of the provider and saved settings.
+            if mode is not None or port is not None:
+                gateway_settings(
+                    mode,
+                    port if port is not None else PORT_LIMITS[0],
+                    allow_codex_credits=options.get("allow_codex_credits"),
+                    environ={},
+                )
+            if not _active(root):
+                return {"running": False, "healthy": False, "stale_cleaned": _clean_stale(root)}
+            record = _read_record(root / "managed.json")
+            forced = _stop_managed(root, record)
+            match = False
+            try:
+                saved = _saved_settings(home) if port is None else {}
+                requested, _ = gateway_settings(
+                    **{
+                        **saved,
+                        **{k: v for k, v in options.items() if v is not None},
+                        "mode": mode or saved.get("mode", DEFAULT_MODE),
+                        "port": port if port is not None else saved.get("port"),
+                        "environ": environ,
+                    }
+                )
+                match = requested.serve_settings() == record["settings"]
+            except (BridgeError, OSError, ValueError, TypeError):
+                pass
+            return dict(
+                running=False,
+                healthy=False,
+                forced=forced,
+                mode=record["mode"],
+                port=record["port"],
+                settings=record["settings"],
+                settings_match=match,
+            )
+        profile = backend_state(home, read_home_config(home))
+        token_only = action == "token"
+        options = {key: value for key, value in options.items() if value is not None}
+        settings_env = environ
+        if token_only:
+            match = re.fullmatch(r"http://127\.0\.0\.1:(\d+)/v1", profile.get("base_url") or "")
+            if not match or profile["backend"] != "dots":
+                raise ValidationError("gateway token requires this home's managed loopback provider.")
+            expected = int(match[1])
+            options = _saved_settings(home)
+            if options:
+                settings_env = {}
+            mode = options.pop("mode", DEFAULT_MODE)
+            if options.pop("port", expected) != expected or port not in (None, expected):
+                raise ValidationError("Gateway port mismatch. Run profile setup for this home.")
+            port = expected
+            action = "start"
+        elif port is None and action != "configure":
+            saved = _saved_settings(home)
+            port = saved.pop("port", None)
+            if port is None:
+                raise ValidationError("No saved gateway port. Run profile setup or pass --port.")
+            saved_mode = saved.pop("mode", DEFAULT_MODE)
+            if mode is None:
+                mode = saved_mode
+            options = {**saved, **options}
+            settings_env = {}
+        if options.get("usage_passthrough") is None or (action != "configure" and profile["auth_mode"] != "signed_in"):
+            options["usage_passthrough"] = False
+        settings, notes = gateway_settings(mode, port, environ=settings_env, **options)
+        if action == "configure":
+            owner = _read_record(root / "managed.json") if _active(root) else None
+            if expected_owner is not None and (not owner or expected_owner != _owner_revision(owner)):
+                raise ValidationError("Gateway ownership changed. Check status before migrating the port.")
+            if owner and owner["port"] != settings.port:
+                if expected_owner is None:
+                    raise ValidationError("Stop this home's running gateway before changing its port.")
+                if not _port_free(settings.port):
+                    raise _port_in_use(settings.port)
+                # The settings must be writable before the observed child is disturbed.
+                path = root / "gateway-settings.json"
+                previous = path.read_text(encoding="utf-8") if path.exists() else None
+                changed = _save_settings(root, settings)
+                try:
+                    _stop_managed(root, owner)
+                except (BridgeError, OSError):
+                    if previous is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        atomic_write_text(path, previous)
+                    raise
+                return {"changed": changed, "stopped": True}
+            return {"changed": _save_settings(root, settings)}
+        path = root / "managed.json"
+        token_path = root / "managed-token.txt"
+        wired = _wired(home, settings.port)
+        requested = settings.serve_settings()
+        out: dict[str, Any] = dict(
+            mode=settings.mode,
+            fallback=settings.fallback,
+            port=settings.port,
+            settings=requested,
+            wired=wired,
+            running=False,
+            healthy=False,
+            # dots (the bridge is the default provider) or codex (`dot_bridge use codex`): cg_profile skips
+            # the gateway for a codex profile instead of refusing to launch it.
+            backend=profile["backend"],
+            explicit_openai=profile["explicit_openai"],
+            auth_mode=profile["auth_mode"],
+            usage_passthrough=settings.usage_passthrough,
+            passthrough_healthy=False,
+        )
+        if notes:
+            out["deprecations"] = notes
+        checkout_version = _code_version()
+        out.update(running_version=None, checkout_version=checkout_version, update_pending=False)
+        active = _active(root)
+        if active:
+            record = _read_record(path)
+            pending = root / f"gateway-update-{record['instance']}"
+            if token_only:
+                # Cancel a queued update if the checkout reverted. If the accept loop
+                # already claimed it, wait for cleanup instead of probing a closing socket.
+                pending.unlink(missing_ok=True)
+                if pending.with_suffix(".draining").exists():
+                    _wait_for_drain(root)
+                    active = False
+        if active:
+            same_endpoint = record["port"] == settings.port and record["mode"] == settings.mode
+            token = _reusable_token(token_path)
+            out.update(
+                running=True,
+                owner_revision=_owner_revision(record),
+                fallback=record["settings"].get("fallback", settings.fallback),
+                settings=record["settings"],
+                mode=record["mode"],
+                port=record["port"],
+                settings_match=same_endpoint and record["settings"] == requested,
+                token_refresh=dict(record.get("token_refresh", {"available": None}), last=load_refresh_report(home)),
+                job_breakaway=record.get("job_breakaway"),
+                token_private=record.get("token_private"),
+            )
+            if action == "start" and rotate_token:
+                raise BridgeError(
+                    "The gateway is running; --rotate-token needs it stopped. Stop it, start it with "
+                    "--rotate-token, then update clients using a static bearer.",
+                    code="gateway_running",
+                )
+            running = _running_settings(record, settings)
+            out["overrides"] = running.overrides()
+            out["advisories"] = _advisories(running, out, home)
+            proof = _probe(record["port"], token, record["instance"])
+            if proof is None and action == "start":
+                raise BridgeError("Gateway is busy. Retry shortly.", code="gateway_busy")
+            out["healthy"] = bool(proof)
+            running_version = record.get("code_version")
+            out.update(running_version=running_version, update_pending=running_version != checkout_version)
+            if same_endpoint and settings.usage_passthrough and out["healthy"] and wired and running.usage_passthrough:
+                out["passthrough_healthy"] = passthrough_health(settings.port, record["instance"])["healthy"]
+            if action != "start":
+                return out
+            # Only the profile's leased child can be replaced. A stale record alone
+            # falls through to the ordinary free-port check, never to a PID kill.
+            can_repair = token_only and wired and record["port"] == settings.port
+            if can_repair and not out["healthy"]:
+                _stop_managed(root, record)
+            else:
+                if not out["settings_match"]:
+                    raise BridgeError(
+                        "The running gateway uses different settings. Stop it and start again to apply them.",
+                        code="gateway_settings_changed",
+                    )
+                if not (wired and out["healthy"]):
+                    raise BridgeError(
+                        "Running gateway or provider wiring is unhealthy. Check gateway status.",
+                        code="gateway_unhealthy",
+                    )
+                if not token_only:
+                    _save_settings(root, settings)
+                    return out
+                if not out["update_pending"] or not _request_update(pending, proof):
+                    return {"token": token}
+        if _clean_stale(root):
+            out["stale_cleaned"] = True
+        out["overrides"] = settings.overrides()
+        if action != "start":
+            out["advisories"] = _advisories(settings, out, home)
+            return out
+        if not wired:
+            raise ValidationError("Run install-provider --set-default for the same home and loopback port first.")
+        if not _port_free(settings.port):
+            raise _port_in_use(settings.port)
+        try:
+            refresh_codex, source = locate_refresh_codex(settings.codex_bin)
+            token_refresh: dict[str, Any] = {"available": True, "source": source}
+        except AuthError as exc:
+            if settings.codex_bin is not None:
+                raise
+            refresh_codex, token_refresh = None, {"available": False, "error_code": exc.code}
+        instance = secrets.token_hex(16)
+        # Keep the token for existing clients unless rotation was explicitly requested.
+        # A new token is minted only when none exists, it is malformed, or rotation is requested.
+        token = None if rotate_token else _reusable_token(token_path)
+        rotated = token is None
+        if token is None:
+            token = secrets.token_hex(32)
+        # The provider auth command runs as the owner.
+        token_private = bool(atomic_write_text(token_path, token, private=True))
+        record = dict(
+            version=RECORD_VERSION,
+            code_version=checkout_version,
+            instance=instance,
+            port=settings.port,
+            mode=settings.mode,
+            settings=requested,
+            token_refresh=token_refresh,
+            token_private=token_private,
+        )
+        atomic_write_text(path, json.dumps(record))
+        log_path = root / "gateway-child.log"
+        log_rotated = _rotate_child_log(log_path)
+        with open(log_path, "ab") as log:
+            proc, breakaway = _spawn_child(
+                child_argv(home, instance, settings), log, child_env(home, refresh_codex, environ, settings.overrides())
+            )
+        record.update(pid=proc.pid, job_breakaway=breakaway)
+        atomic_write_text(path, json.dumps(record))
+        extra = dict(
+            token_refresh=dict(token_refresh, last=load_refresh_report(home)),
+            job_breakaway=breakaway,
+            token_private=token_private,
+        )
+        if rotate_token:
+            extra["token_rotated"] = rotated
+        if not log_rotated:
+            extra["log_rotation"] = "skipped: a previous log is held open; appended instead"
+        deadline = time.monotonic() + START_TIMEOUT_SECONDS
+        while proc.poll() is None and time.monotonic() < deadline:
+            if _active(root) and _probe(settings.port, token, instance):
+                done = dict(out, running=True, healthy=True, settings_match=True, **extra)
+                done.update(
+                    running_version=checkout_version, update_pending=False, owner_revision=_owner_revision(record)
+                )
+                if settings.usage_passthrough:
+                    done["passthrough_healthy"] = passthrough_health(settings.port, instance)["healthy"]
+                done["advisories"] = _advisories(settings, done, home)
+                if not token_only or not (root / "gateway-settings.json").is_file():
+                    _save_settings(root, settings)
+                return {"token": token} if token_only else done
+            time.sleep(0.1)
+        if proc.poll() is None:
+            # Graceful first: the child honours its stop file and closes its dispatcher.
+            (root / f"stop-{instance}").touch()
+            if not _wait_inactive(root, STARTUP_STOP_GRACE_SECONDS) or proc.poll() is None:
+                # sys.executable may be a venv launcher with the interpreter as its child: end the tree.
+                terminate_process_tree(proc.pid)
+            proc.wait(timeout=5)
+        _wait_inactive(root, 5.0)
+        path.unlink(missing_ok=True)
+        detail = _child_log_tail(log_path)
+        if not _port_free(settings.port):
+            raise _port_in_use(settings.port)
+        raise BridgeError(
+            "Gateway startup failed. Check the bridge installation and .dot_bridge/gateway-child.log."
+            + (f" Last line: {detail}" if detail else ""),
+            code="gateway_start_failed",
+        )
+
+
+def _running_settings(record: dict[str, Any], requested: GatewaySettings) -> GatewaySettings:
+    """The settings the running child was started with (a newer bridge's unknown keys fall back
+    to the requested settings, so status still answers)."""
+    known = {f.name for f in fields(GatewaySettings)}
+    values = {k: v for k, v in record["settings"].items() if k in known}
+    if isinstance(values.get("worker_strategy"), list):
+        values["worker_strategy"] = tuple(values["worker_strategy"])
+    try:
+        return GatewaySettings(**{**values, "mode": record["mode"], "port": record["port"]})
+    except TypeError:
+        return requested
+
+
+def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
+    """`dot_bridge gateway` options, mirroring the settings cg_profile passes."""
+    parser.add_argument("action", choices=("start", "status", "stop", "token", "configure"))
+    parser.add_argument("--if-unused", action="store_true", help="Stop only an unused, unchanged managed gateway.")
+    parser.add_argument("--owner-only", action="store_true", help="For status, check only the managed child lease.")
+    parser.add_argument(
+        "--expected-owner",
+        help="Configure a port move only for the owner_revision returned by gateway status.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=(*GATEWAY_PLANES, *DEPRECATED_MODES),
+        help=f"Plane before client overrides (saved mode, otherwise {DEFAULT_MODE}, Dot credits). "
+        "subagent spends Codex credits and needs --allow-codex-credits.",
+    )
+    parser.add_argument(
+        "--port", type=int, help="Defaults to the saved port for start, status and stop. Required for configure."
+    )
+    # subagent stays a choice so its refusal can explain the ruling instead of argparse's "invalid choice".
+    parser.add_argument("--fallback", choices=(*FALLBACK_PLANES, "subagent"), help="none (default) or room.")
+    parser.add_argument(
+        "--allow-codex-credits",
+        action="store_true",
+        default=None,
+        help="Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.",
+    )
+    parser.add_argument("--max-body-mib", type=int)
+    parser.add_argument("--rate-limit-per-minute", type=int)
+    parser.add_argument("--default-model")
+    parser.add_argument("--default-effort")
+    parser.add_argument("--default-context-window", type=int)
+    parser.add_argument(
+        "--codex-bin", help="codex binary tried first for token refresh (then the packaged app, then PATH)."
+    )
+    parser.add_argument(
+        "--rotate-token",
+        action="store_true",
+        help="start: mint a new managed token (the gateway must be stopped).",
+    )
+    parser.add_argument(
+        "--worker-strategy", action="append", choices=WORKER_STRATEGIES, help="serve --worker-strategy."
+    )
+    parser.add_argument("--worker-max", type=int, help="serve --worker-max.")
+    parser.add_argument("--worker-environment", choices=("none", "managed"), help="serve --worker-environment.")
+    parser.add_argument("--expose-cloud-models", action="store_true", default=None, help="serve --expose-cloud-models.")
+    parser.add_argument("--usage-passthrough", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--no-max-models", action="store_true", help="Hide -max picker entries.")
+    parser.add_argument("--worker-spares", type=int, help="Warm spare workers (DOT_BRIDGE_WORKER_SPARES, 0..4).")
+    parser.add_argument(
+        "--worker-subagents", choices=WORKER_SUBAGENT_POLICIES, help="Sub-agent policy (DOT_BRIDGE_WORKER_SUBAGENTS)."
+    )
+    parser.add_argument("--codex-cli-version", help="Claimed Codex CLI version (DOT_BRIDGE_CODEX_CLI_VERSION).")
+    parser.add_argument("--desktop-version", help="Claimed Codex Desktop version (DOT_BRIDGE_CODEX_DESKTOP_VERSION).")
+    parser.add_argument("--client-version", help="Catalog client_version (DOT_BRIDGE_OAI_CLIENT_VERSION).")
+
+
+def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    expected = getattr(args, "expected_owner", None)
+    if expected is not None and args.action != "configure":
+        raise ValidationError("--expected-owner applies to gateway configure only.")
+    if getattr(args, "if_unused", False):
+        if args.action != "stop" or args.owner_only:
+            raise ValidationError("--if-unused requires gateway stop.")
+        return _stop_if_unused(home)
+    if getattr(args, "owner_only", False):
+        if args.action != "status":
+            raise ValidationError("--owner-only requires gateway status.")
+        return managed_owner(home)
+    return manage(
+        home,
+        args.action,
+        args.mode,
+        args.port,
+        fallback=args.fallback,
+        max_body_mib=args.max_body_mib,
+        rate_limit_per_minute=args.rate_limit_per_minute,
+        default_model=args.default_model,
+        default_effort=args.default_effort,
+        default_context_window=args.default_context_window,
+        codex_bin=args.codex_bin,
+        rotate_token=args.rotate_token,
+        **({"expected_owner": expected} if expected is not None else {}),
+        worker_strategy=args.worker_strategy,
+        worker_max=args.worker_max,
+        worker_environment=args.worker_environment,
+        expose_cloud_models=args.expose_cloud_models,
+        usage_passthrough=args.usage_passthrough,
+        expose_max_models=False if args.no_max_models else None,
+        worker_spares=args.worker_spares,
+        worker_subagents=args.worker_subagents,
+        allow_codex_credits=args.allow_codex_credits,
+        codex_cli_version=args.codex_cli_version,
+        desktop_version=args.desktop_version,
+        client_version=args.client_version,
+        # The global --base-url / --asb-url options, when given, pin the gateway's URLs too.
+        base_url=getattr(args, "base_url", None),
+        asb_url=getattr(args, "asb_url", None),
+    )
+
+
+if __name__ == "__main__":
+    from .__main__ import _ensure_streams
+
+    _ensure_streams()
+    sys.exit(_child(sys.argv[1:]))

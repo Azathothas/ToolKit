@@ -1,31 +1,33 @@
 # SPDX-License-Identifier: 0BSD
-"""Real-time WebSocket push client for ChatGPT Dots (/celsius/ws/user).
+"""Real-time Celsius pubsub client for ChatGPT Dots (/celsius/ws/user) and room turn tracking.
 
-Speaks the verified Celsius pubsub batch command wire protocol:
-- Client sends JSON arrays of command envelopes:
-  `[{"id": 1, "command": {"type": "connect", "presence": {"type": "presence", "state": "foreground"}}},
-    {"id": 2, "command": {"type": "subscribe", "topic_id": "calpico-chatgpt-messaging", ...}}]`
-- Server sends JSON arrays of message frames, command replies (with optional catchups),
-  or explicit error frames (`{"id": ..., "type": "error", "error": ...}`).
-- Unwraps double-nested Celsius `payload.payload` frames (`calpico-room-live` ->
-  `calpico-room-live-state`, `calpico-message-add`, `heartbeat`), extracting `room_id`,
-  `threads[]`, `is_throttled`, and `message_metadata.server_notice` (`orbit_daily_limit`,
-  `orbit_subagent_throughput_limit`).
+Wire protocol (recon-official-client.md sections 3-4; every name sits in a table below):
+- Client frames are JSON arrays of `{id, command}`: connect, subscribe{topic_id, offset?}, unsubscribe, and
+  presence{state, metadata?} renewed every 10 s. After 60 s without any frame a presence probe is sent; with no
+  frame in the next 15 s the socket is replaced.
+- A subscribe reply carries `last_offset`, `recovered` and `catchups`. Catchups are replayed only when
+  `recovered` is true; otherwise the caller refetches over REST.
+- Room-live state arrives on `calpico-room-live:{room}` after `POST /messaging/rooms/{room}/live` reports
+  ready with a `subscription_id`. States of other subscriptions and revisions at or below the last one are
+  dropped. Without a state 30 s after ready the activation restarts.
 
-Validates the websocket_url scheme and host before sending credentials, supports
-reconnect with `last_offset` catchup replay, and falls back to jittered polling on drop.
+Validates the websocket_url scheme and host before sending credentials. Polling is the fallback.
 
 SPDX-License-Identifier: 0BSD
 """
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
+import logging
 import random
+import re
 import threading
 import time
 import urllib.parse
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,18 +35,172 @@ from typing import Any
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect as ws_connect
 
-from .backend import CHATGPT_ORIGIN, DotsBackendClient, dot_display_label
+from . import wire
+from .backend import CHATGPT_ORIGIN, ROOM_HEADERS, ROOM_MESSAGE_FIELDS, DotsBackendClient, dot_display_label
 from .errors import BackendError, BridgeError, ValidationError, redact_text
 from .messages import is_from_dot, normalize_message
 
-TOPIC_MESSAGING = "calpico-chatgpt-messaging"
+log = logging.getLogger("dot_bridge.room")
+
+# Measured defaults; the live values are read through wire.json `ws.topics` (_topic()).
+TOPIC_MESSAGING: str = wire.default_value("ws.topics")["messaging"]
+TOPIC_ROOM_LIVE_PREFIX: str = wire.default_value("ws.topics")["room_live_prefix"]
+
+
+def _topic(name: str) -> str:
+    return str(wire.table("ws.topics")[name])
+
+
+def canonical_event(name: str) -> str:
+    """The event name this module handles for a server event name (wire.json `ws.event_aliases`)."""
+    return str(wire.table("ws.event_aliases").get(name, name))
+
+
 DEFAULT_MIN_POLL_INTERVAL = 1.5
 ALLOWED_WS_HOST_SUFFIXES = (".chatgpt.com", ".openai.com")
 ALLOWED_WS_EXACT_HOSTS = frozenset({"chatgpt.com", "openai.com"})
 
+# Celsius command and reply names.
+CMD_CONNECT = "connect"
+CMD_SUBSCRIBE = "subscribe"
+CMD_UNSUBSCRIBE = "unsubscribe"
+CMD_PRESENCE = "presence"
+PRESENCE_STATE = "foreground"
+KNOWN_REPLY_TYPES = frozenset({CMD_CONNECT, CMD_SUBSCRIBE, CMD_UNSUBSCRIBE, CMD_PRESENCE, "error"})
+
+# Event names. The two `celsius-*` and `*-ready` / `*-silence` names are synthetic, raised by this module.
+EV_MESSAGE_ADD = "calpico-message-add"
+EV_MESSAGE_UPDATE = "calpico-message-update"
+EV_HEARTBEAT = "calpico-is-responding-heartbeat"
+EV_ROOM_LIVE = "calpico-room-live"
+EV_LIVE_STATE = "calpico-room-live-state"
+EV_LIVE_ERROR = "calpico-room-live-error"
+EV_LIVE_READY = "calpico-room-live-ready"
+EV_SUBSCRIBED = "celsius-subscribed"
+EV_MISSED = "celsius-missed"
+EV_SILENCE = "celsius-silence-timeout"
+KNOWN_EVENTS = frozenset(
+    {
+        EV_MESSAGE_ADD,
+        EV_MESSAGE_UPDATE,
+        "calpico-message-delete",
+        EV_HEARTBEAT,
+        EV_ROOM_LIVE,
+        EV_LIVE_STATE,
+        EV_LIVE_ERROR,
+        EV_LIVE_READY,
+        "calpico-room-read",
+        "calpico-room-read-receipt",
+        "heartbeat",
+        "ping",
+        "message",
+    }
+)
+MESSAGE_EVENTS = frozenset({EV_MESSAGE_ADD, EV_MESSAGE_UPDATE, "calpico-message-delete", EV_MISSED})
+
+# Room-live state fields (wire.json `ws.live_fields`) and values.
+LIVE_FIELDS: wire.WireMap = wire.WireMap("ws.live_fields")
+TURN_ACTIVE_STATUSES = frozenset({"in_progress"})
+TURN_TERMINAL_STATUSES = frozenset({"completed", "failed", "interrupted"})
+TURN_COMPLETED = "completed"
+# The first state after subscribing reports the thread still attaching, with no turn id yet.
+STREAM_ATTACHING = "attaching"
+# Observed on Dot replies to a room message (2026-12-14). Other values are kept and logged once: the turn
+# boundary, not the trigger, decides which messages belong to our turn.
+REPLY_TURN_TRIGGERS = frozenset({"chatgpt_messaging"})
+
+PRESENCE_INTERVAL = 10.0
+SILENCE_PROBE_AFTER = 60.0
+PROBE_REPLY_TIMEOUT = 15.0
+LIVE_STATE_RESTART_AFTER = 30.0
+RECONNECT_BASE = 1.0
+RECONNECT_CAP = 30.0
+LIVE_READY_TIMEOUT = 8.0
+DEFAULT_QUIET_SECONDS = 6.0
+DEFAULT_FINAL_GRACE = 5.0
+
+_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+_unknown_seen: set[str] = set()
+_unknown_lock = threading.Lock()
+
+
+_room_counts: dict = {}
+_room_pending: dict = {}
+_room_timers: dict = {}
+
+
+def room_drift_counters(home) -> dict[str, int]:
+    with _unknown_lock:
+        return dict(_room_counts.get(home, {}))
+
+
+def _record_room_drift(backend, kind: str):
+    from pathlib import Path
+
+    home = getattr(getattr(backend, "auth", None), "codex_home", None)
+    if not isinstance(home, Path):
+        return
+    key = "ws:" + kind
+    with _unknown_lock:
+        for by_home in (_room_counts, _room_pending):
+            counts = by_home.setdefault(home, {})
+            counts[key] = counts.get(key, 0) + 1
+        if home not in _room_timers:
+            timer = threading.Timer(0.5, flush_room_drift, args=(home,))
+            timer.daemon = True
+            _room_timers[home] = timer
+            timer.start()
+
+
+def flush_room_drift(home) -> None:
+    """Flush one detached batch outside the receive loop. Retry contention on the next flush."""
+    from filelock import Timeout
+
+    from .worker_plane import add_drift
+
+    with _unknown_lock:
+        timer = _room_timers.pop(home, None)
+        if timer is not None:
+            timer.cancel()
+        delta = _room_pending.pop(home, {})
+    if not delta:
+        return
+    try:
+        add_drift(home / ".dot_bridge" / "workers", delta)
+    except (OSError, Timeout):
+        with _unknown_lock:
+            pending = _room_pending.setdefault(home, {})
+            for label, count in delta.items():
+                pending[label] = pending.get(label, 0) + count
+
+
+def note_unknown(kind: str, name: Any, backend=None) -> None:
+    """Log an unrecognised wire name once per process. Names only, never payloads or ids."""
+    if backend is not None:
+        _record_room_drift(backend, kind)
+    text = str(name).split(":", 1)[0] if name is not None else "<none>"
+    if not _NAME_RE.match(text):
+        text = "<unprintable>"
+    key = f"{kind}:{text}"
+    with _unknown_lock:
+        if key in _unknown_seen:
+            return
+        _unknown_seen.add(key)
+    log.info("dot_bridge: unrecognised celsius %s %r", kind, text)
+
+
+def id_hash(value: str) -> str:
+    """A short stable digest for persisting or comparing ids without storing them."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+def jittered_backoff(attempt: int, *, base: float = RECONNECT_BASE, cap: float = RECONNECT_CAP) -> float:
+    ceiling = min(cap, base * (2 ** max(0, attempt)))
+    return ceiling * (0.5 + random.random() * 0.5)
+
 
 def room_live_topic(room_id: str) -> str:
-    return f"calpico-room-live:{room_id}"
+    return f"{_topic('room_live_prefix')}{room_id}"
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -85,29 +241,33 @@ class PushEvent:
     is_throttled: bool = False
     server_notice: str | None = None
     threads: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    subscription_id: str | None = None
+    revision: int | None = None
+    recovered: bool | None = None
 
 
 def build_celsius_subscribe_batch(
     *,
     room_id: str | None = None,
     last_offset: str | int | None = None,
+    offsets: dict[str, str | int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build the verified Celsius pubsub JSON-array connect + subscribe command batch."""
+    """Build the Celsius connect + subscribe command batch. `offsets` maps topic -> resume offset."""
+    resume = dict(offsets or {})
+    if last_offset is not None:
+        resume.setdefault(_topic("messaging"), last_offset)
+    topics = [_topic("messaging")] + ([room_live_topic(room_id)] if room_id else [])
     batch: list[dict[str, Any]] = [
         {
             "id": 1,
-            "command": {
-                "type": "connect",
-                "presence": {"type": "presence", "state": "foreground"},
-            },
+            "command": {"type": CMD_CONNECT, "presence": {"type": CMD_PRESENCE, "state": PRESENCE_STATE}},
         }
     ]
-    sub_cmd: dict[str, Any] = {"type": "subscribe", "topic_id": TOPIC_MESSAGING}
-    if last_offset is not None:
-        sub_cmd["offset"] = str(last_offset)
-    batch.append({"id": 2, "command": sub_cmd})
-    if room_id:
-        batch.append({"id": 3, "command": {"type": "subscribe", "topic_id": room_live_topic(room_id)}})
+    for n, topic in enumerate(topics, start=2):
+        cmd: dict[str, Any] = {"type": CMD_SUBSCRIBE, "topic_id": topic}
+        if resume.get(topic) is not None:
+            cmd["offset"] = str(resume[topic])
+        batch.append({"id": n, "command": cmd})
     return batch
 
 
@@ -118,7 +278,17 @@ def _extract_server_notice(body: dict[str, Any]) -> str | None:
     return str(notice).strip() if isinstance(notice, str) and notice.strip() else None
 
 
-def _parse_single_frame_obj(frame: dict[str, Any], *, _depth: int = 0) -> list[PushEvent]:
+def _int_or_none(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _parse_single_frame_obj(frame: dict[str, Any], *, backend=None, _depth: int = 0) -> list[PushEvent]:
     """Parse one Celsius message/reply/error dictionary into PushEvent(s)."""
     if frame.get("type") == "error" and "error" in frame:
         err_msg = redact_text(str(frame.get("error") or "Celsius WebSocket error"))
@@ -129,24 +299,25 @@ def _parse_single_frame_obj(frame: dict[str, Any], *, _depth: int = 0) -> list[P
         if reply.get("type") == "error" or reply.get("error"):
             err_msg = redact_text(str(reply.get("error") or "Celsius command reply error"))
             raise BackendError(f"Celsius WebSocket reply error (id={frame.get('id')}): {err_msg}")
+        reply_type = reply.get("type")
+        if reply_type not in KNOWN_REPLY_TYPES:
+            note_unknown("reply", reply_type, backend)
         events: list[PushEvent] = []
-        if reply.get("type") == "subscribe":
+        if reply_type == CMD_SUBSCRIBE:
             topic_id = str(reply.get("topic_id") or "")
+            room = topic_id.split(":", 1)[1] if topic_id.startswith(_topic("room_live_prefix")) else None
+            recovered = reply.get("recovered") if isinstance(reply.get("recovered"), bool) else None
             catchups = reply.get("catchups")
-            if isinstance(catchups, list) and _depth < 2:
+            if recovered is True and isinstance(catchups, list) and _depth < 2:
                 for item in catchups:
                     if isinstance(item, dict):
-                        events.extend(_parse_single_frame_obj(item, _depth=_depth + 1))
-            if reply.get("last_offset") is not None:
-                events.append(
-                    PushEvent(
-                        topic=topic_id,
-                        event_type="celsius-subscribed",
-                        room_id=topic_id.split(":", 1)[1] if topic_id.startswith("calpico-room-live:") else None,
-                        payload=reply,
-                        offset=reply.get("last_offset"),
-                    )
-                )
+                        events.extend(_parse_single_frame_obj(item, backend=backend, _depth=_depth + 1))
+            elif recovered is False:
+                # The server could not replay from our offset; the caller must refetch over REST.
+                events.append(PushEvent(topic_id, EV_MISSED, room, reply, recovered=False))
+            events.append(
+                PushEvent(topic_id, EV_SUBSCRIBED, room, reply, offset=reply.get("last_offset"), recovered=recovered)
+            )
         return events
 
     topic = str(frame.get("topic_id") or frame.get("topic") or frame.get("channel") or "")
@@ -159,7 +330,7 @@ def _parse_single_frame_obj(frame: dict[str, Any], *, _depth: int = 0) -> list[P
     if not isinstance(outer_body, dict):
         outer_body = frame
 
-    # Unwrap verified double-nested Celsius payload.payload while preserving flat-frame compatibility.
+    # Unwrap double-nested Celsius payload.payload while preserving flat-frame compatibility.
     outer_type: str | None = None
     body = outer_body
     nested = outer_body.get("payload")
@@ -182,6 +353,9 @@ def _parse_single_frame_obj(frame: dict[str, Any], *, _depth: int = 0) -> list[P
         or frame.get("type")
         or "unknown"
     )
+    event_type = canonical_event(event_type)
+    if event_type not in KNOWN_EVENTS:
+        note_unknown("event", event_type, backend)
     room_id = (
         body.get("room_id")
         or body.get("messaging_room_id")
@@ -189,13 +363,14 @@ def _parse_single_frame_obj(frame: dict[str, Any], *, _depth: int = 0) -> list[P
         or outer_body.get("room_id")
         or outer_body.get("messaging_room_id")
     )
-    if room_id is None and topic.startswith("calpico-room-live:"):
+    if room_id is None and topic.startswith(_topic("room_live_prefix")):
         room_id = topic.split(":", 1)[1]
     offset = frame.get("offset") if "offset" in frame else (outer_body.get("offset") or body.get("offset"))
-    is_throttled = bool(body.get("is_throttled") or outer_body.get("is_throttled"))
+    is_throttled = bool(body.get(LIVE_FIELDS["is_throttled"]) or outer_body.get(LIVE_FIELDS["is_throttled"]))
     server_notice = _extract_server_notice(body) or _extract_server_notice(outer_body)
-    raw_threads = body.get("threads")
+    raw_threads = body.get(LIVE_FIELDS["threads"])
     threads = tuple(t for t in raw_threads if isinstance(t, dict)) if isinstance(raw_threads, list) else ()
+    sub_id = body.get(LIVE_FIELDS["subscription_id"])
 
     return [
         PushEvent(
@@ -208,11 +383,13 @@ def _parse_single_frame_obj(frame: dict[str, Any], *, _depth: int = 0) -> list[P
             is_throttled=is_throttled,
             server_notice=server_notice,
             threads=threads,
+            subscription_id=str(sub_id) if isinstance(sub_id, str) and sub_id else None,
+            revision=_int_or_none(body.get(LIVE_FIELDS["revision"])),
         )
     ]
 
 
-def parse_ws_frames(raw: str | bytes) -> list[PushEvent]:
+def parse_ws_frames(raw: str | bytes, *, backend=None) -> list[PushEvent]:
     """Parse a Celsius WebSocket frame (JSON array batch or single object) into PushEvent list."""
     text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
     try:
@@ -223,10 +400,10 @@ def parse_ws_frames(raw: str | bytes) -> list[PushEvent]:
         events: list[PushEvent] = []
         for item in parsed:
             if isinstance(item, dict):
-                events.extend(_parse_single_frame_obj(item))
+                events.extend(_parse_single_frame_obj(item, backend=backend))
         return events
     if isinstance(parsed, dict):
-        return _parse_single_frame_obj(parsed)
+        return _parse_single_frame_obj(parsed, backend=backend)
     return []
 
 
@@ -234,6 +411,110 @@ def parse_ws_frame(raw: str | bytes) -> PushEvent | None:
     """Convenience wrapper returning the first PushEvent from a single-event frame."""
     events = parse_ws_frames(raw)
     return events[0] if events else None
+
+
+class CelsiusLiveness:
+    """Presence renewal and silence detection for one socket. Pure: the caller supplies the clock."""
+
+    def __init__(
+        self,
+        now: float,
+        *,
+        presence_interval: float = PRESENCE_INTERVAL,
+        silence_probe_after: float = SILENCE_PROBE_AFTER,
+        probe_reply_timeout: float = PROBE_REPLY_TIMEOUT,
+    ) -> None:
+        self.presence_interval = presence_interval
+        self.silence_probe_after = silence_probe_after
+        self.probe_reply_timeout = probe_reply_timeout
+        self.last_frame = now
+        self.last_presence = now
+        self.probe_at: float | None = None
+
+    def on_frame(self, now: float) -> None:
+        self.last_frame = now
+        self.probe_at = None
+
+    def action(self, now: float) -> str | None:
+        """Return "replace", "probe", "presence" or None."""
+        if self.probe_at is not None:
+            if now - self.probe_at >= self.probe_reply_timeout:
+                return "replace"
+        elif now - self.last_frame >= self.silence_probe_after:
+            return "probe"
+        if now - self.last_presence >= self.presence_interval:
+            return "presence"
+        return None
+
+    def sent_presence(self, now: float, *, probe: bool = False) -> None:
+        self.last_presence = now
+        if probe:
+            self.probe_at = now
+
+    def seconds_to_next(self, now: float) -> float:
+        due = [self.last_presence + self.presence_interval]
+        if self.probe_at is not None:
+            due.append(self.probe_at + self.probe_reply_timeout)
+        else:
+            due.append(self.last_frame + self.silence_probe_after)
+        return max(0.0, min(due) - now)
+
+
+class _LiveActivation:
+    """Keeps POST /messaging/rooms/{room}/live open for one socket and reports its subscription id."""
+
+    def __init__(self, backend: DotsBackendClient, room_id: str, clock: Callable[[], float]) -> None:
+        self.backend = backend
+        self.room_id = room_id
+        self.clock = clock
+        self.stop = threading.Event()
+        self.ready: deque[dict[str, Any]] = deque()
+        self.last_state_at: float | None = None
+        self._ready_at: float | None = None
+        self._restart = threading.Event()
+
+    def note_state(self) -> None:
+        self.last_state_at = self.clock()
+
+    def check_stale(self) -> None:
+        ready_at = self._ready_at
+        if ready_at is None:
+            return
+        last = self.last_state_at
+        if (last is None or last < ready_at) and self.clock() - ready_at >= LIVE_STATE_RESTART_AFTER:
+            self._ready_at = None
+            self._restart.set()
+
+    def run(self) -> None:
+        attempt = 0
+        while not self.stop.is_set():
+            self._restart.clear()
+            local_stop = threading.Event()
+
+            def _relay(local_stop: threading.Event = local_stop) -> None:
+                while not (self.stop.is_set() or self._restart.is_set()):
+                    if self.stop.wait(0.5):
+                        break
+                local_stop.set()
+
+            relay = threading.Thread(target=_relay, daemon=True)
+            relay.start()
+            try:
+                for ev in self.backend.iter_room_live_sse(self.room_id, timeout=30.0, stop_event=local_stop):
+                    if ev.get("type") == EV_LIVE_READY:
+                        self._ready_at = self.clock()
+                        self.ready.append(ev)
+                        attempt = 0
+                    elif ev.get("event") not in (None, "ping", "heartbeat") and ev.get("type") not in KNOWN_EVENTS:
+                        note_unknown("live-sse", ev.get("type") or ev.get("event"), self.backend)
+            except Exception as exc:
+                log.debug("dot_bridge: room live activation ended (%s)", type(exc).__name__)
+            local_stop.set()
+            relay.join(timeout=1.0)
+            if self.stop.is_set():
+                return
+            self.stop.wait(jittered_backoff(attempt))
+            attempt += 1
 
 
 class DotsWsClient:
@@ -245,23 +526,23 @@ class DotsWsClient:
         *,
         ws_connector: Callable[..., Any] | None = None,
         activate_room_live: bool = True,
+        clock: Callable[[], float] | None = None,
+        presence_interval: float = PRESENCE_INTERVAL,
+        silence_probe_after: float = SILENCE_PROBE_AFTER,
+        probe_reply_timeout: float = PROBE_REPLY_TIMEOUT,
     ) -> None:
         self.backend = backend
         self._ws_connect = ws_connector or ws_connect
         self.activate_room_live = activate_room_live
+        self.clock = clock or time.monotonic
+        self.presence_interval = presence_interval
+        self.silence_probe_after = silence_probe_after
+        self.probe_reply_timeout = probe_reply_timeout
 
-    def _activate_live_background(self, room_id: str, stop_ev: threading.Event) -> threading.Thread:
-        def _runner() -> None:
-            try:
-                for _ev in self.backend.iter_room_live_sse(room_id, timeout=30.0):
-                    if stop_ev.is_set():
-                        return
-            except Exception:
-                pass
-
-        t = threading.Thread(target=_runner, name=f"dot-bridge-live-{room_id}", daemon=True)
-        t.start()
-        return t
+    def _activate_live_background(self, room_id: str) -> _LiveActivation:
+        act = _LiveActivation(self.backend, room_id, self.clock)
+        threading.Thread(target=act.run, name="dot-bridge-room-live", daemon=True).start()
+        return act
 
     def stream_events(
         self,
@@ -271,45 +552,99 @@ class DotsWsClient:
         timeout_seconds: float | None = None,
         cancel_event: threading.Event | None = None,
         recv_timeout: float = 1.0,
+        offsets: dict[str, str | int] | None = None,
     ) -> Iterator[PushEvent]:
-        """Connect to /celsius/ws/user, send Celsius command batch, and yield PushEvents."""
+        """Connect, subscribe, keep presence alive and yield PushEvents until close, deadline or cancel."""
         ws_url = validate_ws_url(self.backend.get_ws_url())
         creds = self.backend.auth.read(refresh_if_expired=True)
         headers = {
             "Authorization": f"Bearer {creds.access_token}",
-            "ChatGPT-Account-Id": creds.account_id,
+            wire.table("backend.headers")["account_id"]: creds.account_id,
+            ROOM_HEADERS["expected_account"]: creds.account_id,
             "User-Agent": self.backend.user_agent,
             "Origin": CHATGPT_ORIGIN,
         }
-        deadline = (time.monotonic() + timeout_seconds) if timeout_seconds is not None else None
-        stop_live = threading.Event()
+        clock = self.clock
+        deadline = (clock() + timeout_seconds) if timeout_seconds is not None else None
+        activation: _LiveActivation | None = None
+        batch = build_celsius_subscribe_batch(room_id=room_id, last_offset=last_offset, offsets=offsets)
+        topics = [b["command"]["topic_id"] for b in batch if b["command"]["type"] == CMD_SUBSCRIBE]
+        next_id = len(batch) + 1
 
         try:
             with self._ws_connect(ws_url, additional_headers=headers, open_timeout=15) as sock:
-                batch = build_celsius_subscribe_batch(room_id=room_id, last_offset=last_offset)
-                sock.send(json.dumps(batch))
-                if room_id and self.activate_room_live:
-                    self._activate_live_background(room_id, stop_live)
-
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        return
-                    if deadline is not None and time.monotonic() >= deadline:
-                        return
-                    wait_slice = recv_timeout
-                    if deadline is not None:
-                        wait_slice = max(0.05, min(wait_slice, deadline - time.monotonic()))
-                    try:
-                        raw = sock.recv(timeout=wait_slice)
-                    except TimeoutError:
-                        continue
-                    except ConnectionClosed:
-                        return
-                    if raw is None:
-                        return
-                    yield from parse_ws_frames(raw)
+                peer_closed = False
+                try:
+                    sock.send(json.dumps(batch))
+                    if room_id and self.activate_room_live:
+                        activation = self._activate_live_background(room_id)
+                    liveness = CelsiusLiveness(
+                        clock(),
+                        presence_interval=self.presence_interval,
+                        silence_probe_after=self.silence_probe_after,
+                        probe_reply_timeout=self.probe_reply_timeout,
+                    )
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
+                        now = clock()
+                        if deadline is not None and now >= deadline:
+                            return
+                        while activation is not None and activation.ready:
+                            ready = activation.ready.popleft()
+                            sub = ready.get(LIVE_FIELDS["subscription_id"])
+                            yield PushEvent(
+                                room_live_topic(room_id or ""),
+                                EV_LIVE_READY,
+                                room_id,
+                                {"type": EV_LIVE_READY},
+                                subscription_id=str(sub) if isinstance(sub, str) and sub else None,
+                            )
+                        if activation is not None:
+                            activation.check_stale()
+                        action = liveness.action(now)
+                        if action == "replace":
+                            log.info("dot_bridge: celsius silence timeout; replacing socket")
+                            peer_closed = True
+                            yield PushEvent("", EV_SILENCE, room_id, {"type": EV_SILENCE})
+                            return
+                        if action in ("presence", "probe"):
+                            cmd = {"type": CMD_PRESENCE, "state": PRESENCE_STATE}
+                            sock.send(json.dumps([{"id": next_id, "command": cmd}]))
+                            next_id += 1
+                            liveness.sent_presence(now, probe=action == "probe")
+                        wait_slice = max(0.05, min(recv_timeout, liveness.seconds_to_next(now)))
+                        if deadline is not None:
+                            wait_slice = max(0.05, min(wait_slice, deadline - now))
+                        try:
+                            raw = sock.recv(timeout=wait_slice)
+                        except TimeoutError:
+                            continue
+                        except ConnectionClosed:
+                            peer_closed = True
+                            return
+                        if raw is None:
+                            peer_closed = True
+                            return
+                        liveness.on_frame(clock())
+                        for ev in parse_ws_frames(raw, backend=self.backend):
+                            if activation is not None and ev.event_type == EV_LIVE_STATE:
+                                activation.note_state()
+                            yield ev
+                finally:
+                    if not peer_closed:
+                        unsub = [
+                            {"id": next_id + i, "command": {"type": CMD_UNSUBSCRIBE, "topic_id": t}}
+                            for i, t in enumerate(topics)
+                        ]
+                        try:
+                            sock.send(json.dumps(unsub))
+                        except Exception:  # noqa: BLE001 - the socket may already be gone; closing follows.
+                            pass
         finally:
-            stop_live.set()
+            if activation is not None:
+                activation.stop.set()
+            flush_room_drift(getattr(self.backend.auth, "codex_home", None))
 
 
 def wait_for_dot_reply(
@@ -358,11 +693,17 @@ def wait_for_dot_reply(
         # Legacy callers may have sent a message inside an existing thread.
         return not (root or parent) or root == after or parent == after
 
-    def _check_messages() -> tuple[bool, list[dict[str, Any]]]:
-        if reply_root_message_id is None:
-            raw_items = backend.read_all_after(room_id, after)
-        else:
-            raw_items = backend.read_all_after(room_id, after, reply_root_message_id=reply_root_message_id)
+    current: list[dict[str, Any]] = []
+
+    def _check_messages(*, initial=False) -> tuple[bool, list[dict[str, Any]]]:
+        # Only a deliberate zero-wait probe may read without a deadline.
+        probe = initial and wait_seconds <= 0
+        if not probe and (time.monotonic() >= deadline or (cancel_event and cancel_event.is_set())):
+            return False, current
+        options = {} if probe else {"deadline": deadline}
+        if reply_root_message_id is not None:
+            options["reply_root_message_id"] = reply_root_message_id
+        raw_items = backend.read_all_after(room_id, after, **options)
         raw_items = [m for m in raw_items if _matches_reply(m)]
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
         normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
@@ -371,7 +712,7 @@ def wait_for_dot_reply(
                 _record_meta(server_notice=str(nm["server_notice"]))
         return replied, normalized
 
-    replied, current = _check_messages()
+    replied, current = _check_messages(initial=True)
     if replied or time.monotonic() >= deadline:
         return current
 
@@ -386,7 +727,9 @@ def wait_for_dot_reply(
                 for ev in client.stream_events(
                     room_id=room_id,
                     last_offset=last_offset,
-                    timeout_seconds=remaining,
+                    # A reply can land between the first read and subscription. Bound the
+                    # push-only interval so a missed frame never consumes the entire deadline.
+                    timeout_seconds=min(remaining, 5.0),
                     cancel_event=cancel_event,
                 ):
                     if ev.offset is not None:
@@ -439,6 +782,8 @@ def wait_for_dot_reply(
                     break
             else:
                 sleeper(wait_chunk)
+        if time.monotonic() >= deadline:
+            break
         step += 1
         if on_progress:
             on_progress(f"Polling Dot room (attempt {step})", {"poll_attempt": step})
@@ -448,3 +793,436 @@ def wait_for_dot_reply(
         poll_interval = min(poll_interval * 1.35, max_poll_interval)
 
     return current
+
+
+# --- Room turn tracking -------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LiveSnapshot:
+    known: bool = False
+    active: bool = False
+    threads: tuple[dict[str, Any], ...] = ()
+    message_seq: int = 0
+    ws_failed: bool = False
+    live_error: str | None = None
+    is_throttled: bool = False
+    server_notice: str | None = None
+
+    @property
+    def attached(self) -> bool:
+        """A view that can serve as the pre-send baseline: every thread attached, not still attaching."""
+        return (
+            self.known
+            and bool(self.threads)
+            and all(t.get(LIVE_FIELDS["stream_state"]) != STREAM_ATTACHING for t in self.threads)
+        )
+
+    def turn_ids(self) -> frozenset[str]:
+        return frozenset(
+            str(t[LIVE_FIELDS["turn_id"]]) for t in self.threads if isinstance(t.get(LIVE_FIELDS["turn_id"]), str)
+        )
+
+    def thread_for(self, turn_id: str) -> dict[str, Any] | None:
+        return next((t for t in self.threads if t.get(LIVE_FIELDS["turn_id"]) == turn_id), None)
+
+
+def thread_is_active(thread: dict[str, Any]) -> bool:
+    """Unknown statuses count as active unless is_active is false: waiting longer beats a partial answer."""
+    is_active = thread.get(LIVE_FIELDS["is_active"])
+    status = thread.get(LIVE_FIELDS["turn_status"])
+    if is_active is True or status in TURN_ACTIVE_STATUSES:
+        return True
+    return not (is_active is False or status is None or status in TURN_TERMINAL_STATUSES)
+
+
+def thread_is_terminal(thread: dict[str, Any], *, backend=None) -> bool:
+    status = thread.get(LIVE_FIELDS["turn_status"])
+    if status in TURN_TERMINAL_STATUSES:
+        return True
+    if status is not None and status not in TURN_ACTIVE_STATUSES:
+        note_unknown("turn_status", status, backend)
+        return thread.get(LIVE_FIELDS["is_active"]) is False
+    return False
+
+
+class RoomLiveWatcher:
+    """One background Celsius subscription for a room: live turn state plus a message activity counter."""
+
+    MAX_FAILURES_BEFORE_DEGRADED = 2
+
+    def __init__(
+        self,
+        backend: DotsBackendClient,
+        room_id: str,
+        *,
+        ws_client: DotsWsClient | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.backend = backend
+        self.room_id = room_id
+        self.client = ws_client or DotsWsClient(backend)
+        self.clock = clock or time.monotonic
+        self._cond = threading.Condition()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._snap = LiveSnapshot()
+        self._our_sub: str | None = None
+        self._last_rev: dict[str, int] = {}
+        self._offsets: dict[str, str | int] = {}
+
+    def start(self) -> RoomLiveWatcher:
+        self._thread = threading.Thread(target=self._run, name="dot-bridge-room-watch", daemon=True)
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        flush_room_drift(getattr(getattr(self.backend, "auth", None), "codex_home", None))
+
+    def __enter__(self) -> RoomLiveWatcher:
+        return self.start()
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    def snapshot(self) -> LiveSnapshot:
+        with self._cond:
+            return self._snap
+
+    def wait_change(self, seq: int, timeout: float) -> None:
+        """Wait until the message counter or live state changes, or `timeout` elapses."""
+        with self._cond:
+            if self._snap.message_seq == seq and not self._stop.is_set():
+                self._cond.wait(timeout=max(0.0, timeout))
+
+    def _update(self, **changes: Any) -> None:
+        with self._cond:
+            values = {f: getattr(self._snap, f) for f in self._snap.__dataclass_fields__}
+            values.update(changes)
+            self._snap = LiveSnapshot(**values)
+            self._cond.notify_all()
+
+    def _bump(self) -> None:
+        self._update(message_seq=self._snap.message_seq + 1)
+
+    def handle(self, ev: PushEvent) -> None:
+        """Apply one event. Public so tests can drive the tracker without a socket."""
+        if ev.offset is not None and ev.topic == _topic("messaging"):
+            self._offsets[_topic("messaging")] = ev.offset
+        if ev.event_type == EV_LIVE_READY:
+            if ev.room_id in (None, self.room_id):
+                self._our_sub = ev.subscription_id
+            return
+        if ev.event_type in (EV_LIVE_STATE, EV_LIVE_ERROR) and ev.room_id not in (None, self.room_id):
+            return
+        if ev.event_type == EV_LIVE_STATE:
+            sub = ev.subscription_id or ""
+            if self._our_sub and sub and sub != self._our_sub:
+                return
+            if ev.revision is not None:
+                if ev.revision <= self._last_rev.get(sub, -1):
+                    return
+                self._last_rev[sub] = ev.revision
+            self._update(
+                known=True,
+                threads=ev.threads,
+                active=any(thread_is_active(t) for t in ev.threads),
+                live_error=None,
+                is_throttled=self._snap.is_throttled or ev.is_throttled,
+                server_notice=ev.server_notice or self._snap.server_notice,
+            )
+            return
+        if ev.event_type == EV_LIVE_ERROR:
+            code = ev.payload.get(LIVE_FIELDS["code"])
+            self._update(known=False, active=False, live_error=str(code) if isinstance(code, str) else "error")
+            return
+        if ev.event_type in MESSAGE_EVENTS or (ev.event_type == EV_SUBSCRIBED and ev.topic == _topic("messaging")):
+            if ev.event_type in MESSAGE_EVENTS and ev.room_id not in (None, self.room_id):
+                return
+            if ev.server_notice:
+                self._update(server_notice=ev.server_notice)
+            self._bump()
+
+    def _run(self) -> None:
+        attempt = 0
+        failures = 0
+        while not self._stop.is_set():
+            fatal = False
+            try:
+                for ev in self.client.stream_events(
+                    room_id=self.room_id,
+                    timeout_seconds=None,
+                    cancel_event=self._stop,
+                    recv_timeout=0.5,
+                    offsets=dict(self._offsets),
+                ):
+                    if attempt or failures:
+                        attempt = failures = 0
+                        self._update(ws_failed=False)
+                    self.handle(ev)
+            except ValidationError:
+                fatal = True
+            except BackendError as exc:
+                status = getattr(exc, "status_code", None)
+                fatal = status is not None and 400 <= status < 500 and status != 429
+                log.debug("dot_bridge: celsius stream failed (%s)", type(exc).__name__)
+            except (BridgeError, WebSocketException, OSError, TimeoutError, RuntimeError) as exc:
+                log.debug("dot_bridge: celsius stream failed (%s)", type(exc).__name__)
+            if self._stop.is_set():
+                return
+            failures += 1
+            # A dropped socket makes the live view stale until a fresh state arrives.
+            self._our_sub = None
+            self._update(known=False, active=False, ws_failed=fatal or failures >= self.MAX_FAILURES_BEFORE_DEGRADED)
+            self._bump()
+            if fatal:
+                return
+            self._stop.wait(jittered_backoff(attempt))
+            attempt += 1
+
+
+@dataclass
+class RoomTurnResult:
+    status: str  # completed | failed | timeout | cancelled
+    complete: bool
+    message_id: str
+    request_id: str | None = None
+    completion: str | None = None  # turn_state | quiet_period
+    turn_status: str | None = None
+    turn_hash: str | None = None
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    error_code: str | None = None
+    error: str | None = None
+    reconciled: bool = False
+    is_throttled: bool = False
+    server_notice: str | None = None
+
+    @property
+    def text(self) -> str:
+        return "\n\n".join(str(m.get("text") or "") for m in self.messages if m.get("text"))
+
+
+@dataclass(frozen=True)
+class TurnTiming:
+    quiet_seconds: float = DEFAULT_QUIET_SECONDS
+    final_grace: float = DEFAULT_FINAL_GRACE
+    initial_poll_interval: float = 2.0
+    max_poll_interval: float = 8.0
+    live_ready_timeout: float = LIVE_READY_TIMEOUT
+
+
+def collect_dot_replies(
+    backend: DotsBackendClient,
+    *,
+    room_id: str,
+    after: str,
+    author_map: dict[str, str],
+    dot_name: str,
+    deadline: float | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Dot messages after our message, in creation order, plus how many carried an unrecognised trigger."""
+    raw_items = backend.read_all_after(room_id, after, deadline=deadline)
+    meta_key, trigger_key = ROOM_MESSAGE_FIELDS["metadata"], ROOM_MESSAGE_FIELDS["turn_trigger"]
+    kept: list[dict[str, Any]] = []
+    unknown = 0
+    for m in raw_items:
+        if not isinstance(m, dict) or not is_from_dot(m, author_map, dot_name):
+            continue
+        meta = m.get(meta_key) if isinstance(m.get(meta_key), dict) else {}
+        trigger = meta.get(trigger_key)
+        if trigger is not None and trigger not in REPLY_TURN_TRIGGERS:
+            note_unknown("turn_trigger", trigger, backend)
+            unknown += 1
+        kept.append(m)
+    created = ROOM_MESSAGE_FIELDS["created_at"]
+    kept.sort(key=lambda m: str(m.get(created) or ""))
+    return kept, unknown
+
+
+def wait_for_room_turn(
+    backend: DotsBackendClient,
+    *,
+    dot: dict[str, Any],
+    room_id: str,
+    message_id: str,
+    watcher: RoomLiveWatcher | None,
+    pre_turns: frozenset[str],
+    pre_known: bool,
+    ignore_turn_hashes: frozenset[str] = frozenset(),
+    deadline: float,
+    cancel_event: threading.Event | None = None,
+    timing: TurnTiming | None = None,
+    names: dict[str, str] | None = None,
+    on_progress: Callable[[str, dict[str, Any]], None] | None = None,
+    clock: Callable[[], float] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> RoomTurnResult:
+    """Wait for the Dot turn started by `message_id` and return only that turn's messages.
+
+    Completion: the room-live turn first seen after our send reaches a terminal status. Fallback when the
+    live view is unknown or never shows our turn: `quiet_seconds` without a new or edited Dot message while
+    no turn is active.
+    """
+    t = timing or TurnTiming()
+    now_fn = clock or time.monotonic
+    sleeper = sleep_fn or time.sleep
+    result = RoomTurnResult(status="timeout", complete=False, message_id=message_id)
+    if now_fn() >= deadline:
+        result.error_code = "timeout"
+        return result
+    author_map = names if names is not None else backend.get_room_authors(room_id, dot)
+    dot_name = dot_display_label(dot)
+    replies: list[dict[str, Any]] = []
+    signature: tuple[Any, ...] = ()
+    last_change: float | None = None
+    seq_seen = -1
+    poll_interval = max(0.05, t.initial_poll_interval)
+    next_poll = now_fn()
+    our_turn: str | None = None
+    last_status: str | None = None
+
+    def fetch() -> None:
+        nonlocal replies, signature, last_change
+        remaining = deadline - now_fn()
+        if remaining <= 0:
+            return
+        replies, _unknown = collect_dot_replies(
+            backend,
+            room_id=room_id,
+            after=message_id,
+            author_map=author_map,
+            dot_name=dot_name,
+            deadline=time.monotonic() + remaining,
+        )
+        sig = tuple((m.get("id"), m.get(ROOM_MESSAGE_FIELDS["updated_at"])) for m in replies)
+        if sig != signature:
+            signature = sig
+            last_change = now_fn()
+            if on_progress and replies:
+                on_progress(f"Dot replied ({len(replies)} message(s))", {"messages": len(replies)})
+
+    def finish(
+        status: str, *, complete: bool, completion: str | None = None, code: str | None = None
+    ) -> RoomTurnResult:
+        snap = watcher.snapshot() if watcher else LiveSnapshot()
+        result.status = status
+        result.complete = complete
+        result.completion = completion
+        result.turn_status = last_status
+        result.turn_hash = id_hash(our_turn) if our_turn else None
+        result.messages = [normalize_message(m, author_map, dot_name=dot_name) for m in replies]
+        result.is_throttled = snap.is_throttled
+        result.server_notice = snap.server_notice or next(
+            (m["server_notice"] for m in result.messages if m.get("server_notice")), None
+        )
+        result.error_code = code
+        return result
+
+    def pause(seconds: float, seq: int) -> None:
+        seconds = max(0.0, seconds)
+        if watcher is not None:
+            watcher.wait_change(seq, min(seconds, 0.25))
+        elif cancel_event is not None:
+            cancel_event.wait(min(seconds, 0.25))
+        else:
+            sleeper(min(seconds, 0.25))
+
+    while True:
+        now = now_fn()
+        if cancel_event is not None and cancel_event.is_set():
+            return finish("cancelled", complete=False, code="cancelled")
+        if now >= deadline:
+            return finish("timeout", complete=False, code="timeout")
+        snap = watcher.snapshot() if watcher else LiveSnapshot()
+        if snap.known:
+            for th in snap.threads:
+                tid = th.get(LIVE_FIELDS["turn_id"])
+                if our_turn is None and isinstance(tid, str) and tid not in pre_turns:
+                    if id_hash(tid) in ignore_turn_hashes:
+                        continue
+                    # Without a pre-send view an already finished turn cannot be attributed to us.
+                    if pre_known or thread_is_active(th):
+                        our_turn = tid
+            mine = snap.thread_for(our_turn) if our_turn else None
+            status = mine.get(LIVE_FIELDS["turn_status"]) if mine else None
+            if mine is not None and status != last_status:
+                last_status = status if isinstance(status, str) else None
+                if on_progress:
+                    on_progress("Dot is working", {"turn_status": last_status})
+            if mine is not None and thread_is_terminal(mine, backend=backend):
+                grace_end = now_fn() + t.final_grace
+                while True:
+                    fetch()
+                    if now_fn() >= deadline:
+                        return finish("timeout", complete=False, code="timeout")
+                    if replies or now_fn() >= grace_end:
+                        break
+                    if cancel_event is not None and cancel_event.is_set():
+                        return finish("cancelled", complete=False, code="cancelled")
+                    pause(min(grace_end, deadline) - now_fn(), watcher.snapshot().message_seq if watcher else 0)
+                if status != TURN_COMPLETED:
+                    code = "room_turn_" + (status if status in TURN_TERMINAL_STATUSES else "ended")
+                    return finish("failed", complete=False, completion="turn_state", code=code)
+                if not replies:
+                    return finish("failed", complete=False, completion="turn_state", code="room_empty_reply")
+                return finish("completed", complete=True, completion="turn_state")
+        if snap.message_seq != seq_seen or now >= next_poll:
+            seq_seen = snap.message_seq
+            fetch()
+            interval = poll_interval if not (snap.known and not snap.ws_failed) else t.max_poll_interval
+            next_poll = now_fn() + interval * (0.8 + random.random() * 0.4)
+            poll_interval = min(poll_interval * 1.35, max(t.max_poll_interval, 0.05))
+        live_active = snap.known and snap.active
+        if replies and not live_active and last_change is not None and now_fn() - last_change >= t.quiet_seconds:
+            return finish("completed", complete=True, completion="quiet_period")
+        waits = [next_poll - now_fn(), deadline - now_fn()]
+        if replies and last_change is not None and not live_active:
+            waits.append(last_change + t.quiet_seconds - now_fn())
+        pause(min(waits), seq_seen)
+
+
+def settle_room(
+    watcher: RoomLiveWatcher | None,
+    *,
+    deadline: float,
+    background: bool,
+    pending_turn_hashes: frozenset[str] = frozenset(),
+    abandoned_pending: bool = False,
+    cancel_event: threading.Event | None = None,
+    timing: TurnTiming | None = None,
+    clock: Callable[[], float] | None = None,
+) -> tuple[frozenset[str], bool, bool]:
+    """Wait until no Dot turn is running before we send.
+
+    Returns (turn ids seen, live view known, busy). `busy` is true when the room did not settle in time.
+    With an abandoned turn pending, the room is settled only once a turn other than `pending_turn_hashes`
+    (the turns current before the abandoned send) has run, so its late reply cannot land after our send.
+    """
+    t = timing or TurnTiming()
+    now_fn = clock or time.monotonic
+    ready_by = min(deadline, now_fn() + t.live_ready_timeout)
+    while watcher is not None:
+        snap = watcher.snapshot()
+        if snap.attached or snap.ws_failed or now_fn() >= ready_by:
+            break
+        if cancel_event is not None and cancel_event.is_set():
+            return frozenset(), False, False
+        watcher.wait_change(snap.message_seq, min(0.1, max(0.0, ready_by - now_fn())))
+    while True:
+        snap = watcher.snapshot() if watcher else LiveSnapshot()
+        if not snap.attached:
+            return frozenset(), False, abandoned_pending and background
+        unsettled = abandoned_pending and bool(
+            {id_hash(tid) for tid in snap.turn_ids()} & pending_turn_hashes or not snap.turn_ids()
+        )
+        if not snap.active and not unsettled:
+            return snap.turn_ids(), True, False
+        if background or now_fn() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+            return snap.turn_ids(), True, True
+        assert watcher is not None
+        watcher.wait_change(snap.message_seq, min(0.25, max(0.0, deadline - now_fn())))

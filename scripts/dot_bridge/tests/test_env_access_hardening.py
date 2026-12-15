@@ -1,0 +1,282 @@
+# SPDX-License-Identifier: 0BSD
+"""Direct environment access hardening from the TOOL-57 dogfood review (items 23-34): unique staging,
+`mv -T`, no-follow local writes, no-clobber publish, audit on every exception, cleanup after failures,
+capped reads, UTF-8-safe cuts, robust sha256 parsing, mode carry-over, and the managed-container check
+for worker targets. Fakes only."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import pytest
+from test_cloud_env import EnvAsb, computers_backend
+
+from dot_bridge import env_access as ea
+from dot_bridge.env_access import PARTIAL_SUFFIX, AuditLog, EnvAccess, Target, managed_environment_id
+from dot_bridge.errors import BridgeError, ValidationError
+
+
+def make(tmp_path, **kw) -> tuple[EnvAccess, EnvAsb]:
+    asb = EnvAsb()
+    asb.files["env-1"] = {}
+    return EnvAccess(tmp_path, asb, Target("worker", "env-1", worker="abc"), **kw), asb
+
+
+def staging_left(asb) -> list[str]:
+    return [p for p in asb.files["env-1"] if ".dot_bridge-partial" in p or p.startswith("/tmp/")]
+
+
+# --- 23: a directory target is refused, never written into ---
+
+
+def test_write_to_an_existing_directory_is_refused(tmp_path):
+    access, asb = make(tmp_path)
+    asb.files["env-1"]["/workspace/results/a.txt"] = b"a"
+    with pytest.raises(BridgeError) as exc:
+        access.write("/workspace/results", b"new")
+    assert exc.value.code == "env_target_is_directory"
+    assert asb.files["env-1"] == {"/workspace/results/a.txt": b"a"} and not staging_left(asb)
+    assert "mv -T -f" in ea.PUT_FINALIZE_SCRIPT
+
+
+# --- 24: a worker target must be the managed container ---
+
+
+class ThreadAsb:
+    def __init__(self, *env_ids):
+        self.env_ids = env_ids
+
+    def read_thread(self, tid):
+        return {"thread": {"environments": {"values": [{"environmentId": e} for e in self.env_ids]}}}
+
+
+def test_worker_environment_must_not_be_a_listed_computer():
+    pc = computers_backend({"kind": "user", "status": "connected", "environment_id": "pc-env"})
+    with pytest.raises(BridgeError) as exc:
+        managed_environment_id(ThreadAsb("pc-env"), pc, "t")
+    assert exc.value.code == "environment_unsupported"
+    assert managed_environment_id(ThreadAsb("pc-env", "ctr-env"), pc, "t") == "ctr-env"
+    assert managed_environment_id(ThreadAsb(), pc, "t") is None
+
+
+def test_worker_environment_check_fails_closed():
+    with pytest.raises(BridgeError) as exc:
+        managed_environment_id(ThreadAsb("ctr-env"), None, "t")
+    assert exc.value.code == "environment_unverified"
+    broken = computers_backend()
+
+    def boom(**kw):
+        raise BridgeError("listing failed", code="backend_error")
+
+    broken.list_computers = boom
+    with pytest.raises(BridgeError) as exc:
+        managed_environment_id(ThreadAsb("ctr-env"), broken, "t")
+    assert exc.value.code == "environment_unverified"
+
+
+# --- 25 and 29: unique staging, cleaned up whatever happens ---
+
+
+def test_uploads_stage_under_unique_names_and_never_the_predictable_partial(tmp_path):
+    access, asb = make(tmp_path)
+    asb.files["env-1"]["/workspace/f" + PARTIAL_SUFFIX] = b"someone else's file"
+    access.write("/workspace/f", b"one")
+    access.write("/workspace/f", b"two")
+    stages = [argv[4] for argv in asb.execs if argv[:3] == ["bash", "-c", ea.PUT_FINALIZE_SCRIPT]]
+    assert len(set(stages)) == 2 and all(s.startswith("/workspace/.dot_bridge-partial.") for s in stages)
+    assert asb.files["env-1"]["/workspace/f" + PARTIAL_SUFFIX] == b"someone else's file"
+    assert asb.files["env-1"]["/workspace/f"] == b"two"
+    assert not [p for p in asb.files["env-1"] if p.startswith("/workspace/.dot_bridge-partial.")]
+
+
+def test_a_failed_multipart_upload_removes_its_chunks(tmp_path):
+    access, asb = make(tmp_path, chunk_bytes=1024)
+    real = access.service.write_file
+    calls = {"n": 0}
+
+    def flaky(env, path, data, **kw):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise BridgeError("WriteFile failed (HTTP 503)", code="asb_rpc_error")
+        return real(env, path, data, **kw)
+
+    access.service.write_file = flaky
+    with pytest.raises(BridgeError):
+        access.write("/workspace/big", b"x" * 5000)
+    assert asb.files["env-1"] == {} and AuditLog(tmp_path).tail()[-1]["ok"] is False
+
+
+def test_an_integrity_failure_removes_the_staging_directory(tmp_path):
+    access, asb = make(tmp_path, chunk_bytes=1024)
+    asb.corrupt_cat = True
+    with pytest.raises(BridgeError) as exc:
+        access.write("/workspace/big", b"x" * 3000)
+    assert exc.value.code == "env_integrity" and asb.files["env-1"] == {}
+
+
+def test_a_failed_pull_removes_its_remote_parts(tmp_path):
+    access, asb = make(tmp_path, chunk_bytes=1024)
+    asb.files["env-1"]["/workspace/f"] = b"z" * 3000
+    real = access.service.read_file
+
+    def flaky(env, path, **kw):
+        if path.endswith("p.000001"):
+            raise BridgeError("ReadFile failed (HTTP 503)", code="asb_rpc_error")
+        return real(env, path, **kw)
+
+    access.service.read_file = flaky
+    with pytest.raises(BridgeError):
+        access.pull("/workspace/f", tmp_path / "out.bin")
+    assert list(asb.files["env-1"]) == ["/workspace/f"] and not (tmp_path / "out.bin").exists()
+
+
+# --- 25 and 26: local writes never follow a planted file and never clobber without --force ---
+
+
+def test_pull_leaves_a_planted_partial_file_alone(tmp_path):
+    access, asb = make(tmp_path)
+    asb.files["env-1"]["/workspace/f"] = b"remote"
+    dest = tmp_path / "dl" / "f.txt"
+    dest.parent.mkdir()
+    planted = dest.with_name(dest.name + PARTIAL_SUFFIX)
+    planted.write_bytes(b"unrelated")
+    access.pull("/workspace/f", dest)
+    assert dest.read_bytes() == b"remote" and planted.read_bytes() == b"unrelated"
+    assert sorted(p.name for p in dest.parent.iterdir()) == sorted([dest.name, planted.name])
+
+
+def test_pull_never_replaces_a_destination_that_appeared_during_the_download(tmp_path):
+    access, asb = make(tmp_path)
+    asb.files["env-1"]["/workspace/f"] = b"remote"
+    dest = tmp_path / "f.txt"
+    real = access.service.read_file
+
+    def racing(env, path, **kw):
+        dest.write_bytes(b"written meanwhile")
+        return real(env, path, **kw)
+
+    access.service.read_file = racing
+    with pytest.raises(ValidationError):
+        access.pull("/workspace/f", dest)
+    assert dest.read_bytes() == b"written meanwhile"
+    assert [p.name for p in tmp_path.iterdir() if PARTIAL_SUFFIX in p.name] == []
+    assert access.pull("/workspace/f", dest, force=True)["bytes"] == 6 and dest.read_bytes() == b"remote"
+
+
+# --- 27: `..` is refused, not normalized ---
+
+
+@pytest.mark.parametrize("path", ["/workspace/link/../config", "/a/..", "/../etc/passwd"])
+def test_dotdot_paths_are_refused(path):
+    with pytest.raises(ValidationError):
+        ea.remote_path(path)
+
+
+def test_plain_paths_still_normalize():
+    assert ea.remote_path("/workspace//x/./y.txt") == "/workspace/x/y.txt"
+    assert ea.remote_path("/workspace/a..b") == "/workspace/a..b"
+
+
+# --- 28: every exception is audited ---
+
+
+def test_a_local_failure_after_remote_work_is_still_audited(tmp_path, monkeypatch):
+    access, asb = make(tmp_path)
+    asb.files["env-1"]["/workspace/f"] = b"remote"
+
+    def denied(dest, data, *, force):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(ea, "_write_local", denied)
+    with pytest.raises(PermissionError):
+        access.pull("/workspace/f", tmp_path / "x")
+    row = AuditLog(tmp_path).tail()[-1]
+    assert row["verb"] == "pull" and row["ok"] is False and row["error_code"] == "PermissionError"
+    assert "denied" not in (tmp_path / ".dot_bridge" / "env" / "audit.jsonl").read_text(encoding="utf-8")
+
+
+def test_a_failing_audit_never_hides_the_original_error(tmp_path, monkeypatch):
+    access, asb = make(tmp_path)
+
+    def broken(row):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(access.audit, "record", broken)
+    with pytest.raises(BridgeError) as exc:
+        access.read("/workspace/missing")
+    assert exc.value.code == "env_command_failed"
+
+
+# --- 30 and 33: stat through symlinks, robust sha256 parsing ---
+
+
+def test_stat_follows_symlinks_and_hashes_stdin():
+    assert "stat -L -c %s" in ea.STAT_SCRIPT and 'sha256sum < "$f"' in ea.STAT_SCRIPT
+    assert "stat -L -c %s" in ea.READ_PROBE_SCRIPT
+
+
+def test_sha256_output_with_an_escaped_name_still_parses(tmp_path, monkeypatch):
+    access, asb = make(tmp_path)
+    data = b"payload"
+    asb.files["env-1"]["/workspace/odd\\name"] = data
+    digest = hashlib.sha256(data).hexdigest()
+    real = asb._exec
+
+    def escaped(fs, argv, req):
+        if argv[:2] == ["bash", "-c"] and argv[2] == ea.STAT_SCRIPT:
+            return {"exit_code": 0, "stdout": f"{len(data)}\n\\{digest}  odd\\\\name\n", "stderr": ""}
+        return real(fs, argv, req)
+
+    monkeypatch.setattr(asb, "_exec", escaped)
+    assert access.pull("/workspace/odd\\name", tmp_path / "o.bin")["sha256"] == digest
+
+
+# --- 31 and 32: capped reads, UTF-8-safe cuts ---
+
+
+def test_read_downloads_at_most_the_cap(tmp_path):
+    access, asb = make(tmp_path)
+    asb.files["env-1"]["/workspace/big.log"] = b"a" * 100_000
+    out = access.read("/workspace/big.log", output_bytes_cap=1000)
+    assert out["truncated"] is True and out["bytes"] == 100_000 and len(out["text"]) == 1000
+    reads = [r for n, r in asb.unary_calls if n == "ReadFile"]
+    assert len(reads) == 1 and reads[0]["path"].endswith("/head") and not staging_left(asb)
+
+
+def test_a_cut_inside_a_character_keeps_utf8_text(tmp_path):
+    access, asb = make(tmp_path)
+    asb.files["env-1"]["/workspace/t.txt"] = "h\u00e9llo w\u00f6rld".encode()
+    out = access.read("/workspace/t.txt", output_bytes_cap=2)
+    assert out["encoding"] == "utf-8" and out["text"] == "h" and out["truncated"] is True
+    blob = bytes(range(128, 256))
+    asb.files["env-1"]["/workspace/bin"] = blob
+    assert access.read("/workspace/bin", output_bytes_cap=10)["encoding"] == "base64"
+
+
+# --- 34: file modes ---
+
+
+def test_write_keeps_an_existing_mode_and_push_carries_the_local_mode(tmp_path):
+    assert 'chmod --reference="$t"' in ea.PUT_FINALIZE_SCRIPT
+    access, asb = make(tmp_path)
+    script = tmp_path / "run.sh"
+    script.write_bytes(b"#!/bin/sh\necho hi\n")
+    os.chmod(script, 0o755)
+    access.push(script, "/workspace/run.sh")
+    finalize = next(a for a in asb.execs if a[:2] == ["bash", "-c"] and a[2] == ea.PUT_FINALIZE_SCRIPT)
+    assert finalize[-1] == ("755" if os.name != "nt" else "")
+    access.write("/workspace/notes.txt", b"x")
+    finalize = [a for a in asb.execs if a[:2] == ["bash", "-c"] and a[2] == ea.PUT_FINALIZE_SCRIPT][-1]
+    assert finalize[-1] == ""
+
+
+def test_push_and_pull_round_trip_through_the_new_protocol(tmp_path):
+    access, asb = make(tmp_path, chunk_bytes=1024)
+    src = tmp_path / "src.bin"
+    src.write_bytes(bytes(i % 251 for i in range(5000)))
+    assert access.push(src, "/workspace/deep/file.bin")["parts"] == 5
+    dest = Path(tmp_path / "back.bin")
+    assert access.pull("/workspace/deep/file.bin", dest)["parts"] == 5 and dest.read_bytes() == src.read_bytes()
+    assert not staging_left(asb)

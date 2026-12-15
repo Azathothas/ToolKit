@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: 0BSD
+"""Git Bash (MSYS) paths in local path arguments, converted for Windows Python.
+
+The POSIX launcher sets MSYS_NO_PATHCONV=1 under Git Bash so that a value such as
+`/root/task` (an agent name) is not mangled into `C:/Program Files/Git/root/task`. The
+price is that a real path arrives as `/c/Users/user/x` (bash also expands `~` to that),
+which Windows Python reads as `C:\\c\\Users\\user\\x`. The launcher therefore marks the run
+(DOT_BRIDGE_MSYS_ARGS=1, DOT_BRIDGE_CYGPATH=<cygpath.exe>) and `convert_argv` rewrites
+exactly the values of LOCAL PATH options, nothing else:
+
+- `/c/...` (a drive) becomes `C:\\...` without help;
+- any other absolute POSIX path (`/tmp/x`, `/usr/...`) goes through `cygpath -w`, and
+  without cygpath it is refused with a ValidationError, never passed on to land in a
+  wrong folder;
+- remote paths (`env exec --cwd`, `env read PATH`) and every non-path value are untouched.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import os
+import re
+import subprocess
+from collections.abc import Callable, Sequence
+
+from .errors import ValidationError
+from .registry import process as bridge_env
+
+MARKER_ENV = "DOT_BRIDGE_MSYS_ARGS"
+CYGPATH_ENV = "DOT_BRIDGE_CYGPATH"
+
+# argparse dests that name a file or folder on THIS machine (a test walks the parser and
+# fails when a new path-like option is neither here nor in REMOTE_OR_NOT_PATH).
+LOCAL_PATH_DESTS = frozenset(
+    {
+        "allowed_file_root",
+        "cg_config",
+        "claude_config_dir",
+        "claude_desktop_dir",
+        "claude_dir",
+        "codex_bin",
+        "codex_home",
+        "dest",
+        "from_file",
+        "log_dir",
+        "log_file",
+        "out",
+        "output",
+        "result_root",
+        "mcp_result_root",
+        "tailscale_oauth_file",
+        "tasks_file",
+        "token_file",
+        "worker_pc_root",
+        "workspace_root",
+    }
+)
+# Positional local paths, by command.
+LOCAL_PATH_POSITIONALS = {"upload": ("path",), "download": ("dest",)}
+
+_DRIVE_RE = re.compile(r"^/([A-Za-z])(?:/(.*))?$")
+
+
+def to_windows_path(value: str, *, cygpath: Callable[[str], str | None] | None = None) -> str:
+    """An MSYS absolute path as a Windows path; anything else unchanged."""
+    if not value.startswith("/") or value.startswith("//"):
+        return value  # relative, `~`, a Windows path or a UNC path: Windows Python reads them as they are
+    match = _DRIVE_RE.match(value)
+    if match:
+        rest = (match.group(2) or "").replace("/", "\\")
+        return f"{match.group(1).upper()}:\\{rest}"
+    converted = cygpath(value) if cygpath is not None else None
+    if not converted:
+        raise ValidationError(
+            f"{value!r} is a Git Bash path with no drive letter, and cygpath is not available to convert it. "
+            "Pass a Windows path (C:\\...) or a /c/... path."
+        )
+    return converted
+
+
+def run_cygpath(executable: str) -> Callable[[str], str | None]:
+    def convert(value: str) -> str | None:
+        try:
+            res = subprocess.run([executable, "-w", value], capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        out = (res.stdout or "").strip()
+        return out if res.returncode == 0 and out else None
+
+    return convert
+
+
+def _path_values(ns: argparse.Namespace) -> list[str]:
+    values: list[str] = []
+    wanted = set(LOCAL_PATH_DESTS) | set(LOCAL_PATH_POSITIONALS.get(getattr(ns, "command", None) or "", ()))
+    for dest in wanted:
+        raw = getattr(ns, dest, None)
+        for item in raw if isinstance(raw, list) else [raw]:
+            if item is not None and str(item).startswith("/"):
+                values.append(str(item))
+    return values
+
+
+def convert_argv(
+    argv: Sequence[str],
+    parser: argparse.ArgumentParser,
+    *,
+    cygpath: Callable[[str], str | None] | None = None,
+) -> list[str]:
+    """Return argv with every local-path value converted. An argv the parser refuses is
+    returned unchanged, so the real parse reports it."""
+    # The real parse prints help and errors; this silent pre-parse must not print them twice.
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ns, _unknown = parser.parse_known_args(list(argv))
+    except (SystemExit, ValidationError):
+        return list(argv)
+    mapping = {value: to_windows_path(value, cygpath=cygpath) for value in _path_values(ns)}
+    out: list[str] = []
+    for token in argv:
+        if token in mapping:
+            out.append(mapping[token])
+            continue
+        opt, eq, value = token.partition("=")
+        out.append(f"{opt}={mapping[value]}" if eq and opt.startswith("--") and value in mapping else token)
+    return out
+
+
+def maybe_convert(argv: list[str], build_parser: Callable[[], argparse.ArgumentParser]) -> list[str]:
+    """Convert when the launcher marked a Git Bash run on Windows; the markers never reach a child."""
+    marked = bridge_env.pop(MARKER_ENV, None) == "1"
+    cygpath_exe = bridge_env.pop(CYGPATH_ENV, None)
+    if not marked or os.name != "nt":
+        return argv
+    return convert_argv(argv, build_parser(), cygpath=run_cygpath(cygpath_exe) if cygpath_exe else None)

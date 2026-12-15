@@ -5,21 +5,17 @@ Defaults strictly to 127.0.0.1:18426. Enforces:
 - Bearer-token authentication with SHA-256 hashed tokens at rest & constant-time scan
 - Strict per-token -> per-profile pinning (cannot be bypassed by --allow-cross-profile)
 - DNS-rebinding Host allowlist + browser Origin rejection
-- Transfer-Encoding rejection (prevents CL.TE smuggling) + 1 MiB request body cap
+- Transfer-Encoding rejection for regular JSON requests + a request body cap (serve: --max-body-mib)
 - Socket timeouts + bounded concurrency semaphore (prevents Slowloris/thread exhaustion)
 - Pre-auth IP rate limiting + per-principal sliding-window rate limiting
 
-Routes:
-- GET  /healthz
-- POST /mcp                  (Streamable-HTTP MCP via shared McpDispatcher)
-- GET  /v1/models
-- GET  /v1/analytics         (Zero-PII local analytics rollup + optional server history)
-- GET  /v1/quota             (Unified Plane 2 + Plane 1 quota snapshot)
-- GET  /v1/projects          (List isolated project sessions for this profile)
-- POST /v1/projects/fanout   (Parallel isolated multi-project fanout)
-- POST /v1/projects/{id}/turns (Run one persistent isolated project turn)
-- POST /v1/chat/completions  (JSON + SSE streaming, Plane 2 aeon_child or Plane 1 dot:<name>)
-- POST /v1/responses         (JSON + Responses API SSE event sequence)
+See routes.ROUTES for the dispatch table. Unsupported responses subpaths return 404.
+Project turns share the selected room by default. Only a persistent subagent can reuse its own thread.
+
+Planes: `worker` (forked Dot worker, Dot credits; the default), `room` (Dot room text protocol, Dot
+credits) and `subagent` (Prewarm thread, Codex credits; only with --allow-codex-credits, never a
+fallback, see credits.py). Every generation reports its route and `billing: dot|codex`. See
+provider_bridge for binding, delta and the tool loop.
 
 SPDX-License-Identifier: 0BSD
 """
@@ -27,55 +23,248 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import collections
+import datetime as dt
+import gzip
 import hashlib
 import hmac
+import itertools
 import json
+import logging
 import re
 import secrets
+import socket
+import sys
 import threading
 import time
 import urllib.parse
-from dataclasses import dataclass, field
+import zlib
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .analytics import discover_unified_models
+from . import desktop_proxy, wire
+from .agents import wait_delivery
+from .analytics import discover_unified_models, estimate_tokens, quota_fields
+from .arguments import TASK, check, check_dot_tier
+from .asb import DEFAULT_TURN_TIMEOUT_S
 from .backend import dot_display_label
+from .catalog import (
+    CLOUD_SUFFIX,
+    MAX_SUFFIX,
+    ModelCatalog,
+    base_rows,
+    cached_models,
+    catalog_url_exposes_hidden,
+    filter_dot_tiers,
+    is_managed_catalog,
+    local_catalog_path,
+    merged_rows,
+    read_home_config,
+    read_local_catalog,
+    resolve_alias,
+    worker_window,
+    write_local_catalog,
+)
+from .cloud_env import WORKER_ENVIRONMENT_MODES
+from .credits import billing_of, refuse_codex_fallback, require_codex_credits
 from .errors import (
     AuthError,
     BridgeError,
+    CodexCreditsDisabledError,
     ProfileIsolationError,
     ThreadNotFoundError,
     UsageLimitExceededError,
     ValidationError,
     redact_text,
 )
-from .mcp_stdio import McpDispatcher
+from .mcp_stdio import McpDispatcher, _rpc_error, client_identity
+from .model_aliases import alias_eligible, choices, profile_aliases, project_aliases, resolve_model
 from .profiles import ProfileContext
+from .provider_bridge import (
+    DEFAULT_TRANSCRIPT_WINDOW_SHARE,
+    FALLBACK_PLANES,
+    PLANES,
+    ROUTE_ROOM,
+    ProviderRequest,
+    RequestDefaults,
+    WorkerBridge,
+    chat_to_responses,
+    parse_request,
+    parse_turn_metadata,
+    room_idempotency_key,
+)
+from .provider_bridge import responses_usage as provider_usage
+from .registry import process as bridge_env
+from .responses import ChatEncoder, ResponseHistory, ResponsesEncoder, Turn, output_events, title_shortcut
+from .routes import DISPATCH, TEMPLATES
+from .runtime_env import detect_codex_cli_version
 from .sessions import clamp_timeout, parse_context_window_arg, parse_optional_int, validate_project_id
+from .worker_plane import WorkerUnavailable, short_hash
+
+log = logging.getLogger(__name__)
 
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 18426
-MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
-DEFAULT_RATE_LIMIT_PER_MIN = 120
+MIB = 1024 * 1024
+MAX_BODY_BYTES = 64 * MIB  # serve --max-body-mib default; Codex Desktop replays whole histories
+MAX_CONFIGURABLE_BODY_BYTES = 256 * MIB
+DEFAULT_RATE_LIMIT_PER_MIN = 600
+# Worker turns running on the server per profile. Spares and turns paused on client tools are not
+# counted; live threads stay under twice this (worker_plane.HARD_CAP_FACTOR).
+DEFAULT_WORKER_MAX = 16
+# A paused worker turn waits this long for one client tool result (builds, test suites and sub-agent
+# waits can be long). serve --tool-deadline.
+WORKER_TOOL_DEADLINE_S = 7200.0
+# Server-busy seconds per worker turn; time waiting on client tools is not counted.
+# serve --worker-turn-timeout.
+WORKER_TURN_TIMEOUT_S = DEFAULT_TURN_TIMEOUT_S
+# Bounds for both operator settings: a minute to a week.
+WORKER_TIMEOUT_LIMITS_S = (60.0, 7 * 86400.0)
 DEFAULT_MAX_CONCURRENT = 32
 DEFAULT_SOCKET_TIMEOUT = 15.0
 SSE_SOCKET_TIMEOUT = 300.0
 DEFAULT_SSE_KEEPALIVE_SECONDS = 10.0
+# The usage route reports Dot quota reached for this long after a Dot quota refusal (the app may grey
+# out Send while it is reached, so it must expire on its own).
+DOT_LIMIT_HOLD_S = 900.0
+SPEND_CACHE_S = 60.0
+# Ledger planes that spend Dot credits (analytics.jsonl `plane`).
+DOT_LEDGER_PLANES = frozenset({"dot_worker", "worker", "room"})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_CLIENT_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}$")
+# Codex user agents carry the client core version: "codex_exec/0.177.4 (...)", "codex_cli_rs/0.177.4".
+_UA_CLIENT_VERSION_RE = re.compile(r"\bcodex[\w-]*/(\d+\.\d+\.\d+)\b", re.IGNORECASE)
+
+
+# Extra response header values can carry server-controlled strings (a confirmed effort, a billing
+# basis). http.server does not reject CR/LF, so anything outside this set is replaced.
+_MCP_SESSION_LIMIT = 1024
+_MCP_SESSION_IDLE_S = 3600.0
+_HEADER_VALUE_RE = re.compile(r"^[A-Za-z0-9._:@/+=-]{1,128}$")
+
+
+def safe_header_value(value: Any) -> str:
+    text = str(value)
+    return text if _HEADER_VALUE_RE.match(text) else "invalid"
+
+
+def _client_version_from_user_agent(user_agent: str | None) -> str | None:
+    m = _UA_CLIENT_VERSION_RE.search(user_agent or "")
+    return m.group(1) if m else None
+
+
 _TERMINAL_HTTP_STATUSES = frozenset({400, 401, 403, 404, 405, 411, 413, 422})
 
 
-class _GenerationCancelled(BridgeError):
+def _accepts_sse(headers: Any) -> bool:
+    for header in headers.get_all("Accept", []):
+        for item in header.split(","):
+            media, *params = item.lower().split(";")
+            if media.strip() != "text/event-stream":
+                continue
+            quality = next((p.partition("=")[2] for p in params if p.partition("=")[0].strip() == "q"), "1")
+            try:
+                if 0 < float(quality) <= 1:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+class _GenerationFailed(BridgeError):
+    """The project accepted the turn and returned a terminal failure."""
+
+
+class _GenerationCancelled(_GenerationFailed):
     code = "cancelled"
 
 
-class _GenerationTimeout(BridgeError):
+class _GenerationTimeout(_GenerationFailed):
     code = "timeout_error"
+
+
+def _room_text_or_raise(res: dict[str, Any]) -> str:
+    """A room result's text, or the typed failure. `complete: false` is a failure, never an answer."""
+    status = res.get("status")
+    if status == "completed" and res.get("complete") is not False:
+        return str(res.get("text") or "")
+    code = str(res.get("error_code") or ("incomplete" if status == "completed" else status or "room_failed"))
+    if status == "cancelled":
+        raise _GenerationCancelled("Generation cancelled")
+    if status == "timeout" or code == "timeout":
+        raise _GenerationTimeout("Generation timed out")
+    exc = BridgeError(str(res.get("error") or "The Dot turn did not complete."), code=code)
+    if isinstance(res.get("retry_after"), (int, float)):
+        exc.retry_after = float(res["retry_after"])  # type: ignore[attr-defined]
+    raise exc
+
+
+# Codex reads these `response.failed` codes; anything else is retried as a transient failure.
+_CLIENT_ERROR_CODES = {"usage_limit_exceeded": "insufficient_quota", "dot_worker_limit": "insufficient_quota"}
+# Turn failures of a worker's environment, by HTTP status (non-streaming responses).
+_ENVIRONMENT_FAILURE_STATUS = {
+    "cloud_env_busy": 429,
+    "cloud_env_expired": 410,
+    "cloud_env_offline": 503,
+    "edge_blocked": 503,
+    "forbidden": 403,
+    "account_restricted": 403,
+    "room_forbidden": 403,
+    "room_delivery_rejected": 403,
+}
+
+
+def _client_error_code(code: str | None) -> str:
+    return _CLIENT_ERROR_CODES.get(code or "", code or "worker_failed")
+
+
+def _failure_status(code: str) -> int:
+    """HTTP status for a worker turn that failed after admission (non-streaming responses only)."""
+    if code.endswith("_timeout") or code == "turn_stalled":
+        return 504
+    if code in ("cancelled", "interrupted", "client_disconnected"):
+        return 499
+    if code == "insufficient_quota":
+        return 429
+    return _ENVIRONMENT_FAILURE_STATUS.get(code, 502)
+
+
+def _status_for(exc: BaseException) -> int:
+    """One HTTP status per typed error; `_send_bridge_error` and the access log both read it."""
+    if isinstance(exc, _GenerationCancelled):
+        return 499
+    if isinstance(exc, CodexCreditsDisabledError):
+        return 403
+    if isinstance(exc, ValidationError):
+        return 404 if "Unknown project_id" in str(exc) else 400
+    if isinstance(exc, AuthError):
+        return 401
+    if isinstance(exc, ProfileIsolationError):
+        return 403
+    if isinstance(exc, ThreadNotFoundError):
+        return 404
+    if isinstance(exc, UsageLimitExceededError):
+        return 429
+    code = getattr(exc, "code", "")
+    if code == "conversation_conflict":
+        return 409
+    if code in ("busy", "room_busy"):
+        return 429
+    if code == "catalog_busy" or code.startswith("admission_"):
+        return 503
+    if code in _ENVIRONMENT_FAILURE_STATUS:
+        return _ENVIRONMENT_FAILURE_STATUS[code]
+    if isinstance(exc, WorkerUnavailable):
+        return 503
+    exc_status = getattr(exc, "status_code", None)
+    if exc_status == 504 or "timed out" in str(exc).lower():
+        return 504
+    return 502
 
 
 def _require_completed(status: Any, error: Any = None) -> None:
@@ -85,7 +274,7 @@ def _require_completed(status: Any, error: Any = None) -> None:
         raise _GenerationTimeout("Generation timed out")
     if status == "cancelled":
         raise _GenerationCancelled("Generation cancelled")
-    raise BridgeError(str(error or f"Generation failed with status {status!r}"))
+    raise _GenerationFailed(str(error or f"Generation failed with status {status!r}"))
 
 
 def hash_token(raw_token: str) -> str:
@@ -111,8 +300,48 @@ class HttpGatewayConfig:
     max_concurrent: int = DEFAULT_MAX_CONCURRENT
     socket_timeout: float = DEFAULT_SOCKET_TIMEOUT
     sse_keepalive_seconds: float = DEFAULT_SSE_KEEPALIVE_SECONDS
-    default_plane: str = "subagent"  # subagent | room
+    default_plane: str = "worker"  # worker | room | subagent (subagent needs allow_codex_credits)
+    force_plane: str | None = None  # None | worker | room | subagent (subagent needs allow_codex_credits)
+    fallback_plane: str = "none"  # none | room (a fallback never spends Codex credits)
+    # Operator opt-in for the subagent plane (Codex credits): default/force plane, header and /mcp tools.
+    allow_codex_credits: bool = False
     default_dot: str | None = None
+    expose_hidden_models: bool = False
+    # Keep each model's standard catalog window instead of advertising the max one.
+    standard_context_window: bool = False
+    default_model: str | None = None
+    default_effort: str | None = None
+    # Applied when a request names no window; also the advertised window when set.
+    default_context_window: int | None = None
+    worker_strategies: tuple[str, ...] = ()
+    worker_max: int = DEFAULT_WORKER_MAX
+    # Default environment of worker turns (none | managed | pc_readonly).
+    worker_environment: str = "none"
+    # pc_readonly only: the one folder a remote worker may read (validated; never home or a drive root).
+    worker_pc_root: str | None = None
+    # Honour x-dot-bridge-environment (none or managed, or the default) per request.
+    allow_environment_header: bool = False
+    # Managed containers: per-turn workspace-write and network access, both off unless set.
+    environment_allow_writes: bool = False
+    environment_network: bool = False
+    # Advertise `<slug>-cloud` entries (managed container) in /v1/codex/models.
+    expose_cloud_models: bool = False
+    expose_max_models: bool = True
+    usage_passthrough: bool = False
+    desktop_upstream: str = "https://chatgpt.com/backend-api"
+    reasoning_summaries: bool = True
+    # Seconds the response headers wait for the server to confirm effort/window before streaming.
+    confirm_wait_seconds: float = 8.0
+    # One client tool call may take this long; the turn's server time is capped separately.
+    worker_tool_deadline_s: float = WORKER_TOOL_DEADLINE_S
+    worker_turn_timeout_s: float = WORKER_TURN_TIMEOUT_S
+    # Share of the worker's token window a rebuilt (bootstrap) transcript may use.
+    transcript_window_share: float = DEFAULT_TRANSCRIPT_WINDOW_SHARE
+    # Tests inject a pool; production builds one WorkerPool per profile home on first use.
+    worker_pool_factory: Callable[[Any, Any], Any] | None = None
+    instance: str | None = None
+    log_requests: bool = False
+    log_file: Path | None = None
     allow_unauthenticated_loopback: bool = False
 
 
@@ -224,23 +453,30 @@ def _extract_prompt_from_messages(messages: Any) -> str:
     return "\n\n".join(lines)
 
 
-def _extract_prompt_from_responses_input(input_val: Any) -> str:
-    if isinstance(input_val, str):
-        return input_val.strip()
-    if isinstance(input_val, list):
-        parts: list[str] = []
-        for item in input_val:
-            if isinstance(item, str) and item.strip():
-                parts.append(item.strip())
-            elif isinstance(item, dict):
-                if isinstance(item.get("text"), str):
-                    parts.append(item["text"].strip())
-                elif "content" in item:
-                    extracted = _extract_prompt_from_messages([item])
-                    if extracted:
-                        parts.append(extracted)
-        return "\n\n".join(parts)
-    return ""
+_parse_codex_turn_metadata = parse_turn_metadata
+_normalize_responses_usage = provider_usage
+
+
+def _decompress_body_bounded(raw: bytes, encoding: str, max_bytes: int) -> bytes:
+    enc = encoding.strip().lower()
+    if not enc or enc == "identity":
+        return raw
+    if enc == "gzip":
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    elif enc == "deflate":
+        decompressor = zlib.decompressobj()
+    else:
+        raise ValidationError(f"Unsupported Content-Encoding: {encoding!r}")
+    out = decompressor.decompress(raw, max_bytes + 1)
+    if len(out) > max_bytes or decompressor.unconsumed_tail:
+        raise ValidationError(f"Decompressed request body exceeds {max_bytes} bytes")
+    if not decompressor.eof or decompressor.unused_data:
+        raise zlib.error("Expected one complete compressed stream")
+    tail = decompressor.flush(max_bytes + 1 - len(out))
+    out += tail
+    if len(out) > max_bytes:
+        raise ValidationError(f"Decompressed request body exceeds {max_bytes} bytes")
+    return out
 
 
 @dataclass
@@ -249,8 +485,418 @@ class _ServerState:
     config: HttpGatewayConfig
     limiter: SlidingWindowLimiter
     preauth_limiter: SlidingWindowLimiter
+    health_slot: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(1), init=False)
+    cancel_slot: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(1), init=False)
     concurrency_sem: threading.BoundedSemaphore
     allowed_host_set: frozenset[str] = field(default_factory=frozenset)
+    log_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Client labels are advisory only. Scope by bearer principal as well as MCP session.
+    mcp_clients: collections.OrderedDict[str, tuple[str, str]] = field(default_factory=collections.OrderedDict)
+    mcp_lock: threading.Lock = field(default_factory=threading.Lock)
+    mcp_inflight: collections.Counter[str] = field(default_factory=collections.Counter)
+    mcp_idle: dict[str, float] = field(default_factory=dict)
+    mcp_ending: set[str] = field(default_factory=set)
+    cancel_limiter: SlidingWindowLimiter = field(default_factory=lambda: SlidingWindowLimiter(60))
+
+    history: ResponseHistory = field(default_factory=ResponseHistory)
+    bridge: WorkerBridge | None = None
+    catalog: ModelCatalog = field(default_factory=ModelCatalog)
+    # Last client_version each principal sent on a catalog request; the client decides which
+    # models /wham/models offers, not the gateway's own CLI version.
+    seen_client_versions: dict[str, str] = field(default_factory=dict)
+    # Monotonic time of the last Dot quota refusal not yet followed by a served Dot turn.
+    dot_limit_at: dict[Path, float] = field(default_factory=dict)
+    usage_lock: threading.Lock = field(default_factory=threading.Lock)
+    # home -> (monotonic time, month start, USD) of the last Dot spend estimate.
+    spend_cache: dict[str, tuple[float, int, float]] = field(default_factory=dict)
+    catalog_write_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def _detach_idle_team(self, scope: str, *, ending: bool = False) -> list[Any] | None:
+        """Caller holds mcp_lock. Capacity eviction preserves unexpired owners."""
+        if self.mcp_inflight[scope]:
+            return None
+        dispatcher = self.dispatcher
+        if not isinstance(dispatcher, McpDispatcher):
+            return []
+        with dispatcher._team_lock:
+            teams = {k: t for k, t in dispatcher._http_teams.items() if k[2] == scope}
+            for team in teams.values():
+                if team.lease.is_locked:
+                    try:
+                        with team.lock.acquire(timeout=0):
+                            if ending:
+                                team.stop_queued()
+                            if team.jobs or team.pending or team._persisting or team._retirements:
+                                return None
+                            if not ending and any(row["owner"] == team.session for row in team._rows()):
+                                return None
+                    except (TimeoutError, OSError):
+                        return None
+            for key in teams:
+                del dispatcher._http_teams[key]
+            return list(teams.values())
+
+    def _forget_session(self, scope: str) -> None:
+        self.mcp_clients.pop(scope, None)
+        self.mcp_idle.pop(scope, None)
+        self.mcp_ending.discard(scope)
+
+    def _expired(self, scope: str) -> bool:
+        since = self.mcp_idle.get(scope)
+        return scope in self.mcp_ending or (since is not None and time.monotonic() - since >= _MCP_SESSION_IDLE_S)
+
+    def end_session(self, scope: str) -> bool:
+        with self.mcp_lock:
+            if scope not in self.mcp_clients or self._expired(scope):
+                return False
+            self.mcp_ending.add(scope)
+        return True
+
+    def expire_sessions(self) -> None:
+        with self.mcp_lock:
+            cutoff = time.monotonic() - _MCP_SESSION_IDLE_S
+            self.mcp_ending.update(scope for scope, since in self.mcp_idle.items() if since <= cutoff)
+            ending = list(self.mcp_ending)
+        for scope in ending:
+            with self.mcp_lock:
+                if scope not in self.mcp_ending:
+                    continue
+                teams = self._detach_idle_team(scope, ending=True)
+                if teams is None:
+                    continue
+                self._forget_session(scope)
+            for team in teams:
+                team.close()
+
+    def reserve_session(self, scope: str, identity: tuple[str, str] | None, headerless: bool) -> tuple[str, str] | None:
+        dispose = []
+        with self.mcp_lock:
+            if self._expired(scope):
+                return None
+            if identity is not None:
+                if len(self.mcp_clients) >= _MCP_SESSION_LIMIT:
+                    for old in self.mcp_clients:
+                        dispose = self._detach_idle_team(old, ending=self._expired(old))
+                        if dispose is not None:
+                            self._forget_session(old)
+                            break
+                    else:
+                        return None
+                self.mcp_clients[scope] = identity
+            elif scope in self.mcp_clients:
+                self.mcp_clients.move_to_end(scope)
+            elif not headerless:
+                return None
+            self.mcp_inflight[scope] += 1
+            self.mcp_idle.pop(scope, None)
+            client = self.mcp_clients.get(scope, ("unknown", ""))
+        for team in dispose:
+            team.close()
+        return client
+
+    def release_session(self, scope: str) -> None:
+        with self.mcp_lock:
+            self.mcp_inflight[scope] -= 1
+            if not self.mcp_inflight[scope]:
+                del self.mcp_inflight[scope]
+                self.mcp_idle[scope] = time.monotonic()
+
+    def advertise(
+        self, rows: list[dict[str, Any]], *, expose_hidden: bool, home: Path | None = None, alias_patterns=None
+    ) -> list[dict[str, Any]]:
+        """The catalog route's rows; the managed catalog file holds exactly these."""
+        return ModelCatalog.advertise(
+            rows,
+            plane=self.config.force_plane or self.config.default_plane,
+            expose_hidden=expose_hidden or self.config.expose_hidden_models,
+            standard_window=self.config.standard_context_window,
+            default_context_window=self.config.default_context_window,
+            cloud_aliases=self.config.expose_cloud_models,
+            max_aliases=self.config.expose_max_models,
+            home=home,
+            alias_patterns=alias_patterns,
+        )
+
+    def sync_local_catalog(self, home: Path) -> bool:
+        """Rewrite the managed catalog file from every live catalog cached for this home.
+
+        Only while config.toml points `model_catalog_json` at the managed file: a user-owned file, or
+        none, is never touched. The client's catalog path decides hidden rows (`/codex/models/all`).
+        """
+        config = read_home_config(home)
+        if not is_managed_catalog(home, config.get("model_catalog_json")):
+            return False
+        providers = config.get("model_providers") if isinstance(config.get("model_providers"), dict) else {}
+        provider = providers.get(config.get("model_provider") or "")
+        rows = merged_rows(self.catalog.live_rows(home))
+        if not rows:
+            return False
+        models = self.advertise(rows, expose_hidden=catalog_url_exposes_hidden(provider), home=home)
+        with self.catalog_write_lock:
+            return write_local_catalog(home, models)
+
+    def note_generation(self, entry: dict[str, Any], *, home: Path | None = None) -> None:
+        """Track Dot quota refusals for the usage route: a refusal sets the flag, a served Dot turn clears it."""
+        code = entry.get("error_code")
+        plane = entry.get("plane")
+        if code not in ("dot_worker_limit", "usage_limit_exceeded") and entry.get("path") not in (
+            "/v1/responses",
+            "/v1/chat/completions",
+        ):
+            return
+        key = (home or self.dispatcher.profile_ctx.codex_home).resolve()
+        dot_plane = entry.get("billing") == "dot" or ("billing" not in entry and plane in ("room", "worker"))
+        with self.usage_lock:
+            if code == "dot_worker_limit" or (code == "usage_limit_exceeded" and dot_plane):
+                self.dot_limit_at[key] = time.monotonic()
+            elif (
+                entry.get("billing") == "dot"
+                and not code
+                and entry.get("route") != "local"
+                and entry.get("outcome") == "completed"
+                and entry.get("status") == 200
+                and entry.get("path") in ("/v1/responses", "/v1/chat/completions")
+            ):
+                self.dot_limit_at.pop(key, None)
+
+    def dot_limited(self, home: Path | None = None) -> bool:
+        key = (home or self.dispatcher.profile_ctx.codex_home).resolve()
+        with self.usage_lock:
+            at = self.dot_limit_at.get(key)
+        return at is not None and time.monotonic() - at < DOT_LIMIT_HOLD_S
+
+    def dot_spend_usd(self, home: Path, month_start: int) -> float:
+        """API-equivalent USD of this month's Dot-credit turns in the ledger (unpriced models count 0).
+
+        An estimate for display, never a bill: Dot quota publishes no balance. Cached for a minute.
+        """
+        key = str(home)
+        now = time.monotonic()
+        with self.usage_lock:
+            hit = self.spend_cache.get(key)
+        if hit is not None and hit[1] == month_start and now - hit[0] < SPEND_CACHE_S:
+            return hit[2]
+        total = 0.0
+        try:
+            from .analytics import AnalyticsLedger
+            from .pricing import load_pricebook
+
+            book = load_pricebook(Path(home) / ".dot_bridge", offline=True)
+            for rec in AnalyticsLedger(Path(home)).read_records(since="32d"):
+                if rec.get("plane") not in DOT_LEDGER_PLANES:
+                    continue
+                try:
+                    ts = dt.datetime.fromisoformat(str(rec.get("ts") or "").replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    continue
+                if ts < month_start:
+                    continue
+                cost = book.cost(
+                    rec.get("model"),
+                    input_tokens=max(0, int(rec.get("input_tokens") or 0) - int(rec.get("cached_input_tokens") or 0)),
+                    cache_read=int(rec.get("cached_input_tokens") or 0),
+                    cache_write=int(rec.get("cache_write_tokens") or 0),
+                    cache_write_1h=0,
+                    output=int(rec.get("output_tokens") or 0),
+                )
+                total += cost or 0.0
+        except Exception:  # noqa: BLE001 - the estimate is display only; the route must still answer
+            total = 0.0
+        with self.usage_lock:
+            self.spend_cache[key] = (now, month_start, total)
+        return total
+
+    def usage_payload(self, home: Path, *, now: float | None = None) -> dict[str, Any]:
+        """The body Codex's usage_url reader decodes (codex-api endpoint/usage.rs, codex 0.177.4):
+        `reached` plus exactly one UTC `month` period with USD amounts as decimal strings.
+
+        A null limit is uncapped: the app shows Dot use as unlimited, and its rate-limit read is
+        `ordinaryUsageAllowed: null`, never false, so Send stays enabled. `reached` turns true for
+        DOT_LIMIT_HOLD_S after a Dot quota refusal, until a Dot turn is served again.
+        """
+        start, end = month_bounds(time.time() if now is None else now)
+        used = self.dot_spend_usd(home, start)
+        return {
+            "reached": self.dot_limited(home),
+            "usage_periods": [
+                {
+                    "period": "month",
+                    "period_start": start,
+                    "period_end": end,
+                    "current_usage_amount": {"amount": f"{used:.2f}", "unit": "usd"},
+                    "effective_usage_limit": None,
+                }
+            ],
+        }
+
+    @property
+    def defaults(self) -> RequestDefaults:
+        return RequestDefaults(
+            model=self.config.default_model,
+            effort=self.config.default_effort,
+            context_window=self.config.default_context_window,
+        )
+
+    def keepalive_seconds(self) -> float:
+        interval = float(self.config.sse_keepalive_seconds)
+        return interval if interval > 0 else 10.0
+
+    @staticmethod
+    def client_version() -> str:
+        return detect_codex_cli_version()
+
+    def emit_access_log(self, entry: dict[str, Any]) -> None:
+        self.note_generation(entry, home=entry.get("_home"))
+        if not self.config.log_requests and self.config.log_file is None:
+            return
+        safe_entry: dict[str, Any] = {}
+        safe_entry["ts"] = dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z")
+        for key in (
+            "req_id",
+            "event",
+            "method",
+            "path",
+            "status",
+            "wall_ms",
+            "plane",
+            "route",
+            "binding",
+            "mode",
+            "wire",
+            "model",
+            "requested_model",
+            "model_alias",
+            "effective_model",
+            "model_evidence",
+            "usage_pending",
+            "effort",
+            "confirmed_effort",
+            "effort_evidence",
+            "confirmed_context_window",
+            "generation",
+            "strategy",
+            "billing_basis",
+            "billing",
+            "worker",
+            "conv",
+            "turn",
+            "stream",
+            "body_bytes",
+            "tools_count",
+            "tool_calls",
+            "agent_name",
+            "request_kind",
+            "recovery",
+            "policy_violation",
+            "environment",
+            "first_output_ms",
+            "fallback_from",
+            "fallback_reason",
+            "models_count",
+            "error_code",
+            "outcome",
+        ):
+            val = entry.get(key)
+            if val is not None:
+                safe_entry[key] = redact_text(val) if isinstance(val, str) else val
+        line = json.dumps(safe_entry, ensure_ascii=False) + "\n"
+        with self.log_lock:
+            if self.config.log_requests:
+                try:
+                    sys.stderr.write(line)
+                    sys.stderr.flush()
+                except OSError:
+                    pass
+            if self.config.log_file is not None:
+                try:
+                    log_path = Path(self.config.log_file).expanduser()
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    with log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(line)
+                        fh.flush()
+                except OSError:
+                    pass
+
+
+class _SseWriter:
+    """Responses SSE frames with a monotonically increasing sequence_number."""
+
+    def __init__(self, handler: Any) -> None:
+        self.handler = handler
+        self.seq = itertools.count()
+
+    def emit(self, kind: str, data: dict[str, Any]) -> None:
+        payload = {"type": kind, "sequence_number": next(self.seq), **data}
+        self.handler._write_sse(json.dumps(payload), event=kind)
+
+
+def month_bounds(ts: float) -> tuple[int, int]:
+    """(start, end) epoch seconds of the UTC calendar month holding `ts`."""
+    day = dt.datetime.fromtimestamp(ts, dt.UTC)
+    start = dt.datetime(day.year, day.month, 1, tzinfo=dt.UTC)
+    end = dt.datetime(day.year + (day.month == 12), day.month % 12 + 1, 1, tzinfo=dt.UTC)
+    return int(start.timestamp()), int(end.timestamp())
+
+
+class GatewayServer(ThreadingHTTPServer):
+    """Closing the server also closes the worker bridge (spares archived, bindings detached)."""
+
+    daemon_threads = True
+    bridge: WorkerBridge | None = None
+    prime_local_catalog: Callable[[], threading.Thread | None]
+    state: Any = None
+    drain_requested: Callable[[], bool] | None = None
+    _reaper: threading.Thread | None = None
+    _next_sweep = 0.0
+
+    def service_actions(self) -> None:
+        # Run on the accept loop, between requests. Use serve's normal cleanup path.
+        if self.drain_requested and self.drain_requested():
+            raise KeyboardInterrupt
+        now = time.monotonic()
+        if self.state and now >= self._next_sweep and not (self._reaper and self._reaper.is_alive()):
+            self._next_sweep = now + min(1.0, _MCP_SESSION_IDLE_S)
+            with self.state.mcp_lock:
+                due = self.state.mcp_ending or any(
+                    now - since >= _MCP_SESSION_IDLE_S for since in self.state.mcp_idle.values()
+                )
+            if due:
+                # Pool shutdown may involve remote work. Keep the accept loop available.
+                self._reaper = threading.Thread(target=self.state.expire_sessions, daemon=True)
+                self._reaper.start()
+
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+            if self._reaper:
+                self._reaper.join()
+        finally:
+            bridge, self.bridge = self.bridge, None
+            if bridge is not None:
+                bridge.close()
+
+
+def default_pool_factory(config: HttpGatewayConfig) -> Callable[[Any, Any], Any]:
+    def build(pctx: ProfileContext, bundle: Any) -> Any:
+        from .worker_plane import JANITOR_INTERVAL_S, ORBIT_ORIGINATORS, WorkerPool, pool_options_from_env
+
+        # Drivers built on this client take their turn cap from it (AsbTurnDriver turn_timeout_s=None).
+        bundle.asb.turn_timeout_s = float(config.worker_turn_timeout_s)
+        originators = tuple(wire.value("worker.source_originators")) or ORBIT_ORIGINATORS
+        return WorkerPool(
+            pctx.codex_home,
+            bundle.backend,
+            bundle.asb,
+            max_workers=config.worker_max,
+            source_originators=originators,
+            tool_deadline_s=float(config.worker_tool_deadline_s),
+            turn_timeout_s=float(config.worker_turn_timeout_s),
+            janitor_interval_s=JANITOR_INTERVAL_S,
+            allow_codex_credits=config.allow_codex_credits,
+            **pool_options_from_env(strategies=list(config.worker_strategies) or None),
+        )
+
+    return build
 
 
 def create_http_server(
@@ -258,6 +904,31 @@ def create_http_server(
     config: HttpGatewayConfig,
 ) -> ThreadingHTTPServer:
     """Create a hardened ThreadingHTTPServer without starting its serve_forever loop."""
+    principals: dict[str, TokenPrincipal] = {}
+    for principal in config.principals:
+        digest = principal.token_sha256.lower()
+        if principals.setdefault(digest, replace(principal, token_sha256=digest)).profile != principal.profile:
+            raise ValidationError("One bearer cannot select multiple profiles.")
+    config.principals = tuple(principals.values())
+    instance = config.instance or bridge_env.get("DOT_BRIDGE_MANAGED_INSTANCE")
+    if instance:
+        from .gateway import GatewayActivity, activity_proof
+
+        managed = instance == bridge_env.get("DOT_BRIDGE_MANAGED_INSTANCE")
+        activity = GatewayActivity(instance, dispatcher.profile_ctx.codex_home / ".dot_bridge" if managed else None)
+        if isinstance(dispatcher, McpDispatcher) and dispatcher.team is not None:
+            dispatcher._team_options["gateway_activity"] = activity
+    desktop_base = desktop_proxy.upstream_base(config.desktop_upstream) if config.usage_passthrough else None
+
+    def desktop_enabled() -> bool:
+        if not desktop_base or billing_of(config.force_plane or config.default_plane) == "codex":
+            return False
+        from .desktop import backend_state
+
+        home = dispatcher.profile_ctx.codex_home
+        # A switch back to Codex may leave the old child running.
+        return backend_state(home, read_home_config(home))["auth_mode"] == "signed_in"
+
     if not config.principals and not config.allow_unauthenticated_loopback:
         raise ValidationError(
             "Refusing to start HTTP gateway without bearer tokens. "
@@ -265,7 +936,38 @@ def create_http_server(
         )
     if config.allow_unauthenticated_loopback and config.host not in LOOPBACK_HOSTS:
         raise ValidationError("Unauthenticated mode is strictly restricted to loopback hosts.")
+    if config.force_plane is not None and config.force_plane not in PLANES:
+        raise ValidationError(f"Unsupported force_plane {config.force_plane!r}; expected one of {PLANES}.")
+    if config.default_plane not in PLANES:
+        raise ValidationError(f"Unsupported default_plane {config.default_plane!r}; expected one of {PLANES}.")
+    refuse_codex_fallback(config.fallback_plane, "fallback_plane")
+    if config.fallback_plane not in FALLBACK_PLANES:
+        raise ValidationError(
+            f"Unsupported fallback_plane {config.fallback_plane!r}; expected one of {FALLBACK_PLANES}."
+        )
+    for setting, plane in (("default_plane", config.default_plane), ("force_plane", config.force_plane)):
+        if billing_of(plane) == "codex":
+            require_codex_credits(config.allow_codex_credits, f"{setting} {plane!r}")
+    if config.worker_environment not in WORKER_ENVIRONMENT_MODES:
+        raise ValidationError(
+            f"Unsupported worker environment {config.worker_environment!r}; expected one of "
+            f"{', '.join(WORKER_ENVIRONMENT_MODES)} (dot_workspace cannot host workers)."
+        )
+    if config.max_body_bytes < 1024 or config.max_body_bytes > MAX_CONFIGURABLE_BODY_BYTES:
+        raise ValidationError(f"max_body_bytes must be between 1024 and {MAX_CONFIGURABLE_BODY_BYTES}.")
+    lo, hi = WORKER_TIMEOUT_LIMITS_S
+    for name, val in (
+        ("tool deadline", config.worker_tool_deadline_s),
+        ("worker turn timeout", config.worker_turn_timeout_s),
+    ):
+        if not lo <= float(val) <= hi:
+            raise ValidationError(f"The {name} must be between {int(lo)} and {int(hi)} seconds.")
 
+    if config.host not in LOOPBACK_HOSTS:
+        # Bearer tokens travel in cleartext HTTP; only a trusted network or a TLS proxy makes this safe.
+        log.warning(
+            "gateway bound to non-loopback host %s: bearer tokens travel unencrypted over plain HTTP", config.host
+        )
     allowed_hosts = set(LOOPBACK_HOSTS)
     for host in config.allowed_hosts:
         clean = _strip_host_port(host)
@@ -281,19 +983,49 @@ def create_http_server(
         preauth_limiter=SlidingWindowLimiter(limit=max(config.rate_limit_per_min * 2, 60)),
         concurrency_sem=threading.BoundedSemaphore(max(1, config.max_concurrent)),
         allowed_host_set=frozenset(allowed_hosts),
+        bridge=WorkerBridge(
+            config.worker_pool_factory or default_pool_factory(config),
+            environment=config.worker_environment,
+            allow_environment_header=config.allow_environment_header,
+            allow_writes=config.environment_allow_writes,
+            network=config.environment_network,
+            transcript_window_share=config.transcript_window_share,
+            pc_root=config.worker_pc_root,
+            allow_codex_credits=config.allow_codex_credits,
+        ),
     )
 
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        _access_path: str | None = None
 
         def setup(self) -> None:
             self.request.settimeout(state.config.socket_timeout)
             self._sse_write_lock = threading.Lock()
+            self._model_alias: str | None = None
             self._req_id_cached: str | None = None
+            self._last_body_bytes: int = 0
+            self._last_exec_plane: str | None = None
+            self._mcp_connection: tuple[str, str] | None = None
             super().setup()
 
         def log_message(self, format: str, *args: Any) -> None:
             pass
+
+        def log_request(self, code: int, size: int | str = "-") -> None:
+            # BaseHTTPRequestHandler calls this from send_response. Record only fixed route
+            # labels, never the raw request target, MCP client, session, arguments or result.
+            if self._access_path and self.command in ("GET", "POST"):
+                state.emit_access_log(
+                    {
+                        "req_id": self._request_id(),
+                        "method": self.command,
+                        "path": self._access_path,
+                        "status": code,
+                        "wall_ms": int((time.monotonic() - self._started) * 1000),
+                        "body_bytes": self._last_body_bytes,
+                    }
+                )
 
         def _request_id(self) -> str:
             if self._req_id_cached is not None:
@@ -317,6 +1049,8 @@ def create_http_server(
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            if self._model_alias:
+                self.send_header("x-dot-bridge-model-alias", self._model_alias)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Request-Id", self._request_id())
@@ -325,9 +1059,47 @@ def create_http_server(
                 self.send_header("Connection", "close")
             if extra_headers:
                 for k, v in extra_headers.items():
-                    self.send_header(k, v)
+                    if k == "Allow":
+                        self.send_header(k, ", ".join(safe_header_value(method.strip()) for method in v.split(",")))
+                    else:
+                        self.send_header(k, safe_header_value(v))
             self.end_headers()
             self.wfile.write(body)
+            if status >= 400 and self.command == "POST" and not self._body_consumed:
+                self._drain_rejected_post()
+
+        def _content_length(self) -> int | None:
+            lengths = self.headers.get_all("Content-Length", [])
+            if "Transfer-Encoding" in self.headers or len(lengths) != 1:
+                return None
+            value = lengths[0].strip()
+            return int(value) if re.fullmatch(r"[0-9]{1,18}", value) else None
+
+        def _drain_rejected_post(self) -> None:
+            """Deliver the error before closing. Unread upload bytes can reset TCP on Windows."""
+            # The connection is already marked close. Never parse or decompress a rejected body,
+            # and bound both time and bytes even with missing, ambiguous or excessive framing.
+            deadline = time.monotonic() + 0.5
+            # Drain beyond the admission limit too: a 413 with even one unread packet can
+            # reset the socket. The fixed-size buffer and deadline bound discard work.
+            remaining = MAX_CONFIGURABLE_BODY_BYTES
+            length = self._content_length()
+            if length is not None:
+                remaining = min(remaining, length)
+            try:
+                self.wfile.flush()
+                self.request.shutdown(socket.SHUT_WR)
+                while remaining > 0:
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0:
+                        break
+                    self.request.settimeout(timeout)
+                    chunk = self.rfile.read1(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                pass  # Timed out or the peer has already disconnected.
 
         def _send_error(
             self,
@@ -350,54 +1122,43 @@ def create_http_server(
             }
             self._send_json(status, {"error": err_obj}, hdrs or None)
 
-        def _send_bridge_error(self, exc: BridgeError) -> None:
-            extra: dict[str, str] = {}
+        def _send_bridge_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
+            extra = dict(headers or {})
             retry_after = getattr(exc, "retry_after", None)
             if isinstance(retry_after, (int, float)) and retry_after > 0:
                 extra["Retry-After"] = str(max(1, int(retry_after)))
-
-            if isinstance(exc, _GenerationCancelled):
-                self._send_error(499, str(exc), err_type="cancelled", err_code=exc.code, retryable=False)
-                return
-            if isinstance(exc, ValidationError):
-                status = 404 if "Unknown project_id" in str(exc) else 400
+            status = _status_for(exc)
+            if status == 499:
+                self._send_error(
+                    499, str(exc), err_type="cancelled", err_code=exc.code, extra_headers=extra, retryable=False
+                )
+            elif status == 400 or (status == 404 and isinstance(exc, ValidationError)):
                 self._send_error(
                     status,
                     str(exc),
                     err_type="not_found_error" if status == 404 else "invalid_request_error",
                     err_code=exc.code,
+                    extra_headers=extra,
                     retryable=False,
                 )
-                return
-            if isinstance(exc, AuthError):
+            elif status == 401:
                 self._send_error(
                     401,
                     str(exc),
                     err_type="authentication_error",
                     err_code=exc.code,
-                    extra_headers={"WWW-Authenticate": "Bearer"},
+                    extra_headers={**extra, "WWW-Authenticate": "Bearer"},
                     retryable=False,
                 )
-                return
-            if isinstance(exc, ProfileIsolationError):
+            elif status == 403:
                 self._send_error(
-                    403,
-                    str(exc),
-                    err_type="permission_error",
-                    err_code=exc.code,
-                    retryable=False,
+                    403, str(exc), err_type="permission_error", err_code=exc.code, extra_headers=extra, retryable=False
                 )
-                return
-            if isinstance(exc, ThreadNotFoundError):
+            elif status == 404:
                 self._send_error(
-                    404,
-                    str(exc),
-                    err_type="not_found_error",
-                    err_code=exc.code,
-                    retryable=False,
+                    404, str(exc), err_type="not_found_error", err_code=exc.code, extra_headers=extra, retryable=False
                 )
-                return
-            if isinstance(exc, UsageLimitExceededError):
+            elif status == 429 and isinstance(exc, UsageLimitExceededError):
                 self._send_error(
                     429,
                     str(exc),
@@ -406,50 +1167,68 @@ def create_http_server(
                     extra_headers=extra or None,
                     retryable=False,
                 )
-                return
-            exc_status = getattr(exc, "status_code", None)
-            if exc_status == 504 or "timed out" in str(exc).lower():
+            elif status == 429:
+                extra.setdefault("Retry-After", "2")
                 self._send_error(
-                    504,
+                    429, str(exc), err_type="rate_limit_error", err_code=exc.code, extra_headers=extra, retryable=True
+                )
+            elif status == 410:
+                self._send_error(
+                    410,
                     str(exc),
-                    err_type="timeout_error",
+                    err_type="invalid_request_error",
+                    err_code=exc.code,
+                    extra_headers=extra,
+                    retryable=False,
+                )
+            elif status == 503:
+                self._send_error(
+                    503,
+                    str(exc),
+                    err_type="server_overloaded",
                     err_code=exc.code,
                     extra_headers=extra or None,
                     retryable=True,
                 )
-                return
-            self._send_error(
-                502,
-                str(exc),
-                err_type="api_error",
-                err_code=exc.code,
-                extra_headers=extra or None,
-                retryable=True,
-            )
+            else:
+                self._send_error(
+                    status,
+                    str(exc),
+                    err_type="timeout_error" if status == 504 else "api_error",
+                    err_code=exc.code,
+                    extra_headers=extra or None,
+                    retryable=True,
+                )
 
         def _send_empty(self, status: int) -> None:
             self.send_response(status)
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.send_header("Content-Length", "0")
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Request-Id", self._request_id())
             self.end_headers()
 
-        def _start_sse(self) -> None:
+        def _start_sse(self, extra_headers: dict[str, str] | None = None) -> None:
             self.request.settimeout(SSE_SOCKET_TIMEOUT)
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            if self._model_alias:
+                self.send_header("x-dot-bridge-model-alias", self._model_alias)
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Request-Id", self._request_id())
+            for key, value in (extra_headers or {}).items():
+                self.send_header(key, safe_header_value(value))
             self.end_headers()
 
         def _write_sse(self, data: str, *, event: str | None = None) -> None:
             chunks = []
             if event:
                 chunks.append(f"event: {event}\n")
-            for line in data.splitlines() or [""]:
+            for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
                 chunks.append(f"data: {line}\n")
             chunks.append("\n")
             raw = "".join(chunks).encode("utf-8")
@@ -490,10 +1269,10 @@ def create_http_server(
             t.start()
             return t
 
-        def _check_security_headers(self) -> bool:
+        def _check_security_headers(self, *, challenge: bool = False) -> bool:
             self._req_id_cached = None  # Fresh request id for each request on keep-alive connections.
             client_ip = str(self.client_address[0]) if self.client_address else "unknown"
-            ip_ok, ip_retry = state.preauth_limiter.allow(f"ip:{client_ip}")
+            ip_ok, ip_retry = (True, 0) if challenge else state.preauth_limiter.allow(f"ip:{client_ip}")
             if not ip_ok:
                 self._send_error(
                     429,
@@ -523,21 +1302,33 @@ def create_http_server(
                 return False
             return True
 
-        def _authenticate(self) -> TokenPrincipal | None:
+        def _signed_in_principal(self, digest: str) -> TokenPrincipal | None:
+            # Only the local provider may use the account credential. Never select a
+            # mapped principal or reuse a cached credential after logout or rotation.
+            if config.host not in LOOPBACK_HOSTS or len(config.principals) != 1 or config.principals[0].profile:
+                return None
+            from .auth import load_auth_file
+            from .desktop import backend_state
+
+            home = state.dispatcher.profile_ctx.codex_home
+            profile = backend_state(home, read_home_config(home))
+            if profile["auth_mode"] != "signed_in" or profile["own_token"]:
+                return None
+            port = self.server.server_port
+            if profile["base_url"] not in (f"http://127.0.0.1:{port}/v1", f"http://localhost:{port}/v1"):
+                return None
+            try:
+                current = load_auth_file(home)
+                if current.claims.is_expired(skew_seconds=0):
+                    return None
+            except (BridgeError, OSError, ValueError):
+                return None
+            return config.principals[0] if hmac.compare_digest(digest, hash_token(current.access_token)) else None
+
+        def _authenticate(self, *, defer_rate: bool = False) -> TokenPrincipal | None:
             if not state.config.principals and state.config.allow_unauthenticated_loopback:
                 principal = TokenPrincipal(principal_id="loopback-anon", token_sha256="", profile=None)
-                allowed, retry_after = state.limiter.allow(principal.principal_id)
-                if not allowed:
-                    self._send_error(
-                        429,
-                        "Rate limit exceeded",
-                        err_type="rate_limit_error",
-                        err_code="rate_limit_exceeded",
-                        extra_headers={"Retry-After": str(retry_after)},
-                        retryable=True,
-                    )
-                    return None
-                return principal
+                return principal if defer_rate or self._rate_allowed(principal) else None
 
             auth_hdr = self.headers.get("Authorization") or ""
             if not auth_hdr.startswith("Bearer "):
@@ -566,6 +1357,8 @@ def create_http_server(
                 if hmac.compare_digest(candidate_digest, principal.token_sha256):
                     matched = principal
             if matched is None:
+                matched = self._signed_in_principal(candidate_digest)
+            if matched is None:
                 self._send_error(
                     401,
                     "Unauthorized",
@@ -574,18 +1367,23 @@ def create_http_server(
                     extra_headers={"WWW-Authenticate": "Bearer"},
                 )
                 return None
-            allowed, retry_after = state.limiter.allow(matched.principal_id)
+            return matched if defer_rate or self._rate_allowed(matched) else None
+
+        def _rate_allowed(self, principal: TokenPrincipal) -> bool:
+            allowed, retry_after = state.limiter.allow(principal.principal_id)
             if not allowed:
-                self._send_error(
-                    429,
-                    "Rate limit exceeded",
-                    err_type="rate_limit_error",
-                    err_code="rate_limit_exceeded",
-                    extra_headers={"Retry-After": str(retry_after)},
-                    retryable=True,
-                )
-                return None
-            return matched
+                self._rate_error(retry_after)
+            return allowed
+
+        def _rate_error(self, retry_after: int) -> None:
+            self._send_error(
+                429,
+                "Rate limit exceeded",
+                err_type="rate_limit_error",
+                err_code="rate_limit_exceeded",
+                extra_headers={"Retry-After": str(retry_after)},
+                retryable=True,
+            )
 
         def _resolve_principal_profile(self, principal: TokenPrincipal) -> ProfileContext:
             base_ctx = state.dispatcher.profile_ctx
@@ -623,11 +1421,10 @@ def create_http_server(
                     err_code="unsupported_transfer_encoding",
                 )
                 return False, None
-            raw_len = self.headers.get("Content-Length")
-            if raw_len is None or not raw_len.strip().isdigit():
+            length = self._content_length()
+            if length is None:
                 self._send_error(411, "Valid Content-Length header is required", err_code="length_required")
                 return False, None
-            length = int(raw_len.strip())
             if length > state.config.max_body_bytes:
                 self._send_error(
                     413,
@@ -637,6 +1434,7 @@ def create_http_server(
                 return False, None
             try:
                 raw = self.rfile.read(length) if length > 0 else b""
+                self._body_consumed = True
             except TimeoutError:
                 self._send_error(
                     408,
@@ -646,37 +1444,124 @@ def create_http_server(
                     retryable=True,
                 )
                 return False, None
-            if len(raw) > state.config.max_body_bytes:
-                self._send_error(
-                    413,
-                    f"Request body exceeds {state.config.max_body_bytes} bytes",
-                    err_code="payload_too_large",
-                )
+            if len(raw) != length:
+                self._send_error(400, "Incomplete request body", err_code="incomplete_body")
                 return False, None
+            content_encoding = (self.headers.get("Content-Encoding") or "").strip()
+            if content_encoding and content_encoding.lower() != "identity":
+                try:
+                    raw = _decompress_body_bounded(raw, content_encoding, state.config.max_body_bytes)
+                except ValidationError as exc:
+                    status = 413 if "exceeds" in str(exc) else 415
+                    self._send_error(
+                        status,
+                        str(exc),
+                        err_code="payload_too_large" if status == 413 else "unsupported_content_encoding",
+                    )
+                    return False, None
+                except (zlib.error, gzip.BadGzipFile, OSError) as exc:
+                    self._send_error(400, f"Invalid compressed body: {exc}", err_code="invalid_compressed_body")
+                    return False, None
+            self._last_body_bytes = len(raw)
             try:
                 return True, json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
                 self._send_error(400, f"Invalid JSON body: {exc}", err_code="invalid_json")
                 return False, None
 
-        def _with_concurrency_guard(self, fn: Any) -> None:
-            if not state.concurrency_sem.acquire(blocking=False):
-                self._send_error(
-                    503,
-                    "Server busy: too many concurrent requests",
-                    err_type="server_overloaded",
-                    err_code="server_busy",
-                    extra_headers={"Retry-After": "1"},
-                    retryable=True,
-                )
+        def _server_busy(self) -> None:
+            self._send_error(
+                503,
+                "Server busy: too many concurrent requests",
+                err_type="server_overloaded",
+                err_code="server_busy",
+                extra_headers={"Retry-After": "1"},
+                retryable=True,
+            )
+
+        def _with_concurrency_guard(self, fn: Any, *, challenge: bool = False) -> None:
+            if not instance or self.path.partition("?")[0] in ("/healthz", "/readyz"):
+                self._dispatch_limited(fn, challenge)
+                return
+            # Include body reads, cancellation, streaming writes and dispatcher cleanup.
+            with activity.request() as admitted:
+                if admitted:
+                    self._dispatch_limited(fn, challenge)
+                else:
+                    self._server_busy()
+
+        def _dispatch_limited(self, fn: Any, challenge: bool) -> None:
+            slot = state.health_slot if challenge else state.concurrency_sem
+            if not slot.acquire(blocking=False):
+                # HTTP already supplies a thread per connection. Reserve one bounded
+                # control slot so active requests can still be cancelled at capacity.
+                if (
+                    self.command == "POST"
+                    and self.path.partition("?")[0] == "/mcp"
+                    and state.cancel_slot.acquire(False)
+                ):
+                    try:
+                        self._do_post_inner(cancel_only=True)
+                    finally:
+                        state.cancel_slot.release()
+                else:
+                    self._server_busy()
                 return
             try:
                 fn()
             finally:
-                state.concurrency_sem.release()
+                slot.release()
+
+        def parse_request(self) -> bool:
+            self._started = time.monotonic()
+            self._access_path = None
+            self._body_consumed = False
+            self._req_id_cached = None
+            self._model_alias = None
+            self._last_body_bytes = 0
+            if not super().parse_request():
+                return False
+            if not self.path.startswith(desktop_proxy.PREFIX):
+                path = self.path.partition("?")[0]
+                if path in (
+                    "/mcp",
+                    "/healthz",
+                    "/readyz",
+                    "/v1/analytics",
+                    "/v1/quota",
+                    "/v1/projects",
+                    "/v1/projects/fanout",
+                ):
+                    self._access_path = path
+                elif path.startswith("/v1/projects/"):
+                    self._access_path = "/v1/projects/{id}"
+                return True
+            # Dispatch before BaseHTTPRequestHandler looks for do_METHOD, including PATCH,
+            # DELETE and future Desktop verbs. Never enter the provider auth path here.
+            self.close_connection = True
+            if not self._check_security_headers():
+                return False
+            if not desktop_base or not desktop_enabled():
+                self._send_error(404, "Desktop API passthrough disabled", err_code="route_not_found")
+                return False
+            self._with_concurrency_guard(
+                lambda: desktop_proxy.forward(
+                    self,
+                    desktop_base,
+                    lambda: state.usage_payload(dispatcher.profile_ctx.codex_home),
+                    state.emit_access_log,
+                )
+            )
+            return False
 
         def do_GET(self) -> None:
-            self._with_concurrency_guard(self._do_get_inner)
+            challenge = bool(
+                self.path == "/healthz"
+                and self.client_address[0] in LOOPBACK_HOSTS
+                and len(config.principals) == 1
+                and re.fullmatch("[0-9a-f]{64}", self.headers.get("X-Bridge-Challenge", ""))
+            )
+            self._with_concurrency_guard(lambda: self._do_get_inner(challenge), challenge=challenge)
 
         def _parse_query(self) -> dict[str, str]:
             parsed = urllib.parse.urlsplit(self.path)
@@ -687,69 +1572,133 @@ def create_http_server(
         def _query_bool(query: dict[str, str], key: str) -> bool:
             return query.get(key, "").strip().lower() in ("1", "true", "yes", "on")
 
-        def _do_get_inner(self) -> None:
-            if not self._check_security_headers():
+        def _do_get_inner(self, challenge: bool) -> None:
+            if not self._check_security_headers(challenge=challenge):
                 return
             path = urllib.parse.urlsplit(self.path).path
-            if path == "/healthz":
-                self._send_json(200, {"status": "ok"})
+            if path == TEMPLATES["health"]:
+                health: dict[str, Any] = {"status": "ok"}
+                if instance:
+                    health["instance"] = instance
+                nonce = self.headers.get("X-Bridge-Challenge", "")
+                if re.fullmatch("[0-9a-f]{64}", nonce) and len(config.principals) == 1:
+                    key = bytes.fromhex(config.principals[0].token_sha256)
+                    health["proof"] = hmac.digest(key, f"health:{instance or ''}:{nonce}".encode(), "sha256").hex()
+                    if challenge and instance:
+                        stats = activity.snapshot()
+                        health["activity"] = stats
+                        health["activity_proof"] = activity_proof(key, instance, nonce, stats)
+                if not challenge and desktop_enabled():
+                    health["usage_passthrough"] = True
+                    health["dot_limited"] = state.dot_limited()
+                self._send_json(200, health)
+                return
+            if path == TEMPLATES["probe"]:
+                principal = self._authenticate()
+                if principal is None:
+                    return
+                # Progress streams belong to POST responses. A 404 here tells rmcp
+                # to discard the session, even on its very first stream probe.
+                session = self.headers.get("Mcp-Session-Id")
+                if session:
+                    scope = json.dumps([principal.principal_id, session])
+                    with state.mcp_lock:
+                        known = scope in state.mcp_clients and not state._expired(scope)
+                    if not known:
+                        self._send_error(404, "Unknown MCP session", err_code="session_not_found")
+                        return
+                self._send_error(
+                    405,
+                    "Use POST for MCP requests and progress",
+                    err_code="method_not_allowed",
+                    extra_headers={"Allow": "POST, DELETE"},
+                )
+                return
+            project = TEMPLATES["_handle_v1_project_status"]
+            prefix = project.split("{")[0]
+            pid = urllib.parse.unquote(path.removeprefix(prefix)).strip("/") if path.startswith(prefix) else ""
+            handler = DISPATCH.get(("GET", project if pid and "/" not in pid else path))
+            if not handler or (handler == "_handle_v1_project_status" and (not pid or "/" in pid)):
+                self._access_path = "unknown"
+                self._send_error(404, f"Unknown route: {path}", err_type="not_found_error", err_code="route_not_found")
                 return
             principal = self._authenticate()
             if principal is None:
                 return
-            query = self._parse_query()
-            if path == "/v1/models":
-                self._handle_v1_models(principal, query)
+            if pid:
+                getattr(self, handler)(principal, pid)
+            elif handler in ("_handle_v1_projects_list", "_handle_v1_codex_usage"):
+                getattr(self, handler)(principal)
+            else:
+                query = self._parse_query()
+                if path.endswith("/all"):
+                    query["include_hidden"] = "true"
+                getattr(self, handler)(principal, query)
+
+        def do_DELETE(self) -> None:
+            self._with_concurrency_guard(self._delete_session)
+
+        def _delete_session(self) -> None:
+            self.close_connection = True
+            if not self._check_security_headers():
                 return
-            if path == "/v1/analytics":
-                self._handle_v1_analytics(principal, query)
+            principal = self._authenticate()
+            if principal is None:
                 return
-            if path == "/v1/quota":
-                self._handle_v1_quota(principal, query)
+            session = self.headers.get("Mcp-Session-Id")
+            scope = json.dumps([principal.principal_id, session])
+            if (
+                self.path.partition("?")[0] != TEMPLATES["_delete_session"]
+                or not session
+                or not state.end_session(scope)
+            ):
+                self._send_error(404, "Unknown MCP session", err_code="session_not_found")
                 return
-            if path == "/v1/projects":
-                self._handle_v1_projects_list(principal)
-                return
-            if path.startswith("/v1/projects/"):
-                pid = urllib.parse.unquote(path[len("/v1/projects/") :]).strip("/")
-                if pid and "/" not in pid:
-                    self._handle_v1_project_status(principal, pid)
-                    return
-            self._send_error(404, f"Unknown route: {path}", err_type="not_found_error", err_code="route_not_found")
+            self._send_empty(202)
 
         def do_POST(self) -> None:
             self._with_concurrency_guard(self._do_post_inner)
 
-        def _do_post_inner(self) -> None:
+        def _do_post_inner(self, *, cancel_only: bool = False) -> None:
             if not self._check_security_headers():
                 return
-            principal = self._authenticate()
+            path = urllib.parse.urlsplit(self.path).path
+            handler = DISPATCH.get(("POST", path))
+            principal = self._authenticate(defer_rate=handler == "_handle_mcp")
             if principal is None:
                 return
-            path = urllib.parse.urlsplit(self.path).path
-            if path == "/mcp":
-                self._handle_mcp(principal)
+            if handler == "_handle_mcp":
+                self._handle_mcp(principal, cancel_only=cancel_only)
                 return
-            if path == "/v1/chat/completions":
-                self._handle_chat_completions(principal)
+            if handler and handler != "_handle_v1_project_turn":
+                getattr(self, handler)(principal)
                 return
-            if path == "/v1/responses":
-                self._handle_responses(principal)
-                return
-            if path == "/v1/projects/fanout":
-                self._handle_v1_projects_fanout(principal)
-                return
-            if path.startswith("/v1/projects/") and path.endswith("/turns"):
-                inner = path[len("/v1/projects/") : -len("/turns")].strip("/")
-                pid = urllib.parse.unquote(inner)
+            prefix, suffix = TEMPLATES["_handle_v1_project_turn"].split("{id}")
+            if path.startswith(prefix) and path.endswith(suffix):
+                pid = urllib.parse.unquote(path[len(prefix) : -len(suffix)].strip("/"))
                 if pid and "/" not in pid:
                     self._handle_v1_project_turn(principal, pid)
                     return
+            self._access_path = "unknown"
             self._send_error(404, f"Unknown route: {path}", err_type="not_found_error", err_code="route_not_found")
 
-        def _handle_mcp(self, principal: TokenPrincipal) -> None:
+        def _handle_mcp(self, principal: TokenPrincipal, *, cancel_only: bool = False) -> None:
             ok, body = self._read_json_body()
             if not ok:
+                return
+            message = body if isinstance(body, dict) else {}
+            cancellation = (
+                isinstance(state.dispatcher, McpDispatcher)
+                and "id" not in message
+                and message.get("method") == "notifications/cancelled"
+                and message.get("jsonrpc") in (None, "2.0")
+                and isinstance(message.get("params"), dict)
+                and type(message["params"].get("requestId")) in (int, str)
+            )
+            if cancel_only and not cancellation:
+                self._server_busy()
+                return
+            if not cancellation and not self._rate_allowed(principal):
                 return
             try:
                 pctx = self._resolve_principal_profile(principal)
@@ -763,11 +1712,122 @@ def create_http_server(
                     },
                 )
                 return
-            reply = state.dispatcher.handle_message(body, profile_override=pctx)
-            if reply is None:
-                self._send_empty(202)
+            params = message.get("params")
+            params = params if isinstance(params, dict) else {}
+            meta = params.get("_meta")
+            initialize = (
+                message.get("method") == "initialize"
+                and "id" in message
+                and message.get("jsonrpc") in (None, "2.0")
+                and isinstance(message.get("params", {}), dict)
+            )
+            supplied = self.headers.get("Mcp-Session-Id")
+            session = supplied or ""
+            headers = {}
+            identity = None
+            if initialize and supplied is None:
+                session = secrets.token_hex(24)
+                identity = client_identity(params.get("clientInfo"))
+            elif supplied is None and self._mcp_connection and self._mcp_connection[0] == principal.principal_id:
+                # Compatibility with clients using only the initializing connection.
+                session = self._mcp_connection[1]
+            scope = json.dumps([principal.principal_id, session])
+            if cancellation:
+                if supplied is not None:
+                    with state.mcp_lock:
+                        known = scope in state.mcp_clients and not state._expired(scope)
+                    if not known:
+                        if self._rate_allowed(principal):
+                            self._send_error(404, "Unknown MCP session", err_code="session_not_found")
+                        return
+                # Charge and signal under the dispatcher's ID lock. Never retry a
+                # lookup after a call ends and the client reuses its numeric ID.
+                retry = state.dispatcher.cancel_request(
+                    params["requestId"], scope, allowance=lambda: state.cancel_limiter.allow(principal.principal_id)
+                )
+                if retry:
+                    self._rate_error(retry)
+                    return
+                if retry == 0 or self._rate_allowed(principal):
+                    self._send_empty(202)
                 return
-            self._send_json(200, reply)
+            client = state.reserve_session(scope, identity, supplied is None and not session)
+            if client is None:
+                if identity is None:
+                    self._send_error(404, "Unknown MCP session", err_code="session_not_found")
+                else:
+                    self._send_error(503, "All MCP sessions are busy", err_code="session_limit")
+                return
+            if initialize:
+                headers["Mcp-Session-Id"] = session
+                self._mcp_connection = (principal.principal_id, session)
+            stream = (
+                "id" in message
+                and isinstance(meta, dict)
+                and type(meta.get("progressToken")) in (str, int, float)
+                and _accepts_sse(self.headers)
+            )
+
+            def emit(event: dict[str, Any]) -> None:
+                # Escape Unicode line separators as well as newlines for SSE framing.
+                self._write_sse(json.dumps(event, ensure_ascii=True))
+
+            try:
+                admitted = None
+                if stream:
+                    # A client can cancel as soon as it sees the response headers.
+                    if message.get("method") == "tools/call" and message.get("jsonrpc") in (None, "2.0"):
+                        try:
+                            admitted = state.dispatcher.admit_tool(message["id"], params, scope)
+                        except ValidationError as exc:
+                            self._start_sse(headers)
+                            emit(_rpc_error(message["id"], -32602, str(exc)))
+                            return
+                    try:
+                        self._start_sse(headers)
+                    except OSError:
+                        if admitted is not None:
+                            state.dispatcher.finish_tool(admitted)
+                        raise
+                with wait_delivery() as delivered:
+                    reply = state.dispatcher.handle_message(
+                        body,
+                        profile_override=pctx,
+                        scope=scope,
+                        http_client=client,
+                        emit_notification=emit if stream else None,
+                        admitted=admitted,
+                    )
+                    if reply is None:
+                        self._send_empty(202)
+                        return
+                    if stream:
+                        emit(reply)
+                    else:
+                        self._send_json(200, reply, headers)
+                    self.wfile.flush()
+                    if "result" in reply and not reply["result"].get("isError"):
+                        delivered()
+            except (OSError, UnicodeEncodeError):
+                self.close_connection = True
+                return
+            finally:
+                state.release_session(scope)
+
+        def _handle_ready(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
+            from .doctor import readiness
+
+            try:
+                home = self._resolve_principal_profile(principal).codex_home
+                snapshot = readiness(
+                    home,
+                    catalog_age=state.catalog.cache_age(home),
+                    dot_limited=state.dot_limited(home),
+                    codex_credits=state.config.allow_codex_credits,
+                )
+                self._send_json(200 if snapshot["ready"] else 503, snapshot)
+            except BridgeError as exc:
+                self._send_bridge_error(exc)
 
         def _handle_v1_models(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
             try:
@@ -807,11 +1867,120 @@ def create_http_server(
                             models_out.append(
                                 {"id": f"dot:{dname}", "object": "model", "created": now_ts, "owned_by": "chatgpt-dots"}
                             )
-                except BridgeError:
-                    pass
-                self._send_json(200, {"object": "list", "data": models_out})
+                except BridgeError as exc:
+                    sources = unified.get("sources", {})
+                    if sources and not any(item["ok"] for item in sources.values()):
+                        dot_status = getattr(exc, "status_code", None) or _status_for(exc)
+                        failures = [*sources.values(), {"code": exc.code, "status_code": dot_status}]
+                        cause = next(
+                            (
+                                f
+                                for f in failures
+                                if f["code"] in _ENVIRONMENT_FAILURE_STATUS
+                                or f["code"] == AuthError.code
+                                or f.get("status_code") in (401, 403, 429, 503, 504)
+                            ),
+                            failures[0],
+                        )
+                        status = _ENVIRONMENT_FAILURE_STATUS.get(cause["code"], cause.get("status_code"))
+                        if cause["code"] == AuthError.code:
+                            status = 401
+                        if status not in (401, 403, 429, 503, 504):
+                            status = 502
+                        kind = {401: "authentication_error", 403: "permission_error", 429: "rate_limit_error"}
+                        self._send_error(
+                            status,
+                            "All model discovery sources failed.",
+                            err_type=kind.get(status, "api_error"),
+                            err_code=cause["code"],
+                            retryable=status in (429, 502, 503, 504),
+                        )
+                        return
+                models_out, patterns = project_aliases(pctx.codex_home, models_out, key="id")
+                models_out = filter_dot_tiers(models_out, state.config.force_plane or state.config.default_plane)
+                for item in models_out:
+                    if item.get("dot_bridge_alias"):
+                        item.update(object="model", created=now_ts, owned_by="dot-bridge")
+                payload = {"object": "list", "data": models_out}
+                if patterns:
+                    payload["alias_patterns"] = patterns
+                self._send_json(200, payload)
+                state.emit_access_log(
+                    {
+                        "req_id": self._request_id(),
+                        "method": "GET",
+                        "path": "/v1/models",
+                        "status": 200,
+                        "models_count": len(models_out),
+                    }
+                )
             except BridgeError as exc:
                 self._send_bridge_error(exc)
+
+        def _handle_v1_codex_models(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
+            started = time.monotonic()
+            try:
+                pctx = self._resolve_principal_profile(principal)
+                bundle = state.dispatcher._get_clients(pctx)
+                raw_cv = (query.get("client_version") or "").strip()
+                client_ver = raw_cv if (raw_cv and _CLIENT_VERSION_RE.fullmatch(raw_cv)) else state.client_version()
+                if raw_cv and _CLIENT_VERSION_RE.fullmatch(raw_cv):
+                    with state.usage_lock:
+                        state.seen_client_versions[principal.principal_id] = raw_cv
+                rows, source = state.catalog.rows(bundle.backend, pctx.codex_home, client_ver)
+                patterns = {}
+                models_out = state.advertise(
+                    rows,
+                    expose_hidden=self._query_bool(query, "include_hidden"),
+                    home=pctx.codex_home,
+                    alias_patterns=patterns,
+                )
+                payload = {"models": models_out}
+                if patterns:
+                    payload["alias_patterns"] = patterns
+                self._send_json(200, payload, {"x-dot-bridge-catalog-source": source})
+                state.emit_access_log(
+                    {
+                        "req_id": self._request_id(),
+                        "method": "GET",
+                        "path": "/v1/codex/models",
+                        "status": 200,
+                        "wall_ms": int((time.monotonic() - started) * 1000),
+                        "models_count": len(models_out),
+                    }
+                )
+            except BridgeError as exc:
+                state.emit_access_log(
+                    {
+                        "req_id": self._request_id(),
+                        "method": "GET",
+                        "path": "/v1/codex/models",
+                        "status": _status_for(exc),
+                        "wall_ms": int((time.monotonic() - started) * 1000),
+                        "error_code": exc.code,
+                    }
+                )
+                self._send_bridge_error(exc)
+
+        def _handle_v1_codex_usage(self, principal: TokenPrincipal) -> None:
+            """usage_url for own-token Codex clients: Dot quota in the shape Codex decodes."""
+            started = time.monotonic()
+            try:
+                pctx = self._resolve_principal_profile(principal)
+                payload = state.usage_payload(pctx.codex_home)
+            except BridgeError as exc:
+                self._send_bridge_error(exc)
+                return
+            self._send_json(200, payload)
+            state.emit_access_log(
+                {
+                    "req_id": self._request_id(),
+                    "method": "GET",
+                    "path": "/v1/codex/usage",
+                    "status": 200,
+                    "wall_ms": int((time.monotonic() - started) * 1000),
+                }
+            )
 
         def _handle_v1_analytics(self, principal: TokenPrincipal, query: dict[str, str]) -> None:
             try:
@@ -826,12 +1995,12 @@ def create_http_server(
                 res.pop("ledger_path", None)
                 if self._query_bool(query, "include_history"):
                     try:
-                        res["server_plan_limit_history"] = bundle.backend.get_plan_limit_history()
+                        res["server_plan_limit_history"] = quota_fields(bundle.backend.get_plan_limit_history())
                     except BridgeError as exc:
                         res["server_plan_limit_history_error"] = str(exc)
                 if self._query_bool(query, "include_breakdown"):
                     try:
-                        res["server_daily_token_breakdown"] = (
+                        res["server_daily_token_breakdown"] = quota_fields(
                             bundle.backend.get_daily_workspace_user_token_usage_breakdown()
                         )
                     except BridgeError as exc:
@@ -880,6 +2049,14 @@ def create_http_server(
                 return
             try:
                 pid = validate_project_id(project_id)
+                if body.get("plane", "room") == "room":
+                    check_dot_tier(body.get("service_tier"))
+                if "project_id" in body:
+                    raise ValidationError("Supply project_id in the URL only.")
+                check(
+                    {"project_id": pid, **body},
+                    {**TASK, "properties": {**TASK["properties"], "allow_cross_profile": {"type": "boolean"}}},
+                )
                 pctx = self._resolve_principal_profile(principal)
                 bundle = state.dispatcher._get_clients(pctx)
                 cw_raw = body.get("context_window") if "context_window" in body else body.get("model_context_window")
@@ -888,7 +2065,7 @@ def create_http_server(
                 res = bundle.sessions.run(
                     pid,
                     str(body["prompt"]),
-                    plane=str(body.get("plane") or "subagent"),
+                    plane=str(body.get("plane") or "room"),
                     dot=body.get("dot"),
                     model=body.get("model"),
                     effort=body.get("effort"),
@@ -914,6 +2091,7 @@ def create_http_server(
             try:
                 pctx = self._resolve_principal_profile(principal)
                 bundle = state.dispatcher._get_clients(pctx)
+                check(body.get("allow_cross_profile", False), {"type": "boolean"}, "allow_cross_profile")
                 mw_raw = body.get("max_workers")
                 mw_val = parse_optional_int(mw_raw, field_name="max_workers") if mw_raw is not None else 6
                 if mw_val is None or mw_val < 1:
@@ -922,7 +2100,7 @@ def create_http_server(
                 res = bundle.sessions.fanout(
                     body["tasks"],
                     max_workers=mw_val,
-                    default_plane=str(body.get("default_plane") or "subagent"),
+                    default_plane=str(body.get("default_plane") or "room"),
                     default_model=body.get("default_model"),
                     default_effort=body.get("default_effort"),
                     default_fallback_plane=str(body.get("default_fallback_plane") or "none"),
@@ -934,485 +2112,754 @@ def create_http_server(
             except BridgeError as exc:
                 self._send_bridge_error(exc)
 
-        def _execute_generation(
+        # --- generation: plane choice, worker/subagent bridge, room text protocol ---
+
+        def _plane_for(self, req: ProviderRequest) -> str:
+            """Header opt-in, then the operator's forced plane, then a `dot:` slug, then the default."""
+            if req.cloud_alias:
+                # A `@cloud` model is a managed-container worker by definition.
+                return "worker"
+            if req.plane_override:
+                return req.plane_override
+            if state.config.force_plane:
+                return state.config.force_plane
+            if req.model.startswith("dot:"):
+                return "room"
+            return state.config.default_plane
+
+        def _log_generation(self, base: dict[str, Any], started: float, **fields: Any) -> None:
+            entry = {
+                **base,
+                **fields,
+                "req_id": self._request_id(),
+                "wall_ms": int((time.monotonic() - started) * 1000),
+            }
+            if entry.get("plane") is None and entry.get("route") == ROUTE_ROOM:
+                entry["plane"] = "room"
+            if entry.get("route") in (ROUTE_ROOM, "project", "local") or entry.get("route") is None:
+                entry["billing"] = entry.get("billing") or billing_of(entry.get("plane"))
+            else:
+                entry["billing"] = billing_of(entry["route"])
+            if entry.get("error_code") == "unsupported_effort":
+                entry.pop("effort", None)
+            state.emit_access_log(entry)
+
+        def _record_ledger(self, pctx: ProfileContext, bundle: Any, **fields: Any) -> None:
+            try:
+                bundle.ledger.record_turn(profile=pctx.name, **fields)
+            except Exception as exc:  # noqa: BLE001 - analytics never changes a turn's outcome
+                state.emit_access_log(
+                    {
+                        "event": "ledger_error",
+                        "req_id": self._request_id(),
+                        "error_code": "ledger_" + type(exc).__name__,
+                    }
+                )
+
+        def _catalog_rows(
+            self, principal: TokenPrincipal, pctx: ProfileContext, bundle: Any, model: str
+        ) -> list[list[dict[str, Any]]]:
+            hdrs = getattr(self, "headers", None)
+            candidates: list[str] = []
+            with state.usage_lock:
+                seen_version = state.seen_client_versions.get(principal.principal_id)
+            for ver in (
+                _client_version_from_user_agent(hdrs.get("User-Agent") if hdrs else None),
+                seen_version,
+                state.client_version(),
+            ):
+                if ver and ver not in candidates:
+                    candidates.append(ver)
+            row_sets = [state.catalog.rows(bundle.backend, pctx.codex_home, ver)[0] for ver in candidates]
+            if not any(row_sets) or not any(any(r.get("slug") == model for r in rows) for rows in row_sets):
+                # Codex's own cache file, only when no live catalog offers the model (it is large).
+                row_sets.append(cached_models(pctx.codex_home))
+            return row_sets
+
+        @staticmethod
+        def _validate_generation(row_sets, req, aliases):
+            from .analytics import model_hidden
+            from .asb import _validate_context_window
+
+            real = [base_rows(rows) for rows in row_sets]
+            hidden = {r["slug"] for rows in real for r in rows if model_hidden(r)}
+            slugs = {r["slug"] for r in merged_rows(real)} - hidden
+            if (aliases or slugs or hidden) and req.model not in slugs:
+                raise ValidationError(f"Unknown model {req.model!r}. {choices(slugs, aliases)}", code="model_not_found")
+            row = ModelCatalog.validate_any(real, req.model, req.effort)
+            if req.context_window and aliases:
+                _validate_context_window(req.context_window)
+                maximum = (row or {}).get("max_context_window")
+                if maximum and req.context_window > maximum:
+                    raise ValidationError(f"context_window exceeds {req.model}'s maximum of {maximum}.")
+            return row
+
+        def _serve_generation(self, principal: TokenPrincipal, body: dict[str, Any], *, wire: str) -> None:
+            started = time.monotonic()
+            path = "/v1/responses" if wire == "responses" else "/v1/chat/completions"
+            log: dict[str, Any] = {
+                "method": "POST",
+                "path": path,
+                "wire": wire,
+                "stream": bool(body.get("stream", False)),
+                "body_bytes": self._last_body_bytes,
+            }
+            title = title_shortcut(body) if wire == "responses" else None
+            try:
+                req = parse_request(body, self.headers, wire=wire, defaults=state.defaults, title=title)
+                # parse_request consumes the conventional trailing @cloud. A client may
+                # also append an effort to an already advertised cloud slug.
+                pctx = self._resolve_principal_profile(principal)
+                aliases = profile_aliases(pctx.codex_home) if req.model and not req.model.startswith("dot:") else {}
+                row_sets = None
+                if req.model.split("@", 1)[0].endswith((CLOUD_SUFFIX, MAX_SUFFIX)) and title is None:
+                    row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
+                req.model, req.effort, cloud = resolve_alias(
+                    req.model, req.effort, merged_rows(row_sets or []), configured=aliases
+                )
+                req.model, req.effort, req.context_window, self._model_alias = resolve_model(
+                    aliases, req.model, req.effort, req.context_window
+                )
+                if self._model_alias:
+                    log["model_alias"] = self._model_alias
+                    row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
+                    target = self._validate_generation(row_sets, req, aliases)
+                    if not alias_eligible(target, req.effort, req.context_window):
+                        raise ValidationError(
+                            "The alias target or its settings are unavailable.", code="model_not_found"
+                        )
+                if req.cloud_alias and cloud:
+                    raise ValidationError("Duplicate cloud suffix.", code="model_not_found")
+                req.cloud_alias = req.cloud_alias or cloud
+                log["_home"] = pctx.codex_home
+            except BridgeError as exc:
+                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
+                self._send_bridge_error(exc)
+                return
+            plane = self._plane_for(req)
+            log.update(
+                plane=plane,
+                billing=billing_of(plane),
+                model=req.model,
+                effort=req.effort,
+                tools_count=len(req.tools),
+                agent_name=req.agent_name,
+                request_kind=req.request_kind,
+                conv=short_hash(req.conv_id) if req.conv_id else None,
+                turn=short_hash(req.turn_id) if req.turn_id else None,
+            )
+            project_id = str(body.get("project_id") or "") or None
+            if billing_of(plane) == "codex" and title is None:
+                try:
+                    # A header asking for Codex credits is honoured only on an opted-in gateway.
+                    require_codex_credits(state.config.allow_codex_credits, f"The {plane} plane")
+                except CodexCreditsDisabledError as exc:
+                    self._log_generation(log, started, status=403, error_code=exc.code)
+                    self._send_bridge_error(exc)
+                    return
+            if title is not None:
+                self._serve_local_title(req, title, log, started)
+                return
+            try:
+                if billing_of(plane) == "dot":
+                    check_dot_tier(body.get("service_tier"))
+                if req.cloud_alias and not state.config.expose_cloud_models:
+                    raise ValidationError(
+                        "Cloud model aliases are not enabled on this gateway (serve --expose-cloud-models).",
+                        code="model_not_found",
+                    )
+                environment = state.bridge.environment_for(req)
+                if (environment.own_tools or req.cloud_alias) and (project_id or plane == "room"):
+                    raise ValidationError("Worker environments require a worker turn without project_id.")
+            except BridgeError as exc:
+                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
+                self._send_bridge_error(exc)
+                return
+            if project_id or plane == "room":
+                self._serve_room(principal, body, req, log, started, project_id=project_id)
+                return
+            self._serve_worker(principal, body, req, plane, log, started, row_sets, aliases)
+
+        def _serve_local_title(self, req: ProviderRequest, title: str, log: dict[str, Any], started: float) -> None:
+            enc = ResponsesEncoder(f"resp_{secrets.token_hex(12)}", req.model, reasoning=False)
+            item = {
+                "type": "message",
+                "role": "assistant",
+                "id": f"msg_{secrets.token_hex(10)}",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": title, "annotations": []}],
+            }
+            enc.output.append(item)
+            events, result = enc.completed(provider_usage({}))
+            hdrs = {"x-dot-bridge-route": "local", "x-dot-bridge-billing": "none"}
+            if req.stream:
+                self._start_sse(hdrs)
+                writer = _SseWriter(self)
+                writer.emit("response.created", {"response": enc.base()})
+                for kind, data in output_events(item):
+                    writer.emit(kind, data)
+                for kind, data in events:
+                    writer.emit(kind, data)
+            else:
+                self._send_json(200, result, hdrs)
+            self._log_generation(log, started, status=200, route="local", billing="none")
+
+        def _serve_worker(
+            self,
+            principal: TokenPrincipal,
+            body: dict[str, Any],
+            req: ProviderRequest,
+            plane: str,
+            log: dict[str, Any],
+            started: float,
+            row_sets: list[list[dict[str, Any]]] | None,
+            aliases: dict,
+        ) -> None:
+            try:
+                if not req.model:
+                    raise ValidationError("model is required (or start the gateway with --default-model).")
+                pctx = self._resolve_principal_profile(principal)
+                bundle = state.dispatcher._get_clients(pctx)
+                if row_sets is None:
+                    row_sets = self._catalog_rows(principal, pctx, bundle, req.model)
+                row = self._validate_generation(row_sets, req, aliases)
+                if req.context_window is None:
+                    req.context_window = worker_window(row)
+            except BridgeError as exc:
+                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
+                self._send_bridge_error(exc)
+                return
+            fallback: dict[str, str] = {}
+            response_id = ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
+            self._record_ledger(pctx, bundle, plane=plane, status="started", model=req.model, response_id=response_id)
+
+            def refused(error):
+                self._record_ledger(
+                    pctx,
+                    bundle,
+                    plane=plane,
+                    model=req.model,
+                    response_id=response_id,
+                    status="refused",
+                    error_code=error.code,
+                    wall_ms=int((time.monotonic() - started) * 1000),
+                )
+
+            try:
+                ex = state.bridge.open(pctx, bundle, req, principal_id=principal.principal_id, plane=plane)
+            except (WorkerUnavailable, UsageLimitExceededError) as exc:
+                target = state.config.fallback_plane
+                if target in ("none", plane) or req.cloud_alias or state.bridge.environment_for(req).own_tools:
+                    self._log_generation(log, started, status=_status_for(exc), error_code=exc.code, route=None)
+                    refused(exc)
+                    self._send_bridge_error(exc)
+                    return
+                try:
+                    if billing_of(target) == "dot":
+                        check_dot_tier(body.get("service_tier"))
+                except ValidationError as tier_error:
+                    refused(tier_error)
+                    self._log_generation(log, started, status=400, error_code=tier_error.code)
+                    self._send_bridge_error(tier_error)
+                    return
+                fallback = {"fallback_from": plane, "fallback_reason": exc.code}
+                log.update(fallback)
+                if target == "room":
+                    self._serve_room(
+                        principal, body, req, log, started, project_id=None, fallback=fallback, response_id=response_id
+                    )
+                    return
+                try:
+                    ex = state.bridge.open(pctx, bundle, req, principal_id=principal.principal_id, plane=target)
+                except BridgeError as exc2:
+                    self._log_generation(log, started, status=_status_for(exc2), error_code=exc2.code)
+                    refused(exc2)
+                    self._send_bridge_error(exc2)
+                    return
+            except BridgeError as exc:
+                refused(exc)
+                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
+                self._send_bridge_error(exc)
+                return
+            status, client_gone, usage = 200, False, {}
+            try:
+                # Everything after admission runs under this try: the binding lock is released in close().
+                if ex.mode not in ("continue", "resume"):
+                    ex.handle.submitted_at = started
+                ex.response_id = response_id
+                ex.prime(state.config.confirm_wait_seconds)
+                early = ex.early_failure()
+                if early is not None:
+                    status = _status_for(early)
+                    self._send_bridge_error(early)
+                    return
+                hdrs = ex.headers()
+                hdrs["x-dot-bridge-usage"] = "pending"
+                if fallback:
+                    hdrs["x-dot-bridge-fallback-from"] = fallback["fallback_from"]
+                    hdrs["x-dot-bridge-fallback-reason"] = fallback["fallback_reason"]
+                if req.wire == "chat":
+                    usage = self._respond_chat(ex, req, hdrs)
+                else:
+                    usage = self._respond_responses(ex, req, hdrs)
+            except OSError:
+                client_gone, status = True, 499
+            finally:
+                ex.close(client_gone=client_gone)
+                if ex.final_status is None and ex.handle.status == "failed":
+                    ex.final_status, ex.error_code = "failed", ex.handle.error_code
+                self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
+
+        def _finish_worker_log(
+            self,
+            ex: Any,
+            req: ProviderRequest,
+            log: dict[str, Any],
+            started: float,
+            status: int,
+            pctx: ProfileContext,
+            bundle: Any,
+            fallback: dict[str, str],
+            usage: dict[str, Any],
+        ) -> None:
+            fields = ex.log_fields()
+            usage = usage or ex.response_usage
+            if ex.final_status == "tool_pause" and not usage:
+                fields["usage_pending"] = True
+            if status == 200 and not req.stream and ex.error_code:
+                status = _failure_status(_client_error_code(ex.error_code))
+            self._log_generation(
+                log, started, status=status, outcome=ex.final_status or "unknown", error_code=ex.error_code, **fields
+            )
+            self._record_ledger(
+                pctx,
+                bundle,
+                plane=fields["route"],
+                response_id=ex.response_id,
+                model_calls=ex.model_calls or None,
+                model_ms=ex.model_ms,
+                turn_ms=(
+                    int((time.monotonic() - ex.handle.submitted_at) * 1000)
+                    if ex.final_status != "tool_pause" and hasattr(ex.handle, "submitted_at")
+                    else None
+                ),
+                environment=fields["environment"],
+                model=fields.get("effective_model") or req.model,
+                effort=fields["confirmed_effort"] if fields["confirmed_effort"] != "unconfirmed" else req.effort,
+                status=ex.final_status or "unknown",
+                error_code=ex.error_code,
+                failover_from=fallback.get("fallback_from"),
+                wall_ms=int((time.monotonic() - started) * 1000),
+                usage=usage,
+            )
+
+        def _respond_responses(self, ex: Any, req: ProviderRequest, hdrs: dict[str, str]) -> dict[str, Any]:
+            enc = ResponsesEncoder(ex.response_id, req.model, reasoning=state.config.reasoning_summaries)
+            writer = _SseWriter(self) if req.stream else None
+            if writer is not None:
+                self._start_sse(hdrs)
+                writer.emit("response.created", {"response": enc.base()})
+                writer.emit("response.in_progress", {"response": enc.base()})
+            usage: dict[str, Any] = {}
+            result: dict[str, Any] = {}
+            failed: tuple[str, str] | None = None
+            for out in ex.stream(state.keepalive_seconds()):
+                events: list[tuple[str, dict[str, Any]]] = []
+                if out.kind == "keepalive":
+                    if writer is not None:
+                        self._write_sse_comment("keep-alive")
+                    continue
+                if out.kind == "text":
+                    events = enc.text(out.key, out.text)
+                elif out.kind in ("reasoning", "progress"):
+                    # Environment progress travels as reasoning summary text: shown, never part of the reply.
+                    events = enc.reasoning(out.key, out.text)
+                elif out.kind == "tool_call" and out.item is not None:
+                    events = enc.tool_call(out.item)
+                elif out.kind == "end":
+                    usage = dict(out.usage)
+                    if out.status == "completed":
+                        events, result = enc.completed(provider_usage(usage))
+                        if not usage:
+                            # The completion event and the buffered response share this object.
+                            result["usage"] = None
+                    else:
+                        code = _client_error_code(out.code)
+                        failed = (code, redact_text(out.message or "The worker turn failed."))
+                        events, result = enc.failed(*failed, provider_usage(usage))
+                if writer is not None:
+                    for kind, data in events:
+                        writer.emit(kind, data)
+            if writer is None:
+                if usage:
+                    hdrs["x-dot-bridge-usage"] = "reported"
+                if failed is not None:
+                    self._send_error(
+                        _failure_status(failed[0]),
+                        failed[1],
+                        err_type="api_error",
+                        err_code=failed[0],
+                        extra_headers=hdrs,
+                    )
+                else:
+                    self._send_json(200, result, hdrs)
+            return usage
+
+        def _respond_chat(self, ex: Any, req: ProviderRequest, hdrs: dict[str, str]) -> dict[str, Any]:
+            enc = ChatEncoder(ex.response_id, req.model)
+            include_usage = req.include_usage
+            if req.stream:
+                self._start_sse(hdrs)
+            usage: dict[str, Any] = {}
+            failed: tuple[str, str] | None = None
+            for out in ex.stream(state.keepalive_seconds()):
+                chunks: list[dict[str, Any]] = []
+                if out.kind == "keepalive":
+                    if req.stream:
+                        self._write_sse_comment("keep-alive")
+                    continue
+                if out.kind in ("text", "progress"):
+                    chunks = enc.text(out.text)
+                elif out.kind == "tool_call" and out.item is not None:
+                    chunks = enc.tool_call(out.item)
+                elif out.kind == "end":
+                    usage = dict(out.usage)
+                    if out.status == "completed":
+                        chunks = enc.finish(usage, include_usage=include_usage)
+                        if include_usage and not usage:
+                            chunks[-1]["usage"] = None
+                    else:
+                        failed = (_client_error_code(out.code), redact_text(out.message or "The worker turn failed."))
+                if req.stream:
+                    for chunk in chunks:
+                        self._write_sse(json.dumps(chunk))
+            if req.stream:
+                if failed is not None:
+                    self._write_sse(json.dumps({"error": {"message": failed[1], "type": failed[0], "code": failed[0]}}))
+                else:
+                    self._write_sse("[DONE]")
+            elif failed is not None:
+                self._send_error(
+                    _failure_status(failed[0]), failed[1], err_type="api_error", err_code=failed[0], extra_headers=hdrs
+                )
+            else:
+                if usage:
+                    hdrs["x-dot-bridge-usage"] = "reported"
+                result = enc.result(usage)
+                if not usage:
+                    result["usage"] = None
+                self._send_json(200, result, hdrs)
+            return usage
+
+        def _execute_room(
             self,
             principal: TokenPrincipal,
             prompt: str,
-            model: str | None,
+            req: ProviderRequest,
             *,
-            effort: str | None = None,
-            context_window: int | str | None = None,
-            service_tier: str | None = None,
-            project_id: str | None = None,
-            on_delta: Any = None,
-            cancel_event: threading.Event | None = None,
+            project_id: str | None,
+            cancel_event: threading.Event,
+            log: dict[str, Any],
+            response_id: str,
+            room_accounting,
         ) -> tuple[str, str, dict[str, Any]]:
+            """One room (or project-session) turn. Returns (text, reported model, usage)."""
             pctx = self._resolve_principal_profile(principal)
             bundle = state.dispatcher._get_clients(pctx)
-            use_room = False
             dot_target = state.config.default_dot
-            effective_model = model
-
-            if model and model.startswith("dot:"):
-                use_room = True
-                dot_target = model[4:].strip() or dot_target
-                effective_model = None
-            elif state.config.default_plane == "room" and not model:
-                use_room = True
-
+            if req.model.startswith("dot:"):
+                dot_target = req.model[4:].strip() or dot_target
             if project_id:
                 res = bundle.sessions.run(
                     project_id,
                     prompt,
-                    plane="room" if use_room else "subagent",
+                    response_id=response_id,
+                    room_accounting=room_accounting,
+                    # Project sessions run in the Dot room (Dot credits); subagent only on an opted-in gateway.
+                    plane="subagent" if self._plane_for(req) == "subagent" else "room",
                     dot=dot_target,
-                    model=effective_model,
-                    effort=effort,
-                    service_tier=service_tier,
-                    context_window=context_window,
+                    model=None if req.model.startswith("dot:") else req.model,
+                    resolved_settings=True,
+                    model_alias=self._model_alias,
+                    service_tier=req.service_tier,
+                    effort=req.effort,
+                    context_window=req.context_window,
+                    fallback_plane="room" if state.config.fallback_plane == "room" else "none",
                     cancel_event=cancel_event,
-                    on_delta=on_delta,
                     allow_danger_sandbox=state.dispatcher.allow_danger_sandbox,
                 )
+                plane = res.get("plane", log["plane"])
+                model = f"dot:{res.get('dot') or 'primary'}" if plane == "room" else str(res.get("model") or req.model)
+                log.update(plane=plane, billing=billing_of(plane), model=model)
+                if failover := res.get("failover_used"):
+                    source, _, reason = failover["from"].partition(":")
+                    log.update(fallback_from=source, fallback_reason=reason)
                 _require_completed(res.get("status"), res.get("error"))
-                text = str(res.get("text") or "")
-                used = str(res.get("model") or model or ("dot:primary" if use_room else "aeon-child"))
-                return text, used, dict(res.get("usage") or {})
-
-            if use_room:
-                res = bundle.delegates.delegate(
-                    prompt,
-                    dot=dot_target,
-                    mode="room",
-                    wait=True,
-                    cancel_event=cancel_event,
-                )
-                _require_completed(res.get("status"), res.get("error"))
-                text = str(res.get("text") or "")
-                if on_delta and text:
-                    on_delta(text)
-                return text, model or f"dot:{res.get('dot') or 'primary'}", dict(res.get("usage") or {})
-
-            started = time.monotonic()
-            try:
-                turn = bundle.asb.run_turn(
-                    prompt,
-                    model=effective_model,
-                    effort=effort,
-                    model_context_window=context_window,
-                    service_tier=service_tier,
-                    ephemeral=True,
-                    archive_after=True,
-                    on_delta=on_delta,
-                    cancel_event=cancel_event,
-                )
-            except BridgeError as exc:
-                bundle.ledger.record_turn(
-                    profile=pctx.name,
-                    plane="subagent",
-                    model=effective_model,
-                    effort=effort,
-                    service_tier=service_tier,
-                    status="failed",
-                    error_code=exc.code,
-                    wall_ms=int((time.monotonic() - started) * 1000),
-                )
-                raise
-            bundle.ledger.record_turn(
-                profile=pctx.name,
-                plane="subagent",
-                thread_id=turn.thread_id,
-                turn_id=turn.turn_id,
-                model=turn.model,
-                effort=turn.effort,
-                service_tier=turn.service_tier,
-                status=turn.status,
-                wall_ms=turn.wall_ms,
-                server_duration_ms=turn.server_duration_ms,
-                usage=turn.usage,
-                estimated_tokens=False,
+                return str(res.get("text") or ""), model, dict(res.get("usage") or {})
+            res = bundle.delegates.delegate(
+                prompt,
+                dot=dot_target,
+                mode="room",
+                wait=True,
+                cancel_event=cancel_event,
+                response_id=response_id,
+                room_accounting=room_accounting,
+                idempotency_key=room_idempotency_key(req, principal.principal_id),
+                priority="background" if req.helper else "interactive",
             )
-            _require_completed(turn.status, getattr(turn, "error", None))
-            return turn.text, effective_model or turn.model or "aeon-child", turn.usage
+            text = _room_text_or_raise(res)
+            return text, f"dot:{res.get('dot') or 'primary'}", dict(res.get("usage") or {})
+
+        def _room_label(self, principal: TokenPrincipal, req: ProviderRequest) -> str:
+            if req.model.startswith("dot:") and req.model[4:].strip():
+                return req.model
+            if state.config.default_dot:
+                return f"dot:{state.config.default_dot}"
+            try:
+                bundle = state.dispatcher._get_clients(self._resolve_principal_profile(principal))
+                dots = [d for d in bundle.backend.list_dots() if isinstance(d, dict)]
+            except BridgeError:
+                dots = []
+            primary = next((d for d in dots if d.get("is_primary")), dots[0] if dots else None)
+            return f"dot:{dot_display_label(primary)}" if primary else "dot:primary"
+
+        def _serve_room(
+            self,
+            principal: TokenPrincipal,
+            body: dict[str, Any],
+            req: ProviderRequest,
+            log: dict[str, Any],
+            started: float,
+            *,
+            project_id: str | None,
+            fallback: dict[str, str] | None = None,
+            response_id: str | None = None,
+        ) -> None:
+            """The room plane: no native tools, so client tools ride the text protocol in `Turn`."""
+            route = "project" if project_id else ROUTE_ROOM
+            log.update(route=route, plane="subagent" if project_id and log.get("plane") == "subagent" else "room")
+            billing = "codex" if project_id and log.get("plane") == "subagent" else "dot"
+            log.update(billing=billing)
+            hdrs = {"x-dot-bridge-route": route, "x-dot-bridge-billing": billing, "x-dot-bridge-usage": "pending"}
+            if fallback:
+                hdrs["x-dot-bridge-fallback-from"] = fallback["fallback_from"]
+                hdrs["x-dot-bridge-fallback-reason"] = fallback["fallback_reason"]
+            profile = self._resolve_principal_profile(principal)
+            scope = (
+                principal.principal_id,
+                str(profile.codex_home),
+                profile.name,
+                project_id or "",
+                req.conv_id if req.conv_source != "cache_key" else "",
+                req.lane,
+                req.agent_name,
+            )
+            try:
+                # A keyed retry needs the same nonce. Never substitute inside client content.
+                nonce = None
+                if not project_id and (key := room_idempotency_key(req, principal.principal_id)):
+                    nonce = hmac.digest(principal.token_sha256.encode(), key.encode(), "sha256").hex()[:16]
+                turn = Turn.prepare(body, state.history, scope, req.meta, nonce=nonce)
+            except ValidationError as exc:
+                self._log_generation(log, started, status=400, error_code=exc.code)
+                self._send_bridge_error(exc, hdrs)
+                return
+            cancel_ev = threading.Event()
+            done_ev = threading.Event()
+            first_ev = threading.Event()
+            ka_thread = None
+            resp_id = response_id or (("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12))
+            from .delegate import RoomAccounting
+
+            room_accounting = RoomAccounting()
+            project_error = None
+            # Project sessions can switch planes even after quota preflight.
+            # Resolve that result before committing billing and the first SSE model.
+            if project_id:
+                try:
+                    text, label, usage = self._execute_room(
+                        principal,
+                        turn.prompt,
+                        req,
+                        response_id=resp_id,
+                        room_accounting=room_accounting,
+                        project_id=project_id,
+                        cancel_event=cancel_ev,
+                        log=log,
+                    )
+                except BridgeError as exc:
+                    project_error = exc
+                    label = log["model"]
+                hdrs["x-dot-bridge-billing"] = log["billing"]
+                if log.get("fallback_from"):
+                    hdrs["x-dot-bridge-fallback-from"] = log["fallback_from"]
+                    hdrs["x-dot-bridge-fallback-reason"] = log["fallback_reason"]
+            else:
+                label = self._room_label(principal, req)
+            # Admission errors are HTTP failures. An accepted streamed turn
+            # reports its terminal outcome in the stream on both wires.
+            if project_error and not (req.stream and isinstance(project_error, _GenerationFailed)):
+                self._log_generation(
+                    log, started, status=_status_for(project_error), error_code=project_error.code, outcome="failed"
+                )
+                self._send_bridge_error(project_error, hdrs)
+                return
+            if log.get("plane") == "room":
+                hdrs["x-dot-bridge-usage"] = "estimated"
+            enc = ResponsesEncoder(resp_id, label, reasoning=False)
+            chat = ChatEncoder(resp_id, label)
+            writer = _SseWriter(self) if req.stream else None
+            status = 200
+            error_code: str | None = None
+            try:
+                if writer is not None:
+                    self._start_sse(hdrs)
+                    if req.wire == "responses":
+                        writer.emit("response.created", {"response": enc.base()})
+                        writer.emit("response.in_progress", {"response": enc.base()})
+                    ka_thread = self._start_sse_keepalive(first_delta_ev=first_ev, done_ev=done_ev, cancel_ev=cancel_ev)
+                if project_error:
+                    raise project_error
+                if not project_id:
+                    text, label, usage = self._execute_room(
+                        principal,
+                        turn.prompt,
+                        req,
+                        response_id=resp_id,
+                        room_accounting=room_accounting,
+                        project_id=None,
+                        cancel_event=cancel_ev,
+                        log=log,
+                    )
+                if cancel_ev.is_set():
+                    status, error_code = 499, "cancelled"
+                    return
+                first_ev.set()
+                enc.model = chat.model = label
+                item = turn.output(text, f"msg_{secrets.token_hex(10)}")
+                room_accounting.finish("completed" if item["type"] == "message" else "tool_pause")
+                estimated = log.get("plane") == "room" or bool(usage.get("estimated")) or not usage
+                if not usage:
+                    usage = {"input_tokens": estimate_tokens(turn.prompt), "output_tokens": estimate_tokens(text)}
+                hdrs["x-dot-bridge-usage"] = "estimated" if estimated else "reported"
+                if req.wire == "responses":
+                    if body.get("store", True):
+                        state.history.save(scope, resp_id, [*turn.items, item])
+                    enc.output.append(item)
+                    events, result = enc.completed(provider_usage(usage))
+                    if estimated:
+                        result["usage"]["estimated"] = True
+                    if writer is not None:
+                        for kind, data in output_events(item):
+                            writer.emit(kind, data)
+                        for kind, data in events:
+                            writer.emit(kind, data)
+                    else:
+                        self._send_json(200, result, hdrs)
+                else:
+                    chunks = chat.tool_call(item) if item["type"] != "message" else chat.text(text)
+                    if writer is not None:
+                        ending = chat.finish(usage, include_usage=req.include_usage)
+                        if req.include_usage and estimated:
+                            ending[-1]["usage"]["estimated"] = True
+                        for chunk in [*chunks, *ending]:
+                            self._write_sse(json.dumps(chunk))
+                        self._write_sse("[DONE]")
+                    else:
+                        result = chat.result(usage)
+                        if estimated:
+                            result["usage"]["estimated"] = True
+                        self._send_json(200, result, hdrs)
+            except OSError:
+                cancel_ev.set()
+                status, error_code = 499, "client_disconnected"
+            except BridgeError as exc:
+                error_code = exc.code
+                if writer is None:
+                    status = _status_for(exc)
+                    self._send_bridge_error(exc, hdrs)
+                    return
+                message = redact_text(str(exc))
+                try:
+                    if req.wire == "responses":
+                        events, _ = enc.failed(_client_error_code(exc.code), message)
+                        for kind, data in events:
+                            writer.emit(kind, data)
+                    else:
+                        self._write_sse(json.dumps({"error": {"message": message, "type": exc.code, "code": exc.code}}))
+                except OSError:
+                    pass
+            finally:
+                room_accounting.finish("cancelled" if cancel_ev.is_set() else "failed", error_code)
+                done_ev.set()
+                if ka_thread is not None:
+                    ka_thread.join(timeout=1.0)
+                self._log_generation(
+                    log, started, status=status, error_code=error_code, outcome="failed" if error_code else "completed"
+                )
 
         def _handle_chat_completions(self, principal: TokenPrincipal) -> None:
             ok, body = self._read_json_body()
             if not ok:
                 return
             if not isinstance(body, dict):
-                self._send_json(
-                    400, {"error": {"message": "Request body must be a JSON object", "type": "invalid_request_error"}}
-                )
+                self._send_error(400, "Request body must be a JSON object", err_code="invalid_request_error")
                 return
-            prompt = _extract_prompt_from_messages(body.get("messages"))
-            if not prompt:
-                self._send_json(
-                    400,
-                    {
-                        "error": {
-                            "message": "messages must contain at least one text message",
-                            "type": "invalid_request_error",
-                        }
-                    },
-                )
-                return
-            model = str(body.get("model") or "") or None
-            effort = (
-                str(body.get("reasoning_effort") or body.get("effort") or "")
-                or (str(body["reasoning"].get("effort") or "") if isinstance(body.get("reasoning"), dict) else "")
-                or None
-            )
-            cw_raw = body.get("model_context_window") if "model_context_window" in body else body.get("context_window")
             try:
-                context_window = parse_context_window_arg(cw_raw, field_name="context_window")
+                converted = chat_to_responses(body)
             except ValidationError as exc:
                 self._send_bridge_error(exc)
                 return
-            service_tier = str(body.get("service_tier") or "") or None
-            project_id = str(body.get("project_id") or "") or None
-            stream = bool(body.get("stream", False))
-            comp_id = f"chatcmpl-{secrets.token_hex(12)}"
-            created = int(time.time())
-
-            if not stream:
-                try:
-                    text, used_model, usage = self._execute_generation(
-                        principal,
-                        prompt,
-                        model,
-                        effort=effort,
-                        context_window=context_window,
-                        service_tier=service_tier,
-                        project_id=project_id,
-                    )
-                except BridgeError as exc:
-                    self._send_bridge_error(exc)
-                    return
-                prompt_tok = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
-                comp_tok = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
-                total_tok = int(usage.get("total_tokens") or (prompt_tok + comp_tok))
-                self._send_json(
-                    200,
-                    {
-                        "id": comp_id,
-                        "object": "chat.completion",
-                        "created": created,
-                        "model": used_model,
-                        "choices": [
-                            {
-                                "index": 0,
-                                "message": {"role": "assistant", "content": text},
-                                "finish_reason": "stop",
-                            }
-                        ],
-                        "usage": {
-                            "prompt_tokens": prompt_tok,
-                            "completion_tokens": comp_tok,
-                            "total_tokens": total_tok,
-                        },
-                    },
-                )
-                return
-
-            self._start_sse()
-            used_model_box = [model or "aeon-child"]
-            cancel_ev = threading.Event()
-            first_delta_ev = threading.Event()
-            done_ev = threading.Event()
-            ka_thread = self._start_sse_keepalive(
-                first_delta_ev=first_delta_ev,
-                done_ev=done_ev,
-                cancel_ev=cancel_ev,
-            )
-
-            def _emit_delta(delta: str) -> None:
-                if cancel_ev.is_set():
-                    return
-                first_delta_ev.set()
-                chunk = {
-                    "id": comp_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": used_model_box[0],
-                    "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": None}],
-                }
-                try:
-                    self._write_sse(json.dumps(chunk, ensure_ascii=False))
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    cancel_ev.set()
-
-            try:
-                _text, used_model, _usage = self._execute_generation(
-                    principal,
-                    prompt,
-                    model,
-                    effort=effort,
-                    context_window=context_window,
-                    service_tier=service_tier,
-                    project_id=project_id,
-                    on_delta=_emit_delta,
-                    cancel_event=cancel_ev,
-                )
-                if cancel_ev.is_set():
-                    return
-                used_model_box[0] = used_model
-                done_chunk = {
-                    "id": comp_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": used_model,
-                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                }
-                self._write_sse(json.dumps(done_chunk, ensure_ascii=False))
-                self._write_sse("[DONE]")
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                cancel_ev.set()
-            except BridgeError as exc:
-                try:
-                    self._write_sse(
-                        json.dumps({"error": {"message": redact_text(str(exc)), "type": exc.code, "code": exc.code}})
-                    )
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-            finally:
-                done_ev.set()
-                if ka_thread is not None:
-                    ka_thread.join(timeout=1.0)
+            for key in ("project_id", "stream_options", "service_tier"):
+                if key in body:
+                    converted[key] = body[key]
+            self._serve_generation(principal, converted, wire="chat")
 
         def _handle_responses(self, principal: TokenPrincipal) -> None:
             ok, body = self._read_json_body()
             if not ok:
                 return
             if not isinstance(body, dict):
-                self._send_json(
-                    400, {"error": {"message": "Request body must be a JSON object", "type": "invalid_request_error"}}
-                )
+                self._send_error(400, "Request body must be a JSON object", err_code="invalid_request_error")
                 return
-            prompt = _extract_prompt_from_responses_input(body.get("input"))
-            if not prompt:
-                self._send_json(
-                    400,
-                    {"error": {"message": "input must contain text", "type": "invalid_request_error"}},
-                )
-                return
-            model = str(body.get("model") or "") or None
-            effort = (
-                str(body.get("effort") or body.get("reasoning_effort") or "")
-                or (str(body["reasoning"].get("effort") or "") if isinstance(body.get("reasoning"), dict) else "")
-                or None
-            )
-            cw_raw = body.get("model_context_window") if "model_context_window" in body else body.get("context_window")
+            self._serve_generation(principal, body, wire="responses")
+
+    server = GatewayServer((config.host, config.port), GatewayHandler)
+    if instance:
+        server.drain_requested = activity.begin_drain
+    server.bridge = state.bridge
+    server.state = state
+    state.catalog.on_live = state.sync_local_catalog
+
+    def prime_local_catalog() -> threading.Thread | None:
+        """At start: fetch the catalog once in the background, so the managed catalog file is
+        rewritten (on_live) before the first client asks. Nothing runs unless config.toml points
+        at the managed file."""
+        pctx = dispatcher.profile_ctx
+        if not is_managed_catalog(pctx.codex_home, read_home_config(pctx.codex_home).get("model_catalog_json")):
+            return None
+
+        # A profile switch can seed the file from a previous gateway. Apply picker switches
+        # before reporting ready, even if the background refresh is slow or offline.
+        try:
+            with state.catalog_write_lock:
+                existing = read_local_catalog(local_catalog_path(pctx.codex_home))
+                if existing:
+                    models = state.advertise(existing, expose_hidden=False, home=pctx.codex_home)
+                    write_local_catalog(pctx.codex_home, models)
+        except OSError:
+            log.warning("Could not refresh the managed picker file at startup. Retrying with the live catalog.")
+
+        def run() -> None:
             try:
-                context_window = parse_context_window_arg(cw_raw, field_name="context_window")
-            except ValidationError as exc:
-                self._send_bridge_error(exc)
-                return
-            service_tier = str(body.get("service_tier") or "") or None
-            project_id = str(body.get("project_id") or "") or None
-            stream = bool(body.get("stream", False))
-            resp_id = f"resp_{secrets.token_hex(12)}"
-            item_id = f"msg_{secrets.token_hex(10)}"
-            created = int(time.time())
+                bundle = dispatcher._get_clients(pctx)
+                state.catalog.rows(bundle.backend, pctx.codex_home, state.client_version())
+            except Exception:  # noqa: BLE001 - a failed priming leaves the previous file in place
+                log.debug("catalog priming failed", exc_info=True)
 
-            if not stream:
-                try:
-                    text, used_model, usage = self._execute_generation(
-                        principal,
-                        prompt,
-                        model,
-                        effort=effort,
-                        context_window=context_window,
-                        service_tier=service_tier,
-                        project_id=project_id,
-                    )
-                except BridgeError as exc:
-                    self._send_bridge_error(exc)
-                    return
-                self._send_json(
-                    200,
-                    {
-                        "id": resp_id,
-                        "object": "response",
-                        "created_at": created,
-                        "status": "completed",
-                        "model": used_model,
-                        "output": [
-                            {
-                                "id": item_id,
-                                "type": "message",
-                                "role": "assistant",
-                                "status": "completed",
-                                "content": [{"type": "output_text", "text": text, "annotations": []}],
-                            }
-                        ],
-                        "output_text": text,
-                        "usage": usage,
-                    },
-                )
-                return
+        thread = threading.Thread(target=run, name="catalog-prime", daemon=True)
+        thread.start()
+        return thread
 
-            self._start_sse()
-            cancel_ev = threading.Event()
-            base_resp = {
-                "id": resp_id,
-                "object": "response",
-                "created_at": created,
-                "model": model or "aeon-child",
-                "status": "in_progress",
-                "output": [],
-            }
-            try:
-                self._write_sse(
-                    json.dumps({"type": "response.created", "response": base_resp}), event="response.created"
-                )
-                self._write_sse(
-                    json.dumps({"type": "response.in_progress", "response": base_resp}),
-                    event="response.in_progress",
-                )
-                item_stub = {
-                    "id": item_id,
-                    "type": "message",
-                    "role": "assistant",
-                    "status": "in_progress",
-                    "content": [],
-                }
-                self._write_sse(
-                    json.dumps({"type": "response.output_item.added", "output_index": 0, "item": item_stub}),
-                    event="response.output_item.added",
-                )
-                self._write_sse(
-                    json.dumps(
-                        {
-                            "type": "response.content_part.added",
-                            "item_id": item_id,
-                            "output_index": 0,
-                            "content_index": 0,
-                            "part": {"type": "output_text", "text": "", "annotations": []},
-                        }
-                    ),
-                    event="response.content_part.added",
-                )
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return
-
-            accumulated: list[str] = []
-            first_delta_ev = threading.Event()
-            done_ev = threading.Event()
-            ka_thread = self._start_sse_keepalive(
-                first_delta_ev=first_delta_ev,
-                done_ev=done_ev,
-                cancel_ev=cancel_ev,
-            )
-
-            def _emit_delta(delta: str) -> None:
-                if cancel_ev.is_set():
-                    return
-                first_delta_ev.set()
-                accumulated.append(delta)
-                try:
-                    self._write_sse(
-                        json.dumps(
-                            {
-                                "type": "response.output_text.delta",
-                                "item_id": item_id,
-                                "output_index": 0,
-                                "content_index": 0,
-                                "delta": delta,
-                            },
-                            ensure_ascii=False,
-                        ),
-                        event="response.output_text.delta",
-                    )
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    cancel_ev.set()
-
-            try:
-                text, used_model, usage = self._execute_generation(
-                    principal,
-                    prompt,
-                    model,
-                    effort=effort,
-                    context_window=context_window,
-                    service_tier=service_tier,
-                    project_id=project_id,
-                    on_delta=_emit_delta,
-                    cancel_event=cancel_ev,
-                )
-                if cancel_ev.is_set():
-                    return
-                final_text = "".join(accumulated) or text
-                self._write_sse(
-                    json.dumps(
-                        {
-                            "type": "response.output_text.done",
-                            "item_id": item_id,
-                            "output_index": 0,
-                            "content_index": 0,
-                            "text": final_text,
-                        },
-                        ensure_ascii=False,
-                    ),
-                    event="response.output_text.done",
-                )
-                done_part = {"type": "output_text", "text": final_text, "annotations": []}
-                self._write_sse(
-                    json.dumps(
-                        {
-                            "type": "response.content_part.done",
-                            "item_id": item_id,
-                            "output_index": 0,
-                            "content_index": 0,
-                            "part": done_part,
-                        },
-                        ensure_ascii=False,
-                    ),
-                    event="response.content_part.done",
-                )
-                done_item = {
-                    "id": item_id,
-                    "type": "message",
-                    "role": "assistant",
-                    "status": "completed",
-                    "content": [done_part],
-                }
-                self._write_sse(
-                    json.dumps(
-                        {"type": "response.output_item.done", "output_index": 0, "item": done_item},
-                        ensure_ascii=False,
-                    ),
-                    event="response.output_item.done",
-                )
-                final_resp = {
-                    "id": resp_id,
-                    "object": "response",
-                    "created_at": created,
-                    "model": used_model,
-                    "status": "completed",
-                    "output": [done_item],
-                    "output_text": final_text,
-                    "usage": usage,
-                }
-                self._write_sse(
-                    json.dumps({"type": "response.completed", "response": final_resp}, ensure_ascii=False),
-                    event="response.completed",
-                )
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                cancel_ev.set()
-            except BridgeError as exc:
-                try:
-                    self._write_sse(
-                        json.dumps(
-                            {"type": "response.failed", "error": {"message": redact_text(str(exc)), "code": exc.code}}
-                        ),
-                        event="response.failed",
-                    )
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-            finally:
-                done_ev.set()
-                if ka_thread is not None:
-                    ka_thread.join(timeout=1.0)
-
-    server = ThreadingHTTPServer((config.host, config.port), GatewayHandler)
-    server.daemon_threads = True
+    server.prime_local_catalog = prime_local_catalog
     return server

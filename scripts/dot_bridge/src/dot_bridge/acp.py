@@ -2,8 +2,9 @@
 """Opt-in Agent Client Protocol (ACP) stdio adapter (`dot_bridge acp`).
 
 Implements ACP JSON-RPC (`initialize`, `session/new`, `session/prompt`, `session/cancel`)
-and emits `session/update` streaming chunks (`agent_message_chunk`), backed directly by
-Plane 2 (`aeon_child`) or Plane 1 (Dot room) with zero browser automation.
+and emits `session/update` streaming chunks (`agent_message_chunk`), backed by Plane 1 (the Dot
+room, Dot credits; the default) or, only with `--allow-codex-credits`, Plane 2 (`aeon_child`,
+Codex credits). No browser automation.
 
 SPDX-License-Identifier: 0BSD
 """
@@ -22,6 +23,7 @@ from . import __version__
 from .analytics import AnalyticsLedger
 from .asb import AsbClient
 from .backend import DotsBackendClient
+from .credits import require_codex_credits
 from .delegate import DelegationManager
 from .errors import BridgeError, ValidationError, redact_text
 from .sessions import ProjectSessionManager, parse_context_window_arg
@@ -33,7 +35,7 @@ ACP_PROTOCOL_VERSION = 1
 @dataclass
 class AcpSession:
     session_id: str
-    mode: str = "subagent"  # subagent | room
+    mode: str = "room"  # room (Dot credits) | subagent (Codex credits, opt-in only)
     dot: str | None = None
     model: str | None = None
     effort: str | None = None
@@ -56,12 +58,19 @@ class AcpAdapter:
         profile_name: str = "default",
         ledger: AnalyticsLedger | None = None,
         sessions: ProjectSessionManager | None = None,
-        default_mode: str = "subagent",
+        default_mode: str = "room",
         default_dot: str | None = None,
         default_model: str | None = None,
         default_effort: str | None = None,
         default_context_window: int | str | None = None,
+        allow_codex_credits: bool = False,
     ) -> None:
+        if default_mode not in ("room", "subagent"):
+            raise ValidationError(f"Unsupported ACP mode {default_mode!r}; expected 'room' or 'subagent'.")
+        if default_mode == "subagent":
+            require_codex_credits(allow_codex_credits, "ACP mode 'subagent'")
+        # mode=subagent spends Codex credits: refused unless the operator opted in (credits.py).
+        self.allow_codex_credits = bool(allow_codex_credits)
         self.backend = backend
         self.asb = asb
         self.profile_name = profile_name
@@ -72,6 +81,7 @@ class AcpAdapter:
             ws_client=ws_client,
             ledger=self.ledger,
             profile_name=profile_name,
+            allow_codex_credits=self.allow_codex_credits,
         )
         self.project_sessions = sessions or ProjectSessionManager(
             backend,
@@ -80,6 +90,7 @@ class AcpAdapter:
             ws_client=ws_client,
             ledger=self.ledger,
         )
+        self.project_sessions.allow_codex_credits = self.allow_codex_credits
         self.default_mode = default_mode
         self.default_dot = default_dot
         self.default_model = default_model
@@ -141,7 +152,12 @@ class AcpAdapter:
             sid = f"sess_{secrets.token_hex(8)}"
             mode = str(params.get("mode") or self.default_mode)
             if mode not in ("subagent", "room"):
-                return _acp_error(req_id, -32602, f"Unsupported mode {mode!r}; expected 'subagent' or 'room'.")
+                return _acp_error(req_id, -32602, f"Unsupported mode {mode!r}; expected 'room' or 'subagent'.")
+            if mode == "subagent" and not self.allow_codex_credits:
+                try:
+                    require_codex_credits(False, "ACP mode 'subagent'")
+                except BridgeError as exc:
+                    return _acp_error(req_id, -32602, str(exc))
             raw_eff = params.get("effort")
             eff_val = (str(raw_eff).strip() or None) if raw_eff is not None else self.default_effort
             raw_cw = (
@@ -269,6 +285,7 @@ class AcpAdapter:
                         _emit_chunk(str(res.get("text") or ""))
                         return {"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}}
 
+                    require_codex_credits(self.allow_codex_credits, "ACP mode 'subagent'")
                     turn = self.asb.run_turn(
                         prompt_text,
                         thread_id=sess.thread_id,

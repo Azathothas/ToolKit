@@ -76,7 +76,8 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
     cancel = kwargs.get("cancel_event")
     ready = kwargs.get("on_thread_ready")
     delta = kwargs.get("on_delta")
-    thread_id = None
+    retain = kwargs.pop("retain_thread", False)
+    thread_id = kwargs.pop("thread_id", None) if retain else None
 
     def remaining():
         if cancel is not None and cancel.is_set():
@@ -185,6 +186,6 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
                 message = _json({"tool_result": {"tool": name, "error": "Tool failed"}})
             remaining()
     finally:
-        if thread_id is not None:
+        if thread_id is not None and not retain:
             with suppress(Exception):
                 client.archive_thread(thread_id)

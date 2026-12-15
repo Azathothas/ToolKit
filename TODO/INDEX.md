@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 297  open 13  blocked 0  done 284
+total 327  open 32  blocked 0  done 295
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
-| P0 | 0 | 0 | 8 | 8 |
-| P1 | 0 | 0 | 96 | 96 |
-| P2 | 6 | 0 | 141 | 147 |
+| P0 | 0 | 0 | 11 | 11 |
+| P1 | 8 | 0 | 102 | 110 |
+| P2 | 17 | 0 | 143 | 160 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **13** | **0** | **284** | **297** |
+| **all** | **32** | **0** | **295** | **327** |
 
 ---
 
@@ -127,6 +127,36 @@ total 297  open 13  blocked 0  done 284
 | TOOL-49 | P2 | M | open | `dot_bridge` has no mutation plants in `tools/repo/mutations.json` and no scrubbed SHA-256 contract fixtures (`dot_bridge doctor --contract`) | [`tooling.md`](tooling.md) |
 | TOOL-50 | P2 | M | open | `dot_bridge` lacks persistent cross-profile rest-window broker state, retry-budget damping, and `/v1/messages` plus `/healthz?deep=1` parity on `serve` | [`tooling.md`](tooling.md) |
 | TOOL-51 | P3 | S | open | `tools/check/internal/checks/secrets.go` lacks expanded credential-shape sync and a dated pin-expiry check | [`tooling.md`](tooling.md) |
+| TOOL-52 | P2 | M | done | `dot_bridge` cannot serve the full Codex model catalog as a native ChatGPT/Codex desktop provider over Dots-only quota | [`tooling.md`](tooling.md) |
+| TOOL-53 | P2 | L | done | Native Codex provider over Dots-only quota lacks Responses API tool-call bridging, per-thread context isolation, and managed `cg_profile` gateway lifecycle | [`tooling.md`](tooling.md) |
+| TOOL-54 | P1 | S | open | Protect MCP observers, inputs and project state: live observer, fanout and generation runs | [`tooling.md`](tooling.md) |
+| TOOL-55 | P1 | L | open | Recover background workers and deliver results across hosts | [`tooling.md`](tooling.md) |
+| TOOL-56 | P1 | L | open | Install and verify the bridge for Codex and both Claude tabs | [`tooling.md`](tooling.md) |
+| TOOL-57 | P1 | XL | done | dot_bridge worker plane: direct model/effort/context workers on Dot quota | [`tooling.md`](tooling.md) |
+| TOOL-58 | P2 | M | open | dot_bridge worker plane: Desktop acceptance and the remaining gaps | [`tooling.md`](tooling.md) |
+| TOOL-59 | P1 | L | done | Install a self-contained bridge with `uv tool install` | [`tooling.md`](tooling.md) |
+| TOOL-60 | P1 | L | done | Generate and check the bridge and profile references and skills | [`tooling.md`](tooling.md) |
+| TOOL-61 | P0 | L | done | Run MCP calls concurrently and drain work before gateway updates | [`tooling.md`](tooling.md) |
+| TOOL-62 | P1 | M | done | Authenticate remote MCP in fresh shells and limit default access | [`tooling.md`](tooling.md) |
+| TOOL-63 | P0 | L | done | Resolve model aliases once and protect login refresh and room retries | [`tooling.md`](tooling.md) |
+| TOOL-64 | P1 | M | done | Count usage once and retain partial measurements | [`tooling.md`](tooling.md) |
+| TOOL-65 | P1 | M | done | Preview profile setup and restrict install to the selected profile | [`tooling.md`](tooling.md) |
+| TOOL-66 | P0 | XL | done | Close the 54 wave 1 findings across the bridge and profile | [`tooling.md`](tooling.md) |
+| TOOL-67 | P1 | XL | open | Recover interrupted requests and report Dot limits accurately (RES) | [`tooling.md`](tooling.md) |
+| TOOL-68 | P2 | L | open | Support worker questions, steering and local `fleet` commands (F13) | [`tooling.md`](tooling.md) |
+| TOOL-69 | P1 | L | open | Validate multimedia and scope uploaded files (A) | [`tooling.md`](tooling.md) |
+| TOOL-70 | P1 | L | open | Carry media through worker turns and recover generated images (B) | [`tooling.md`](tooling.md) |
+| TOOL-71 | P1 | L | open | Transfer binary MCP inputs and capture managed outputs (C) | [`tooling.md`](tooling.md) |
+| TOOL-72 | P1 | L | open | Preserve media in Chat and Responses history and output (D) | [`tooling.md`](tooling.md) |
+| TOOL-73 | P2 | L | open | Translate Anthropic Messages and token counts (E) | [`tooling.md`](tooling.md) |
+| TOOL-74 | P2 | L | open | Keep conversation affinity in an opt-in Dot account pool (F) | [`tooling.md`](tooling.md) |
+| TOOL-75 | P2 | L | open | Attribute usage and hedge slow first output on request (G) | [`tooling.md`](tooling.md) |
+| TOOL-76 | P2 | M | open | Validate room tool batches and explicit attachments (H) | [`tooling.md`](tooling.md) |
+| TOOL-77 | P2 | M | open | Exercise clients offline with an echo plane (I) | [`tooling.md`](tooling.md) |
+| TOOL-78 | P2 | M | open | Report credential age and offer idle refresh (J) | [`tooling.md`](tooling.md) |
+| TOOL-79 | P2 | L | open | Integrate the media routes and verify installed references (K) | [`tooling.md`](tooling.md) |
+| TOOL-80 | P2 | M | open | Show cloud release state and preserve checkpoints before slot reuse | [`tooling.md`](tooling.md) |
+| TOOL-81 | P2 | M | open | Verify a public bridge release tag from a clean container | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

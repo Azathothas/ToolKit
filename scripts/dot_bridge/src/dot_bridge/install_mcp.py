@@ -11,51 +11,197 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import os
 import re
 import shlex
 import shutil
-import tempfile
-import time
+import subprocess
+import sys
 import tomllib
+from contextlib import ExitStack
+from functools import wraps
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import tomli_w
+from filelock import FileLock, Timeout
 
+from .catalog import (
+    ModelCatalog,
+    cached_models,
+    is_managed_catalog,
+    local_catalog_path,
+)
+from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
+from .fileio import atomic_write_bytes
 from .profiles import discover_profiles, resolve_profile
+from .registry import process as bridge_env
+from .registry import registered_path
 
 MCP_SERVER_NAME = "dot_bridge"
+DEFAULT_MODEL_PROVIDER_ID = "dot_bridge"
+DEFAULT_MODEL_PROVIDER_NAME = "Dot Bridge"
+DEFAULT_MODEL_PROVIDER_ENV_KEY = "DOT_BRIDGE_HTTP_TOKEN"
+# The gateway's usage route, relative to base_url (".../v1"). Codex calls it for account/rateLimits/read
+# when the provider authenticates with its own token (it refuses usage_url otherwise).
+USAGE_ROUTE = "/codex/usage"
 DEFAULT_TOOL_TIMEOUT_SEC = 300
 DEFAULT_STARTUP_TIMEOUT_SEC = 30
+SHIM_MODE = 0o755
 
-_TABLE_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+_TABLE_HEADER_RE = re.compile(r"^\s*\[\[?([^\]]+)\]\]?\s*(?:#.*)?$")
+_TOP_MODEL_PROVIDER_RE = re.compile(r"""^\s*(?:model_provider|'model_provider'|"model_provider")\s*=""")
+_PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _CMD_UNSAFE_RE = re.compile(r'["%\r\n\x00-\x1f]')
 
 
 def project_root() -> Path:
-    """Return the scripts/dot_bridge checkout root."""
-    return Path(__file__).resolve().parents[2]
+    """Directory of the public command, including the editable developer case."""
+    return Path(launcher_command()).parent
 
 
 def launcher_command(*, root: Path | None = None, platform_name: str | None = None) -> str:
     """Return the platform-appropriate launcher path for config.toml."""
-    base = (root or project_root()).resolve()
+    if root is None and not CHECKOUT:
+        return str(installed_command())
+    base = (root or Path(CHECKOUT["root"])).resolve()
     plat = platform_name or os.name
     if plat == "nt":
         return str(base / "dot_bridge.cmd")
     return str(base / "dot_bridge")
 
 
+def probe_spec(info: dict[str, Any]) -> dict[str, Any]:
+    """Compare the negotiated tool stamp with the checkout without echoing arbitrary server data."""
+    from .agent_spec import skill_stamp
+
+    version = info.get("server_version")
+    stamp = version.partition("+")[2] if isinstance(version, str) else ""
+    server = stamp if re.fullmatch("[0-9a-f]{12}", stamp) else None
+    local = skill_stamp()
+    return {
+        "server_spec": server,
+        "skill_spec": local,
+        "skill_matches_server": server == local if server and local else None,
+    }
+
+
+def _configured_tool_set(args: list[str], default: str) -> str:
+    """Read both argparse spellings. The last explicit choice wins."""
+    words = iter(args)
+    for word in words:
+        key, sep, value = word.partition("=")
+        if key == "--tool-set":
+            default = value if sep else next(words, "")
+            if default not in ("agents", "full"):
+                raise ValidationError("Expected --tool-set agents or full.")
+    return default
+
+
+def inspect_server(entry: dict[str, Any], home: Path, *, probe: bool = False) -> dict[str, Any]:
+    """Distinguish configuration, executable discovery and a real protocol handshake."""
+    command = entry.get("command")
+    args = entry.get("args")
+    resolved = shutil.which(command) if isinstance(command, str) and command else None
+    status = {
+        "command": command,
+        "command_resolves": bool(resolved),
+        "reachable": None if resolved else False,
+        "repair": "dot_bridge install-mcp",
+        # The server's Codex-credit opt-in (credits.py); doctor reports where it is enabled.
+        "allow_codex_credits": isinstance(args, list) and "--allow-codex-credits" in args,
+    }
+    from .asb import known_efforts
+
+    effort = None
+    if (
+        isinstance(args, list)
+        and len(args) >= 2
+        and args[-2] == "--default-effort"
+        and isinstance(args[-1], str)
+        and args[-1] in known_efforts()
+    ):
+        effort = args[-1]
+    options = args if isinstance(args, list) and all(isinstance(a, str) for a in args) else []
+    tool_set = _configured_tool_set(options, "agents")
+    status["tool_set"] = tool_set
+    expected = build_mcp_server_entry(home, tool_set=tool_set, default_effort=effort)
+    direct_command = options[:3] == ["-P", "-m", "dot_bridge"]
+    expected_command = sys.executable if direct_command else expected["command"]
+    status["different_install"] = bool(command and Path(str(command)) != Path(expected_command))
+    status["pinned_home"] = bool(
+        isinstance(args, list) and (args[:2] == expected["args"][:2] or args[3:5] == expected["args"][:2])
+    )
+    if not resolved or not probe:
+        return status
+    # Only probe one of our own complete argv patterns. Never run arbitrary commands from config.
+    patterns = [expected["args"]]
+    if tool_set == "agents":
+        # Pre-migration launchers use the same default. Never admit other flags to a probe.
+        patterns.append(expected["args"][:3] + expected["args"][5:])
+    launcher = Path(resolved).resolve() == Path(expected["command"]).resolve() and args in patterns
+    direct = Path(resolved).resolve() == Path(sys.executable).resolve() and args in [
+        ["-P", "-m", "dot_bridge", *pattern] for pattern in patterns
+    ]
+    if not (launcher or direct):
+        status["probe_skipped"] = "Only the pinned bridge launcher can be probed."
+        return status
+    messages = [
+        {
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "clientInfo": {"name": "bridge-doctor", "version": "1"},
+                "capabilities": {},
+            },
+        },
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/list"},
+    ]
+    payload = "".join(json.dumps({"jsonrpc": "2.0", **msg}) + "\n" for msg in messages)
+    try:
+        proc = subprocess.run(
+            [resolved, *args],
+            input=payload,
+            capture_output=True,
+            timeout=DEFAULT_STARTUP_TIMEOUT_SEC,
+            encoding="utf-8",
+            env={**bridge_env.copy(), "CODEX_HOME": str(home)},
+            check=True,
+        )
+        replies = [json.loads(line) for line in proc.stdout.splitlines()]
+        init, listing = replies
+        tools = listing["result"]["tools"]
+        status["reachable"] = bool(
+            init["id"] == 1
+            and init["result"]["protocolVersion"]
+            and listing["id"] == 2
+            and tools
+            and all(tool["name"] for tool in tools)
+        )
+        status["tool_count"] = len(tools)
+        status.update(probe_spec(init["result"].get("serverInfo") or {}))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        status["reachable"] = False
+    return status
+
+
 def build_mcp_server_entry(
     codex_home: Path,
     *,
     command: str | None = None,
+    tool_set: str = "agents",
+    default_effort: str | None = None,
     allow_cross_profile: bool = False,
     allow_direct_refresh: bool = False,
     tool_timeout_sec: int = DEFAULT_TOOL_TIMEOUT_SEC,
     startup_timeout_sec: int = DEFAULT_STARTUP_TIMEOUT_SEC,
+    required: bool = True,
 ) -> dict[str, Any]:
     cmd = command or launcher_command()
     args = ["--codex-home", str(codex_home.resolve())]
@@ -64,48 +210,52 @@ def build_mcp_server_entry(
     if allow_direct_refresh:
         args.append("--allow-direct-refresh")
     args.append("mcp")
+    if tool_set not in ("agents", "full"):
+        raise ValidationError("Expected tool_set agents or full.")
+    args.extend(["--tool-set", tool_set])
+    if default_effort is not None:
+        from .asb import _validate_effort
+
+        args.extend(["--default-effort", _validate_effort(default_effort)])
     return {
         "command": cmd,
         "args": args,
-        "env_vars": ["CODEX_HOME"],
+        # Codex filters the launcher environment. Keep explicit uv interpreter
+        # locations and offline mode, without forwarding index credentials.
+        "env_vars": ["CODEX_HOME", *(key for key in ("UV_PYTHON_INSTALL_DIR", "UV_OFFLINE") if key in bridge_env)],
+        "required": required,
         "tool_timeout_sec": int(tool_timeout_sec),
         "startup_timeout_sec": int(startup_timeout_sec),
     }
 
 
-def _replace_with_retry(src: Path, dst: Path) -> None:
-    last_err: OSError | None = None
-    for attempt in range(1, 12):
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as exc:
-            last_err = exc
-            time.sleep(0.05 * attempt)
-    if last_err is not None:
-        raise last_err
+def _atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
+    atomic_write_bytes(path, data, mode=mode)
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        _replace_with_retry(tmp_path, path)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+def _atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
+    atomic_write_bytes(path, text.encode("utf-8"), mode=mode)
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    _atomic_write_bytes(path, text.encode("utf-8"))
+def _dominant_newline(text: str) -> str:
+    """The newline most of the file uses, so an inserted block matches its neighbours."""
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf and crlf * 2 >= text.count("\n") else "\n"
+
+
+def _read_config_text(path: Path) -> tuple[str, bool]:
+    """(text exactly as stored, had a UTF-8 BOM). No newline translation, unlike read_text."""
+    raw = path.read_bytes()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    return raw[3 if bom else 0 :].decode("utf-8"), bom
+
+
+def _write_config_text(path: Path, text: str, *, bom: bool) -> None:
+    _atomic_write_bytes(path, (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
+
+
+def _with_newline(block: str, newline: str) -> str:
+    return block.replace("\r\n", "\n").replace("\n", newline) if newline != "\n" else block
 
 
 def _backup_file(path: Path) -> Path | None:
@@ -121,9 +271,22 @@ def _backup_file(path: Path) -> Path | None:
     return backup
 
 
-def _header_matches_dot_bridge(header_inner: str) -> bool:
-    normalized = ".".join(part.strip().strip('"').strip("'") for part in header_inner.split("."))
-    return normalized == f"mcp_servers.{MCP_SERVER_NAME}" or normalized.startswith(f"mcp_servers.{MCP_SERVER_NAME}.")
+def _matches_header(header: str, table: str, name: str) -> bool:
+    try:
+        parsed = tomllib.loads(f"[{header}]")
+    except tomllib.TOMLDecodeError:
+        return False
+    return name in parsed.get(table, {})
+
+
+def _verified_splice(candidate: str, expected: dict[str, Any], original: str) -> str:
+    # A header-like line inside a multiline string can fool a line-based splice.
+    try:
+        if tomllib.loads(candidate) == expected:
+            return candidate
+    except tomllib.TOMLDecodeError:
+        pass
+    return _with_newline(tomli_w.dumps(expected), _dominant_newline(original))
 
 
 def _render_dot_bridge_section(entry: dict[str, Any]) -> str:
@@ -136,12 +299,13 @@ def _splice_toml_section(original_text: str, *, entry: dict[str, Any] | None) ->
     new_lines: list[str] = []
     skip = False
     replaced = False
-    section_block = _render_dot_bridge_section(entry) if entry is not None else ""
+    nl = _dominant_newline(original_text)
+    section_block = _with_newline(_render_dot_bridge_section(entry), nl) if entry is not None else ""
 
     for line in lines:
         m = _TABLE_HEADER_RE.match(line)
         if m:
-            if _header_matches_dot_bridge(m.group(1)):
+            if _matches_header(m.group(1), "mcp_servers", MCP_SERVER_NAME):
                 if not replaced and entry is not None:
                     new_lines.append(section_block)
                     replaced = True
@@ -153,18 +317,137 @@ def _splice_toml_section(original_text: str, *, entry: dict[str, Any] | None) ->
 
     if entry is not None and not replaced:
         if new_lines and not new_lines[-1].endswith("\n"):
-            new_lines[-1] = new_lines[-1] + "\n"
+            new_lines[-1] = new_lines[-1] + nl
         if new_lines and new_lines[-1].strip() != "":
-            new_lines.append("\n")
+            new_lines.append(nl)
         new_lines.append(section_block)
 
     return "".join(new_lines)
 
 
+def launcher_directory(command: Any) -> Path | None:
+    """Recognize checkout launchers even after the previous checkout disappeared."""
+    if isinstance(command, str):
+        path = Path(command)
+        names = ("dot_bridge.cmd", "dot_bridge", "dot_bridge.ps1", "dot_bridge.exe")
+        if path.is_absolute() and path.name.lower() in names:
+            return path.parent
+    return None
+
+
+def _bridge_arguments(current: dict[str, Any]) -> tuple[list[str], int]:
+    """Recognize the old Python form and native bridge commands without executing either."""
+    import argparse
+
+    from .cli import _make_global_parent
+
+    if not isinstance(current, dict) or "url" in current:
+        raise ValidationError("The dot_bridge MCP entry is not a local launcher.")
+    args = current.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ValidationError("Expected a list of arguments for dot_bridge MCP.")
+    command = current.get("command")
+    refusal = "Another command owns this MCP entry. Review config.toml."
+    native = launcher_directory(command) or command in ("dot_bridge", "dot_bridge.cmd", "dot_bridge.exe")
+    if native and not args:
+        return [], 0
+    # Older policy-only tables left the command to setup.
+    if args[:3] == ["-P", "-m", "dot_bridge"]:
+        if command is not None and not (
+            isinstance(command, str) and re.fullmatch(r"python(?:3(?:[.]\d+)?)?(?:[.]exe)?", Path(command).name, re.I)
+        ):
+            raise ValidationError(refusal)
+        args = args[3:]
+    elif command is not None and not native:
+        raise ValidationError(refusal)
+
+    # A path, profile or argument to another subcommand can also be named "mcp".
+    parser = _make_global_parent(suppress_defaults=True)
+    parser.allow_abbrev = False
+    parser.exit_on_error = False
+    parser.add_argument("remaining", nargs=argparse.REMAINDER)
+    try:
+        parsed, unknown = parser.parse_known_args(args)
+    except argparse.ArgumentError as exc:
+        raise ValidationError(refusal) from exc
+    if unknown or parsed.remaining[:1] != ["mcp"]:
+        raise ValidationError(refusal)
+    return args, len(args) - len(parsed.remaining)
+
+
+def _merge_mcp_entry(current: dict[str, Any], desired: dict[str, Any]) -> dict[str, Any]:
+    """Refresh the pinned launcher and effort without resetting user policy or tool options."""
+    args, command_index = _bridge_arguments(current)
+    if "env_vars" in current:
+        names = current["env_vars"]
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise ValidationError("Expected a list of environment names for dot_bridge MCP.")
+        current = {**current, "env_vars": list(dict.fromkeys([*names, *desired["env_vars"]]))}
+    cwd = current.get("cwd")
+    if isinstance(cwd, str):
+        previous = launcher_directory(current.get("command"))
+        destination = launcher_directory(desired["command"])
+        if destination and previous != destination and Path(cwd) == previous:
+            current = {**current, "cwd": str(destination)}
+    if not args:
+        return {**desired, **current, "command": desired["command"], "args": desired["args"]}
+    defaults = desired["args"]
+    selection = defaults.index("--tool-set")
+    tool_set = _configured_tool_set(args, defaults[selection + 1])
+    replaced = {"--codex-home", "--profile", "--tool-set"}
+    if "--default-effort" in defaults:
+        replaced.add("--default-effort")
+    options = []
+    words = enumerate(args)
+    for index, word in words:
+        if index == command_index:
+            options.extend(["mcp", "--tool-set", tool_set])
+            continue
+        key, sep, _ = word.partition("=")
+        if key in replaced:
+            if not sep:
+                next(words, None)
+        else:
+            options.append(word)
+    return {
+        **desired,
+        **current,
+        "command": desired["command"],
+        "args": [*defaults[:2], *options, *defaults[selection + 2 :]],
+    }
+
+
+def config_lock(home: Path) -> FileLock:
+    from .analytics import _ensure_private_dir
+
+    root = home.expanduser().resolve() / ".dot_bridge"
+    _ensure_private_dir(root)
+    # setup, use and catalog fill nest the same per-thread reentrant lock.
+    return FileLock(root / "setup.lock", timeout=10, is_singleton=True)
+
+
+def config_writer(fn):
+    @wraps(fn)
+    def locked(*args, **kwargs):
+        if kwargs.get("dry_run"):
+            return fn(*args, **kwargs)
+        home = args[0] if args else kwargs["codex_home"]
+        with config_lock(home):
+            return fn(*args, **kwargs)
+
+    return locked
+
+
+@config_writer
 def update_codex_config(
     codex_home: Path,
     *,
     command: str | None = None,
+    tool_set: str = "agents",
+    default_effort: str | None = None,
+    preserve_settings: bool = False,
+    bootstrap: bool = False,
+    required: bool | None = None,
     allow_cross_profile: bool = False,
     allow_direct_refresh: bool = False,
     tool_timeout_sec: int = DEFAULT_TOOL_TIMEOUT_SEC,
@@ -174,85 +457,121 @@ def update_codex_config(
 ) -> dict[str, Any]:
     """Safely update `$CODEX_HOME/config.toml` preserving comments with backup + atomic replace."""
     resolved_home = codex_home.expanduser().resolve()
-    config_path = resolved_home / "config.toml"
+    config_path = registered_path(resolved_home, "H/config.toml")
+    if bootstrap and config_path.is_symlink():
+        raise ValidationError("Review linked config.toml before running setup.")
     existed = config_path.is_file()
     original_text = ""
+    bom = False
     data: dict[str, Any] = {}
     if existed:
         try:
-            original_text = config_path.read_text(encoding="utf-8-sig")
+            original_text, bom = _read_config_text(config_path)
             data = tomllib.loads(original_text)
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise ValidationError(f"Could not parse {config_path}: {exc}") from exc
 
     servers = data.get("mcp_servers")
     if servers is not None and not isinstance(servers, dict):
         raise ValidationError(f"Expected [mcp_servers] table in {config_path}, found {type(servers).__name__}.")
     servers_dict = servers if isinstance(servers, dict) else {}
+    current = servers_dict.get(MCP_SERVER_NAME)
+    previous = launcher_directory(current.get("command")) if isinstance(current, dict) else None
+    if bootstrap and uninstall and MCP_SERVER_NAME in servers_dict:
+        args, _ = _bridge_arguments(current)
+        if not previous or not args or Path(current["command"]) != Path(launcher_command()):
+            raise ValidationError("This MCP entry belongs to another installation. Review config.toml.")
 
     if uninstall:
         existed_entry = MCP_SERVER_NAME in servers_dict
         changed = existed_entry
         desired: dict[str, Any] | None = None
     else:
+        # Short Codex turns can omit optional servers that are still starting.
+        was_required = current.get("required", True) if isinstance(current, dict) else True
         desired = build_mcp_server_entry(
             resolved_home,
+            required=was_required if required is None else required,
             command=command,
+            tool_set=tool_set,
+            default_effort=default_effort,
             allow_cross_profile=allow_cross_profile,
             allow_direct_refresh=allow_direct_refresh,
             tool_timeout_sec=tool_timeout_sec,
             startup_timeout_sec=startup_timeout_sec,
         )
-        changed = servers_dict.get(MCP_SERVER_NAME) != desired
+        if (preserve_settings or bootstrap) and current is not None:
+            desired = _merge_mcp_entry(current, desired)
+            if required is not None:
+                desired["required"] = required
+        elif isinstance(current, dict) and "env" in current:
+            # Explicit installs replace CLI options, but the local environment
+            # belongs to the user. Only carry it forward from a bridge entry.
+            _bridge_arguments(current)
+            desired["env"] = current["env"]
+        changed = current != desired
 
+    mcp_changed = changed
+    provider = None
+    if (preserve_settings or bootstrap) and not uninstall and data.get("model_provider") == DEFAULT_MODEL_PROVIDER_ID:
+        provider = migrated_provider(data, resolved_home)
+        changed |= provider is not None
     rendered = original_text
     if changed:
+        if bootstrap and re.search(r"""(?im)(?:token|api[_-]?key|password|authorization)["']?\s*=""", original_text):
+            raise ValidationError("Review possible inline credentials before allowing config backups.")
         # First try comment-preserving section splice; verify round-trip parses to exact expected state.
         candidate = _splice_toml_section(original_text, entry=desired)
-        try:
-            parsed_candidate = tomllib.loads(candidate)
-            cand_servers = parsed_candidate.get("mcp_servers")
-            cand_entry = cand_servers.get(MCP_SERVER_NAME) if isinstance(cand_servers, dict) else None
-            if (uninstall and cand_entry is None) or (not uninstall and cand_entry == desired):
-                rendered = candidate
-            else:
-                raise ValueError("Spliced TOML did not match desired entry")
-        except (ValueError, tomllib.TOMLDecodeError):
-            # Fallback for inline-table `[mcp_servers]` definitions: serialize whole document.
-            updated_doc = dict(data)
-            updated_servers = dict(servers_dict)
-            if uninstall:
-                updated_servers.pop(MCP_SERVER_NAME, None)
-            else:
-                assert desired is not None
-                updated_servers[MCP_SERVER_NAME] = desired
-            updated_doc["mcp_servers"] = updated_servers
-            rendered = tomli_w.dumps(updated_doc)
-            tomllib.loads(rendered)
+        updated_servers = dict(servers_dict)
+        if uninstall:
+            del updated_servers[MCP_SERVER_NAME]
+        else:
+            updated_servers[MCP_SERVER_NAME] = desired
+        expected = dict(data)
+        if updated_servers:
+            expected["mcp_servers"] = updated_servers
+        else:
+            expected.pop("mcp_servers", None)
+        if provider is not None:
+            expected["model_providers"] = {**data["model_providers"], DEFAULT_MODEL_PROVIDER_ID: provider}
+            candidate = _splice_provider_toml(
+                candidate, provider_id=DEFAULT_MODEL_PROVIDER_ID, entry=provider, set_default=False, clear_default=False
+            )
+        rendered = _verified_splice(candidate, expected, original_text)
 
     backup_path: Path | None = None
     if changed and not dry_run:
         backup_path = _backup_file(config_path)
-        _atomic_write_text(config_path, rendered)
+        _write_config_text(config_path, rendered, bom=bom)
 
+    switching = None
+    if desired and previous and Path(current["command"]) != Path(desired["command"]):
+        switching = f"Switching MCP from {current['command']} to {desired['command']}"
     return {
         "codex_home": str(resolved_home),
         "config_path": str(config_path),
+        "switching": switching,
+        "mcp_changed": mcp_changed,
+        "provider_changed": provider is not None,
+        "status": "no change" if not changed else "would update" if dry_run else "updated",
         "changed": changed,
         "dry_run": dry_run,
         "action": "uninstall" if uninstall else "install",
         "backup_path": str(backup_path) if backup_path else None,
-        "entry": None if uninstall else desired,
+        "entry": None if uninstall or preserve_settings else {k: v for k, v in desired.items() if k != "env"},
     }
 
 
 def install_mcp_for_targets(
     *,
+    required: bool | None = None,
     codex_home: Path | None = None,
     profile_name: str | None = None,
     all_profiles: bool = False,
     config_path: Path | None = None,
     command: str | None = None,
+    tool_set: str = "agents",
+    default_effort: str | None = None,
     allow_cross_profile: bool = False,
     allow_direct_refresh: bool = False,
     uninstall: bool = False,
@@ -284,15 +603,276 @@ def install_mcp_for_targets(
     for name, home in targets:
         res = update_codex_config(
             home,
+            required=required,
             command=command,
+            tool_set=tool_set,
+            default_effort=default_effort,
             allow_cross_profile=allow_cross_profile,
             allow_direct_refresh=allow_direct_refresh,
             uninstall=uninstall,
             dry_run=dry_run,
         )
+        if not uninstall:
+            from .documentation import refresh
+
+            res["documents"] = refresh(home, preview=dry_run)
         res["profile"] = name
         results.append(res)
     return results
+
+
+def managed_auth(home: Path) -> dict[str, Any]:
+    """Codex invokes this command for the current bearer, including after rotation."""
+    return {
+        "command": launcher_command(),
+        "args": ["--codex-home", str(home.resolve()), "gateway", "token"],
+        "timeout_ms": 45000,
+        "refresh_interval_ms": 1000,
+        "cwd": str(project_root()),
+    }
+
+
+def _custom_credentials(entry: dict[str, Any]) -> bool:
+    if entry.get("experimental_bearer_token") or entry.get("env_key") not in (None, DEFAULT_MODEL_PROVIDER_ENV_KEY):
+        return True
+    if "auth" not in entry:
+        return False
+    # Recognize a prior checkout's managed command so setup can repin it.
+    auth = entry["auth"]
+    args = auth.get("args") if isinstance(auth, dict) else None
+    return not (
+        isinstance(args, list)
+        and len(args) == 4
+        and args[0] == "--codex-home"
+        and args[-2:] == ["gateway", "token"]
+        and launcher_directory(auth.get("command")) is not None
+    )
+
+
+def _repinned_auth(entry: dict[str, Any], home: Path) -> dict[str, Any] | None:
+    if "auth" not in entry or entry.get("requires_openai_auth") or _custom_credentials(entry):
+        return None
+    auth = entry["auth"]
+    if auth["args"] != managed_auth(home)["args"]:
+        return None
+    updated = dict(auth, command=launcher_command())
+    if isinstance(auth.get("cwd"), str) and Path(auth["cwd"]) == launcher_directory(auth["command"]):
+        updated["cwd"] = str(project_root())
+    return updated
+
+
+def migrated_provider(config: dict[str, Any], home: Path) -> dict[str, Any] | None:
+    """Move only a managed command for this home, leaving routing and credential choices intact."""
+    from .desktop import _provider_entry
+
+    entry = _provider_entry(config)
+    updated = _repinned_auth(entry, home)
+    if updated is None or updated == entry["auth"]:
+        return None
+    return dict(entry, auth=updated)
+
+
+def _setup_local(
+    home: Path, port: int | None, effort: str, max_models: bool, dry_run: bool, tool_set: str
+) -> dict[str, Any]:
+    from .desktop import _switch_backend, backend_state, read_config_strict, use_backend
+    from .documentation import refresh
+    from .gateway import managed_owner
+
+    config = read_config_strict(home)
+    options = dict(tool_set=tool_set, default_effort=effort, preserve_settings=True)
+    mcp = update_codex_config(home, dry_run=True, **options)
+    state = backend_state(home, config)
+    # An explicit switch to OpenAI wins even when the profile retains its gateway.
+    dots = port is not None and config.get("model_provider", DEFAULT_MODEL_PROVIDER_ID) == DEFAULT_MODEL_PROVIDER_ID
+    changes = []
+    notices = []
+    catalog_pending = False
+    signed = False
+    if dots:
+        entry = config.get("model_providers", {}).get(DEFAULT_MODEL_PROVIDER_ID, {})
+        if _custom_credentials(entry) or ("auth" in entry and _repinned_auth(entry, home) is None):
+            raise ValidationError("This provider uses custom credentials. Check the gateway settings before setup.")
+        signed = entry.get("requires_openai_auth", False)
+        # A preview validates the future provider without moving an existing listener.
+        # Only guarded gateway configure can migrate it. Apply always checks the live port.
+        owner = managed_owner(home) if dry_run else None
+        moving = owner and owner["running"] and owner["port"] != port
+        configure = _switch_backend if moving else use_backend
+        if moving:
+            notices.append("Use cg_profile install to verify gateway ownership and move the listener.")
+        result = configure(
+            home, "dots", signed_in=signed, port=port, dry_run=dry_run, gateway_fetch=None, max_models=max_models
+        )
+        if result["changed"]:
+            changes.append("provider/catalog")
+        if result.get("gateway_restart_required"):
+            notices.append("Restart this profile's gateway to apply the picker settings.")
+        catalog = result["changes"][0]["local_catalog"]
+        catalog_pending = catalog["models"] is None and state["local_catalog"] != "user"
+        if state["local_catalog"] == "user":
+            notices.append("Kept your catalog. Its contents determine the picker entries.")
+    elif state["backend"] == "dots":
+        notices.append("No managed gateway port. Kept the existing provider.")
+    if not dry_run:
+        mcp = update_codex_config(home, **options)
+    if mcp["mcp_changed"]:
+        changes.append("MCP")
+    if mcp["provider_changed"] and not dots:
+        changes.append("provider auth")
+    if mcp["switching"]:
+        notices.append(mcp["switching"])
+    docs = refresh(home, preview=dry_run)
+    for key, item in docs.items():
+        if item["problem"]:
+            notices.append(f"{key}: {item['problem']}. Review the file and reconnect after repair.")
+        if item["action"] != "none":
+            label = "skill" if key.startswith("skills/") else key
+            if label not in changes:
+                changes.append(label)
+    return {
+        "changed": bool(changes),
+        "status": "no change" if not changes else "would update" if dry_run else "updated",
+        "changes": changes,
+        "dry_run": dry_run,
+        "notices": notices,
+        "backend": "dots" if dots else state["backend"],
+        "signed_in": signed,
+        "exposeMaxModels": dots and max_models,
+        "catalog_pending": catalog_pending,
+    }
+
+
+def _fill_catalog(home: Path, auth: Any, port: int, max_models: bool) -> None:
+    from .backend import DotsBackendClient
+    from .catalog import catalog_url_exposes_hidden, read_home_config
+    from .gateway import advertise_options
+
+    with DotsBackendClient(auth) as backend:
+        rows = backend.get_wham_models().get("models")
+    if not rows:
+        raise ValidationError("No model catalog available.")
+    with config_lock(home):
+        config = read_home_config(home)
+        entry = config.get("model_providers", {}).get(DEFAULT_MODEL_PROVIDER_ID, {})
+        if (
+            config.get("model_provider") != DEFAULT_MODEL_PROVIDER_ID
+            or ("model_catalog_json" in config and not is_managed_catalog(home, config["model_catalog_json"]))
+            or _custom_credentials(entry)
+            or entry.get("base_url") != f"http://127.0.0.1:{port}/v1"
+        ):
+            return
+        hidden = catalog_url_exposes_hidden(entry)
+        options = advertise_options(home)
+        options["max_aliases"] = options["max_aliases"] and max_models
+        models = ModelCatalog.advertise(rows, expose_hidden=hidden, home=home, **options)
+        update_codex_provider_config(
+            home,
+            base_url=entry["base_url"],
+            name=entry["name"],
+            requires_openai_auth=entry["requires_openai_auth"],
+            supports_websockets=entry.get("supports_websockets", False),
+            expose_hidden_models=hidden,
+            catalog_models=models,
+            local_catalog=True,
+        )
+
+
+def _prepare_cloud(home: Path, auth: Any) -> None:
+    from .asb import AsbClient
+    from .cloud_worker_env import ensure_config
+    from .errors import BridgeError
+
+    with AsbClient(auth) as asb:
+        failed = []
+        for offline in (True, False):
+            try:
+                ensure_config(asb, home, offline=offline)
+            except (BridgeError, OSError):
+                failed.append("offline" if offline else "managed")
+        if failed:
+            raise ValidationError(f"Cloud setup incomplete for {', '.join(failed)}.")
+
+
+def _account_setup(home: Path, port: int | None, max_models: bool, *, background: bool, catalog_pending: bool) -> str:
+    from .auth import AuthManager, load_auth_file
+    from .errors import AuthError
+    from .gateway import _spawn_child, child_env
+
+    try:
+        account = load_auth_file(home).account_id
+    except AuthError:
+        return "Sign in first. Cloud setup will retry at launch or on first use."
+    root = home / ".dot_bridge"
+    stamp = root / "setup-cloud.json"
+    key = hashlib.sha256(account.encode()).hexdigest()
+    try:
+        last = json.loads(stamp.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        last = None
+    current = isinstance(last, dict) and last.get("account") == key
+    ready = current and last.get("ready") is True and not (root / "cloud-snapshot.pending").exists()
+    if ready:
+        ready = dt.datetime.now(dt.UTC).timestamp() - stamp.stat().st_mtime < 86400
+    if ready and not catalog_pending:
+        return ""
+    if not background:
+        argv = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(home), "setup-profile", "--background"]
+        if catalog_pending and port:
+            argv += ["--port", str(port)]
+        if not max_models:
+            argv.append("--no-max-models")
+        _spawn_child(argv, subprocess.DEVNULL, child_env(home, None))
+        prefix = "Previous setup incomplete. Retrying" if current and not last.get("ready") else "Checking"
+        return f"{prefix} cloud prerequisites{' and the model catalog' if catalog_pending else ''} in the background."
+    auth = AuthManager(home)
+    try:
+        if port and catalog_pending:
+            _fill_catalog(home, auth, port, max_models)
+    finally:
+        if not ready:
+            _atomic_write_text(stamp, json.dumps({"account": key, "ready": False}))
+            _prepare_cloud(home, auth)
+            _atomic_write_text(stamp, json.dumps({"account": key, "ready": True}))
+    return ""
+
+
+def setup_profile(
+    home: Path,
+    *,
+    tool_set: str = "agents",
+    port: int | None = None,
+    effort: str = "xhigh",
+    max_models: bool = True,
+    dry_run: bool = False,
+    background: bool = False,
+) -> dict[str, Any]:
+    """Serialize short local changes separately from the account's network work."""
+    from .analytics import _ensure_private_dir
+
+    home = home.expanduser().resolve()
+    if port is not None and not 1024 <= port <= 65535:
+        raise ValidationError("Expected a gateway port between 1024 and 65535.")
+    if dry_run:
+        return _setup_local(home, port, effort, max_models, True, tool_set)
+    if not background:
+        # Refuse foreign commands even before creating the setup directory or lock.
+        update_codex_config(home, tool_set=tool_set, default_effort=effort, preserve_settings=True, dry_run=True)
+    root = home / ".dot_bridge"
+    _ensure_private_dir(root)
+    if background:
+        try:
+            with FileLock(root / "setup-cloud.lock", timeout=0):
+                _account_setup(home, port, max_models, background=True, catalog_pending=bool(port))
+        except Timeout:
+            return {"busy": True}
+        return {"busy": False}
+    with config_lock(home):
+        result = _setup_local(home, port, effort, max_models, False, tool_set)
+        notice = _account_setup(home, port, max_models, background=False, catalog_pending=result["catalog_pending"])
+        if notice:
+            result["notices"].append(notice)
+        return result
 
 
 def install_launchers(
@@ -305,9 +885,14 @@ def install_launchers(
     src_root = (root or project_root()).resolve()
     target_dir = Path(dest_dir).expanduser().resolve() if dest_dir else (Path.home() / "bin").resolve()
 
+    if target_dir == src_root or (target_dir.exists() and target_dir.samefile(src_root)):
+        raise ValidationError("Choose a launcher destination outside the source directory.")
+
     sh_src = src_root / "dot_bridge"
     cmd_src = src_root / "dot_bridge.cmd"
     ps1_src = src_root / "dot_bridge.ps1"
+    if root is None and not CHECKOUT:
+        sh_src = cmd_src = ps1_src = installed_command()
 
     cmd_str = str(cmd_src)
     if _CMD_UNSAFE_RE.search(cmd_str):
@@ -315,7 +900,11 @@ def install_launchers(
             f"Checkout path contains characters unsafe for cmd.exe shims (quotes, %, or control chars): {cmd_str}"
         )
 
-    sh_shim = f'#!/bin/sh\nexec {shlex.quote(str(sh_src))} "$@"\n'
+    # `sh <launcher>` rather than exec-ing it: a checkout whose launcher lost its x bit
+    # (an archive, a copy, a core.fileMode=false clone) still runs. The shim itself is
+    # written 0755 before it appears under its name.
+    interpreter = "/bin/sh " if root is not None or CHECKOUT else ""
+    sh_shim = f'#!/bin/sh\nexec {interpreter}{shlex.quote(str(sh_src))} "$@"\n'
 
     # Non-ASCII cmd path switches code page to UTF-8 so cmd.exe resolves Unicode paths reliably.
     if cmd_str.isascii():
@@ -332,28 +921,28 @@ def install_launchers(
     if not dry_run:
         target_dir.mkdir(parents=True, exist_ok=True)
 
-    sh_dst = target_dir / "dot_bridge"
-    if not dry_run:
-        _atomic_write_text(sh_dst, sh_shim)
-        if os.name != "nt":
-            try:
-                os.chmod(sh_dst, 0o755)
-            except OSError:
-                pass
-    installed.append(str(sh_dst))
+    changed = False
 
-    cmd_dst = target_dir / "dot_bridge.cmd"
-    if not dry_run:
-        _atomic_write_bytes(cmd_dst, cmd_bytes)
-    installed.append(str(cmd_dst))
+    def install(name: str, content: bytes, mode: int | None = None) -> None:
+        nonlocal changed
+        path = target_dir / name
+        installed.append(str(path))
+        if (
+            path.is_file()
+            and path.read_bytes() == content
+            and (mode is None or os.name == "nt" or os.access(path, os.X_OK))
+        ):
+            return
+        changed = True
+        if not dry_run:
+            _atomic_write_bytes(path, content, mode=mode)
 
-    ps1_dst = target_dir / "dot_bridge.ps1"
-    if not dry_run:
-        _atomic_write_bytes(ps1_dst, ps1_bytes)
-    installed.append(str(ps1_dst))
+    install("dot_bridge", sh_shim.encode(), SHIM_MODE)
+    install("dot_bridge.cmd", cmd_bytes)
+    install("dot_bridge.ps1", ps1_bytes)
 
     # Plane 3 Local Work executor shims (`dot_executor*` -> `dot_bridge exec wrap -- <args>`).
-    ex_sh_shim = f'#!/bin/sh\nexec {shlex.quote(str(sh_src))} exec wrap -- "$@"\n'
+    ex_sh_shim = f'#!/bin/sh\nexec {interpreter}{shlex.quote(str(sh_src))} exec wrap -- "$@"\n'
     if cmd_str.isascii():
         ex_cmd_bytes = f'@"{cmd_str}" exec wrap -- %*\r\n'.encode("ascii")
     else:
@@ -361,30 +950,584 @@ def install_launchers(
     ex_ps1_text = f"& '{ps1_escaped}' exec wrap -- @args\r\nexit $LASTEXITCODE\r\n"
     ex_ps1_bytes = ex_ps1_text.encode("ascii") if ex_ps1_text.isascii() else ex_ps1_text.encode("utf-8-sig")
 
-    ex_sh_dst = target_dir / "dot_executor"
-    if not dry_run:
-        _atomic_write_text(ex_sh_dst, ex_sh_shim)
-        if os.name != "nt":
-            try:
-                os.chmod(ex_sh_dst, 0o755)
-            except OSError:
-                pass
-    installed.append(str(ex_sh_dst))
-
-    ex_cmd_dst = target_dir / "dot_executor.cmd"
-    if not dry_run:
-        _atomic_write_bytes(ex_cmd_dst, ex_cmd_bytes)
-    installed.append(str(ex_cmd_dst))
-
-    ex_ps1_dst = target_dir / "dot_executor.ps1"
-    if not dry_run:
-        _atomic_write_bytes(ex_ps1_dst, ex_ps1_bytes)
-    installed.append(str(ex_ps1_dst))
+    install("dot_executor", ex_sh_shim.encode(), SHIM_MODE)
+    install("dot_executor.cmd", ex_cmd_bytes)
+    install("dot_executor.ps1", ex_ps1_bytes)
 
     return {
+        "changed": changed,
+        "status": "no change" if not changed else "would install" if dry_run else "installed",
         "dest_dir": str(target_dir),
         "source_root": str(src_root),
         "installed": installed,
         "path_modified": False,
         "dry_run": dry_run,
     }
+
+
+def _validate_provider_id(provider_id: str) -> str:
+    clean = (provider_id or "").strip()
+    if not _PROVIDER_ID_RE.fullmatch(clean) or clean.lower() == "openai":
+        raise ValidationError(
+            f"Invalid provider_id {provider_id!r}; expected 1-64 chars matching [A-Za-z0-9_-] and not 'openai'."
+        )
+    return clean
+
+
+def _provider_url(url: str, field: str):
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme in ("http", "https")
+            and parts.hostname
+            and parts.username is None
+            and parts.port != 0
+            and "\\" not in parts.netloc
+            and not any(c.isspace() for c in url)
+        ):
+            return parts
+    except ValueError:
+        pass
+    raise ValidationError(f"{field} must be an absolute http(s) URL without embedded credentials.")
+
+
+def managed_usage_matches(entry: dict[str, Any], base: str) -> bool:
+    if "usage_url" not in entry:
+        return True
+    url = entry["usage_url"]
+    if not isinstance(url, str):
+        return False
+    try:
+        usage = _provider_url(url, "usage_url")
+        origin = urlsplit(base)
+        return (usage.scheme, usage.netloc) == (origin.scheme, origin.netloc)
+    except ValidationError:
+        return False
+
+
+def public_url(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return _provider_url(value, "URL")._replace(query="", fragment="").geturl()
+    except ValidationError:
+        return "<redacted>"
+
+
+def build_model_provider_entry(
+    *,
+    name: str = DEFAULT_MODEL_PROVIDER_NAME,
+    base_url: str = "http://127.0.0.1:18426/v1",
+    model_catalog_url: str | None = None,
+    env_key: str | None = DEFAULT_MODEL_PROVIDER_ENV_KEY,
+    bearer_token: str | None = None,
+    requires_openai_auth: bool = False,
+    supports_websockets: bool = False,
+    expose_hidden_models: bool = False,
+    usage_url: str | bool | None = None,
+) -> dict[str, Any]:
+    """The provider table. `usage_url`: None adds the gateway usage route in own-token mode (no
+    requires_openai_auth, an env_key or bearer token), False never adds one, a string is used as given."""
+    clean_base = base_url.strip().rstrip("/")
+    _provider_url(clean_base, "base_url")
+    catalog = (model_catalog_url or f"{clean_base}/codex/models").strip()
+    _provider_url(catalog, "model_catalog_url")
+    if expose_hidden_models:
+        if "?" in catalog or "#" in catalog:
+            raise ValidationError("Use a query-free catalog URL with --expose-hidden-models.")
+        catalog = catalog.rstrip("/") + "/all"
+    entry: dict[str, Any] = {
+        "name": name.strip() or DEFAULT_MODEL_PROVIDER_NAME,
+        "base_url": clean_base,
+        "model_catalog_url": catalog,
+        "wire_api": "responses",
+        "requires_openai_auth": bool(requires_openai_auth),
+        "supports_websockets": bool(supports_websockets),
+    }
+    if bearer_token and bearer_token.strip():
+        entry["experimental_bearer_token"] = bearer_token.strip()
+    elif requires_openai_auth and env_key in (None, DEFAULT_MODEL_PROVIDER_ENV_KEY):
+        # Codex sends its ChatGPT bearer to both routes. Never redirect it to a custom origin.
+        if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):[0-9]+/v1", clean_base) or catalog not in (
+            clean_base + "/codex/models",
+            clean_base + "/codex/models/all",
+        ):
+            raise ValidationError("Signed-in provider authentication requires matching loopback gateway URLs.")
+    elif env_key and env_key.strip():
+        entry["env_key"] = env_key.strip()
+    own_token = "experimental_bearer_token" in entry or "env_key" in entry
+    if isinstance(usage_url, str):
+        usage = usage_url.strip()
+        _provider_url(usage, "usage_url")
+        if requires_openai_auth or not own_token:
+            # Measured on codex 0.177.4: "usage_url requires a custom provider with its own authentication".
+            raise ValidationError(
+                "usage_url needs own-token mode: an env_key or bearer token and no --requires-openai-auth."
+            )
+        entry["usage_url"] = usage
+    elif usage_url is None and own_token and not requires_openai_auth:
+        entry["usage_url"] = clean_base + USAGE_ROUTE
+    return entry
+
+
+def _splice_provider_toml(
+    original_text: str,
+    *,
+    provider_id: str,
+    entry: dict[str, Any] | None,
+    set_default: bool,
+    clear_default: bool,
+) -> str:
+    """Insert, replace, or remove [model_providers.<id>] and top-level model_provider."""
+    lines = original_text.splitlines(keepends=True)
+    new_lines: list[str] = []
+    skip = False
+    replaced_section = False
+    replaced_default = False
+    in_root = True
+    nl = _dominant_newline(original_text)
+    section_block = (
+        _with_newline(tomli_w.dumps({"model_providers": {provider_id: entry}}).strip() + "\n", nl)
+        if entry is not None
+        else ""
+    )
+    default_line = f'model_provider = "{provider_id}"{nl}'
+
+    for line in lines:
+        m = _TABLE_HEADER_RE.match(line)
+        if m:
+            if in_root and set_default and not replaced_default:
+                if new_lines and not new_lines[-1].endswith("\n"):
+                    new_lines[-1] = new_lines[-1] + nl
+                new_lines.append(default_line)
+                replaced_default = True
+            in_root = False
+            if _matches_header(m.group(1), "model_providers", provider_id):
+                if not replaced_section and entry is not None:
+                    new_lines.append(section_block)
+                    replaced_section = True
+                skip = True
+                continue
+            skip = False
+        if skip:
+            continue
+        if in_root and _TOP_MODEL_PROVIDER_RE.match(line):
+            if set_default:
+                if not replaced_default:
+                    new_lines.append(default_line)
+                    replaced_default = True
+                continue
+            if clear_default:
+                continue
+        new_lines.append(line)
+
+    if in_root and set_default and not replaced_default:
+        if new_lines and not new_lines[-1].endswith("\n"):
+            new_lines[-1] = new_lines[-1] + nl
+        new_lines.append(default_line)
+
+    if entry is not None and not replaced_section:
+        if new_lines and not new_lines[-1].endswith("\n"):
+            new_lines[-1] = new_lines[-1] + nl
+        if new_lines and new_lines[-1].strip() != "":
+            new_lines.append(nl)
+        new_lines.append(section_block)
+
+    return "".join(new_lines)
+
+
+@config_writer
+def update_codex_provider_config(
+    codex_home: Path,
+    *,
+    provider_id: str = DEFAULT_MODEL_PROVIDER_ID,
+    name: str = DEFAULT_MODEL_PROVIDER_NAME,
+    base_url: str = "http://127.0.0.1:18426/v1",
+    model_catalog_url: str | None = None,
+    env_key: str | None = DEFAULT_MODEL_PROVIDER_ENV_KEY,
+    bearer_token: str | None = None,
+    requires_openai_auth: bool = False,
+    supports_websockets: bool = False,
+    expose_hidden_models: bool = False,
+    local_catalog: bool | None = None,
+    usage_url: str | bool | None = None,
+    catalog_models: list[dict[str, Any]] | None = None,
+    set_default: bool = False,
+    uninstall: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Safely wire or remove [model_providers.<id>] in `$CODEX_HOME/config.toml`.
+
+    `local_catalog`: None (the default) writes the managed `model_catalog_json` whenever this provider
+    is the default, and skips it with a note when a user-owned one exists or no catalog rows are known
+    yet; True insists (refusing either case); False never writes one. `catalog_models` are the exact
+    rows to write (the gateway's catalog route); otherwise `models_cache.json` is advertised the way
+    the gateway would (`catalog_rows_for_home`). `usage_url`: see build_model_provider_entry.
+    """
+    pid = _validate_provider_id(provider_id)
+    resolved_home = codex_home.expanduser().resolve()
+    config_path = registered_path(resolved_home, "H/config.toml")
+    existed = config_path.is_file()
+    original_text = ""
+    bom = False
+    data: dict[str, Any] = {}
+    if existed:
+        try:
+            original_text, bom = _read_config_text(config_path)
+            data = tomllib.loads(original_text)
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            raise ValidationError(f"Could not parse {config_path}: {exc}") from exc
+
+    providers = data.get("model_providers")
+    if providers is not None and not isinstance(providers, dict):
+        raise ValidationError(f"Expected [model_providers] table in {config_path}, found {type(providers).__name__}.")
+    providers_dict = providers if isinstance(providers, dict) else {}
+    cur_default = data.get("model_provider")
+
+    if uninstall:
+        existed_entry = pid in providers_dict
+        clear_default = cur_default == pid
+        changed = existed_entry or clear_default
+        desired: dict[str, Any] | None = None
+        effective_set_default = False
+    else:
+        desired = build_model_provider_entry(
+            name=name,
+            base_url=base_url,
+            model_catalog_url=model_catalog_url,
+            env_key=env_key,
+            bearer_token=bearer_token,
+            requires_openai_auth=requires_openai_auth,
+            supports_websockets=supports_websockets,
+            expose_hidden_models=expose_hidden_models,
+            usage_url=usage_url,
+        )
+        if (
+            pid == DEFAULT_MODEL_PROVIDER_ID
+            and desired.get("env_key") == DEFAULT_MODEL_PROVIDER_ENV_KEY
+            and not requires_openai_auth
+            and re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/v1", desired["base_url"])
+            and desired["model_catalog_url"]
+            in (desired["base_url"] + "/codex/models", desired["base_url"] + "/codex/models/all")
+        ):
+            if not managed_usage_matches(desired, desired["base_url"]):
+                raise ValidationError("Managed usage_url must use the gateway's loopback host and port.")
+            desired.pop("env_key")
+            desired["auth"] = managed_auth(resolved_home)
+        public_keys = desired.keys()
+        previous = providers_dict.get(pid)
+        if isinstance(previous, dict):
+            if "auth" in desired:
+                desired["auth"] = _repinned_auth(previous, resolved_home) or desired["auth"]
+            # Keep user options (timeouts, retries, headers) outside the managed auth and routing keys.
+            managed = {"auth", "env_key", "experimental_bearer_token", "usage_url"}
+            desired = {**{k: v for k, v in previous.items() if k not in managed}, **desired}
+        effective_set_default = bool(set_default)
+        clear_default = False
+        changed = providers_dict.get(pid) != desired or (effective_set_default and cur_default != pid)
+
+    rendered = original_text
+    if changed:
+        candidate = _splice_provider_toml(
+            original_text,
+            provider_id=pid,
+            entry=desired,
+            set_default=effective_set_default,
+            clear_default=clear_default,
+        )
+        expected = dict(data)
+        updated_provs = dict(providers_dict)
+        if uninstall:
+            updated_provs.pop(pid, None)
+            if clear_default:
+                expected.pop("model_provider", None)
+        else:
+            updated_provs[pid] = desired
+            if effective_set_default:
+                expected["model_provider"] = pid
+        if updated_provs:
+            expected["model_providers"] = updated_provs
+        else:
+            expected.pop("model_providers", None)
+        rendered = _verified_splice(candidate, expected, original_text)
+
+    catalog_path = local_catalog_path(resolved_home)
+    catalog_data = None
+    catalog_changed = False
+    catalog_note: str | None = None
+    configured_catalog = data.get("model_catalog_json")
+    owned = is_managed_catalog(resolved_home, configured_catalog)
+    is_default = not uninstall and (effective_set_default or cur_default == pid)
+    explicit = local_catalog is True
+    want_catalog = not uninstall and local_catalog is not False and (explicit or is_default)
+    if want_catalog:
+        if not is_default:
+            raise ValidationError("--local-catalog requires this provider as the default.")
+        if configured_catalog is not None and not owned:
+            if explicit:
+                raise ValidationError("An existing model_catalog_json belongs to the user.")
+            catalog_note = "kept the user's own model_catalog_json; the Desktop picker shows that file"
+        else:
+            rows = catalog_models if catalog_models else catalog_rows_for_home(resolved_home, expose_hidden_models)
+            if not rows:
+                if explicit:
+                    raise ValidationError("No usable models_cache.json in the selected home.")
+                catalog_note = (
+                    "no catalog rows yet (no models_cache.json and no running gateway); run `dot_bridge use dots` "
+                    "or install-provider again once the gateway has served its catalog"
+                )
+            else:
+                catalog_data = json.dumps({"models": rows}, ensure_ascii=False)
+                try:
+                    catalog_changed = catalog_path.read_text(encoding="utf-8") != catalog_data
+                except (OSError, UnicodeDecodeError):
+                    catalog_changed = True
+                if not owned:
+                    setting = tomli_w.dumps({"model_catalog_json": str(catalog_path)})
+                    rendered = _with_newline(setting, _dominant_newline(original_text)) + rendered
+                    changed = True
+    elif uninstall and owned and clear_default:
+        rendered = _drop_top_level_key(rendered, "model_catalog_json")
+    tomllib.loads(rendered)
+    backup_path: Path | None = None
+    if not dry_run:
+        if changed:
+            backup_path = _backup_file(config_path)
+        if catalog_changed and catalog_data is not None:
+            _backup_file(catalog_path)
+            _atomic_write_text(catalog_path, catalog_data)
+        if changed:
+            _write_config_text(config_path, rendered, bom=bom)
+    changed = changed or catalog_changed
+
+    safe_entry = {key: desired[key] for key in public_keys} if desired is not None else None
+    if safe_entry:
+        for key in ("base_url", "model_catalog_url", "usage_url"):
+            if key in safe_entry:
+                safe_entry[key] = public_url(safe_entry[key])
+    if safe_entry and "experimental_bearer_token" in safe_entry:
+        safe_entry["experimental_bearer_token"] = "<redacted>"
+
+    return {
+        "codex_home": str(resolved_home),
+        "config_path": str(config_path),
+        "provider_id": pid,
+        "changed": changed,
+        "dry_run": dry_run,
+        "action": "uninstall" if uninstall else "install",
+        "set_default": effective_set_default if not uninstall else False,
+        "backup_path": str(backup_path) if backup_path else None,
+        "entry": safe_entry,
+        "local_catalog": {
+            "path": str(catalog_path),
+            "configured": owned or (catalog_data is not None and not uninstall),
+            "written": bool(catalog_changed and catalog_data is not None and not dry_run),
+            "models": None if catalog_data is None else len(json.loads(catalog_data)["models"]),
+            **({"note": catalog_note} if catalog_note else {}),
+        },
+    }
+
+
+def _drop_top_level_key(text: str, key: str) -> str:
+    """Remove one top-level `key = ...` line (before the first table), keeping everything else."""
+    expected = tomllib.loads(text)
+    if key not in expected:
+        return text
+    del expected[key]
+    lines = text.splitlines(keepends=True)
+    pattern = re.compile(rf"""^\s*(?:{re.escape(key)}|"{re.escape(key)}"|'{re.escape(key)}')\s*=""")
+    for i, line in enumerate(lines):
+        if _TABLE_HEADER_RE.match(line):
+            break
+        if pattern.match(line):
+            del lines[i]
+            break
+    return _verified_splice("".join(lines), expected, text)
+
+
+def catalog_rows_for_home(
+    home: Path, expose_hidden: bool = False, *, max_models: bool | None = None
+) -> list[dict[str, Any]]:
+    """`models_cache.json` advertised exactly as this home's gateway would serve it.
+
+    The plane, default window and cloud aliases come from the managed gateway's recorded settings
+    (gateway defaults when it never ran). Advertising rebuilds any aliases already in the cache.
+    """
+    from .gateway import advertise_options
+
+    rows = cached_models(home)
+    if not rows:
+        return []
+    options = advertise_options(home)
+    if max_models is not None:
+        options["max_aliases"] = max_models
+    return ModelCatalog.advertise(rows, expose_hidden=expose_hidden, home=home, **options)
+
+
+@config_writer
+def switch_default_provider(
+    codex_home: Path,
+    provider_id: str | None,
+    *,
+    drop_managed_catalog: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Set (or, with None, remove) the top-level `model_provider`; optionally drop the managed
+    `model_catalog_json`. Comments, tables and every other setting are kept; a backup precedes a write."""
+    resolved_home = codex_home.expanduser().resolve()
+    config_path = registered_path(resolved_home, "H/config.toml")
+    original_text, bom = _read_config_text(config_path) if config_path.is_file() else ("", False)
+    try:
+        data = tomllib.loads(original_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValidationError(f"Could not parse {config_path}: {exc}") from exc
+    rendered = original_text
+    nl = _dominant_newline(original_text)
+    if data.get("model_provider") != provider_id:
+        lines = rendered.splitlines(keepends=True)
+        out: list[str] = []
+        placed = provider_id is None
+        line_text = f'model_provider = "{provider_id}"{nl}'
+        in_root = True
+        for line in lines:
+            if in_root and _TABLE_HEADER_RE.match(line):
+                in_root = False
+                if not placed:
+                    if out and not out[-1].endswith("\n"):
+                        out[-1] += nl
+                    out.append(line_text)
+                    placed = True
+            if in_root and _TOP_MODEL_PROVIDER_RE.match(line):
+                if not placed:
+                    out.append(line_text)
+                    placed = True
+                continue
+            out.append(line)
+        if not placed:
+            if out and not out[-1].endswith("\n"):
+                out[-1] += nl
+            out.append(line_text)
+        rendered = "".join(out)
+    expected = dict(data)
+    if provider_id is None:
+        expected.pop("model_provider", None)
+    else:
+        expected["model_provider"] = provider_id
+    rendered = _verified_splice(rendered, expected, original_text)
+    if drop_managed_catalog and is_managed_catalog(resolved_home, data.get("model_catalog_json")):
+        rendered = _drop_top_level_key(rendered, "model_catalog_json")
+    changed = rendered != original_text
+    backup_path = None
+    if changed and not dry_run:
+        backup_path = _backup_file(config_path)
+        _write_config_text(config_path, rendered, bom=bom)
+    return {
+        "config_path": str(config_path),
+        "changed": changed,
+        "dry_run": dry_run,
+        "model_provider": provider_id or "openai",
+        "backup_path": str(backup_path) if backup_path else None,
+    }
+
+
+def install_provider_for_targets(
+    *,
+    codex_home: Path | None = None,
+    profile_name: str | None = None,
+    all_profiles: bool = False,
+    config_path: Path | None = None,
+    provider_id: str = DEFAULT_MODEL_PROVIDER_ID,
+    name: str = DEFAULT_MODEL_PROVIDER_NAME,
+    base_url: str = "http://127.0.0.1:18426/v1",
+    model_catalog_url: str | None = None,
+    env_key: str | None = DEFAULT_MODEL_PROVIDER_ENV_KEY,
+    bearer_token: str | None = None,
+    requires_openai_auth: bool = False,
+    supports_websockets: bool = False,
+    expose_hidden_models: bool = False,
+    local_catalog: bool | None = None,
+    usage_url: str | bool | None = None,
+    set_default: bool = False,
+    uninstall: bool = False,
+    dry_run: bool = False,
+    env: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    targets: list[tuple[str, Path]] = []
+    if all_profiles:
+        discovered = discover_profiles(config_path, require_config_exists=config_path is not None)
+        seen: set[str] = set()
+        for prof in discovered:
+            key = os.path.normcase(str(prof.codex_home.resolve()))
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append((prof.name, prof.codex_home))
+    else:
+        pctx = resolve_profile(
+            codex_home=codex_home,
+            profile=profile_name,
+            require_existing_codex_home=True,
+            config_path=config_path,
+            env=env,
+        )
+        targets.append((pctx.name, pctx.codex_home))
+
+    from .gateway import _saved_settings, provider_port
+
+    results: list[dict[str, Any]] = []
+    endpoints: dict[Path, str] = {}
+    moved: dict[Path, bool] = {}
+    base = base_url.strip().rstrip("/")
+    managed = (
+        not uninstall
+        and provider_id == DEFAULT_MODEL_PROVIDER_ID
+        and not bearer_token
+        and (env_key == DEFAULT_MODEL_PROVIDER_ENV_KEY or (requires_openai_auth and not env_key))
+        and re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/v1", base)
+        and model_catalog_url in (None, base + "/codex/models", base + "/codex/models/all")
+    )
+    with ExitStack() as locks:
+        if managed:
+            ordered = sorted((home for _, home in targets), key=lambda home: str(home.resolve()).casefold())
+            if not dry_run:
+                for home in ordered:
+                    locks.enter_context(config_lock(home))
+            for home in ordered:
+                port = urlsplit(base).port
+                if all_profiles:
+                    port = _saved_settings(home).get("port", port)
+                endpoint = f"http://127.0.0.1:{port}/v1"
+                if endpoint in endpoints.values():
+                    raise ValidationError("Managed profiles need distinct gateway ports. Set up each home first.")
+                if endpoint != base and (model_catalog_url or isinstance(usage_url, str)):
+                    raise ValidationError("Use default catalog and usage URLs for multiple gateway ports.")
+                endpoints[home] = endpoint
+                with provider_port(home, port, dry_run=True, check_port=True):
+                    pass
+        for prof_name, home in targets:
+            with ExitStack() as move:
+                if home in endpoints:
+                    moved[home] = move.enter_context(
+                        provider_port(home, urlsplit(endpoints[home]).port, dry_run=dry_run, check_port=True)
+                    )
+                res = update_codex_provider_config(
+                    home,
+                    provider_id=provider_id,
+                    name=name,
+                    base_url=endpoints.get(home, base_url),
+                    model_catalog_url=model_catalog_url,
+                    env_key=env_key,
+                    bearer_token=bearer_token,
+                    requires_openai_auth=requires_openai_auth,
+                    supports_websockets=supports_websockets,
+                    expose_hidden_models=expose_hidden_models,
+                    local_catalog=local_catalog,
+                    usage_url=usage_url,
+                    set_default=set_default,
+                    uninstall=uninstall,
+                    dry_run=dry_run,
+                )
+                res["changed"] |= moved.get(home, False)
+                res["profile"] = "explicit-home" if codex_home and not all_profiles else prof_name
+                results.append(res)
+    return results

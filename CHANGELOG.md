@@ -21,6 +21,76 @@ entry. A superseded one is amended in place with a dated note.
 
 ---
 
+## 2026-12-15
+
+### 2026-12-15T07:17:31Z Reconcile all 54 wave 1 findings
+
+**Record:** `TOOL-66` in [the tooling record](TODO/tooling.md). The fixes cover 12 areas. File transfers verify their target. Uncertain submissions cannot trigger automatic replay. Recovery distinguishes drafts from complete answers.
+**Deployed:** No deploy of the reconciled tree or public tag.
+
+### 2026-12-15T07:17:31Z Preview setup and installation by profile
+
+**Record:** `TOOL-65` in [the tooling record](TODO/tooling.md). Both commands preview changes. Install can target one profile. Setup preserves the provider on MCP-only profiles and checks launcher ownership before it writes.
+**Deployed:** Isolated migration trials only for the final changes.
+
+### 2026-12-15T07:17:31Z Count each terminal usage record once
+
+**Record:** `TOOL-64` in [the tooling record](TODO/tooling.md). Reports distinguish exchanges from completed turns. They keep measured usage from partial batches and use the effective model and input tier for estimates.
+**Deployed:** No deploy of the final accounting changes.
+
+### 2026-12-15T07:17:31Z Protect model selection, login refresh and room delivery
+
+**Record:** `TOOL-63` in [the tooling record](TODO/tooling.md). Exact aliases take precedence. Structured 403 errors guide recovery. Refresh checks for a newer login. Room retries require explicit identity.
+**Deployed:** No deploy of the final routing and refresh fixes.
+
+### 2026-12-15T07:17:31Z Remove the remote token export and limit default MCP access
+
+**Record:** `TOOL-62` in [the tooling record](TODO/tooling.md). A private header helper works in fresh shells. The default `agents` set exposes eight tools. MCP filters personal data, local ledger paths and raw error excerpts.
+**Deployed:** An earlier remote client used the helper. The final privacy fixes have local test coverage.
+
+### 2026-12-15T07:17:31Z Run independent calls concurrently and drain gateway updates
+
+**Record:** `TOOL-61` in [the tooling record](TODO/tooling.md). Waits release the registry lock during recovery. A healthy gateway waits for accepted work before a version change. A failed response write leaves the completion available.
+**Deployed:** Earlier concurrency changes reached local and remote clients. The drain tests used temporary gateways.
+
+### 2026-12-15T07:17:31Z Check manuals and skills against the bridge and profile interfaces
+
+**Record:** `TOOL-60` in [the tooling record](TODO/tooling.md). The generator writes both reference sections and five skills. The gate and pytest check for drift and validate examples offline.
+**Deployed:** Temporary homes for the documentation checks. No general rollout.
+
+### 2026-12-15T07:17:31Z Install the bridge without a checkout
+
+**Record:** `TOOL-59` in [the tooling record](TODO/tooling.md). The wheel includes the profile script, guidance and worker files. `uv tool install` and `dot_bridge post-install` use a launcher tied to the installation.
+**Deployed:** Isolated Windows and Debian trials and a local snapshot trial. Public installation remains open.
+
+## 2026-12-14
+
+### 2026-12-14T14:35:00Z Dot workers for Codex, profile setup and remote MCP
+
+**Record:** `TOOL-57` completes the worker integration proposed in `TOOL-53`. [The tooling record](TODO/tooling.md) gives the live measurements, local checks and remaining `TOOL-58` trials.
+**Amended 2026-12-14T23:04:49Z.** Forked workers report route, model, effort and context. Managed jobs queue for one cloud container per account. The bridge adds client tool calls, usage reports, room and recorder fixes, and a contract check.
+
+`cg_profile install` sets up signed-in homes. Profiles without a gateway keep their provider. Dots uses command authentication and a local picker catalog by default. The experimental signed-in relay broke Desktop workspace loading and blocked Send. Own-token mode leaves account features off.
+
+Remote MCP gains a loopback SSH plan, skill checks, progress and file return. `watch-codex`, `logs review` and `mcp-probe` help check a run. The later offline suites and repository gate pass.
+
+**Deployed:** Earlier rounds updated local profiles and the gateway used by remote clients. The final documentation pass made no deployment. No release or push.
+
+### 2026-12-14T08:10:00Z Dot-managed helpers and Windows Desktop verification
+
+**Record:** `TOOL-53` through `TOOL-56` in [the tooling record](TODO/tooling.md). Added explicit room coordination, credit checks, result adoption and Windows launch fixes. Ordinary room messages do not transmit the model selection.
+**Deployed:** Local MCP and launcher updates only. Restored the stock provider after the operator's Desktop verification. No release or push.
+
+### 2026-12-14T04:10:00Z Bridge worker safety, host diagnostics and client tool calls
+
+**Record:** `TOOL-53`, `TOOL-54`, `TOOL-55` and `TOOL-56` in [the tooling record](TODO/tooling.md) cover Responses calls, profile gateways, observer cancellation, registry recovery, test isolation and named MCP workers.
+**Deployed:** Repaired the default Codex MCP locally. No release or remote deployment. Provider and Claude installation tests used disposable configurations.
+
+### 2026-12-14T02:07:44Z: `dot_bridge` adds native Codex model catalog (`GET /v1/codex/models`), Dots-only gateway routing (`--dots-only`), and `install-provider`
+
+**Record:** `TOOL-52` in [`TODO/tooling.md`](TODO/tooling.md): added Codex-native `GET /v1/codex/models` catalog endpoint (with `?client_version=...`, local `models_cache.json` fallback, and opt-in `--expose-hidden-models`), `--dots-only` (`--force-plane room`) and `--fallback-plane room` routing, bounded `gzip`/`deflate` + `--max-body-mb` support, Codex `developer`/XML boilerplate stripping and `x-codex-turn-metadata` subagent tagging on `/v1/responses`, zero-PII `--log-requests`/`--log-file` telemetry, `dot_bridge install-provider` TOML wiring, and MSIX-first `detect_codex_cli_version()` (`0.177.4`). Verified 424 pytest + ruff clean, plus live `codex.exe app-server` and ChatGPT/Codex desktop startup over Dots-only quota. Filed open follow-up `TOOL-53` for full tool-call bridging, per-thread isolation, and managed `cg_profile` gateway lifecycle.
+**Deployed:** no deploy, and no tag. Re-installed `dot_bridge` shims into `~/bin` and wired the isolated test profile.
+
 ## 2026-12-13
 
 ### 2026-12-13T20:59:53Z: `dot_bridge` adds Plane 3 local executor recorder/guardrails and dynamic defaults, and `cg_profile` adds plan-expiry and account-collision warnings

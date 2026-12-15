@@ -1,0 +1,587 @@
+# SPDX-License-Identifier: 0BSD
+"""Write a worker's answer, or the files it emitted, into an allowed local folder.
+
+`agent_result(save_to=...)` writes the full answer to one file; `agent_result(extract_files=true)` parses
+`=== FILE: relative/path ===` blocks (or ```` ```lang path=relative/path ```` fences) and writes each
+file. Both keep the text out of the caller's context.
+
+Rules, checked before anything is written:
+
+* every path is relative to the allowed root (the MCP server's working directory, or `mcp
+  --result-root DIR`); absolute paths, drive letters, UNC paths, `..`, empty components, control and
+  Windows-invalid characters, reserved device names, `.git` components and 8.3 short-name aliases
+  (`GIT~1`) are refused; an existing component that resolves to `.git` is refused too;
+* no component under the root may be a symlink, junction or other reparse point, and the resolved parent
+  must stay inside the root (checked again after the folders are created and after the write);
+* an existing file is never replaced unless `overwrite=true` (and never when it is a link); a replaced
+  file keeps its mode;
+* extraction is all or nothing for validation: one bad path, a duplicate, or a file that is also another
+  file's folder (`a` and `a/b`, case-insensitively) refuses the whole set;
+* every file is written to a temporary name and moved into place, with cleanup restricted to its own temporary file.
+
+Parsing splits on `\\n` only (a `\\r\\n` file keeps its `\\r`; U+2028, form feeds and the like stay content),
+recognises markers without backtracking regexes, and refuses answers over MAX_PARSE_CHARS.
+
+Extraction also reports half-open character spans in the original answer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import stat
+import sys
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .agent_spec import MAX_RESULT_FILE_BYTES
+from .errors import ValidationError
+from .workspace_path import _INVALID, _RESERVED
+
+MAX_FILES = 200
+MAX_PATH_CHARS = 400
+# An answer larger than this is not parsed for FILE blocks (save_to still writes it whole).
+MAX_PARSE_CHARS = 32 * 1024 * 1024
+# Limit marker parsing independently of the answer size.
+MAX_MARKER_CHARS = MAX_PATH_CHARS + 64
+FENCE_OPEN = re.compile(r"^(?P<fence>`{3,}+|~{3,}+)(?P<info>.*)$")
+FENCE_LABEL = re.compile(r"(?:^|\s)(?:path|file|filename)\s*=")
+FENCE_PATH = re.compile(
+    r"""(?:[^\s='"`]+\s+)?(?:path|file|filename)\s*=\s*"""
+    r"""(?:"([^"]+)"|'([^']+)'|((?!(?:path|file|filename)=)[^\s'"`]+))"""
+)
+# The shape of a DOS 8.3 short name (`GIT~1`, `PROGRA~2.TXT`): such a component can alias any long name.
+SHORT_NAME = re.compile(r"^[^~]{1,8}~[0-9]+(\.[^.]{0,3})?$")
+
+
+def _umask() -> int:
+    if sys.platform == "win32":
+        return 0
+    old = os.umask(0)
+    os.umask(old)
+    return old
+
+
+NEW_FILE_MODE = 0o666 & ~_umask()
+
+
+class ResultFileError(ValidationError):
+    code = "result_file_refused"
+
+
+def _is_link(info: os.stat_result) -> bool:
+    attrs = getattr(info, "st_file_attributes", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def checked_root(path: Path) -> Path:
+    """Recheck at use time so a workspace replaced by a link cannot redirect a later call."""
+    try:
+        for part in (path, *path.parents):
+            if part.name.lower() == ".git" or _is_link(part.lstat()):
+                raise ResultFileError("Workspace roots cannot contain links or .git.")
+        if not path.is_dir():
+            raise ResultFileError("The workspace root is not a directory.")
+        if path.resolve(strict=True) != path:
+            raise ResultFileError("The workspace root changed during resolution.")
+        return path
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise ResultFileError("The workspace root is unavailable.") from exc
+
+
+def check_relative(path: Any) -> list[str]:
+    """The components of a safe relative path, or ResultFileError."""
+    if not isinstance(path, str) or not path.strip():
+        raise ResultFileError("A file path is required.")
+    raw = path
+    if len(raw) > MAX_PATH_CHARS:
+        raise ResultFileError("The file path is too long.")
+    if raw.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", raw) or raw.startswith("~"):
+        raise ResultFileError(f"Absolute paths are refused: {raw[:80]!r}. Use a path relative to the result root.")
+    parts = raw.replace("\\", "/").split("/")
+    for part in parts:
+        if part in ("", "."):
+            raise ResultFileError(f"Empty or '.' path components are refused: {raw[:80]!r}.")
+        if part == "..":
+            raise ResultFileError(f"'..' is refused: {raw[:80]!r}. Use a path relative to the result root.")
+        if part.lower() == ".git":
+            raise ResultFileError(f"Writing into .git is refused: {raw[:80]!r}.")
+        if SHORT_NAME.match(part):
+            raise ResultFileError(f"8.3 short-name components are refused (they alias other names): {part[:60]!r}.")
+        if (
+            part.endswith((" ", "."))
+            or _INVALID.search(part)
+            or _RESERVED.fullmatch(part.partition(".")[0].rstrip(" ").upper())
+        ):
+            raise ResultFileError(f"Invalid or reserved file name {part[:60]!r}.")
+    return parts
+
+
+def _parts(rel: str, base: str | None) -> list[str]:
+    return (check_relative(base) if base not in (None, "", ".") else []) + check_relative(rel)
+
+
+def _validated_names(files: list[tuple[str, str]], base: str | None) -> list[str]:
+    if not files:
+        raise ResultFileError(
+            "No files found in the answer. Ask the worker to emit '=== FILE: relative/path ===' blocks."
+        )
+    if len(files) > MAX_FILES:
+        raise ResultFileError(f"At most {MAX_FILES} files per call.")
+    names = ["/".join(_parts(rel, base)) for rel, _ in files]
+    seen = {}
+    for name in names:
+        key = name.casefold()
+        if key in seen:
+            raise ResultFileError(f"The answer names a path twice (case-insensitive): {seen[key]!r} and {name!r}.")
+        seen[key] = name
+    for key in seen:
+        parts = key.split("/")
+        for i in range(1, len(parts)):
+            prefix = "/".join(parts[:i])
+            if prefix in seen:
+                raise ResultFileError(f"{prefix!r} is both a file and a folder in this answer.")
+    return names
+
+
+def _metadata(name: str, data: bytes) -> dict[str, Any]:
+    return {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def client_files(files: list[tuple[str, str]], base: str | None = None) -> list[dict[str, Any]]:
+    """Return a complete, bounded set without consulting the server's filesystem."""
+    names = _validated_names(files, base)
+    remaining = MAX_RESULT_FILE_BYTES
+    result = []
+    for name, (_, content) in zip(names, files, strict=True):
+        if len(content) > remaining or len(data := content.encode("utf-8")) > remaining:
+            raise ResultFileError("Extracted files exceed 1 MiB. Request one assignment or page the answer.")
+        remaining -= len(data)
+        result.append({**_metadata(name, data), "content": content})
+    return result
+
+
+def _same_object(expected: os.stat_result, actual: os.stat_result) -> bool:
+    return bool(expected.st_ino) and not _is_link(actual) and os.path.samestat(expected, actual)
+
+
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _create_file = _kernel.CreateFileW
+    _create_file.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _create_file.restype = wintypes.HANDLE
+    _kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    _set_info = _kernel.SetFileInformationByHandle
+    _set_info.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    _set_info.restype = wintypes.BOOL
+
+    def _windows_open(path: Path, *, directory=False, create=False) -> int:
+        # Open the component itself, including reparse points. Deny delete
+        # sharing (rename) and write sharing (in-place reparse changes).
+        flags = 0x00200000  # FILE_FLAG_OPEN_REPARSE_POINT
+        access = 0x80  # FILE_READ_ATTRIBUTES
+        if directory:
+            # Windows excludes metadata-only opens from share checks.
+            access |= 0x20  # FILE_TRAVERSE
+            flags |= 0x02000000  # FILE_FLAG_BACKUP_SEMANTICS
+        elif create:
+            access |= 0x40000000 | 0x10000  # GENERIC_WRITE | DELETE
+        else:
+            access |= 0x80000000  # GENERIC_READ
+        handle = _create_file(str(path), access, 1, None, 1 if create else 3, flags, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_WRONLY if create else os.O_RDONLY))
+        except BaseException:
+            _kernel.CloseHandle(handle)
+            raise
+
+    class _RenameInfo(ctypes.Structure):
+        _fields_ = [
+            ("replace", wintypes.BOOL),
+            ("root", wintypes.HANDLE),
+            ("size", wintypes.DWORD),
+            ("name", wintypes.WCHAR * 1),
+        ]
+
+    _ntdll = ctypes.WinDLL("ntdll")
+    _rename = _ntdll.NtSetInformationFile
+    _rename.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.LPVOID, wintypes.ULONG, ctypes.c_int]
+    _rename.restype = wintypes.LONG
+    _ntdll.RtlNtStatusToDosError.argtypes = [wintypes.LONG]
+    _ntdll.RtlNtStatusToDosError.restype = wintypes.ULONG
+
+    def _windows_publish(fd: int, leaf: str, overwrite: bool) -> None:
+        # Native FileRenameInformation with a null root and a single component
+        # renames within the source directory. The Win32 wrapper expands a
+        # relative name against the process working directory.
+        if check_relative(leaf) != [leaf]:
+            raise ResultFileError("Expected a single destination file name.")
+        name = leaf.encode("utf-16-le")
+        buf = ctypes.create_string_buffer(ctypes.sizeof(_RenameInfo) + len(name))
+        info = _RenameInfo.from_buffer(buf)
+        info.replace = overwrite
+        info.size = len(name)
+        ctypes.memmove(ctypes.addressof(buf) + _RenameInfo.name.offset, name, len(name))
+        io_status = (ctypes.c_void_p * 2)()
+        status = _rename(msvcrt.get_osfhandle(fd), io_status, buf, len(buf), 10)
+        if status < 0:
+            raise ctypes.WinError(_ntdll.RtlNtStatusToDosError(status))
+
+    def _windows_discard(fd: int) -> None:
+        # FileDispositionInfo deletes only the file opened by this operation.
+        delete = wintypes.BOOL(True)
+        if not _set_info(msvcrt.get_osfhandle(fd), 4, ctypes.byref(delete), ctypes.sizeof(delete)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+@dataclass
+class _PinnedParent:
+    path: Path
+    fd: int
+    chain: list[tuple[Path, os.stat_result]]
+
+    def verify(self) -> None:
+        for path, expected in self.chain:
+            if not _same_object(expected, path.lstat()):
+                raise ResultFileError("A directory changed during file access.")
+
+    def inspect(self, leaf: str) -> os.stat_result:
+        if sys.platform == "win32":
+            return (self.path / leaf).lstat()
+        return os.stat(leaf, dir_fd=self.fd, follow_symlinks=False)
+
+    def open_file(self, leaf: str, *, create: bool = False) -> int:
+        self.verify()
+        if sys.platform == "win32":
+            return _windows_open(self.path / leaf, create=create)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL if create else os.O_RDONLY | os.O_NONBLOCK
+        return os.open(leaf, flags | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
+
+    def verify_file(self, leaf: str, fd: int, expected: os.stat_result) -> None:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or not _same_object(expected, opened):
+            raise ResultFileError("The opened file differs from the checked regular file.")
+        if not _same_object(opened, self.inspect(leaf)):
+            raise ResultFileError("A file changed during access.")
+        self.verify()
+
+    def publish(self, leaf: str, data: bytes, overwrite: bool) -> None:
+        try:
+            previous = self.inspect(leaf)
+        except FileNotFoundError:
+            previous = None
+        if previous is not None and (not overwrite or _is_link(previous) or not stat.S_ISREG(previous.st_mode)):
+            raise ResultFileError(f"Cannot replace {leaf!r}. Check the file and overwrite option.")
+        temp = ".dot-bridge-" + secrets.token_hex(16)
+        fd = self.open_file(temp, create=True)
+        published = False
+        try:
+            created = os.fstat(fd)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(data)
+            if sys.platform != "win32":
+                os.fchmod(fd, stat.S_IMODE(previous.st_mode) if previous else NEW_FILE_MODE)
+            if previous and not _same_object(previous, self.inspect(leaf)):
+                raise ResultFileError("The overwrite target changed during export.")
+            self.verify_file(temp, fd, created)
+            if sys.platform == "win32":
+                _windows_publish(fd, leaf, previous is not None)
+            elif previous:
+                os.replace(temp, leaf, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+            else:
+                os.link(temp, leaf, src_dir_fd=self.fd, dst_dir_fd=self.fd, follow_symlinks=False)
+            published = True
+            self.verify_file(leaf, fd, created)
+        finally:
+            try:
+                if sys.platform == "win32":
+                    if not published:
+                        _windows_discard(fd)
+                elif not published or previous is None:
+                    with suppress(FileNotFoundError):
+                        if _same_object(os.fstat(fd), self.inspect(temp)):
+                            os.unlink(temp, dir_fd=self.fd)
+            finally:
+                os.close(fd)
+
+
+@contextmanager
+def pinned_parent(root: Path, directories: list[str], root_info: os.stat_result, *, create=False):
+    """Hold every directory from the volume root until the operation and cleanup finish."""
+    windows = sys.platform == "win32"
+    if not windows and not (
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and {os.open, os.mkdir, os.stat, os.link, os.rename, os.unlink} <= os.supports_dir_fd
+        and os.stat in os.supports_follow_symlinks
+        and os.link in os.supports_follow_symlinks
+    ):
+        raise ResultFileError("This platform cannot pin file transfers safely.")
+    chain = []
+    parent = root.joinpath(*directories)
+    fd = None
+    with ExitStack() as handles:
+        for path in [*reversed(parent.parents), parent]:
+            try:
+                expected = path.lstat()
+            except FileNotFoundError:
+                if not create or path == root or not path.is_relative_to(root):
+                    raise
+                _PinnedParent(path.parent, fd, chain).verify()
+                if windows:
+                    path.mkdir()
+                else:
+                    os.mkdir(path.name, dir_fd=fd)
+                expected = path.lstat()
+            if _is_link(expected):
+                raise ResultFileError("Links are refused in directory components.")
+            if not stat.S_ISDIR(expected.st_mode):
+                raise ResultFileError("A path component is not a folder.")
+            if path == root and not _same_object(root_info, expected):
+                raise ResultFileError("The workspace root changed.")
+            if windows:
+                fd = _windows_open(path, directory=True)
+            else:
+                flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
+                fd = os.open(path.name if fd is not None else path.anchor, flags, dir_fd=fd)
+            handles.callback(os.close, fd)
+            if not _same_object(expected, os.fstat(fd)):
+                raise ResultFileError("A directory changed while opening it.")
+            chain.append((path, expected))
+        pinned = _PinnedParent(parent, fd, chain)
+        pinned.verify()
+        yield pinned
+
+
+class ResultWriter:
+    """Writes inside one root folder. The root must exist and is resolved once."""
+
+    def __init__(self, root: Path) -> None:
+        try:
+            self.root = checked_root(Path(root).expanduser().absolute())
+            self._root_info = self.root.lstat()
+        except (OSError, RuntimeError) as exc:
+            raise ResultFileError("The result root does not exist.") from exc
+        if not self.root.is_dir():
+            raise ResultFileError("The result root is not a folder.")
+
+    def _inside(self, path: Path) -> bool:
+        try:
+            return os.path.commonpath([str(self.root), str(path)]) == str(self.root)
+        except ValueError:
+            return False
+
+    def _not_git(self, node: Path, shown: str) -> None:
+        """An existing component may be another spelling of `.git` (an 8.3 alias, a case variant)."""
+        try:
+            real = node.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return
+        try:
+            rel = real.relative_to(self.root)
+        except ValueError as exc:
+            raise ResultFileError("The path leaves the result root.") from exc
+        if any(p.lower() == ".git" for p in rel.parts):
+            raise ResultFileError(f"Writing into .git is refused: {shown!r}.")
+
+    def target(
+        self, rel: str, base: str | None = None, *, overwrite: bool = False, directory: bool = False
+    ) -> tuple[str, Path]:
+        """(normalised relative path, absolute target) after every check that needs no write."""
+        parts = _parts(rel, base)
+        node = self.root
+        for index, part in enumerate(parts):
+            node = node / part
+            final = index == len(parts) - 1
+            shown = "/".join(parts[: index + 1])
+            try:
+                info = node.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise ResultFileError(f"Cannot inspect {shown!r}.") from exc
+            if _is_link(info):
+                raise ResultFileError(f"Links are refused: {shown!r}.")
+            self._not_git(node, shown)
+            if (directory or not final) and not stat.S_ISDIR(info.st_mode):
+                raise ResultFileError(f"{shown!r} is not a folder.")
+            if final and not directory:
+                if not stat.S_ISREG(info.st_mode):
+                    raise ResultFileError(f"{'/'.join(parts)!r} exists and is not a regular file.")
+                if not overwrite:
+                    raise ResultFileError(f"{'/'.join(parts)!r} exists. Pass overwrite=true to replace it.")
+        if not self._inside(node.parent.resolve()):
+            raise ResultFileError("The path leaves the result root.")
+        return "/".join(parts), node
+
+    def write(self, rel: str, data: bytes, *, base: str | None = None, overwrite: bool = False) -> dict[str, Any]:
+        name, node = self.target(rel, base, overwrite=overwrite)
+        try:
+            with pinned_parent(self.root, name.split("/")[:-1], self._root_info, create=True) as parent:
+                parent.publish(node.name, data, overwrite)
+        except FileExistsError as exc:
+            raise ResultFileError(f"{name!r} exists. Pass overwrite=true to replace it.") from exc
+        except FileNotFoundError as exc:
+            raise ResultFileError("The destination changed during export.") from exc
+        return _metadata(name, data)
+
+    def write_many(
+        self, files: list[tuple[str, str]], *, base: str | None = None, overwrite: bool = False
+    ) -> list[dict[str, Any]]:
+        _validated_names(files, base)
+        # Check every target on disk before starting the first write.
+        for rel, _ in files:
+            self.target(rel, base, overwrite=overwrite)
+        try:
+            encoded = [(rel, body.encode("utf-8")) for rel, body in files]
+        except UnicodeEncodeError as exc:
+            raise ResultFileError("A file body is invalid UTF-8.") from exc
+        return [self.write(rel, data, base=base, overwrite=overwrite) for rel, data in encoded]
+
+
+# --- parsing ---
+
+
+def _bare(line: str) -> str:
+    return line.strip(" \t\r")
+
+
+def _marker_body(line: str) -> str | None:
+    """The text between `===...` runs on a marker line, or None. Linear: no regex backtracking."""
+    if len(line) > MAX_MARKER_CHARS:
+        return None
+    core = _bare(line)
+    if len(core) < 6 or not core.startswith("===") or not core.endswith("==="):
+        return None
+    inner = core.strip("=")
+    if len(core) - len(core.lstrip("=")) < 3 or len(core) - len(core.rstrip("=")) < 3:
+        return None
+    return inner.strip(" \t")
+
+
+def _marker_path(value: str) -> str:
+    value = value.strip(" \t")
+    if value and value[0] in "`'\"":
+        if len(value) < 2 or value[-1] != value[0]:
+            raise ResultFileError("Unmatched quote in FILE path.")
+        return value[1:-1]
+    return value
+
+
+def file_marker(line: str) -> str | None:
+    """The path of a `=== FILE: path ===` line, else None."""
+    body = _marker_body(line)
+    if body is None or not body.startswith("FILE:"):
+        return None
+    path = _marker_path(body[5:])
+    return path or None
+
+
+def end_marker(line: str) -> bool:
+    """`=== END FILE ===` or `=== END FILE: path ===`."""
+    body = _marker_body(line)
+    if body is None:
+        return False
+    upper = body.upper()
+    return upper == "END FILE" or upper.startswith("END FILE:")
+
+
+def _closes(line: str, fence: str) -> bool:
+    bare = _bare(line)
+    return bool(bare) and set(bare) == {fence[0]} and len(bare) >= len(fence)
+
+
+@dataclass(frozen=True)
+class FileBlock:
+    path: str
+    content: str
+    start: int
+    end: int
+
+
+def file_blocks(text: str) -> list[FileBlock]:
+    """Parse complete blocks, slicing the original answer between delimiter lines.
+
+    FILE bodies are literal (including Markdown fences). A path-labelled fence
+    is also a block in its own right. Only LF terminates a line.
+    """
+    if len(text) > MAX_PARSE_CHARS:
+        raise ResultFileError(f"The answer is over {MAX_PARSE_CHARS} characters. Request a smaller answer or page it.")
+    blocks = []
+    malformed = False
+    path = fence = None
+    start = pos = 0
+    while pos < len(text):
+        end = text.find("\n", pos)
+        line_start = pos
+        pos = len(text) if end == -1 else end + 1
+        line = text[line_start:pos].removesuffix("\n")
+        if fence:
+            if not _closes(line, fence):
+                continue
+        else:
+            marker = _marker_body(line)
+            if marker is not None and marker.startswith("FILE:"):
+                if path is not None:
+                    raise ResultFileError(f"Missing END FILE for {path!r} before the next FILE marker.")
+                path = file_marker(line)
+                if not path:
+                    raise ResultFileError("A FILE marker needs a path.")
+                start = pos
+                continue
+            if end_marker(line):
+                if path is None:
+                    raise ResultFileError("Unexpected END FILE without a FILE marker.")
+                if ":" in marker and _marker_path(marker.split(":", 1)[1]) != path:
+                    raise ResultFileError(f"END FILE does not match {path!r}.")
+            else:
+                bare = _bare(line)
+                if bare.startswith("===") and bare.lstrip("=").lstrip().startswith(("FILE:", "END FILE")):
+                    malformed = True
+                if path is None and (opened := FENCE_OPEN.match(bare)):
+                    info = opened.group("info").strip()
+                    if FENCE_LABEL.search(info):
+                        found = FENCE_PATH.fullmatch(info)
+                        if not found:
+                            raise ResultFileError("A file fence needs exactly one complete, nonempty path label.")
+                        path = next(g for g in found.groups() if g)
+                        if not path.strip():
+                            raise ResultFileError("A file fence needs a non-blank path.")
+                        fence = opened.group("fence")
+                        start = pos
+                continue
+        if len(blocks) >= MAX_FILES:
+            raise ResultFileError(f"At most {MAX_FILES} files per call.")
+        blocks.append(FileBlock(path, text[start:line_start], start, line_start))
+        path = fence = None
+    if fence:
+        raise ResultFileError("Unterminated file fence. Request the complete file again.")
+    if path is not None:
+        raise ResultFileError(f"Missing END FILE for {path!r}. Request the complete file again.")
+    if malformed and blocks:
+        raise ResultFileError("Malformed or overlong FILE marker.")
+    return blocks
+
+
+def extract_files(text: str) -> list[tuple[str, str]]:
+    """Return complete (path, content) pairs."""
+    return [(block.path, block.content) for block in file_blocks(text)]

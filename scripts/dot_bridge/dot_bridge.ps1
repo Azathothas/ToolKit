@@ -43,11 +43,21 @@ if (-not $uv) {
 }
 
 $ErrorActionPreference = 'Continue'
-& $uv.Source sync --frozen --quiet --project $PSScriptRoot *>$null
-if ($LASTEXITCODE -ne 0) {
-    & $uv.Source sync --frozen --check --no-install-project --inexact --quiet --project $PSScriptRoot *>$null
+$syncFailed = $false
+if ($passed -contains '--dry-run' -or $passed -contains '--owner-only') {
+    # A preview must also work on a fresh copy. Keep dependencies outside the
+    # project environment and suppress bytecode writes into the source tree.
+    $runArgs = @('run', '--frozen', '--isolated', '--no-dev', '--quiet', '--project', $PSScriptRoot, 'python', '-B')
 }
-$syncFailed = $LASTEXITCODE -ne 0
+else {
+    & $uv.Source sync --frozen --quiet --project $PSScriptRoot *>$null
+    if ($LASTEXITCODE -ne 0) {
+        & $uv.Source sync --frozen --check --no-install-project --inexact --quiet --project $PSScriptRoot *>$null
+    }
+    $syncFailed = $LASTEXITCODE -ne 0
+    $runArgs = @('run', '--frozen', '--no-sync', '--quiet', '--project', $PSScriptRoot, 'python')
+}
+$runArgs += @('-P', '-m', 'dot_bridge')
 if ($syncFailed) {
     [Console]::Error.WriteLine('dot_bridge: warning: could not install the packages uv.lock asks for (files in use?); running the installed ones')
 }
@@ -64,7 +74,7 @@ function ConvertTo-NativeArgument([string]$Value) {
 $passing = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
 $verbatim = -not $passing -or "$passing" -eq 'Legacy'
 if ($verbatim) {
-    $words = @('run', '--frozen', '--no-sync', '--quiet', '--project', $PSScriptRoot, 'python', '-P', '-m', 'dot_bridge') + $passed
+    $words = $runArgs + $passed
     $env:DOT_BRIDGE_UV_ARGS = @($words | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
 }
 
@@ -83,9 +93,9 @@ try {
         & $uv.Source --% %DOT_BRIDGE_UV_ARGS%
     } elseif ($piped) {
         $ExecutionContext.SessionState.PSVariable.GetValue('input') |
-            & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -P -m dot_bridge @passed
+            & $uv.Source @runArgs @passed
     } else {
-        & $uv.Source run --frozen --no-sync --quiet --project $PSScriptRoot python -P -m dot_bridge @passed
+        & $uv.Source @runArgs @passed
     }
 } finally {
     try { [Console]::OutputEncoding = $saved[0] } catch { Write-Verbose "no console encoding to set: $_" }

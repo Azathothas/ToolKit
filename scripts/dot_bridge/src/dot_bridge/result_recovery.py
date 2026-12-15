@@ -56,6 +56,9 @@ def _extract_text_from_turn_items(turn: dict) -> str:
         items = items.get("values")
     if isinstance(items, list):
         for item in reversed(items):
+            # ListItems wraps each ThreadItem as {"item": {...}} (measured 2026-12-14); turn payloads do not.
+            if isinstance(item, dict) and isinstance(item.get("item"), dict):
+                item = item["item"]
             text = _message_text(item)
             if text.strip():
                 return text
@@ -66,7 +69,7 @@ def recover_result(
     lines: Iterable[str | bytes], *, thread_id: str | None = None, turn_id: str | None = None
 ) -> dict[str, str]:
     """Return status and final visible text, binding missing IDs on first use."""
-    from .asb import _extract_event, _extract_event_scope
+    from .asb import _extract_event, _extract_event_scope, turn_status_class
 
     fragments: list[str] = []
     answer = ""
@@ -109,19 +112,19 @@ def recover_result(
             meta = body.get("turn", body)
             if not isinstance(meta, dict):
                 continue
-            raw = meta.get("status", "completed")
-            if not isinstance(raw, str):
-                continue
-            state = raw.lower().removeprefix("turn_status_")
-            if state in ("interrupted", "cancelled"):
+            state = turn_status_class(meta.get("status"))
+            if state == "interrupted":
                 return {"status": "cancelled", "text": ""}
             if state == "failed" or meta.get("error") or body.get("error") or event.get("error"):
                 return {"status": "failed", "text": ""}
-            if state != "completed":
-                continue
+            # A terminal envelope can carry the latest visible snapshot even
+            # when its outcome is unknown. Keep it pending explicit confirmation.
             text = _extract_text_from_turn_items(meta)
             if text:
-                return {"status": "completed", "text": text}
+                answer = text
+                fragments.clear()
+            if state != "completed":
+                continue
             status = "completed"
             break
     pending = "".join(fragments)

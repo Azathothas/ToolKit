@@ -12,9 +12,13 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
+import hashlib
 import json
+import logging
 import math
 import os
+import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -22,15 +26,23 @@ from typing import Any
 
 from filelock import FileLock
 
+from .agent_spec import ERROR_CODES
 from .asb import (
     DEFAULT_ASB_EFFORT,
     DEFAULT_ASB_MODEL,
-    MAX_MODEL_CONTEXT_WINDOW,
+    MIN_MODEL_CONTEXT_WINDOW,
     AsbClient,
     extract_models_from_response,
+    model_hidden,
+    register_catalog_limits,
 )
 from .backend import DotsBackendClient
-from .errors import BridgeError, ValidationError, redact_text
+from .errors import FORBIDDEN_MESSAGES, AsbRpcError, BackendError, BridgeError, ValidationError, redact_text
+from .fileio import restrict_to_owner
+from .registry import FAILURES
+from .registry import process as bridge_env
+
+log = logging.getLogger(__name__)
 
 STATE_DIR_NAME = ".dot_bridge"
 ANALYTICS_FILENAME = "analytics.jsonl"
@@ -40,13 +52,46 @@ MAX_LEDGER_TEXT_LEN = 160
 MAX_LEDGER_READ_BYTES = 16 * 1024 * 1024  # 16 MiB tail window
 MAX_LEDGER_RECORDS = 50_000
 
-ALLOWED_GROUP_BY = frozenset({"model", "project", "profile", "plane", "effort", "day"})
+ALLOWED_GROUP_BY = frozenset({"model", "project", "profile", "plane", "effort", "day", "host"})
 
-ALLOWED_LEDGER_FIELDS = frozenset(
+TIMINGS = ("queue_ms", "acquire_ms", "fork_ms", "first_event_ms", "run_ms", "close_ms")
+DIAGNOSTICS = frozenset(
+    {
+        "error_stage",
+        "error_detail",
+        "upstream",
+        "retryable",
+        "attempts",
+        "retry_after_ms",
+        "correlation_id",
+        "worker",
+        "request_kind",
+        "remote_thread_created",
+        "remote_turn_created",
+        "remote_archive",
+        "retry_safe",
+        "suggested_action",
+        *TIMINGS,
+    }
+)
+ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
     {
         "ts",
+        "response_digest",
+        "measured_input_tokens",
+        "model_calls",
+        "turn_ms",
+        "model_ms",
+        "usage_known",
+        "usage_partial",
+        "submission_digest",
+        "helper_diagnostics",
+        "prior_attempts",
+        "host",
+        "host_version",
         "profile",
         "plane",
+        "environment",
         "project_id",
         "thread_id",
         "turn_id",
@@ -84,17 +129,38 @@ def estimate_tokens(text: str | None) -> int:
     return max(1, (len(text) + 3) // 4)
 
 
-def _chmod_private(path: Path, *, mode: int = 0o600) -> None:
-    if os.name != "nt":
-        try:
-            os.chmod(path, mode)
-        except OSError:
-            pass
+_private_lock = threading.Lock()
+# Folders already made owner-only by this process (one DACL write per folder, not one per file write).
+_private_dirs: set[str] = set()
+_warned_paths: set[str] = set()
+
+
+def _warn_not_private(path: Path) -> None:
+    """Once per path: the file system refused owner-only permissions (FAT, some network shares)."""
+    key = str(path)
+    with _private_lock:
+        if key in _warned_paths:
+            return
+        _warned_paths.add(key)
+    log.warning("could not restrict %s to its owner; other local users may read it", path)
+
+
+def _chmod_private(path: Path) -> None:
+    """Owner-only permissions (POSIX 0600/0700, a protected owner-only DACL on Windows)."""
+    if not restrict_to_owner(path):
+        _warn_not_private(path)
 
 
 def _ensure_private_dir(path: Path) -> None:
+    """Create `path` and make it owner-only once per process; files created in it inherit that on Windows."""
     path.mkdir(parents=True, exist_ok=True)
-    _chmod_private(path, mode=0o700)
+    key = str(path.resolve())
+    with _private_lock:
+        if key in _private_dirs:
+            return
+    _chmod_private(path)
+    with _private_lock:
+        _private_dirs.add(key)
 
 
 def _clean_bounded_text(val: Any, *, max_len: int = MAX_LEDGER_TEXT_LEN) -> str | None:
@@ -141,12 +207,415 @@ def _percentile(values: list[int], pct: float) -> int | None:
     return ordered[idx]
 
 
+# Error envelopes are untrusted. Keep ordinary diagnostic words, discarding quoted
+# data, paths, opaque handles and identifier values even when the key is camelCase.
+_PRIVATE_DETAIL = re.compile(
+    r"""(?ix)https?://\S+|(?<!\S)\S*@\S+|["'][^"']*["']|[\\/]\S+|"""
+    r"""\b(?:[a-z_-]*?(?:token|secret|key)|[a-z_-]*?[_-]id|id|bearer|authorization|"""
+    r"""(?:thread|turn|request|session|account|user|room|worker|project|workspace|conversation|message|"""
+    r"""environment|trace|client|org|dot|aeon)(?:[\s_-]*id)?)"""
+    r"""(?:\s*[:=]\s*|\s+)[\w.+/=-]+|"""
+    r"""\b(?:thread|turn|msg|req|user|org|acct|session|conv|env|sk|tok|dot)[_-][\w.-]+|"""
+    r"""\b[a-f0-9]{8,}\b|\b[\w.-]{24,}|(?<!\S)\S*\d{5,}\S*"""
+)
+
+
+def safe_detail(value: object) -> str:
+    # Remove whole values before clipping. Clipping can hide the delimiter which
+    # identifies a secret or leave the start of a hostname in the retained prefix.
+    text = redact_text(str(value))
+    text = re.sub(r"(?i)(?<!\S)\S*(?:%[a-f0-9]{2}|@)\S*|(?:[\w-]+\.)+[\w-]+\b(?::\d+)?\S*", "<redacted>", text)
+    text = re.sub(r"[\[({<][^\])}>]*(?:[\])}>]|$)", "<redacted>", text)
+    text = re.sub(r"(?i)\b(?:token|secret|key|password|bearer|id)\s+is\s+\S+", "<redacted>", text)
+    text = re.sub(
+        r"(?i)\b(?:prompt|input|message_text|response_body|reply|output)\s*[:=].*", "<redacted>", text, flags=re.S
+    )
+    text = re.sub(r"\b[A-Za-z]+Id\b", "id", text)
+    return " ".join(_PRIVATE_DETAIL.sub("<redacted>", text).split())[:300]
+
+
+# Only diagnostic vocabulary can pass from an upstream exception into local records.
+_DIAGNOSTIC_WORDS = frozenset(
+    [
+        "asb",
+        "rpc",
+        "http",
+        "websocket",
+        "upstream",
+        "downstream",
+        "backend",
+        "service",
+        "unavailable",
+        "failed",
+        "failure",
+        "internal",
+        "timed",
+        "out",
+        "timeout",
+        "deadline",
+        "expired",
+        "exceeded",
+        "waiting",
+        "on",
+        "external",
+        "environment",
+        "unavailable",
+        "invalid",
+        "argument",
+        "quota",
+        "rate",
+        "limit",
+        "exceeded",
+        "permission",
+        "denied",
+        "authentication",
+        "refused",
+        "rejected",
+        "busy",
+        "aborted",
+        "retry",
+        "later",
+        "resource",
+        "exhausted",
+        "server",
+        "error",
+        "gateway",
+        "temporary",
+        "temporarily",
+        "network",
+        "transport",
+        "connection",
+        "connect",
+        "reset",
+        "closed",
+        "disconnected",
+        "refused",
+        "lost",
+        "response",
+        "reply",
+        "unexpected",
+        "eof",
+        "end",
+        "stream",
+        "read",
+        "write",
+        "send",
+        "replica",
+        "lag",
+        "cluster",
+        "overloaded",
+        "capacity",
+        "worker",
+        "fork",
+        "seed",
+        "attach",
+        "resume",
+        "prewarm",
+        "listturns",
+        "readthread",
+        "listthreads",
+        "addusermessage",
+        "updateconfig",
+        "session",
+        "container",
+        "creation",
+        "admission",
+        "start",
+        "turn",
+        "thread",
+        "found",
+        "missing",
+        "history",
+        "verification",
+        "the",
+        "a",
+        "an",
+        "in",
+        "is",
+        "was",
+        "before",
+        "after",
+        "for",
+        "of",
+        "to",
+        "from",
+        "with",
+        "no",
+        "not",
+        "could",
+        "be",
+        "while",
+        "and",
+        "by",
+        "cancelled",
+        "unknown",
+        "supported",
+        "deleted",
+        "archived",
+        "expired",
+        "unexpected",
+        "response",
+        "malformed",
+        "payload",
+        "conflict",
+        "unable",
+        "complete",
+        "request",
+        "processing",
+        "overloaded",
+        "interrupted",
+        "errors",
+        "status",
+        "caas_session_limit_reached",
+    ]
+)
+
+
+def upstream_detail(value):
+    words = safe_detail(value).split()
+    kept = []
+    for word in words:
+        clean = word.strip(".,:;!?").lower()
+        if clean in _DIAGNOSTIC_WORDS:
+            kept.append(clean)
+        elif not kept or kept[-1] != "<redacted>":
+            kept.append("<redacted>")
+    return " ".join(kept)[:300]
+
+
+def worker_label(name: object) -> str:
+    if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        return safe_detail(name)
+    return "unknown"
+
+
+def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
+    """Extract the originating typed error through strategy and batch wrappers."""
+    for _ in range(8):
+        if isinstance(exc, (AsbRpcError, BackendError)) or not getattr(exc, "__cause__", None):
+            break
+        exc = exc.__cause__
+    upstream = "local"
+    if isinstance(exc, AsbRpcError):
+        upstream = "asb"
+    elif isinstance(exc, BackendError):
+        upstream = "websocket" if "websocket" in str(exc).lower() else "backend"
+    elif type(exc).__module__.startswith("websockets"):
+        upstream = "websocket"
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and 100 <= status <= 599:
+        upstream += f" HTTP {status}"
+    rpc = str(getattr(exc, "rpc_code", ""))
+    if re.fullmatch(r"-?\d{1,6}", rpc) or rpc in {
+        "CANCELLED",
+        "UNKNOWN",
+        "INVALID_ARGUMENT",
+        "DEADLINE_EXCEEDED",
+        "NOT_FOUND",
+        "ALREADY_EXISTS",
+        "PERMISSION_DENIED",
+        "RESOURCE_EXHAUSTED",
+        "FAILED_PRECONDITION",
+        "ABORTED",
+        "OUT_OF_RANGE",
+        "UNIMPLEMENTED",
+        "INTERNAL",
+        "UNAVAILABLE",
+        "DATA_LOSS",
+        "UNAUTHENTICATED",
+    }:
+        upstream += " RPC " + rpc
+    # Local validation messages can contain entire caller-supplied values.
+    detail = upstream_detail(exc) if exc and upstream != "local" else safe_detail(getattr(exc, "code", code))
+    if isinstance(exc, ValidationError):
+        detail = safe_detail(code)
+    data = dict(error_stage=stage, error_detail=detail, upstream=upstream, attempts=attempts)
+    retry = retry_after if retry_after is not None else getattr(exc, "retry_after", None)
+    if isinstance(retry, (int, float)) and math.isfinite(retry) and retry >= 0:
+        data["retry_after_ms"] = int(min(retry, 86400) * 1000)
+    return data
+
+
+def action_for(data):
+    code = data.get("error_code")
+    if data.get("remote_archive") == "failed":
+        return "Retry agent_close to confirm cleanup before resubmitting."
+    if data.get("remote_archive") == "unknown" or (
+        "remote_turn_created" in data and data["remote_turn_created"] is None
+    ):
+        return "Reconcile remote work and cleanup before resubmitting."
+    if data.get("error_stage") == "close":
+        return "Check agent_list and retry agent_close once the worker is idle."
+    if code == "worker_lost":
+        return "Close the worker and spawn again after checking the original failure."
+    if code in ("auth_error", "forbidden", "edge_blocked"):
+        return "Check profile access and connectivity."
+    if code == "cloud_env_busy":
+        return "Wait for the managed slot and observe the retry delay."
+    if code == "turn_timeout":
+        return "Inspect partial output before increasing timeout_s."
+    if data.get("error_stage") == "validation":
+        return "Correct the tool arguments and retry."
+    if data.get("error_stage") == "queue":
+        return "Check active workers and retry after capacity frees up."
+    if data.get("retry_safe") and data.get("retryable"):
+        return "Call agent_close, then repeat agent_spawn after the retry delay."
+    if data.get("error_stage") in ("acquire", "fork", "verify"):
+        return "Check fork sources with agent_capabilities and verify cleanup."
+    return "Inspect agent_result before sending more work."
+
+
+def failure_summary(records):
+    stages = collections.Counter()
+    causes = collections.Counter()
+    for record in records:
+        helpers = record.get("helper_diagnostics")
+        failures = (
+            [h for h in helpers[:8] if isinstance(h, dict) and h.get("error_stage")]
+            if isinstance(helpers, list)
+            else []
+        )
+        if (record.get("error_stage") or record.get("status") in ("failed", "error", "timeout", "refused")) and (
+            not failures or all(h.get("correlation_id") != record.get("correlation_id") for h in failures)
+        ):
+            failures.append(record)
+        attempts = helpers if isinstance(helpers, list) else [record]
+        for helper in attempts[:8]:
+            if isinstance(helper, dict) and isinstance(helper.get("prior_attempts"), list):
+                failures.extend(a for a in helper["prior_attempts"][:2] if isinstance(a, dict))
+        for item in failures:
+            stage = safe_detail(item.get("error_stage") or "unknown")[:32]
+            raw_code = item.get("error_code")
+            code = (
+                raw_code
+                if isinstance(raw_code, str) and raw_code in ERROR_CODES
+                else safe_detail(raw_code or "unknown")[:64]
+            )
+            upstream = safe_detail(item.get("upstream") or "unknown")[:64]
+            detail = item.get("error_detail")
+            cause = safe_detail(detail) if detail and detail != code else code
+            stages[stage] += 1
+            causes[(stage, code, upstream, cause, action_for(item))] += 1
+    return {
+        "by_stage": dict(stages),
+        "top_causes": [
+            dict(stage=stage, error_code=code, upstream=upstream, cause=cause, count=n, suggested_action=action)
+            for (stage, code, upstream, cause, action), n in causes.most_common(10)
+        ],
+    }
+
+
+def record_refusal(profile, tool, arguments, exc):
+    if tool not in (
+        "agent_spawn",
+        "agent_send",
+        "agent_close",
+        "agent_wait",
+        "agent_result",
+        "agent_adopt",
+        "agent_capabilities",
+        "agent_list",
+    ):
+        return {}
+    args = arguments if isinstance(arguments, dict) else {}
+    kind = "interrupt" if tool == "agent_send" and args.get("interrupt") is True else tool.removeprefix("agent_")
+    stage = "validation" if isinstance(exc, ValidationError) else "queue"
+    if tool == "agent_close" and stage != "validation":
+        stage = "close"
+    data = diagnosis(exc, stage, exc.code, attempts=0)
+    data.update(
+        worker=worker_label(args.get("name")),
+        request_kind=kind,
+        correlation_id=secrets.token_hex(12),
+        retryable=False,
+        error_code=exc.code,
+    )
+    data["suggested_action"] = action_for(data)
+    try:
+        AnalyticsLedger(profile.codex_home).record_turn(
+            profile=profile.name, plane="agent", status="refused", error_code=exc.code, diagnostics=data
+        )
+    except Exception:
+        log.warning("Could not record tool refusal correlation_id=%s", data["correlation_id"])
+    return {"correlation_id": data["correlation_id"], "error_stage": data["error_stage"]}
+
+
+def _ledger_diagnostic(item, *, emit=True):
+    fields = {key: item[key] for key in DIAGNOSTICS if key in item}
+    if "worker" in fields:
+        fields["worker"] = worker_label(fields["worker"])
+    for key in ("error_detail", "upstream"):
+        if key in fields:
+            fields[key] = safe_detail(fields[key])
+    if "suggested_action" in fields:
+        fields["suggested_action"] = action_for(item)
+    if item.get("prior_attempts"):
+        fields["prior_attempts"] = [
+            {**_ledger_diagnostic(a), "error_code": _clean_bounded_text(a.get("error_code"))}
+            for a in item["prior_attempts"][:2]
+        ]
+    if emit and fields.get("error_stage"):
+        log.warning(
+            "worker failure correlation_id=%s stage=%s code=%s upstream=%s detail=%s",
+            fields.get("correlation_id"),
+            fields["error_stage"],
+            item.get("error_code"),
+            fields.get("upstream"),
+            fields.get("error_detail"),
+        )
+    return fields
+
+
+def response_digest(value: str) -> str:
+    """Join only within the same home and profile. Never store the wire identifier."""
+    return hashlib.sha256(b"dot_bridge.response.v1\0" + value.encode()).hexdigest() if value else ""
+
+
+def _repair_ledger_tail(fd: int) -> None:
+    """Under the writer lock, keep a complete last object or discard a torn append."""
+    end = os.lseek(fd, 0, os.SEEK_END)
+    if not end:
+        return
+    os.lseek(fd, -1, os.SEEK_END)
+    if os.read(fd, 1) == b"\n":
+        return
+    start = end
+    while start:
+        size = min(start, 8192)
+        start -= size
+        os.lseek(fd, start, os.SEEK_SET)
+        offset = os.read(fd, size).rfind(b"\n")
+        if offset >= 0:
+            start += offset + 1
+            break
+    if end - start <= MAX_LEDGER_READ_BYTES:
+        os.lseek(fd, start, os.SEEK_SET)
+        try:
+            complete = isinstance(json.loads(os.read(fd, end - start)), dict)
+        except (ValueError, RecursionError):
+            complete = False
+        if not complete:
+            os.ftruncate(fd, start)
+            return
+    if os.write(fd, b"\n") != 1:
+        raise OSError("Could not terminate analytics record")
+
+
+def _ledger_identity(row):
+    for kind in ("response_digest", "submission_digest"):
+        digest = row.get(kind)
+        if isinstance(digest, str) and digest.strip():
+            return str(row.get("profile") or ""), kind, digest
+    return None
+
+
 class AnalyticsLedger:
     """Per-profile locked append-only zero-PII JSONL analytics store."""
 
     def __init__(self, codex_home: Path) -> None:
         self.codex_home = codex_home.expanduser().resolve()
         self.state_dir = self.codex_home / STATE_DIR_NAME
+        self.host = self.host_version = None
         self.ledger_path = self.state_dir / ANALYTICS_FILENAME
         self.lock_path = self.state_dir / ANALYTICS_LOCK_NAME
 
@@ -171,11 +640,28 @@ class AnalyticsLedger:
         usage: dict[str, Any] | None = None,
         estimated_tokens: bool = False,
         ts: str | None = None,
+        environment: str | None = None,
+        diagnostics: dict | None = None,
+        response_id: str | None = None,
+        submission_id: str | None = None,
+        model_calls: int | None = None,
+        turn_ms: int | None = None,
+        model_ms: list[int] | None = None,
     ) -> dict[str, Any]:
         """Append one zero-PII telemetry record to analytics.jsonl."""
+        if error_code == "unsupported_effort":
+            status = "refused"
+        if status == "refused":
+            effort = None
         u = usage or {}
-        inp = int(u.get("input_tokens") or u.get("prompt_tokens") or 0)
-        cached = int(u.get("cached_input_tokens") or 0)
+        raw_input = u.get("input_tokens") if u.get("input_tokens") is not None else u.get("prompt_tokens")
+        inp = int(raw_input or 0)
+        cached = u.get("cached_input_tokens")
+        measured = u.get("cache_input_tokens", u.get("measured_input_tokens", inp))
+        if estimated_tokens or type(measured) is not int or not 0 < measured <= inp or cached is None:
+            measured, cached = 0, None
+        else:
+            cached = max(0, min(measured, int(cached)))
         cache_write = int(u.get("cache_write_tokens") or 0)
         out = int(u.get("output_tokens") or u.get("completion_tokens") or 0)
         reasoning = int(u.get("reasoning_tokens") or 0)
@@ -191,8 +677,12 @@ class AnalyticsLedger:
 
         raw_entry: dict[str, Any] = {
             "ts": ts or _utc_now_iso(),
+            "host": _clean_bounded_text(self.host),
+            "host_version": _clean_bounded_text(self.host_version),
             "profile": redact_text(str(profile or "default")),
             "plane": str(plane or "unknown"),
+            # A worker's environment mode (none, managed, pc_readonly); never an environment id.
+            "environment": environment if environment in ("none", "managed", "pc_readonly") else None,
             "project_id": str(project_id) if project_id else None,
             "thread_id": str(thread_id) if thread_id else None,
             "turn_id": str(turn_id) if turn_id else None,
@@ -206,8 +696,16 @@ class AnalyticsLedger:
             "failover_from": _clean_bounded_text(failover_from),
             "wall_ms": max(0, int(wall_ms)),
             "server_duration_ms": int(server_duration_ms) if server_duration_ms is not None else None,
-            "input_tokens": max(0, inp),
-            "cached_input_tokens": max(0, cached),
+            "input_tokens": max(0, inp) if raw_input is not None else None,
+            "cached_input_tokens": cached,
+            "measured_input_tokens": measured,
+            "usage_known": bool(u) and not u.get("usage_unknown") and not (status == "tool_pause" and not total),
+            "model_calls": model_calls if model_calls is not None else u.get("model_calls"),
+            "model_ms": model_ms or [],
+            "turn_ms": turn_ms,
+            "response_digest": response_digest(response_id or ""),
+            "submission_digest": response_digest(submission_id or ""),
+            "usage_partial": bool(u.get("usage_partial")),
             "cache_write_tokens": max(0, cache_write),
             "output_tokens": max(0, out),
             "reasoning_tokens": max(0, reasoning),
@@ -216,25 +714,55 @@ class AnalyticsLedger:
             "context_utilization_pct": util,
             "estimated_tokens": bool(estimated_tokens),
         }
+        if not raw_entry["usage_known"]:
+            raw_entry["cached_input_tokens"] = None
+            raw_entry["measured_input_tokens"] = 0
+            for key in ("input_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "total_tokens"):
+                raw_entry[key] = None
+        if diagnostics:
+            helpers = diagnostics.get("helper_diagnostics")
+            if helpers:
+                raw_entry["helper_diagnostics"] = [
+                    {**_ledger_diagnostic(h), "error_code": _clean_bounded_text(h.get("error_code"))}
+                    for h in helpers[:8]
+                ]
+                raw_entry.update(
+                    _ledger_diagnostic(
+                        diagnostics,
+                        emit=all(h.get("correlation_id") != diagnostics.get("correlation_id") for h in helpers),
+                    )
+                )
+            else:
+                raw_entry.update(_ledger_diagnostic(diagnostics))
         # Strict allowlist filter guarantees zero prompt/reply/PII leakage.
         entry = {k: v for k, v in raw_entry.items() if k in ALLOWED_LEDGER_FIELDS}
+        if entry.get("environment") is None:
+            entry.pop("environment", None)
 
         _ensure_private_dir(self.state_dir)
         line_bytes = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
         with FileLock(str(self.lock_path), timeout=15):
-            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            created = not self.ledger_path.exists()
+            flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
             if hasattr(os, "O_BINARY"):
                 flags |= os.O_BINARY
             fd = os.open(str(self.ledger_path), flags, 0o600)
             try:
-                os.write(fd, line_bytes)
+                _repair_ledger_tail(fd)
+                pending = memoryview(line_bytes)
+                while pending:
+                    written = os.write(fd, pending)
+                    if written <= 0:
+                        raise OSError("Short analytics write")
+                    pending = pending[written:]
                 try:
                     os.fsync(fd)
                 except OSError:
                     pass
             finally:
                 os.close(fd)
-            _chmod_private(self.ledger_path, mode=0o600)
+            if created:
+                _chmod_private(self.ledger_path)
         return entry
 
     def read_records(
@@ -245,19 +773,35 @@ class AnalyticsLedger:
         limit: int | None = None,
         max_bytes: int = MAX_LEDGER_READ_BYTES,
         max_records: int = MAX_LEDGER_RECORDS,
+        scope: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Stream JSONL records with bounded memory/tail cap without blocking writers."""
+        if scope is None:
+            scope = {}
+        scope.update(
+            max_bytes=max_bytes,
+            max_records=max_records,
+            truncated_bytes=False,
+            truncated_rows=False,
+            malformed=0,
+            duplicate_terminals=0,
+            conflicting_terminals=0,
+            since=since,
+            first=None,
+            last=None,
+        )
         if not self.ledger_path.is_file():
             return []
         cutoff = _parse_since_ts(since)
-        effective_max = min(limit, max_records) if (limit is not None and limit > 0) else max_records
+        effective_max = max_records
         ring: collections.deque[dict[str, Any]] = collections.deque(maxlen=max(1, effective_max))
         try:
             with self.ledger_path.open("rb") as handle:
                 handle.seek(0, os.SEEK_END)
                 size = handle.tell()
                 if max_bytes > 0 and size > max_bytes:
-                    handle.seek(size - max_bytes)
+                    scope["truncated_bytes"] = True
+                    handle.seek(size - max_bytes - 1)
                     handle.readline()  # Discard partial leading line.
                 else:
                     handle.seek(0)
@@ -268,8 +812,10 @@ class AnalyticsLedger:
                     try:
                         obj = json.loads(stripped)
                     except ValueError:
+                        scope["malformed"] += 1
                         continue
                     if not isinstance(obj, dict):
+                        scope["malformed"] += 1
                         continue
                     if project and str(obj.get("project_id") or "") != project:
                         continue
@@ -285,10 +831,46 @@ class AnalyticsLedger:
                                 continue
                         except ValueError:
                             continue
+                    if len(ring) == ring.maxlen:
+                        scope["truncated_rows"] = True
+                    # Normalize historical refusals too, without rewriting the ledger.
+                    if obj.get("error_code") == "unsupported_effort":
+                        obj["status"] = "refused"
+                    if obj.get("status") == "refused":
+                        obj.pop("effort", None)
                     ring.append(obj)
         except OSError:
+            scope["read_error"] = True
             return []
-        return list(ring)
+
+        # Resolve persisted events once, before stats or a rollout join can consume them.
+        # One submission can have multiple exchanges. The narrower response identity wins.
+        seen = {}
+        rows = []
+        for row in ring:
+            key = _ledger_identity(row)
+            if key is None:
+                rows.append(row)
+                continue
+            prior = seen.get(key)
+            if prior is None:
+                seen[key] = row
+            elif row.get("status") == "started":
+                continue
+            elif prior.get("status") == "started":
+                seen[key] = row
+            else:
+                # Preserve the first terminal. A repeated write can change only its append time.
+                if prior == row or {**prior, "ts": row.get("ts")} == row:
+                    scope["duplicate_terminals"] += 1
+                else:
+                    scope["conflicting_terminals"] += 1
+                continue
+            rows.append(row)
+        rows = [row for row in rows if row.get("status") != "started" or seen.get(_ledger_identity(row), row) is row]
+        timestamps = [r["ts"] for r in rows if isinstance(r.get("ts"), str)]
+        scope.update(first=min(timestamps, default=None), last=max(timestamps, default=None))
+        return rows[-limit:] if limit and limit > 0 else rows
 
     def summarize(
         self,
@@ -299,11 +881,14 @@ class AnalyticsLedger:
     ) -> dict[str, Any]:
         if group_by is not None and group_by not in ALLOWED_GROUP_BY:
             raise ValidationError(f"Unsupported group_by {group_by!r}; expected one of {sorted(ALLOWED_GROUP_BY)}.")
-        records = self.read_records(since=since, project=project)
+        scope = {}
+        records = self.read_records(since=since, project=project, scope=scope)
         summary: dict[str, Any] = {
             "ledger_path": str(self.ledger_path),
+            "scope": scope,
             "filters": {"since": since, "project": project, "group_by": group_by},
             "totals": _aggregate_bucket(records),
+            "failures": failure_summary(records),
         }
         if group_by:
             buckets: dict[str, list[dict[str, Any]]] = {}
@@ -346,7 +931,26 @@ def _group_key(rec: dict[str, Any], group_by: str) -> str:
 
 
 def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
-    turns = len(records)
+    exchanges = [r for r in records if r.get("response_digest")]
+    refusals = sum(r.get("status") == "refused" for r in records)
+    records = [r for r in records if r.get("status") != "refused"]
+    terminal = [
+        r
+        for r in records
+        if r.get("status")
+        in ("completed", "cancelled", "interrupted", "failed", "timeout", "error", "incomplete", "expired")
+    ]
+    turns = len(terminal)
+    measured = [r for r in records if not r.get("estimated_tokens") and r.get("cached_input_tokens") is not None]
+    calls = [r["model_calls"] for r in records if isinstance(r.get("model_calls"), int)]
+    turn_times = [r.get("turn_ms") if r.get("response_digest") else r.get("wall_ms") for r in terminal]
+    exchange_times = [r.get("wall_ms") for r in exchanges if r.get("status") != "started"]
+    model_times = [ms for r in records for ms in r.get("model_ms") or []]
+
+    def latency(samples):
+        values = [ms for ms in samples if isinstance(ms, int) and ms > 0]
+        return {"samples": len(values), "p50_ms": _percentile(values, 50), "p95_ms": _percentile(values, 95)}
+
     completed = sum(1 for r in records if r.get("status") == "completed")
     failed = sum(1 for r in records if r.get("status") in ("failed", "error", "timeout"))
     cancelled = sum(1 for r in records if r.get("status") == "cancelled")
@@ -355,21 +959,21 @@ def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
     estimated = sum(1 for r in records if r.get("estimated_tokens"))
 
     inp = sum(int(r.get("input_tokens") or 0) for r in records)
-    real_inp = sum(int(r.get("input_tokens") or 0) for r in records if not r.get("estimated_tokens"))
-    real_cached = sum(int(r.get("cached_input_tokens") or 0) for r in records if not r.get("estimated_tokens"))
-    cached = sum(int(r.get("cached_input_tokens") or 0) for r in records)
+    real_inp = sum(int(r.get("measured_input_tokens", r.get("input_tokens")) or 0) for r in measured)
+    real_cached = sum(int(r.get("cached_input_tokens") or 0) for r in measured)
+    cached = real_cached if real_inp else None
     cache_write = sum(int(r.get("cache_write_tokens") or 0) for r in records)
     out = sum(int(r.get("output_tokens") or 0) for r in records)
     reasoning = sum(int(r.get("reasoning_tokens") or 0) for r in records)
     total = sum(int(r.get("total_tokens") or 0) for r in records)
 
-    cache_hit_pct = round((real_cached / real_inp) * 100.0, 2) if real_inp > 0 else 0.0
+    cache_hit_pct = round((real_cached / real_inp) * 100.0, 2) if real_inp > 0 else None
     utils = [
         float(r["context_utilization_pct"])
         for r in records
         if isinstance(r.get("context_utilization_pct"), (int, float))
     ]
-    walls = [int(r["wall_ms"]) for r in records if isinstance(r.get("wall_ms"), (int, float)) and r["wall_ms"] > 0]
+    walls = [ms for ms in turn_times if isinstance(ms, int) and ms > 0]
     srv_durs = [
         int(r["server_duration_ms"])
         for r in records
@@ -384,12 +988,29 @@ def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "turns": turns,
+        "statuses": dict(collections.Counter(str(r.get("status") or "unknown") for r in records))
+        | ({"refused": refusals} if refusals else {}),
+        "http_exchanges": len(exchanges),
+        "tool_pauses": sum(r.get("status") == "tool_pause" for r in records),
+        "interrupted": sum(r.get("status") == "interrupted" for r in records),
+        "model_calls": sum(calls) if calls else None,
+        "unknown_model_call_rows": len(records) - len(calls),
+        "unknown_usage_rows": sum(
+            r.get("usage_known") is False or (r.get("status") == "tool_pause" and not r.get("total_tokens"))
+            for r in records
+        ),
+        "partial_usage_rows": sum(bool(r.get("usage_partial")) for r in records),
+        "measured_input_tokens": real_inp,
+        "latency": {"turn": latency(turn_times), "http": latency(exchange_times), "model": latency(model_times)},
+        "refused": refusals,
         "completed": completed,
         "failed": failed,
         "cancelled": cancelled,
         "failovers": failovers,
         "throttled_turns": throttled,
         "estimated_turns": estimated,
+        "estimated_tokens": sum(int(r.get("total_tokens") or 0) for r in records if r.get("estimated_tokens")),
+        "legacy_rows": sum("usage_known" not in r for r in records),
         "input_tokens": inp,
         "cached_input_tokens": cached,
         "cache_write_tokens": cache_write,
@@ -405,6 +1026,14 @@ def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
         "p95_server_duration_ms": _percentile(srv_durs, 95.0),
         "server_notices": notices,
     }
+
+
+def _asb_models(response):
+    # ListModels also supplies a filtered models list. The original RPC reply
+    # retains the restrictions needed when WHAM advertises the same model.
+    raw = response.get("raw")
+    payload = raw if isinstance(raw, dict) else response
+    return extract_models_from_response(payload, include_hidden=True)
 
 
 def merge_models(asb_res: dict[str, Any] | None, wham_res: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -429,11 +1058,13 @@ def merge_models(asb_res: dict[str, Any] | None, wham_res: dict[str, Any] | None
             order.append(mid)
         return by_id[mid]
 
-    for m in extract_models_from_response(asb_res or {}):
+    for m in _asb_models(asb_res or {}):
         mid = str(m.get("id") or m.get("model") or m.get("slug") or "").strip()
         if not mid:
             continue
         entry = _ensure(mid)
+        if model_hidden(m):
+            entry.update(hidden=True, visibility="hide")
         if m.get("displayName"):
             entry["display_name"] = str(m["displayName"])
         if m.get("defaultReasoningEffort"):
@@ -489,7 +1120,9 @@ def merge_models(asb_res: dict[str, Any] | None, wham_res: dict[str, Any] | None
             entry = _ensure(mid)
             if wm.get("display_name") and entry["display_name"] == mid:
                 entry["display_name"] = str(wm["display_name"])
-            if wm.get("visibility"):
+            if model_hidden(wm):
+                entry.update(hidden=True, visibility="hide")
+            elif wm.get("visibility") and not model_hidden(entry):
                 entry["visibility"] = str(wm["visibility"])
             cw = wm.get("context_window")
             mcw = wm.get("max_context_window")
@@ -548,14 +1181,17 @@ class ModelCapabilityResolver:
             self._models = None
 
     def get_catalog(self, *, use_cache: bool = True) -> list[dict[str, Any]]:
-        now = time.monotonic()
-        if use_cache:
-            with self._lock:
-                if self._models is not None:
-                    ttl = self.cache_ttl if self._models else self.empty_cache_ttl
-                    if (now - self._cached_at) < ttl:
-                        return list(self._models)
+        # One refresh per resolver. Invalidation cannot be undone by an older, slower fetch.
+        with self._lock:
+            if use_cache and self._models is not None:
+                ttl = self.cache_ttl if self._models else self.empty_cache_ttl
+                if time.monotonic() - self._cached_at < ttl:
+                    return list(self._models)
+            self._models = self._fetch_catalog()
+            self._cached_at = time.monotonic()
+            return list(self._models)
 
+    def _fetch_catalog(self) -> list[dict[str, Any]]:
         asb_res: dict[str, Any] | None = None
         wham_res: dict[str, Any] | None = None
         if self.asb is not None:
@@ -569,9 +1205,11 @@ class ModelCapabilityResolver:
             except Exception:
                 wham_res = None
         merged = merge_models(asb_res, wham_res)
-        with self._lock:
-            self._cached_at = now
-            self._models = list(merged)
+        widest = max(
+            (m.get("max_context_window") or m.get("context_window") or 0 for m in merged if not model_hidden(m)),
+            default=0,
+        )
+        register_catalog_limits((), widest)
         return merged
 
     def resolve(
@@ -584,19 +1222,23 @@ class ModelCapabilityResolver:
         """Return (effective_model, effective_effort, effective_context_window)."""
         catalog = self.get_catalog(use_cache=True)
         by_id = {str(m["id"]): m for m in catalog if m.get("id")}
-        visible = [m for m in catalog if m.get("visibility") != "hide" and m.get("id")]
+        visible = [m for m in catalog if not model_hidden(m) and m.get("id")]
 
-        env_model = (os.environ.get("DOT_BRIDGE_MODEL") or "").strip() or None
+        env_model = (bridge_env.get("DOT_BRIDGE_MODEL") or "").strip() or None
         effective_model = (model or "").strip() or env_model
         if not effective_model:
-            if DEFAULT_ASB_MODEL in by_id:
+            if DEFAULT_ASB_MODEL in by_id and not model_hidden(by_id[DEFAULT_ASB_MODEL]):
                 effective_model = DEFAULT_ASB_MODEL
             elif visible:
                 effective_model = str(visible[0]["id"])
+            elif by_id:
+                raise ValidationError("No visible model is available.")
             else:
                 effective_model = DEFAULT_ASB_MODEL
 
         entry = by_id.get(effective_model)
+        if entry and model_hidden(entry):
+            raise ValidationError("The selected model is unavailable.")
 
         # Effort resolution: explicit > 'medium', degrading gracefully if model omits 'medium'.
         effective_effort = (effort or "").strip().lower()
@@ -615,15 +1257,15 @@ class ModelCapabilityResolver:
         elif isinstance(context_window, int) and not isinstance(context_window, bool):
             effective_cw = context_window
         else:
-            env_cw = (os.environ.get("DOT_BRIDGE_CONTEXT_WINDOW") or "").strip().lower()
+            env_cw = (bridge_env.get("DOT_BRIDGE_CONTEXT_WINDOW") or "").strip().lower()
             if env_cw == "default":
                 effective_cw = None
             elif env_cw.isdigit():
-                effective_cw = max(32_000, min(int(env_cw), MAX_MODEL_CONTEXT_WINDOW))
+                effective_cw = max(MIN_MODEL_CONTEXT_WINDOW, int(env_cw))
             elif entry is not None:
                 raw_max = entry.get("max_context_window") or entry.get("context_window")
                 if isinstance(raw_max, (int, float)) and int(raw_max) >= 32_000:
-                    effective_cw = min(int(raw_max), MAX_MODEL_CONTEXT_WINDOW)
+                    effective_cw = int(raw_max)
                 else:
                     effective_cw = None
             else:
@@ -639,22 +1281,33 @@ def discover_unified_models(
     include_hidden: bool = False,
 ) -> dict[str, Any]:
     """Fetch and merge Plane 2 ASB models and /wham/models with graceful fallback."""
-    asb_res: dict[str, Any] | None = None
-    wham_res: dict[str, Any] | None = None
-    warnings: list[str] = []
-    try:
-        asb_res = asb.list_models()
-    except BridgeError as exc:
-        warnings.append(f"ASB ListModels unavailable: {exc}")
-    try:
-        wham_res = backend.get_wham_models()
-    except BridgeError as exc:
-        warnings.append(f"/wham/models unavailable: {exc}")
+    warnings = []
+    sources = {}
 
-    merged = merge_models(asb_res, wham_res)
+    def fetch(name, load):
+        try:
+            response = load()
+        except BridgeError as exc:
+            code = exc.code
+            if code not in ERROR_CODES and code not in FAILURES and code not in FORBIDDEN_MESSAGES:
+                code = BridgeError.code
+            status = getattr(exc, "status_code", None)
+            sources[name] = {
+                "ok": False,
+                "code": code,
+                "error_code": code,
+                "status_code": status if type(status) is int else None,
+            }
+            warnings.append(f"{name} unavailable ({code})")
+            return None
+        rows = _asb_models(response) if name == "asb" else response.get("models") or []
+        sources[name] = {"ok": True, "count": len(rows)}
+        return response
+
+    merged = merge_models(fetch("asb", asb.list_models), fetch("wham", backend.get_wham_models))
     if not include_hidden:
-        merged = [m for m in merged if m.get("visibility") != "hide"]
-    out: dict[str, Any] = {"models": merged, "count": len(merged)}
+        merged = [m for m in merged if not model_hidden(m)]
+    out: dict[str, Any] = {"models": merged, "count": len(merged), "sources": sources}
     if warnings:
         out["warnings"] = warnings
     return out
@@ -787,6 +1440,93 @@ def parse_codex_rate_limit_headers(
     return out
 
 
+_QUOTA_FIELDS = frozenset(
+    [
+        "plan_type",
+        "rate_limit",
+        "rateLimits",
+        "primary",
+        "secondary",
+        "primary_window",
+        "secondary_window",
+        "rate_limit_reached_type",
+        "allowed",
+        "limit_reached",
+        "type",
+        "used_percent",
+        "usedPercent",
+        "limit_window_seconds",
+        "limitWindowSeconds",
+        "window_minutes",
+        "windowDurationMins",
+        "reset_at",
+        "resetsAt",
+        "reset_after_seconds",
+        "resetAfterSeconds",
+        "credits",
+        "has_credits",
+        "unlimited",
+        "overage_limit_reached",
+        "balance",
+        "rate_limit_reset_credits",
+        "credits_remaining",
+        "available_count",
+        "history",
+        "events",
+        "limit",
+        "window",
+        "date",
+        "days",
+        "data",
+        "tokens",
+        "total_tokens",
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "units",
+        "group_by",
+        "usage",
+        "total",
+        "plan",
+        "is_paid",
+        "is_team",
+        "models",
+        "speed",
+        "model",
+    ]
+)
+
+
+def quota_fields(value, field=None):
+    """Only documented quota containers, counters and short enum/date values may leave the client."""
+    if isinstance(value, dict):
+        return {k: quota_fields(v, k) for k, v in value.items() if k in _QUOTA_FIELDS}
+    if isinstance(value, list):
+        return [quota_fields(item) for item in value if isinstance(item, dict)]
+    if isinstance(value, (int, float, bool)):
+        return value if isinstance(value, int) or math.isfinite(value) else None
+    if (
+        field
+        in (
+            "plan_type",
+            "type",
+            "rate_limit_reached_type",
+            "window",
+            "date",
+            "units",
+            "group_by",
+            "model",
+            "speed",
+            "reset_at",
+            "resetsAt",
+        )
+        and isinstance(value, str)
+        and re.fullmatch(r"[a-zA-Z0-9_.:+-]{1,64}", value)
+    ):
+        return redact_text(value)
+    return None
+
+
 class QuotaInspector:
     """Unified Plane 2 + Plane 1 quota inspector with short-TTL preflight cache."""
 
@@ -813,12 +1553,16 @@ class QuotaInspector:
 
     def preflight(self, *, use_cache: bool = True) -> dict[str, Any]:
         """Lightweight quota check for Plane 2 admission and failover decisions."""
-        now = time.monotonic()
-        if use_cache:
-            with self._lock:
-                if self._cached_preflight is not None and (now - self._cached_at) < self.cache_ttl:
-                    return dict(self._cached_preflight)
+        # Share cold admission probes within this profile, including the advisory file update.
+        with self._lock:
+            now = time.monotonic()
+            if use_cache and self._cached_preflight is not None and now - self._cached_at < self.cache_ttl:
+                return dict(self._cached_preflight)
+            self._cached_preflight = self._fetch_preflight(now)
+            self._cached_at = time.monotonic()
+            return dict(self._cached_preflight)
 
+    def _fetch_preflight(self, now: float) -> dict[str, Any]:
         allowed: bool | None = None
         limit_reached: bool | None = None
         primary_used_pct: float | None = None
@@ -851,13 +1595,13 @@ class QuotaInspector:
                         weekly_window = info
 
         try:
-            wham = self.backend.get_usage()
-            source = "wham_usage"
+            wham = quota_fields(self.backend.get_usage()) or {}
+            source = "wham_usage" if wham else "none"
             plan_type = wham.get("plan_type")
             rl = wham.get("rate_limit") if isinstance(wham.get("rate_limit"), dict) else {}
-            if "allowed" in rl:
+            if isinstance(rl.get("allowed"), bool):
                 allowed = bool(rl["allowed"])
-            if "limit_reached" in rl:
+            if isinstance(rl.get("limit_reached"), bool):
                 limit_reached = bool(rl["limit_reached"])
             pw = rl.get("primary_window") if isinstance(rl.get("primary_window"), dict) else {}
             sw = rl.get("secondary_window") if isinstance(rl.get("secondary_window"), dict) else {}
@@ -865,7 +1609,7 @@ class QuotaInspector:
             rate_limit_type = wham.get("rate_limit_reached_type")
         except BridgeError:
             try:
-                asb_rl = self.asb.read_account_rate_limits()
+                asb_rl = quota_fields(self.asb.read_account_rate_limits()) or {}
                 source = "asb_rate_limits"
                 rl = asb_rl.get("rateLimits") if isinstance(asb_rl.get("rateLimits"), dict) else asb_rl
                 pw = rl.get("primary") if isinstance(rl.get("primary"), dict) else {}
@@ -907,8 +1651,8 @@ class QuotaInspector:
         snap: dict[str, Any] = {
             "source": source,
             "plan_type": plan_type,
-            "allowed": True if allowed is None else allowed,
-            "limit_reached": False if limit_reached is None else limit_reached,
+            "allowed": allowed,
+            "limit_reached": limit_reached,
             "primary_used_percent": primary_used_pct,
             "secondary_used_percent": secondary_used_pct,
             "five_hour_window": five_hour_window,
@@ -917,9 +1661,14 @@ class QuotaInspector:
         }
         if inline_parsed:
             snap["inline_headers"] = inline_parsed
-        with self._lock:
-            self._cached_at = now
-            self._cached_preflight = dict(snap)
+        if source != "none":
+            # Persist for offline doctor advisories. Local import: quota_cache imports this module.
+            from .quota_cache import store_preflight
+
+            try:
+                store_preflight(self.ledger.codex_home, snap)
+            except OSError:
+                pass  # The cache only feeds advisories; a full or read-only disk must not fail admission.
         return snap
 
     def snapshot(
@@ -935,30 +1684,32 @@ class QuotaInspector:
             "dot_hidden_quota_signals": self.ledger.recent_dot_signals(since="24h"),
         }
         try:
-            out["wham_usage"] = self.backend.get_usage()
+            out["wham_usage"] = quota_fields(self.backend.get_usage())
         except BridgeError as exc:
-            out["wham_usage_error"] = str(exc)
+            out["wham_usage_error"] = exc.code
         try:
-            out["asb_rate_limits"] = self.asb.read_account_rate_limits()
+            out["asb_rate_limits"] = quota_fields(self.asb.read_account_rate_limits())
         except BridgeError as exc:
-            out["asb_rate_limits_error"] = str(exc)
+            out["asb_rate_limits_error"] = exc.code
         try:
-            out["reset_credits"] = self.backend.get_rate_limit_reset_credits()
+            out["reset_credits"] = quota_fields(self.backend.get_rate_limit_reset_credits())
         except BridgeError as exc:
-            out["reset_credits_error"] = str(exc)
+            out["reset_credits_error"] = exc.code
         if include_history:
             try:
-                out["plan_limit_history"] = self.backend.get_plan_limit_history()
+                out["plan_limit_history"] = quota_fields(self.backend.get_plan_limit_history())
             except BridgeError as exc:
-                out["plan_limit_history_error"] = str(exc)
+                out["plan_limit_history_error"] = exc.code
         if include_breakdown:
             try:
-                out["daily_token_breakdown"] = self.backend.get_daily_workspace_user_token_usage_breakdown()
+                out["daily_token_breakdown"] = quota_fields(
+                    self.backend.get_daily_workspace_user_token_usage_breakdown()
+                )
             except BridgeError as exc:
-                out["daily_token_breakdown_error"] = str(exc)
+                out["daily_token_breakdown_error"] = exc.code
         if include_flags:
             try:
-                out["account_plan_flags"] = self.backend.get_account_plan_flags()
+                out["account_plan_flags"] = quota_fields(self.backend.get_account_plan_flags())
             except BridgeError as exc:
-                out["account_plan_flags_error"] = str(exc)
+                out["account_plan_flags_error"] = exc.code
         return out

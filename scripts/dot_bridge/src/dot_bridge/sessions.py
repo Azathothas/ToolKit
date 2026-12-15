@@ -12,18 +12,18 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime as dt
+import hashlib
 import json
-import os
 import random
 import re
-import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from .analytics import (
     STATE_DIR_NAME,
@@ -31,14 +31,18 @@ from .analytics import (
     ModelCapabilityResolver,
     QuotaInspector,
     _ensure_private_dir,
+    _warn_not_private,
     estimate_tokens,
 )
+from .arguments import TASK, check, check_dot_tier, check_model
 from .asb import (
     DEFAULT_APPROVAL_POLICY,
     DEFAULT_SANDBOX_MODE,
     AsbClient,
 )
 from .backend import DotsBackendClient, dot_display_label
+from .credits import refuse_codex_fallback, require_codex_credits
+from .delegate import RoomAccounting, run_room_turn
 from .errors import (
     BridgeError,
     ThreadNotFoundError,
@@ -46,7 +50,9 @@ from .errors import (
     ValidationError,
     redact_text,
 )
-from .ws import DotsWsClient, wait_for_dot_reply
+from .fileio import atomic_write_text
+from .registry import process as bridge_env
+from .ws import DotsWsClient, TurnTiming
 
 SESSIONS_FILENAME = "sessions.json"
 SESSIONS_LOCK_NAME = "sessions.lock"
@@ -71,7 +77,10 @@ def _validated_workspace_base(
     if not isinstance(base, Path) or not base.is_absolute():
         raise ValidationError("Workspace access requires an absolute workspace_base.")
     if plane != "subagent" or fallback_plane != "none" or allow_cross_profile:
-        raise ValidationError("Workspace access requires subagent without fallback or cross-profile access.")
+        raise ValidationError(
+            "Workspace access requires plane subagent (Codex credits, opt-in --allow-codex-credits) without "
+            "fallback or cross-profile access."
+        )
     return base
 
 
@@ -81,7 +90,7 @@ MAX_FANOUT_JITTER_MS = 5000
 def _resolve_fanout_jitter_ms(override_ms: int | None = None) -> int:
     if override_ms is not None:
         return max(0, min(int(override_ms), MAX_FANOUT_JITTER_MS))
-    raw = (os.environ.get("DOT_BRIDGE_FANOUT_JITTER_MS") or "").strip()
+    raw = (bridge_env.get("DOT_BRIDGE_FANOUT_JITTER_MS") or "").strip()
     if raw:
         try:
             return max(0, min(int(raw), MAX_FANOUT_JITTER_MS))
@@ -166,36 +175,11 @@ def parse_context_window_arg(value: Any, *, field_name: str = "context_window") 
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Private state files: owner-only (fileio.restrict_to_owner) before they appear under their name."""
     _ensure_private_dir(path.parent)
     serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(serialized)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if os.name != "nt":
-            try:
-                os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
-        last_err: OSError | None = None
-        for attempt in range(1, 12):
-            try:
-                os.replace(tmp_path, path)
-                return
-            except OSError as exc:
-                last_err = exc
-                time.sleep(0.05 * attempt)
-        if last_err is not None:
-            raise last_err
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+    if atomic_write_text(path, serialized, private=True) is False:
+        _warn_not_private(path)
 
 
 class ProjectSessionRegistry:
@@ -208,14 +192,36 @@ class ProjectSessionRegistry:
         self.lock_path = self.state_dir / SESSIONS_LOCK_NAME
 
     def _read_locked(self) -> dict[str, Any]:
-        if not self.store_path.is_file():
-            return {"version": SESSIONS_SCHEMA_VERSION, "projects": {}}
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError("Duplicate registry key")
+            return result
+
         try:
-            data = json.loads(self.store_path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+            data = json.loads(self.store_path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+        except FileNotFoundError:
             return {"version": SESSIONS_SCHEMA_VERSION, "projects": {}}
-        if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
-            return {"version": SESSIONS_SCHEMA_VERSION, "projects": {}}
+        except (OSError, ValueError) as exc:
+            raise BridgeError(
+                "Cannot read sessions.json. Preserve it and restore a valid backup.", code="invalid_registry"
+            ) from exc
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"version", "projects"}
+            or type(data.get("version")) is not int
+            or data.get("version") != SESSIONS_SCHEMA_VERSION
+            or not isinstance(data.get("projects"), dict)
+            or any(
+                not PROJECT_ID_RE.fullmatch(pid)
+                or not isinstance(row, dict)
+                or row.get("project_id") != pid
+                or row.keys() - ALLOWED_SESSION_FIELDS
+                or (row.get("thread_id") is not None and not isinstance(row["thread_id"], str))
+                for pid, row in data["projects"].items()
+            )
+        ):
+            raise BridgeError("Invalid sessions.json schema. Restore a valid backup.", code="invalid_registry")
         return data
 
     def _write_locked(self, data: dict[str, Any]) -> None:
@@ -286,8 +292,7 @@ class ProjectSessionManager:
         quota: QuotaInspector | None = None,
         registry: ProjectSessionRegistry | None = None,
         model_resolver: ModelCapabilityResolver | None = None,
-        alternate_profile_finder: Callable[[], list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]]]
-        | None = None,
+        allow_codex_credits: bool = False,
     ) -> None:
         self.backend = backend
         self.asb = asb
@@ -300,26 +305,36 @@ class ProjectSessionManager:
         self.model_resolver = model_resolver or existing_resolver or ModelCapabilityResolver(backend, asb)
         if existing_resolver is None:
             self.asb.model_resolver = self.model_resolver
-        self._alt_finder = alternate_profile_finder
+        # plane=subagent spends Codex credits: refused unless the operator opted in (credits.py). There is no
+        # failover onto another profile's Codex credits: a fallback never spends Codex credits.
+        self.allow_codex_credits = bool(allow_codex_credits)
         self._locks_guard = threading.Lock()
-        self._project_locks: dict[str, threading.Lock] = {}
-        self._room_locks: dict[str, threading.Lock] = {}
+        self._pending: dict[str, str] = {}
+        # Room turn quiet-period and grace settings; None means the documented defaults.
+        self.room_timing: TurnTiming | None = None
 
-    def _get_project_lock(self, project_id: str) -> threading.Lock:
-        with self._locks_guard:
-            lock = self._project_locks.get(project_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._project_locks[project_id] = lock
-            return lock
+    @contextmanager
+    def _get_project_lock(self, project_id: str) -> Iterator[None]:
+        # Cover lookup, remote turn and save without blocking unrelated registry operations.
+        folder = self.registry.state_dir / "locks"
+        _ensure_private_dir(folder)
+        key = hashlib.sha256(project_id.encode()).hexdigest()
+        lock = FileLock(str(folder / f"{key}.lock"), timeout=0)
+        try:
+            lock.acquire()
+        except Timeout as exc:
+            raise BridgeError("Project busy. Retry after the active operation finishes.", code="busy") from exc
+        try:
+            yield
+        finally:
+            lock.release()
 
-    def _get_room_lock(self, room_id: str) -> threading.Lock:
-        with self._locks_guard:
-            lock = self._room_locks.get(room_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._room_locks[room_id] = lock
-            return lock
+    def _record_turn(self, **fields: Any) -> bool:
+        try:
+            self.ledger.record_turn(**fields)
+            return True
+        except (OSError, BridgeError, Timeout):
+            return False
 
     def _run_room_turn(
         self,
@@ -332,44 +347,73 @@ class ProjectSessionManager:
         on_delta: Callable[[str], None] | None = None,
         on_progress: Callable[[str, dict[str, Any]], None] | None = None,
         failover_from: str | None = None,
+        idempotency_key: str | None = None,
+        response_id: str | None = None,
+        room_accounting: RoomAccounting | None = None,
+        priority: str = "interactive",
     ) -> dict[str, Any]:
         started = time.monotonic()
         dot_obj, room_id = self.backend.resolve_dot(dot)
+        if response_id:
+            self._record_turn(
+                profile=self.profile_name,
+                plane="room",
+                project_id=project_id,
+                response_id=response_id,
+                status="started",
+            )
         dot_label = dot_display_label(dot_obj)
         labeled_prompt = f"[Project: {project_id}]\n{prompt.strip()}"
-        room_lock = self._get_room_lock(room_id)
 
-        telemetry_meta: dict[str, Any] = {}
-        with room_lock:
-            sent = self.backend.send_message(labeled_prompt, dot_name=dot_label)
-            sent_id = str(sent.get("message_id") or "")
-            replies = wait_for_dot_reply(
+        try:
+            turn = run_room_turn(
                 self.backend,
-                dot=dot_obj,
+                dot_obj=dot_obj,
                 room_id=room_id,
-                after=sent_id,
-                wait_seconds=timeout,
+                text=labeled_prompt,
+                timeout=timeout,
+                idempotency_key=idempotency_key,
+                priority=priority,
                 cancel_event=cancel_event,
                 on_progress=on_progress,
                 ws_client=self.ws_client,
-                telemetry_out=telemetry_meta,
+                timing=self.room_timing,
             )
+        except concurrent.futures.CancelledError:
+            turn = None
+        except BridgeError as exc:
+            self._record_turn(
+                profile=self.profile_name,
+                plane="room",
+                project_id=project_id,
+                response_id=response_id,
+                status="failed",
+                error_code=exc.code,
+                wall_ms=int((time.monotonic() - started) * 1000),
+            )
+            raise
+        telemetry_meta: dict[str, Any] = {}
+        if turn is not None and turn.server_notice:
+            telemetry_meta["server_notice"] = turn.server_notice
+        if turn is not None and turn.is_throttled:
+            telemetry_meta["is_throttled"] = True
+        sent_id = turn.message_id if turn is not None else ""
 
         wall_ms = int((time.monotonic() - started) * 1000)
-        dot_replies = [
-            m for m in replies if m.get("is_from_dot") or m.get("role") == "assistant" or m.get("from") == dot_label
-        ]
-        reply_text = "\n\n".join(str(m.get("text") or "") for m in dot_replies if m.get("text"))
+        reply_text = turn.text if (turn is not None and turn.complete) else ""
         if on_delta and reply_text:
             on_delta(reply_text)
-        status = (
-            "cancelled" if (cancel_event and cancel_event.is_set()) else ("completed" if dot_replies else "timeout")
-        )
+        if turn is None or (cancel_event is not None and cancel_event.is_set()):
+            status = "cancelled"
+        else:
+            status = turn.status
         in_est = estimate_tokens(labeled_prompt)
         out_est = estimate_tokens(reply_text)
         usage_est = {"input_tokens": in_est, "output_tokens": out_est, "total_tokens": in_est + out_est}
 
-        self.ledger.record_turn(
+        fields = dict(
+            response_id=response_id,
+            turn_ms=int((time.monotonic() - started) * 1000),
             profile=self.profile_name,
             plane="room",
             project_id=project_id,
@@ -385,6 +429,10 @@ class ProjectSessionManager:
             estimated_tokens=True,
         )
 
+        if room_accounting is not None and status == "completed":
+            room_accounting.defer(self._record_turn, **fields)
+        else:
+            self._record_turn(**fields)
         existing = self.registry.get(project_id) or {}
         # Do not clobber a subagent project's persisted plane on transient room failover.
         persisted_plane = (existing.get("plane") or "subagent") if failover_from else "room"
@@ -406,6 +454,8 @@ class ProjectSessionManager:
             "room_id": room_id,
             "message_id": sent_id,
             "status": status,
+            "complete": bool(turn is not None and turn.complete),
+            "error_code": turn.error_code if turn is not None else "cancelled",
             "text": reply_text,
             "wall_ms": wall_ms,
             "usage": usage_est,
@@ -420,102 +470,12 @@ class ProjectSessionManager:
             out["is_throttled"] = True
         return out
 
-    def _try_cross_profile_failover(
-        self,
-        *,
-        project_id: str,
-        prompt: str,
-        model: str,
-        effort: str,
-        service_tier: str | None,
-        context_window: int | str | None,
-        timeout: float,
-        sandbox_mode: str,
-        approval_policy: str,
-        allow_danger_sandbox: bool,
-        cancel_event: threading.Event | None,
-        on_delta: Callable[[str], None] | None = None,
-        on_thread_ready: Callable[[str], None] | None = None,
-        on_progress: Callable[[str, dict[str, Any]], None] | None = None,
-    ) -> dict[str, Any] | None:
-        if self._alt_finder is None:
-            return None
-        candidates = self._alt_finder()
-        healthy: list[tuple[float, str, DotsBackendClient, AsbClient, QuotaInspector]] = []
-        for pname, p_backend, p_asb, p_quota in candidates:
-            if pname == self.profile_name:
-                continue
-            snap = p_quota.preflight(use_cache=True)
-            if snap.get("allowed"):
-                score = float(snap.get("primary_used_percent") or 0.0)
-                healthy.append((score, pname, p_backend, p_asb, p_quota))
-        if not healthy:
-            return None
-        healthy.sort(key=lambda item: item[0])
-
-        for _, alt_name, _alt_backend, alt_asb, alt_quota in healthy:
-            try:
-                # One-shot cross-profile failover runs ephemerally and archives after to prevent orphaned threads.
-                turn = alt_asb.run_turn(
-                    prompt,
-                    model=model,
-                    effort=effort,
-                    model_context_window=context_window,
-                    ephemeral=True,
-                    archive_after=True,
-                    service_tier=service_tier,
-                    sandbox_mode=sandbox_mode,
-                    approval_policy=approval_policy,
-                    allow_danger_sandbox=allow_danger_sandbox,
-                    timeout=timeout,
-                    cancel_event=cancel_event,
-                    on_delta=on_delta,
-                    on_thread_ready=on_thread_ready,
-                    on_progress=on_progress,
-                )
-            except UsageLimitExceededError:
-                alt_quota.invalidate()
-                continue
-
-            self.ledger.record_turn(
-                profile=alt_name,
-                plane="subagent",
-                project_id=project_id,
-                thread_id=turn.thread_id,
-                turn_id=turn.turn_id,
-                model=turn.model,
-                effort=turn.effort,
-                service_tier=turn.service_tier,
-                status=turn.status,
-                failover_from=f"profile:{self.profile_name}",
-                wall_ms=turn.wall_ms,
-                server_duration_ms=turn.server_duration_ms,
-                usage=turn.usage,
-                estimated_tokens=False,
-            )
-            return {
-                "project_id": project_id,
-                "plane": "subagent",
-                "profile": alt_name,
-                "thread_id": turn.thread_id,
-                "turn_id": turn.turn_id,
-                "model": turn.model,
-                "effort": turn.effort,
-                "status": turn.status,
-                "text": turn.text,
-                "usage": turn.usage,
-                "wall_ms": turn.wall_ms,
-                "server_duration_ms": turn.server_duration_ms,
-                "failover_used": {"from": f"profile:{self.profile_name}", "to": f"profile:{alt_name}"},
-            }
-        return None
-
     def run(
         self,
         project_id: str,
         prompt: str,
         *,
-        plane: str = "subagent",
+        plane: str = "room",
         dot: str | None = None,
         model: str | None = None,
         effort: str | None = None,
@@ -526,6 +486,10 @@ class ProjectSessionManager:
         workspace: str = "off",
         fallback_plane: str = "none",
         allow_cross_profile: bool = False,
+        response_id: str | None = None,
+        room_accounting: RoomAccounting | None = None,
+        resolved_settings: bool = False,
+        model_alias: str | None = None,
         timeout: float = DEFAULT_PROJECT_TIMEOUT,
         sandbox_mode: str = DEFAULT_SANDBOX_MODE,
         approval_policy: str = DEFAULT_APPROVAL_POLICY,
@@ -541,8 +505,13 @@ class ProjectSessionManager:
             raise ValidationError("prompt is required.")
         if plane not in ("subagent", "room"):
             raise ValidationError(f"Unsupported plane {plane!r}; expected 'subagent' or 'room'.")
+        refuse_codex_fallback(fallback_plane, "fallback_plane")
         if fallback_plane not in ("none", "room"):
             raise ValidationError(f"Unsupported fallback_plane {fallback_plane!r}; expected 'none' or 'room'.")
+        if plane == "subagent":
+            require_codex_credits(self.allow_codex_credits, "Project plane 'subagent'")
+        if ephemeral and (plane == "room" or fallback_plane == "room"):
+            raise ValidationError("An ephemeral project cannot use a persistent room.")
         clamped_timeout = clamp_timeout(timeout)
         parsed_cw = parse_context_window_arg(context_window, field_name="context_window")
 
@@ -571,20 +540,30 @@ class ProjectSessionManager:
 
         proj_lock = self._get_project_lock(pid)
         with proj_lock:
-            existing = self.registry.get(pid)
+            existing = None if ephemeral else self.registry.get(pid)
             req_model = model or (existing.get("model") if existing else None)
             req_effort = effort or (existing.get("effort") if existing else None)
-            effective_tier = service_tier or (existing.get("service_tier") if existing else None)
+            if plane == "room":
+                check_dot_tier(service_tier)
+            effective_tier = (
+                None if plane == "room" else service_tier or (existing.get("service_tier") if existing else None)
+            )
             req_cw = parsed_cw if parsed_cw is not None else (existing.get("context_window") if existing else None)
-            effective_model, effective_effort, effective_cw = self.model_resolver.resolve(
-                model=req_model,
-                effort=req_effort,
-                context_window=req_cw,
+            effective_model, effective_effort, effective_cw = check_model(
+                self.model_resolver,
+                req_model,
+                req_effort,
+                req_cw,
+                effective_tier,
+                resolved_settings=resolved_settings,
+                mapping=model_alias,
             )
             asb_cw: int | str = "default" if effective_cw is None else effective_cw
 
             if plane == "room":
                 return self._run_room_turn(
+                    room_accounting=room_accounting,
+                    response_id=response_id,
                     project_id=pid,
                     prompt=prompt,
                     dot=dot or (existing.get("dot_id") if existing else None),
@@ -594,40 +573,23 @@ class ProjectSessionManager:
                     on_progress=on_progress,
                 )
 
-            # Preflight check when failover is configured: avoids burning a round-trip on depleted Plane 2 quota.
-            if fallback_plane == "room" or allow_cross_profile:
+            # Preflight check when room failover is configured: avoids a round-trip on depleted Codex credits.
+            if fallback_plane == "room":
                 preflight = self.quota.preflight(use_cache=True)
-                if not preflight.get("allowed", True):
-                    if allow_cross_profile:
-                        alt_res = self._try_cross_profile_failover(
-                            project_id=pid,
-                            prompt=prompt,
-                            model=effective_model,
-                            effort=effective_effort,
-                            service_tier=effective_tier,
-                            context_window=asb_cw,
-                            timeout=clamped_timeout,
-                            sandbox_mode=sandbox_mode,
-                            approval_policy=approval_policy,
-                            allow_danger_sandbox=allow_danger_sandbox,
-                            cancel_event=cancel_event,
-                            on_delta=on_delta,
-                            on_thread_ready=on_thread_ready,
-                            on_progress=on_progress,
-                        )
-                        if alt_res is not None:
-                            return alt_res
-                    if fallback_plane == "room":
-                        return self._run_room_turn(
-                            project_id=pid,
-                            prompt=prompt,
-                            dot=dot,
-                            timeout=clamped_timeout,
-                            cancel_event=cancel_event,
-                            on_delta=on_delta,
-                            on_progress=on_progress,
-                            failover_from="subagent:preflight_quota",
-                        )
+                if preflight.get("allowed") is False:
+                    check_dot_tier(effective_tier)
+                    return self._run_room_turn(
+                        room_accounting=room_accounting,
+                        response_id=response_id,
+                        project_id=pid,
+                        prompt=prompt,
+                        dot=dot,
+                        timeout=clamped_timeout,
+                        cancel_event=cancel_event,
+                        on_delta=on_delta,
+                        on_progress=on_progress,
+                        failover_from="subagent:preflight_quota",
+                    )
 
             existing_tid = (
                 str(existing["thread_id"])
@@ -640,8 +602,16 @@ class ProjectSessionManager:
                 )
                 else None
             )
-            recreated = False
+            recreated = bool(existing and existing.get("status") == "archived")
             started = time.monotonic()
+            if response_id:
+                self._record_turn(
+                    profile=self.profile_name,
+                    plane="subagent",
+                    project_id=pid,
+                    response_id=response_id,
+                    status="started",
+                )
 
             try:
                 try:
@@ -690,7 +660,7 @@ class ProjectSessionManager:
                     )
             except UsageLimitExceededError as exc:
                 self.quota.invalidate()
-                self.ledger.record_turn(
+                self._record_turn(
                     profile=self.profile_name,
                     plane="subagent",
                     project_id=pid,
@@ -698,31 +668,16 @@ class ProjectSessionManager:
                     model=effective_model,
                     effort=effective_effort,
                     service_tier=effective_tier,
-                    status="failed",
+                    status="refused" if fallback_plane == "room" else "failed",
+                    response_id=None if fallback_plane == "room" else response_id,
                     error_code=exc.codex_error_info or exc.code,
                     wall_ms=int((time.monotonic() - started) * 1000),
                 )
-                if allow_cross_profile:
-                    alt_res = self._try_cross_profile_failover(
-                        project_id=pid,
-                        prompt=prompt,
-                        model=effective_model,
-                        effort=effective_effort,
-                        service_tier=effective_tier,
-                        context_window=effective_cw,
-                        timeout=clamped_timeout,
-                        sandbox_mode=sandbox_mode,
-                        approval_policy=approval_policy,
-                        allow_danger_sandbox=allow_danger_sandbox,
-                        cancel_event=cancel_event,
-                        on_delta=on_delta,
-                        on_thread_ready=on_thread_ready,
-                        on_progress=on_progress,
-                    )
-                    if alt_res is not None:
-                        return alt_res
                 if fallback_plane == "room":
+                    check_dot_tier(effective_tier)
                     return self._run_room_turn(
+                        room_accounting=room_accounting,
+                        response_id=response_id,
                         project_id=pid,
                         prompt=prompt,
                         dot=dot,
@@ -734,7 +689,7 @@ class ProjectSessionManager:
                     )
                 raise
             except BridgeError as exc:
-                self.ledger.record_turn(
+                self._record_turn(
                     profile=self.profile_name,
                     plane="subagent",
                     project_id=pid,
@@ -743,26 +698,11 @@ class ProjectSessionManager:
                     effort=effective_effort,
                     service_tier=effective_tier,
                     status="failed",
+                    response_id=response_id,
                     error_code=exc.code,
                     wall_ms=int((time.monotonic() - started) * 1000),
                 )
                 raise
-
-            self.ledger.record_turn(
-                profile=self.profile_name,
-                plane="subagent",
-                project_id=pid,
-                thread_id=turn.thread_id,
-                turn_id=turn.turn_id,
-                model=turn.model,
-                effort=turn.effort,
-                service_tier=turn.service_tier,
-                status=turn.status,
-                wall_ms=turn.wall_ms,
-                server_duration_ms=turn.server_duration_ms,
-                usage=turn.usage,
-                estimated_tokens=False,
-            )
 
             turn_tokens = int(turn.usage.get("total_tokens") or 0)
             last_ctx = int(turn.usage.get("input_tokens") or 0)
@@ -772,7 +712,7 @@ class ProjectSessionManager:
 
             # Never persist/overwrite an ephemeral thread_id as a reusable persistent session.
             if ephemeral:
-                session_rec = existing or {"project_id": pid, "plane": "subagent", "ephemeral": True}
+                session_rec = {"project_id": pid, "plane": "subagent", "ephemeral": True, "thread_id": turn.thread_id}
             else:
                 session_rec = self.registry.upsert(
                     pid,
@@ -783,7 +723,7 @@ class ProjectSessionManager:
                         "model": turn.model,
                         "effort": turn.effort,
                         "service_tier": turn.service_tier,
-                        "context_window": effective_cw,
+                        "context_window": "default" if req_cw == "default" else effective_cw,
                         "ephemeral": False,
                         "turn_count": prev_turns + 1,
                         "total_tokens": prev_tokens + turn_tokens,
@@ -800,6 +740,26 @@ class ProjectSessionManager:
                 **turn.to_dict(),
                 "session": session_rec,
             }
+            recorded = self._record_turn(
+                response_id=response_id,
+                turn_ms=int((time.monotonic() - started) * 1000),
+                profile=self.profile_name,
+                plane="subagent",
+                project_id=pid,
+                thread_id=turn.thread_id,
+                turn_id=turn.turn_id,
+                model=turn.model,
+                effort=turn.effort,
+                service_tier=turn.service_tier,
+                status=turn.status,
+                wall_ms=turn.wall_ms,
+                server_duration_ms=turn.server_duration_ms,
+                usage=turn.usage,
+                estimated_tokens=False,
+            )
+
+            if not recorded:
+                out["warnings"] = ["Analytics write failed. The turn completed."]
             return out
 
     def fanout(
@@ -807,7 +767,7 @@ class ProjectSessionManager:
         tasks: list[dict[str, Any]],
         *,
         max_workers: int = DEFAULT_FANOUT_WORKERS,
-        default_plane: str = "subagent",
+        default_plane: str = "room",
         default_model: str | None = None,
         default_effort: str | None = None,
         default_fallback_plane: str = "none",
@@ -818,8 +778,9 @@ class ProjectSessionManager:
         allow_danger_sandbox: bool = False,
         cancel_event: threading.Event | None = None,
         stagger_jitter_ms: int | None = None,
+        on_phase: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
-        """Run a batch of isolated project turns in parallel with bounded concurrency and stagger jitter."""
+        """Run a batch of project turns in parallel with bounded concurrency and stagger jitter."""
         if not isinstance(tasks, list) or not tasks:
             raise ValidationError("tasks must be a non-empty list of {project_id, prompt, ...} objects.")
         if len(tasks) > MAX_FANOUT_TASKS:
@@ -833,23 +794,62 @@ class ProjectSessionManager:
             workspace_base, workspace, default_plane, default_fallback_plane, allow_cross_profile
         )
 
-        validated_tasks: list[tuple[dict[str, Any], float, int | None]] = []
+        validated_tasks: list[tuple[dict[str, Any], float, int | str | None]] = []
         for item in tasks:
             if not isinstance(item, dict) or not item.get("project_id") or not item.get("prompt"):
                 raise ValidationError("Each fanout task must include project_id and prompt.")
-            validate_project_id(str(item["project_id"]))
+            check(item, TASK, "task")
+            validate_project_id(item["project_id"])
+            if "context_window" in item and "model_context_window" in item:
+                raise ValidationError("Specify only one context_window.")
+            if item.get("ephemeral") and (
+                item.get("plane", default_plane) == "room"
+                or item.get("fallback_plane", default_fallback_plane) == "room"
+            ):
+                raise ValidationError("An ephemeral project cannot use a persistent room.")
             item_timeout = clamp_timeout(item.get("timeout"), default=base_timeout)
             item_cw = parse_context_window_arg(
                 item.get("context_window") if "context_window" in item else item.get("model_context_window"),
                 field_name="context_window",
             )
+            if workspace != "off":
+                _validated_workspace_base(
+                    workspace_base,
+                    workspace,
+                    item.get("plane", default_plane),
+                    item.get("fallback_plane", default_fallback_plane),
+                    allow_cross_profile,
+                )
+                if item.get("ephemeral") is not True:
+                    raise ValidationError("Workspace access requires ephemeral=true in each task.")
+            refuse_codex_fallback(item.get("fallback_plane", default_fallback_plane), "fallback_plane")
+            if item.get("plane", default_plane) == "room":
+                check_dot_tier(item.get("service_tier"))
+            if item.get("plane", default_plane) == "subagent":
+                require_codex_credits(self.allow_codex_credits, "Project plane 'subagent'")
+                check_model(
+                    self.model_resolver,
+                    item.get("model") or default_model,
+                    item.get("effort") or default_effort,
+                    item_cw,
+                    item.get("service_tier"),
+                )
             validated_tasks.append((item, item_timeout, item_cw))
 
         workers = max(1, min(parsed_workers, 8, len(validated_tasks)))
         results: list[dict[str, Any] | None] = [None] * len(validated_tasks)
         started = time.monotonic()
 
-        def _exec(idx: int, item: dict[str, Any], item_timeout: float, item_cw: int | None) -> None:
+        def phase(pid, status):
+            with self._locks_guard:
+                if status in ("running", "queued"):
+                    self._pending[pid] = status
+                else:
+                    self._pending.pop(pid, None)
+            if on_phase:
+                on_phase(pid, status)
+
+        def _exec(idx: int, item: dict[str, Any], item_timeout: float, item_cw: int | str | None) -> None:
             pid = str(item["project_id"])
             try:
                 if jitter_ms > 0 and idx > 0:
@@ -860,6 +860,9 @@ class ProjectSessionManager:
                             return
                     else:
                         time.sleep(delay_s)
+                if cancel_event and cancel_event.is_set():
+                    raise concurrent.futures.CancelledError
+                phase(pid, "running")
                 res = self.run(
                     pid,
                     str(item["prompt"]),
@@ -881,6 +884,8 @@ class ProjectSessionManager:
                     cancel_event=cancel_event,
                 )
                 results[idx] = res
+            except TimeoutError:
+                results[idx] = {"project_id": pid, "status": "timed_out"}
             except concurrent.futures.CancelledError:
                 results[idx] = {"project_id": pid, "status": "cancelled"}
             except Exception as exc:
@@ -890,6 +895,11 @@ class ProjectSessionManager:
                     "error": redact_text(str(exc)),
                 }
 
+            finally:
+                phase(pid, (results[idx] or {}).get("status", "failed"))
+
+        for item, _, _ in validated_tasks:
+            phase(item["project_id"], "queued")
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dot-fanout") as pool:
             futs = [
                 pool.submit(_exec, idx, item, item_timeout, item_cw)
@@ -900,11 +910,16 @@ class ProjectSessionManager:
 
         final_results = [r for r in results if r is not None]
         completed = sum(1 for r in final_results if r.get("status") == "completed")
-        failed = len(final_results) - completed
+        cancelled = sum(r.get("status") == "cancelled" for r in final_results)
+        timed_out = sum(r.get("status") in ("timeout", "timed_out") for r in final_results)
+        failed = len(final_results) - completed - cancelled - timed_out
         return {
             "total": len(final_results),
             "completed": completed,
             "failed": failed,
+            "cancelled": cancelled,
+            "timed_out": timed_out,
+            "outcome": "completed" if completed == len(final_results) else "partial" if completed else "unsuccessful",
             "wall_ms": int((time.monotonic() - started) * 1000),
             "results": final_results,
         }
@@ -915,8 +930,12 @@ class ProjectSessionManager:
     def status(self, project_id: str) -> dict[str, Any]:
         pid = validate_project_id(project_id)
         rec = self.registry.get(pid)
+        with self._locks_guard:
+            pending = self._pending.get(pid)
+        if pending:
+            return {"session": {"project_id": pid, "status": pending}}
         if rec is None:
-            raise ValidationError(f"Unknown project_id: {pid!r}")
+            raise ValidationError(f"Unknown project_id: {pid!r}. Check dot_project_list.", code="unknown_id")
         analytics = self.ledger.summarize(project=pid)
         return {"session": rec, "analytics": analytics["totals"]}
 
@@ -924,14 +943,13 @@ class ProjectSessionManager:
         pid = validate_project_id(project_id)
         with self._get_project_lock(pid):
             rec = self.registry.get(pid)
+            if rec is None:
+                raise ValidationError("Unknown project_id. Check dot_project_list.", code="unknown_id")
             archived_tid: str | None = None
-            if rec and rec.get("thread_id") and archive_remote:
+            if rec.get("thread_id") and archive_remote and rec.get("status") != "archived":
                 tid = str(rec["thread_id"])
-                try:
-                    self.asb.archive_thread(tid)
-                    archived_tid = tid
-                except BridgeError:
-                    pass
+                self.asb.archive_thread(tid)
+                archived_tid = tid
             updated = self.registry.upsert(
                 pid,
                 {
@@ -939,6 +957,8 @@ class ProjectSessionManager:
                     "turn_count": 0,
                     "total_tokens": 0,
                     "last_context_tokens": 0,
+                    "model_context_window": None,
+                    "context_window": None,
                     "status": "reset",
                 },
             )
@@ -951,13 +971,10 @@ class ProjectSessionManager:
             if rec is None:
                 raise ValidationError(f"Unknown project_id: {pid!r}")
             tid = rec.get("thread_id")
-            archived_remote = False
-            if isinstance(tid, str) and tid:
-                try:
-                    self.asb.archive_thread(tid)
-                    archived_remote = True
-                except BridgeError:
-                    pass
+            archived_remote = rec.get("status") == "archived" and bool(tid)
+            if isinstance(tid, str) and tid and not archived_remote:
+                self.asb.archive_thread(tid)
+                archived_remote = True
             if remove_record:
                 self.registry.delete(pid)
                 return {"project_id": pid, "archived_remote": archived_remote, "removed": True}
@@ -969,6 +986,7 @@ class ProjectSessionManager:
         cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(hours=max(0.0, float(max_age_hours)))
         removed: list[str] = []
         archived_remote: list[str] = []
+        failed: list[str] = []
         for rec in self.registry.list_all():
             pid = str(rec.get("project_id") or "")
             last_used_raw = str(rec.get("last_used") or rec.get("created_at") or "")
@@ -1000,8 +1018,14 @@ class ProjectSessionManager:
                         try:
                             self.asb.archive_thread(tid)
                             archived_remote.append(tid)
-                        except BridgeError:
-                            pass
+                        except (BridgeError, OSError):
+                            failed.append(pid)
+                            continue
                     self.registry.delete(pid)
                     removed.append(pid)
-        return {"removed_projects": removed, "archived_threads": archived_remote, "count": len(removed)}
+        return {
+            "failed_projects": failed,
+            "removed_projects": removed,
+            "archived_threads": archived_remote,
+            "count": len(removed),
+        }

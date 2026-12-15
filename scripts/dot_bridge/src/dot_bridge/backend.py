@@ -16,6 +16,7 @@ import email.utils
 import mimetypes
 import os
 import random
+import re
 import stat
 import tempfile
 import threading
@@ -28,13 +29,23 @@ from typing import Any
 
 import httpx
 
+from . import wire
 from .auth import AuthManager
-from .errors import AuthError, BackendError, UsageLimitExceededError, ValidationError, redact_text
+from .errors import AuthError, BackendError, UsageLimitExceededError, ValidationError
+from .fileio import atomic_replace
 from .messages import normalize_message, visible_messages
-from .runtime_env import codex_cli_user_agent, detect_codex_cli_version, make_httpx_client, resolve_iana_timezone
+from .registry import process as bridge_env
+from .runtime_env import (
+    DEFAULT_CODEX_DESKTOP_VERSION,
+    codex_cli_user_agent,
+    detect_codex_cli_version,
+    detect_codex_desktop_version,
+    make_httpx_client,
+    resolve_iana_timezone,
+)
+from .upstream import RetryBudget, check_status, record_failure, request_deadline
 
-DEFAULT_BASE_URL = "https://chatgpt.com/backend-api"
-DEFAULT_USER_AGENT = "codex_cli_rs/0.177.3"
+DEFAULT_BASE_URL: str = wire.default_value("backend.base_url")
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_RETRIES = 4
 MAX_BACKOFF_SECONDS = 30.0
@@ -46,9 +57,157 @@ CHATGPT_ORIGIN = "https://chatgpt.com"
 CHATGPT_REFERER = "https://chatgpt.com/"
 DEFAULT_CACHE_TTL = 60.0
 DEFAULT_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB
-MAX_PAGE_LIMIT = 50
-_THREAD_START_PREFIX = "/tbo/start_dot_thread/"
+# The messages endpoint answers 422 above 32 (observed 2026-12-14).
+MAX_PAGE_LIMIT = 32
 _THREAD_INDETERMINATE = "Thread creation outcome is indeterminate. Check existing threads before retrying."
+
+# Undocumented wire names (recon-official-client.md section 1), one table per surface, read through
+# wire.json (`backend.*`) so a rename is an override rather than a code change.
+ROOM_PATHS: wire.WireMap = wire.WireMap("backend.room_paths")
+BACKEND_PATHS: wire.WireMap = wire.WireMap("backend.paths")
+ROOM_SEND_FIELDS: wire.WireMap = wire.WireMap("backend.room_send_fields")
+ROOM_MESSAGE_FIELDS: wire.WireMap = wire.WireMap("backend.room_message_fields")
+ROOM_HEADERS: wire.WireMap = wire.WireMap("backend.room_headers")
+# Server detail.code -> (stable bridge code, actionable message, retryable).
+ROOM_ERROR_CODES: dict[str, tuple[str, str, bool]] = {
+    "aeon_delivery_rejected": (
+        "room_delivery_rejected",
+        "The Dot refused the message: its approval policy must allow on-request approvals with auto review. "
+        "Change the Dot's approval settings in ChatGPT, then retry.",
+        False,
+    ),
+    "room_unavailable": ("room_unavailable", "The Dot room is unavailable. Check the Dot in ChatGPT.", False),
+    "temporarily_unavailable": (
+        "room_temporarily_unavailable",
+        "The Dot room is temporarily unavailable. Retry shortly.",
+        True,
+    ),
+}
+ROOM_STATUS_CODES: dict[int, tuple[str, str, bool]] = {
+    403: ("room_forbidden", "This profile may not post to the Dot room. Check the account and Dot sharing.", False),
+    404: ("room_not_found", "The Dot room was not found. Refresh the Dot list and retry.", False),
+    409: ("room_conflict", "The Dot room rejected the request as a conflict. Retry after the current turn.", True),
+}
+# Statuses where a room send may or may not have been stored.
+_SEND_UNCERTAIN_STATUS: frozenset[int] = frozenset({408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530})
+ROOM_PREPARE_TTL_SECONDS = 25.0
+_ROOM_MESSAGES_RE = re.compile(r"^/messaging/rooms/[^/]+/messages$")
+_ID_SEGMENT_RE = re.compile(r"^(?=.*\d)[A-Za-z0-9_\-.:=]{8,}$")
+_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+# GET /tbo/primary moved from a flat Dot to {"profile": Dot, "selection": {...}} (observed 2026-12-14).
+PRIMARY_DOT_ID_PATHS: tuple[tuple[str, ...], ...] = (("tbo_id",), ("id",), ("profile", "id"), ("selection", "aeon_id"))
+PRIMARY_DOT_ROOM_PATHS: tuple[tuple[str, ...], ...] = (
+    ("selection", "messaging_room_id"),
+    ("profile", "messaging_room_id"),
+    ("messaging_room_id",),
+)
+# Dot object fields the bridge reads; list items also carry the attached root thread.
+DOT_FIELDS: wire.WireMap = wire.WireMap("backend.dot_fields")
+
+
+def _thread_start_prefix() -> str:
+    return str(BACKEND_PATHS["start_dot_thread"]).split("{", 1)[0]
+
+
+def _q(value: Any) -> str:
+    return urllib.parse.quote(str(value), safe="")
+
+
+def _dig(obj: Any, path: tuple[str, ...]) -> Any:
+    for key in path:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj
+
+
+def primary_dot_ref(primary: Any) -> tuple[str | None, str | None]:
+    """Return (dot_id, room_id) from either /tbo/primary shape; first non-empty alias wins."""
+    found: list[str | None] = []
+    for paths in (PRIMARY_DOT_ID_PATHS, PRIMARY_DOT_ROOM_PATHS):
+        value = next((v for p in paths if isinstance(v := _dig(primary, p), str) and v.strip()), None)
+        found.append(value.strip() if value else None)
+    return found[0], found[1]
+
+
+def safe_path(path: str) -> str:
+    """Replace id-like path segments so errors never carry room, Dot or thread ids."""
+    return "/".join("{id}" if _ID_SEGMENT_RE.match(seg) else seg for seg in path.split("/"))
+
+
+class RoomError(BackendError):
+    """Typed room failure with a stable code and an actionable message."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        status_code: int | None = None,
+        retry_after: float | None = None,
+        retryable: bool = False,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, status_code=status_code, retry_after=retry_after, details=details)
+        self.code = code
+        self.retryable = retryable
+
+
+class RoomSendUncertainError(RoomError):
+    """The send may have been stored. Reconcile by request_id before posting again."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message, code="room_send_uncertain", status_code=status_code, retryable=True)
+
+
+def _server_detail_code(body: Any) -> str | None:
+    if not isinstance(body, dict):
+        return None
+    detail = body.get("detail")
+    candidates = [
+        detail.get("code") if isinstance(detail, dict) else None,
+        body.get("code"),
+        body.get("error", {}).get("code") if isinstance(body.get("error"), dict) else None,
+    ]
+    for cand in candidates:
+        if isinstance(cand, str) and _CODE_RE.match(cand):
+            return cand
+    return None
+
+
+def room_error_from_response(status: int, body: Any, *, retry_after: float | None = None) -> RoomError:
+    """Map a failed room response to a typed error. Unknown server codes keep a sanitized code in details."""
+    server_code = _server_detail_code(body)
+    if server_code and server_code in ROOM_ERROR_CODES:
+        code, message, retryable = ROOM_ERROR_CODES[server_code]
+    elif status in ROOM_STATUS_CODES:
+        code, message, retryable = ROOM_STATUS_CODES[status]
+    else:
+        code, message, retryable = "room_error", f"The Dot room request failed (HTTP {status}).", status >= 500
+    details = {"http_status": status}
+    if server_code:
+        details["server_code"] = server_code
+    return RoomError(
+        message, code=code, status_code=status, retry_after=retry_after, retryable=retryable, details=details
+    )
+
+
+def _json_or_none(resp: httpx.Response) -> Any:
+    try:
+        return resp.json()
+    except ValueError:
+        return None
+
+
+def request_id_for_token(token: str) -> str:
+    """The client sends request_id == idempotency_token; reads echo request_id, so keep it a UUID."""
+    try:
+        return str(uuid.UUID(token))
+    except ValueError:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, "dot-bridge:room-token:" + token))
+
 
 _SENSITIVE_DIR_NAMES = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".azure"})
 _SENSITIVE_FILE_NAMES = frozenset(
@@ -91,7 +250,7 @@ def _local_timezone_name() -> str | None:
     return resolve_iana_timezone()
 
 
-def _parse_retry_after(header_val: str | None) -> float | None:
+def _parse_retry_after(header_val: str | None, server_date: str | None = None) -> float | None:
     if not header_val:
         return None
     raw = header_val.strip()
@@ -106,9 +265,16 @@ def _parse_retry_after(header_val: str | None) -> float | None:
         parsed_dt = email.utils.parsedate_to_datetime(raw)
         if parsed_dt.tzinfo is None:
             parsed_dt = parsed_dt.replace(tzinfo=dt.UTC)
-        delta = (parsed_dt - dt.datetime.now(dt.UTC)).total_seconds()
+        now = dt.datetime.now(dt.UTC)
+        if server_date:
+            try:
+                date = email.utils.parsedate_to_datetime(server_date)
+                now = date if date.tzinfo else date.replace(tzinfo=dt.UTC)
+            except (TypeError, ValueError, OverflowError):
+                pass
+        delta = (parsed_dt - now).total_seconds()
         return min(max(0.0, delta), MAX_RETRY_AFTER_SECONDS)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -217,19 +383,6 @@ def _validate_safe_output_path(
     return resolved
 
 
-def _replace_with_retry(src: Path, dst: Path) -> None:
-    last_err: OSError | None = None
-    for attempt in range(1, 12):
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as exc:
-            last_err = exc
-            time.sleep(0.05 * attempt)
-    if last_err is not None:
-        raise last_err
-
-
 class _TtlCache:
     """Thread-safe TTL cache scoped per client instance."""
 
@@ -278,10 +431,22 @@ class DotsBackendClient:
         cache_ttl: float = DEFAULT_CACHE_TTL,
         http_client: httpx.Client | None = None,
         sleep_fn: Any = None,
+        client_version: str | None = None,
+        room_prepare: bool | None = None,
     ) -> None:
         self.auth = auth
-        env_base = os.environ.get("DOT_BRIDGE_BASE_URL")
-        self.base_url = (base_url or env_base or DEFAULT_BASE_URL).rstrip("/")
+        # Sent on room sends only, as the official client does, and only when explicitly configured.
+        raw_cv = (client_version or bridge_env.get("DOT_BRIDGE_OAI_CLIENT_VERSION") or "").strip()
+        if raw_cv == "detect":
+            detected = detect_codex_desktop_version()
+            raw_cv = detected if detected != DEFAULT_CODEX_DESKTOP_VERSION else ""
+        self.client_version: str | None = raw_cv or None
+        env_prepare = (bridge_env.get("DOT_BRIDGE_ROOM_PREPARE") or "").strip().lower() in ("1", "true", "yes", "on")
+        self.room_prepare = env_prepare if room_prepare is None else bool(room_prepare)
+        self._routes: dict[str, tuple[str, float]] = {}
+        self._routes_lock = threading.Lock()
+        env_base = bridge_env.get("DOT_BRIDGE_BASE_URL")
+        self.base_url = (base_url or env_base or str(wire.value("backend.base_url"))).rstrip("/")
         self.user_agent = user_agent or codex_cli_user_agent()
         self.timeout = timeout
         self.max_retries = max(0, max_retries)
@@ -334,7 +499,9 @@ class DotsBackendClient:
         creds = self.auth.read(refresh_if_expired=True)
         headers: dict[str, str] = {
             "Authorization": f"Bearer {creds.access_token}",
-            "ChatGPT-Account-Id": creds.account_id,
+            wire.table("backend.headers")["account_id"]: creds.account_id,
+            # Identity guard: the server refuses a token whose account differs from the profile's.
+            ROOM_HEADERS["expected_account"]: creds.account_id,
             "User-Agent": self.user_agent,
             "Accept": "application/json",
             "Origin": CHATGPT_ORIGIN,
@@ -359,17 +526,26 @@ class DotsBackendClient:
         files: Any = None,
         extra_headers: dict[str, str] | None = None,
         timeout: float | None = None,
+        deadline: float | None = None,
+        response_headers: dict[str, str] | None = None,
     ) -> Any:
         url = self.base_url + path
+        budget = RetryBudget(timeout or self.timeout, deadline)
+        shown = safe_path(path)
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
         refreshed_after_401 = False
         # Thread creation has no verified idempotency guarantee.
-        starting_thread = method.upper() == "POST" and path.startswith(_THREAD_START_PREFIX)
+        starting_thread = method.upper() == "POST" and path.startswith(_thread_start_prefix())
+        # A room send is reconciled by request_id, never replayed blindly.
+        room_send = method.upper() == "POST" and bool(_ROOM_MESSAGES_RE.match(path))
+        room_call = path.startswith("/messaging/rooms/")
         attempt = 0
 
         while True:
+            budget.remaining()
             content_type = "application/json" if (files is None and json_body is not None) else None
-            headers, used_token = self._headers(content_type=content_type, extra=extra_headers)
+            with request_deadline(budget.deadline):
+                headers, used_token = self._headers(content_type=content_type, extra=extra_headers)
             try:
                 resp = self._client.request(
                     method,
@@ -378,26 +554,40 @@ class DotsBackendClient:
                     json=json_body if files is None else None,
                     files=files,
                     headers=headers,
-                    timeout=timeout or self.timeout,
-                    **({"follow_redirects": False} if starting_thread else {}),
+                    timeout=budget.remaining(),
+                    **({"follow_redirects": False} if (starting_thread or room_send) else {}),
                 )
             except httpx.HTTPError as exc:
                 if starting_thread:
                     raise BackendError(_THREAD_INDETERMINATE) from exc
-                if attempt < self.max_retries:
-                    self._backoff(attempt)
-                    attempt += 1
-                    continue
+                if room_send:
+                    raise RoomSendUncertainError(
+                        f"The room send outcome is unknown ({type(exc).__name__}). Reconcile before retrying."
+                    ) from exc
+                record_failure(self.auth, "transport_error")
                 if isinstance(exc, httpx.TimeoutException):
-                    raise BackendError(f"{method} {path} timed out: {exc}") from exc
-                raise BackendError(f"Could not reach ChatGPT ({method} {path}): {exc}") from exc
+                    error = BackendError(f"{method} {shown} timed out ({type(exc).__name__}).", status_code=504)
+                else:
+                    error = BackendError(f"Could not reach ChatGPT ({method} {shown}): {type(exc).__name__}")
+                if attempt >= self.max_retries:
+                    if error.status_code == 504 and budget.first:
+                        raise budget.first from exc
+                    raise error from exc
+                budget.retry(error, self._backoff_delay(attempt), self._sleep)
+                attempt += 1
+                continue
 
             self._capture_codex_headers(resp.headers)
 
+            if room_call and resp.status_code == 403 and _server_detail_code(_json_or_none(resp)) in ROOM_ERROR_CODES:
+                record_failure(self.auth, "room_forbidden")
+                raise room_error_from_response(403, _json_or_none(resp))
+            check_status(self.auth, resp)
             # Single 401 refresh does not consume transient retry budget.
             if resp.status_code == 401 and not refreshed_after_401:
                 refreshed_after_401 = True
-                self.auth.refresh(previous_access_token=used_token)
+                with request_deadline(budget.deadline):
+                    self.auth.refresh(previous_access_token=used_token)
                 continue
 
             if resp.status_code == 401:
@@ -411,6 +601,11 @@ class DotsBackendClient:
                     status_code=resp.status_code,
                     retry_after=_parse_retry_after(resp.headers.get("Retry-After")),
                 )
+            if room_send and (300 <= resp.status_code < 400 or resp.status_code in _SEND_UNCERTAIN_STATUS):
+                raise RoomSendUncertainError(
+                    f"The room send outcome is unknown (HTTP {resp.status_code}). Reconcile before retrying.",
+                    status_code=resp.status_code,
+                )
 
             if resp.status_code in RETRYABLE_STATUS:
                 retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
@@ -421,45 +616,60 @@ class DotsBackendClient:
                         snippet_raw
                     ):
                         raise UsageLimitExceededError(
-                            f"{method} {path} hit usage limit (HTTP 429): {redact_text(snippet_raw)}",
+                            f"{method} {shown} hit usage limit (HTTP 429).",
                             status_code=429,
                             retry_after=retry_after,
                         )
-                if not starting_thread and attempt < self.max_retries:
-                    self._backoff(attempt, retry_after=retry_after)
-                    attempt += 1
-                    continue
-                snippet = redact_text(resp.text[:240])
-                raise BackendError(
-                    f"{method} {path} returned HTTP {resp.status_code}: {snippet}",
-                    status_code=resp.status_code,
-                    retry_after=retry_after,
-                )
+                if room_call:
+                    error = room_error_from_response(resp.status_code, _json_or_none(resp), retry_after=retry_after)
+                else:
+                    error = BackendError(
+                        f"{method} {shown} returned HTTP {resp.status_code}.",
+                        status_code=resp.status_code,
+                        retry_after=retry_after,
+                    )
+                if starting_thread or attempt >= self.max_retries:
+                    if resp.status_code in (408, 504) and budget.first:
+                        raise budget.first
+                    raise error
+                budget.retry(error, self._backoff_delay(attempt, retry_after=retry_after), self._sleep)
+                attempt += 1
+                continue
 
             if resp.status_code >= 400:
-                snippet = redact_text(resp.text[:240])
+                if room_call:
+                    raise room_error_from_response(resp.status_code, _json_or_none(resp))
                 raise BackendError(
-                    f"{method} {path} returned HTTP {resp.status_code}: {snippet}",
+                    f"{method} {shown} returned HTTP {resp.status_code}.",
                     status_code=resp.status_code,
                 )
 
+            if response_headers is not None:
+                response_headers.update({k.lower(): v for k, v in resp.headers.items()})
             if resp.status_code == 204 or not resp.content:
                 return {}
             try:
-                return resp.json()
-            except ValueError as exc:
+                result = resp.json()
+                if room_send and not isinstance(result, dict):
+                    raise RoomSendUncertainError("The room send returned an invalid reply. Reconcile before retrying.")
+                return result
+            except (ValueError, RecursionError) as exc:
+                if room_send:
+                    raise RoomSendUncertainError(
+                        "The room send returned an unreadable reply. Reconcile before retrying."
+                    ) from exc
                 raise BackendError(
-                    f"{method} {path} returned non-JSON response (HTTP {resp.status_code}).",
+                    f"{method} {shown} returned non-JSON response (HTTP {resp.status_code}).",
                     status_code=resp.status_code,
                 ) from exc
 
-    def _backoff(self, attempt: int, *, retry_after: float | None = None) -> None:
+    @staticmethod
+    def _backoff_delay(attempt: int, *, retry_after: float | None = None) -> float:
         if retry_after is not None:
-            delay = min(retry_after, MAX_BACKOFF_SECONDS)
-        else:
-            base = min(float(2**attempt), MAX_BACKOFF_SECONDS)
-            delay = base * (0.7 + random.random() * 0.6)
-        self._sleep(min(delay, MAX_BACKOFF_SECONDS))
+            return retry_after
+        base = min(float(2**attempt), MAX_BACKOFF_SECONDS)
+        delay = base * (0.7 + random.random() * 0.6)
+        return min(delay, MAX_BACKOFF_SECONDS)
 
     # --- Dots (/tbo) ---
 
@@ -474,7 +684,7 @@ class DotsBackendClient:
         while True:
             page = self.request_json(
                 "GET",
-                "/tbo",
+                BACKEND_PATHS["dots"],
                 params={"limit": 25, "include_room_preview": "false", "cursor": cursor},
             )
             page_items = page.get("items") or []
@@ -489,17 +699,18 @@ class DotsBackendClient:
         return list(active)
 
     def get_primary_dot(self) -> dict[str, Any]:
-        return self.request_json("GET", "/tbo/primary")
+        return self.request_json("GET", BACKEND_PATHS["primary_dot"])
 
     def get_dot(self, dot_id: str) -> dict[str, Any]:
-        return self.request_json("GET", f"/tbo/{urllib.parse.quote(dot_id, safe='')}")
+        return self.request_json("GET", BACKEND_PATHS["dot"].format(dot=_q(dot_id)))
 
     def get_dot_messaging_room(self, dot_id: str) -> dict[str, Any]:
-        return self.request_json("GET", f"/tbo/{urllib.parse.quote(dot_id, safe='')}/messaging-room")
+        return self.request_json("GET", BACKEND_PATHS["dot_room"].format(dot=_q(dot_id)))
 
     def resolve_dot(self, name_or_id: str | None = None, *, use_cache: bool = True) -> tuple[dict[str, Any], str]:
         """Resolve a Dot by display name, id, or primary default, returning (dot, room_id)."""
         dots = self.list_dots(use_cache=use_cache)
+        matches: list[dict[str, Any]]
         if name_or_id:
             needle = name_or_id.strip()
             matches = [
@@ -514,11 +725,17 @@ class DotsBackendClient:
             if not matches:
                 try:
                     prim = self.get_primary_dot()
-                    prim_id = prim.get("tbo_id") or prim.get("id")
-                    if prim_id:
-                        matches = [d for d in dots if str(d.get("id", "")) == str(prim_id)]
                 except BackendError:
-                    matches = []
+                    prim = {}
+                prim_id, prim_room = primary_dot_ref(prim)
+                if prim_id:
+                    matches = [d for d in dots if str(d.get("id", "")) == prim_id]
+                    profile = prim.get("profile") if isinstance(prim, dict) else None
+                    if not matches and isinstance(profile, dict) and str(profile.get("id") or "") == prim_id:
+                        matches = [profile]
+                    if matches and prim_room and matches[0].get("scope") != "shared":
+                        self._cache.set(f"dot_room:{prim_id}", prim_room)
+                        return matches[0], prim_room
             if not matches:
                 matches = dots[:1]
 
@@ -590,6 +807,7 @@ class DotsBackendClient:
         before: str | None = None,
         around: str | None = None,
         reply_root_message_id: str | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
         bounded_limit = max(1, min(int(limit), MAX_PAGE_LIMIT))
         return self.request_json(
@@ -602,6 +820,7 @@ class DotsBackendClient:
                 "around": around,
                 "reply_root_message_id": reply_root_message_id,
             },
+            deadline=deadline,
         )
 
     def read_messages_page(
@@ -665,6 +884,7 @@ class DotsBackendClient:
         *,
         page_limit: int = 20,
         max_pages: int = 10,
+        deadline: float | None = None,
         reply_root_message_id: str | None = None,
     ) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
@@ -673,15 +893,9 @@ class DotsBackendClient:
         seen_ids: set[str] = set()
 
         for _ in range(max_pages):
-            if reply_root_message_id is None:
-                page = self.read_messages_raw(room_id, limit=page_limit, after=cursor)
-            else:
-                page = self.read_messages_raw(
-                    room_id,
-                    limit=page_limit,
-                    after=cursor,
-                    reply_root_message_id=reply_root_message_id,
-                )
+            page = self.read_messages_raw(
+                room_id, limit=page_limit, after=cursor, reply_root_message_id=reply_root_message_id, deadline=deadline
+            )
             raw_items = page.get("items") if isinstance(page.get("items"), list) else []
             for vis in visible_messages(page):
                 mid = vis.get("id")
@@ -711,6 +925,46 @@ class DotsBackendClient:
 
         return found
 
+    def prepare_room(self, room_id: str) -> str | None:
+        """Warm the Dot's thread (aeon/prepare) and return the route header to echo; None when unavailable."""
+        now = time.monotonic()
+        with self._routes_lock:
+            cached = self._routes.get(room_id)
+            if cached and cached[1] > now:
+                return cached[0]
+        extra = {ROOM_HEADERS["thread_route"]: cached[0]} if cached else None
+        headers: dict[str, str] = {}
+        try:
+            self.request_json(
+                "POST",
+                ROOM_PATHS["prepare"].format(room=urllib.parse.quote(room_id, safe="")),
+                json_body={},
+                extra_headers=extra,
+                response_headers=headers,
+            )
+        except RoomError as exc:
+            # The official client tolerates 409 and 503 here; a warm-up never blocks the send.
+            if exc.status_code in (409, 503):
+                return None
+            raise
+        route = headers.get(ROOM_HEADERS["thread_route"].lower())
+        if route:
+            with self._routes_lock:
+                self._routes[room_id] = (route, now + ROOM_PREPARE_TTL_SECONDS)
+                while len(self._routes) > 128:
+                    self._routes.pop(next(iter(self._routes)))
+        return route or None
+
+    def find_message_by_request_id(self, room_id: str, request_id: str) -> dict[str, Any] | None:
+        """Return our stored message from the newest page, matched by the echoed request_id."""
+        page = self.read_messages_raw(room_id, limit=MAX_PAGE_LIMIT)
+        items = page.get("items") if isinstance(page.get("items"), list) else []
+        field = ROOM_MESSAGE_FIELDS["request_id"]
+        for item in reversed(items):
+            if isinstance(item, dict) and item.get(field) == request_id:
+                return item
+        return None
+
     def send_message(
         self,
         text: str,
@@ -731,31 +985,45 @@ class DotsBackendClient:
         if not clean_text and not att_list:
             raise ValidationError("Either text or attachments must be provided.")
         dot, room_id = self.resolve_dot(dot_name)
-        req_id = str(uuid.uuid4())
-        idem = idempotency_token.strip() if isinstance(idempotency_token, str) and idempotency_token.strip() else req_id
+        token = idempotency_token.strip() if isinstance(idempotency_token, str) and idempotency_token.strip() else None
+        req_id = request_id_for_token(token) if token else str(uuid.uuid4())
+        idem = token or req_id
+        f = ROOM_SEND_FIELDS
         body: dict[str, Any] = {
-            "content": {"text": clean_text, "attachments": att_list},
-            "request_id": req_id,
-            "idempotency_token": idem,
-            "timezone_offset_min": _local_timezone_offset_min(),
+            f["content"]: {f["text"]: clean_text, f["attachments"]: att_list},
+            f["request_id"]: req_id,
+            f["idempotency_token"]: idem,
+            f["timezone_offset_min"]: _local_timezone_offset_min(),
         }
         if reply_to:
-            reply_obj: dict[str, Any] = {"message_id": reply_to}
+            reply_obj: dict[str, Any] = {f["reply_message_id"]: reply_to}
             if reply_target:
-                reply_obj["target"] = reply_target
-            body["reply_to"] = reply_obj
+                reply_obj[f["reply_target"]] = reply_target
+            body[f["reply_to"]] = reply_obj
+        extra: dict[str, str] = {}
+        if self.client_version:
+            extra[ROOM_HEADERS["client_version"]] = self.client_version
+        if self.room_prepare:
+            route = self.prepare_room(room_id)
+            if route:
+                extra[ROOM_HEADERS["thread_route"]] = route
         sent = self.request_json(
             "POST",
-            f"/messaging/rooms/{urllib.parse.quote(room_id, safe='')}/messages",
+            ROOM_PATHS["messages"].format(room=urllib.parse.quote(room_id, safe="")),
             json_body=body,
+            extra_headers=extra or None,
         )
+        receipt = sent.get(ROOM_MESSAGE_FIELDS["id"]) if isinstance(sent, dict) else None
+        if not isinstance(receipt, str) or not receipt.strip():
+            raise RoomSendUncertainError("The room send lacked a valid receipt. Reconcile before retrying.")
         return {
             "dot": dot_display_label(dot),
             "dot_id": dot.get("id"),
             "room_id": room_id,
-            "message_id": sent.get("id"),
-            "at": sent.get("created_at"),
+            "message_id": receipt,
+            "at": sent.get(ROOM_MESSAGE_FIELDS["created_at"]),
             "idempotency_token": idem,
+            "request_id": req_id,
         }
 
     def mark_read(self, *, dot_name: str | None = None, last_read_at: str | None = None) -> dict[str, Any]:
@@ -914,29 +1182,34 @@ class DotsBackendClient:
         fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
         os.close(fd)
         tmp_path = Path(tmp_name)
+        budget = RetryBudget(self.timeout, None)
         refreshed = False
         attempt = 0
 
         try:
             while True:
-                headers, used_token = self._headers(content_type=None, extra={"Accept": "*/*"})
-                with self._client.stream("GET", url, headers=headers, timeout=self.timeout) as resp:
+                with request_deadline(budget.deadline):
+                    headers, used_token = self._headers(content_type=None, extra={"Accept": "*/*"})
+                with self._client.stream("GET", url, headers=headers, timeout=budget.remaining()) as resp:
+                    check_status(self.auth, resp)
                     if resp.status_code == 401 and not refreshed:
                         refreshed = True
-                        self.auth.refresh(previous_access_token=used_token)
+                        with request_deadline(budget.deadline):
+                            self.auth.refresh(previous_access_token=used_token)
                         continue
                     if resp.status_code in (408, 429, 500, 502, 503, 504) and attempt < self.max_retries:
                         retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-                        self._backoff(attempt, retry_after=retry_after)
+                        error = BackendError(
+                            f"File download failed with HTTP {resp.status_code}",
+                            status_code=resp.status_code,
+                            retry_after=retry_after,
+                        )
+                        budget.retry(error, self._backoff_delay(attempt, retry_after=retry_after), self._sleep)
                         attempt += 1
                         continue
                     if resp.status_code != 200:
-                        detail = ""
-                        if resp.status_code >= 400:
-                            body_err = redact_text(resp.read().decode("utf-8", errors="replace")[:240])
-                            detail = f": {body_err}"
                         raise BackendError(
-                            f"File download failed with HTTP {resp.status_code}{detail}",
+                            f"File download failed with HTTP {resp.status_code}",
                             status_code=resp.status_code,
                         )
                     content_len = resp.headers.get("Content-Length")
@@ -953,7 +1226,7 @@ class DotsBackendClient:
                                     f"Download aborted: exceeded max download size ({bounded_max} bytes)."
                                 )
                             out_f.write(chunk)
-                    _replace_with_retry(tmp_path, dest)
+                    atomic_replace(tmp_path, dest)
                     return {
                         "dot": dot.get("display_name"),
                         "room_id": room_id,
@@ -1019,7 +1292,7 @@ class DotsBackendClient:
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         res = self.request_json(
             "GET",
-            f"/tbo/{dot_id}/threads",
+            BACKEND_PATHS["dot_threads"].format(dot=dot_id),
             params={
                 "limit": max(1, min(limit, 100)),
                 "cursor": cursor,
@@ -1031,12 +1304,12 @@ class DotsBackendClient:
     def get_dot_by_thread(self, thread_id: str) -> dict[str, Any]:
         if not thread_id.strip():
             raise ValidationError("thread_id is required.")
-        return self.request_json("GET", f"/tbo/by-thread/{urllib.parse.quote(thread_id, safe='')}")
+        return self.request_json("GET", BACKEND_PATHS["dot_by_thread"].format(thread=_q(thread_id)))
 
     def get_root_thread(self, *, dot_name: str | None = None) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        return self.request_json("GET", f"/tbo/{dot_id}/root-thread")
+        return self.request_json("GET", BACKEND_PATHS["dot_root_thread"].format(dot=dot_id))
 
     def start_dot_thread(
         self,
@@ -1046,7 +1319,7 @@ class DotsBackendClient:
     ) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        return self.request_json("POST", _THREAD_START_PREFIX + dot_id, json_body=body or {})
+        return self.request_json("POST", BACKEND_PATHS["start_dot_thread"].format(dot=dot_id), json_body=body or {})
 
     def list_computers(
         self,
@@ -1059,7 +1332,7 @@ class DotsBackendClient:
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         res = self.request_json(
             "GET",
-            f"/tbo/{dot_id}/computers",
+            BACKEND_PATHS["dot_computers"].format(dot=dot_id),
             params={
                 "include_cloud": "true" if include_cloud else "false",
                 "include_shareable_computers": "true" if include_shareable_computers else "false",
@@ -1177,23 +1450,23 @@ class DotsBackendClient:
         return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
 
     def get_usage(self) -> dict[str, Any]:
-        return self.request_json("GET", "/wham/usage")
+        return self.request_json("GET", BACKEND_PATHS["usage"])
 
     def get_wham_models(self, *, client_version: str | None = None) -> dict[str, Any]:
         ver = (client_version or "").strip() or detect_codex_cli_version()
-        return self.request_json("GET", "/wham/models", params={"client_version": ver})
+        return self.request_json("GET", BACKEND_PATHS["models"], params={"client_version": ver})
 
     def get_plan_limit_history(self) -> dict[str, Any]:
-        return self.request_json("GET", "/wham/usage/plan_limit_history")
+        return self.request_json("GET", BACKEND_PATHS["plan_limit_history"])
 
     def get_daily_token_usage_breakdown(self) -> dict[str, Any]:
-        return self.request_json("GET", "/wham/usage/daily-token-usage-breakdown")
+        return self.request_json("GET", BACKEND_PATHS["daily_token_usage"])
 
     def get_daily_workspace_user_token_usage_breakdown(self) -> dict[str, Any]:
-        return self.request_json("GET", "/wham/usage/daily-workspace-user-token-usage-breakdown")
+        return self.request_json("GET", BACKEND_PATHS["daily_workspace_usage"])
 
     def get_rate_limit_reset_credits(self) -> dict[str, Any]:
-        return self.request_json("GET", "/wham/rate-limit-reset-credits")
+        return self.request_json("GET", BACKEND_PATHS["reset_credits"])
 
     def query_thread_usage(self, thread_ids: list[str]) -> dict[str, Any]:
         clean = [tid.strip() for tid in thread_ids if isinstance(tid, str) and tid.strip()]
@@ -1201,13 +1474,13 @@ class DotsBackendClient:
             raise ValidationError("thread_ids must contain at least one thread_id.")
         return self.request_json(
             "POST",
-            "/wham/usage/thread_usage/query_v2",
+            BACKEND_PATHS["thread_usage"],
             json_body={"threads": [{"thread_id": tid} for tid in clean]},
         )
 
     def get_account_plan_flags(self) -> dict[str, Any]:
         """Fetch /accounts/check/v5 and return ONLY non-PII plan and feature-flag metadata."""
-        raw = self.request_json("GET", "/accounts/check/v5")
+        raw = self.request_json("GET", BACKEND_PATHS["accounts_check"])
         accounts = raw.get("accounts") if isinstance(raw.get("accounts"), dict) else {}
         out_accounts: list[dict[str, Any]] = []
         for entry in accounts.values():
@@ -1235,36 +1508,40 @@ class DotsBackendClient:
     # --- Real-time endpoints ---
 
     def get_ws_url(self) -> str:
-        data = self.request_json("GET", "/celsius/ws/user")
+        data = self.request_json("GET", ROOM_PATHS["ws_url"])
         ws_url = data.get("websocket_url")
         if not isinstance(ws_url, str) or not ws_url.strip():
             raise BackendError("GET /celsius/ws/user did not return websocket_url.")
         return ws_url.strip()
 
-    def iter_room_live_sse(self, room_id: str, *, timeout: float = 60.0) -> Iterator[dict[str, Any]]:
+    def iter_room_live_sse(
+        self, room_id: str, *, timeout: float = 60.0, stop_event: threading.Event | None = None
+    ) -> Iterator[dict[str, Any]]:
         """Open POST /messaging/rooms/{room}/live SSE stream and yield parsed JSON events."""
         import json
 
-        url = f"{self.base_url}/messaging/rooms/{urllib.parse.quote(room_id, safe='')}/live"
+        url = self.base_url + ROOM_PATHS["live"].format(room=urllib.parse.quote(room_id, safe=""))
         headers, _ = self._headers(content_type="application/json", extra={"Accept": "text/event-stream"})
         with self._client.stream("POST", url, json={}, headers=headers, timeout=timeout) as resp:
             self._capture_codex_headers(resp.headers)
+            check_status(self.auth, resp)
             if resp.status_code >= 400:
-                snippet = redact_text(resp.read().decode("utf-8", errors="replace")[:200])
                 raise BackendError(
-                    f"POST /messaging/rooms/{room_id}/live returned HTTP {resp.status_code}: {snippet}",
+                    f"POST {ROOM_PATHS['live']} returned HTTP {resp.status_code}.",
                     status_code=resp.status_code,
                 )
             ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             # Accept missing/empty Content-Type (chatgpt.com SSE may omit it), reject explicit non-SSE types.
             if ctype and ctype not in ("text/event-stream", "application/octet-stream"):
                 raise BackendError(
-                    f"POST /messaging/rooms/{room_id}/live returned unexpected Content-Type: {ctype!r}",
+                    f"POST {ROOM_PATHS['live']} returned unexpected Content-Type: {ctype!r}",
                     status_code=resp.status_code,
                 )
             event_name: str | None = None
             data_lines: list[str] = []
             for line in resp.iter_lines():
+                if stop_event is not None and stop_event.is_set():
+                    return
                 if line == "":
                     if data_lines:
                         raw = "\n".join(data_lines)

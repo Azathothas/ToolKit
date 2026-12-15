@@ -6,8 +6,13 @@ Fixes all known `dot-recorder` store/watch/procs bugs:
 - Preserves multi-thread session poisoning (does NOT misattribute unthreaded fs/* events to the first thread)
 - Proper `file://` URI decoding on Windows & POSIX + shell wrapper unwrapping (`sh -c`, `pwsh -Command`, `cmd /c`)
 - Clean midnight UTC file rotation and `--json` output on `watch`
-- Cross-platform `find_and_kill_dot_processes`: Linux `/proc/<pid>/environ` + Windows Win32 PEB env inspection,
-  self/parent PID exclusion, process-tree termination, and `--dry-run` support
+- Cross-platform `find_and_kill_dot_processes`: first asks a running proxy to inject
+  `process/terminate` (protocol-level, clean `process/exited` for the harness), then falls back to
+  Linux `/proc/<pid>/environ` + Windows Win32 PEB env inspection, self/parent PID exclusion,
+  process-tree termination, and `--dry-run` support
+- Commands are keyed by (session, process id); process ids are chosen per session by the harness
+  and repeat across sessions
+- Thread ids may be given as a unique prefix (exact match wins)
 
 SPDX-License-Identifier: 0BSD
 """
@@ -24,12 +29,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .errors import ValidationError, redact_text
+from .errors import BridgeError, ValidationError, redact_text
 from .exec_recorder import EXEC_LOG_PREFIX, EXEC_LOG_SUFFIX, decode_file_uri
 from .runtime_env import terminate_process_tree
 
 MAX_EVENTS_PER_READ = 25_000
 MAX_COMMAND_OUTPUT_CHARS = 32 * 1024
+ACTIVITY_OUTPUT_TAIL_CHARS = 1500
+PROTOCOL_KILL_GRACE_SECONDS = 0.5
 
 
 def render_argv(argv: list[str] | None) -> str:
@@ -110,12 +117,48 @@ def _event_thread(ev: dict[str, Any], session_threads: dict[str, str | None]) ->
     return None
 
 
+def _proc_key(ev: dict[str, Any]) -> tuple[str, str] | None:
+    proc = ev.get("process")
+    if not isinstance(proc, str) or not proc:
+        return None
+    sess = ev.get("session")
+    return (sess if isinstance(sess, str) else "", proc)
+
+
+def resolve_thread_id(events: list[dict[str, Any]], thread_id: str) -> str:
+    """Resolve a full thread id or a unique prefix against the threads seen in `events`.
+
+    An exact match wins. An unknown id is returned unchanged (empty result, not an error).
+    An ambiguous prefix raises ValidationError(code="thread_prefix_ambiguous").
+    """
+    tid = (thread_id or "").strip()
+    if not tid:
+        raise ValidationError("thread_id is required.")
+    known: set[str] = set()
+    for ev in events:
+        thr = ev.get("thread")
+        if isinstance(thr, str) and thr:
+            known.add(thr)
+    if tid in known:
+        return tid
+    matches = sorted(t for t in known if t.startswith(tid))
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValidationError(
+            f"thread_id prefix matches {len(matches)} threads; give more characters.",
+            code="thread_prefix_ambiguous",
+        )
+    return tid
+
+
 def summarize_agents(log_dir: Path, *, days: int = 3) -> dict[str, Any]:
     """Aggregate per-thread execution activity (commands, running count, fs writes, denied ops)."""
     events = iter_exec_events(log_dir, days=days)
     session_threads = _compute_session_thread_map(events)
     threads: dict[str, dict[str, Any]] = {}
-    running_procs: dict[str, set[str]] = {}
+    running_procs: dict[str, set[tuple[str, str]]] = {}
+    unknown_methods: dict[str, int] = {}
 
     def _ensure(tid: str) -> dict[str, Any]:
         if tid not in threads:
@@ -133,6 +176,11 @@ def summarize_agents(log_dir: Path, *, days: int = 3) -> dict[str, Any]:
         return threads[tid]
 
     for ev in events:
+        kind = ev.get("kind")
+        if kind == "rpc_unknown":
+            method = str(ev.get("method") or "")
+            unknown_methods[method] = unknown_methods.get(method, 0) + 1
+            continue
         tid = _event_thread(ev, session_threads)
         if not tid:
             continue
@@ -140,16 +188,15 @@ def summarize_agents(log_dir: Path, *, days: int = 3) -> dict[str, Any]:
         ts = str(ev.get("ts") or "")
         if ts > rec["last_ts"]:
             rec["last_ts"] = ts
-        kind = ev.get("kind")
-        proc = str(ev.get("process") or "")
+        pkey = _proc_key(ev)
         if kind == "exec":
             rec["commands"] += 1
             rec["last_command"] = render_argv(ev.get("argv")) or rec["last_command"]
-            if proc:
-                running_procs[tid].add(proc)
-        elif kind == "exit":
-            if proc:
-                running_procs[tid].discard(proc)
+            if pkey:
+                running_procs[tid].add(pkey)
+        elif kind == "exit" or (kind == "error" and ev.get("method") == "process/start"):
+            if pkey:
+                running_procs[tid].discard(pkey)
         elif kind == "fs":
             rec["fs_events"] += 1
         elif kind == "http":
@@ -162,7 +209,10 @@ def summarize_agents(log_dir: Path, *, days: int = 3) -> dict[str, Any]:
         rec["running"] = len(running_procs[tid])
         out_list.append(rec)
     out_list.sort(key=lambda r: r["last_ts"], reverse=True)
-    return {"days": days, "count": len(out_list), "agents": out_list}
+    out: dict[str, Any] = {"days": days, "count": len(out_list), "agents": out_list}
+    if unknown_methods:
+        out["unknown_methods"] = [{"method": m, "count": c} for m, c in sorted(unknown_methods.items())]
+    return out
 
 
 def get_agent_activity(
@@ -171,20 +221,37 @@ def get_agent_activity(
     *,
     limit: int = 50,
     days: int = 3,
+    output_tail_chars: int = ACTIVITY_OUTPUT_TAIL_CHARS,
 ) -> dict[str, Any]:
-    """Return recent commands, fs ops, http calls, and exits for one thread_id."""
-    tid_clean = (thread_id or "").strip()
-    if not tid_clean:
-        raise ValidationError("thread_id is required.")
+    """Return recent commands (with output tail and exit code), fs ops, http calls and errors for one thread.
+
+    `thread_id` may be a unique prefix. Output and exit events are folded into their command,
+    matched by (session, process id).
+    """
     events = iter_exec_events(log_dir, days=days)
+    tid_clean = resolve_thread_id(events, thread_id)
     session_threads = _compute_session_thread_map(events)
+    tail_cap = max(0, min(int(output_tail_chars), 64 * 1024))
     items: list[dict[str, Any]] = []
+    exec_by_proc: dict[tuple[str, str], dict[str, Any]] = {}
     for ev in events:
         if _event_thread(ev, session_threads) != tid_clean:
             continue
         kind = ev.get("kind")
+        pkey = _proc_key(ev)
         if kind in ("output", "stdin"):
+            entry_ref = exec_by_proc.get(pkey) if pkey else None
+            if kind == "output" and entry_ref is not None and tail_cap:
+                text = str(ev.get("text") or "")
+                if text:
+                    tail = str(entry_ref.get("output_tail") or "") + text
+                    entry_ref["output_tail"] = tail[-tail_cap:]
             continue
+        if kind == "exit" and pkey and pkey in exec_by_proc:
+            exec_by_proc[pkey]["exit_code"] = ev.get("exit_code")
+            exec_by_proc[pkey]["exited"] = True
+        if kind == "error" and ev.get("method") == "process/start" and pkey and pkey in exec_by_proc:
+            exec_by_proc[pkey]["start_error"] = ev.get("error")
         entry: dict[str, Any] = {
             "ts": ev.get("ts"),
             "kind": kind,
@@ -194,20 +261,26 @@ def get_agent_activity(
         if kind == "exec":
             entry["command"] = render_argv(ev.get("argv"))
             entry["cwd"] = decode_file_uri(ev.get("cwd"))
+            entry["exited"] = False
+            if pkey:
+                exec_by_proc[pkey] = entry
         elif kind == "exit":
             entry["exit_code"] = ev.get("exit_code")
         elif kind == "fs":
             entry["method"] = ev.get("method")
             entry["path"] = ev.get("path")
+            entry["dest"] = ev.get("dest")
             entry["bytes"] = ev.get("bytes")
         elif kind == "http":
             entry["http_method"] = ev.get("http_method")
             entry["url"] = ev.get("url")
         elif kind in ("error", "denied"):
+            entry["method"] = ev.get("method")
             entry["error"] = ev.get("error") or ev.get("deny_reason")
-        items.append({k: v for k, v in entry.items() if v is not None})
+        items.append(entry)
     lim = max(1, min(int(limit), 500))
-    return {"thread_id": tid_clean, "total": len(items), "events": items[-lim:]}
+    compact = [{k: v for k, v in it.items() if v is not None} for it in items]
+    return {"thread_id": tid_clean, "total": len(compact), "events": compact[-lim:]}
 
 
 def get_command_output(
@@ -217,11 +290,30 @@ def get_command_output(
     days: int = 3,
     max_chars: int = MAX_COMMAND_OUTPUT_CHARS,
 ) -> dict[str, Any]:
-    """Reconstruct bounded redacted command output and exit status for one tool_call_id (or process_id)."""
+    """Reconstruct bounded redacted output and exit status for one command.
+
+    `tool_call_id` selects the LAST command started with that tool call id (or, failing that,
+    the last command with that process id). Only output of that command's (session, process)
+    is returned, so a process id reused in another session never mixes in.
+    """
     target = (tool_call_id or "").strip()
     if not target:
         raise ValidationError("tool_call_id is required.")
     events = iter_exec_events(log_dir, days=days)
+    selected: tuple[str, str] | None = None
+    selected_idx = -1
+    for idx, ev in enumerate(events):
+        if ev.get("kind") == "exec" and ev.get("tool_call") == target:
+            pkey = _proc_key(ev)
+            if pkey:
+                selected, selected_idx = pkey, idx
+    if selected is None:
+        for idx, ev in enumerate(events):
+            if ev.get("kind") == "exec" and ev.get("process") == target:
+                pkey = _proc_key(ev)
+                if pkey:
+                    selected, selected_idx = pkey, idx
+
     command: str | None = None
     cwd: str | None = None
     thread_id: str | None = None
@@ -233,35 +325,41 @@ def get_command_output(
     truncated = False
     cap = max(256, min(int(max_chars), 256 * 1024))
 
-    for ev in events:
-        if ev.get("tool_call") != target and ev.get("process") != target:
-            continue
-        kind = ev.get("kind")
-        if kind == "exec":
-            command = render_argv(ev.get("argv")) or command
-            cwd = decode_file_uri(ev.get("cwd")) or cwd
-            thread_id = str(ev.get("thread") or "") or thread_id
-        elif kind == "output":
-            text = str(ev.get("text") or "")
-            if not text:
+    if selected is not None:
+        for ev in events[selected_idx:]:
+            if _proc_key(ev) != selected:
                 continue
-            if out_chars + len(text) > cap:
-                rem = max(0, cap - out_chars)
-                text = text[:rem]
-                truncated = True
-            if text:
-                if str(ev.get("stream") or "stdout") == "stderr":
-                    stderr_buf.append(text)
-                else:
-                    stdout_buf.append(text)
-                out_chars += len(text)
-        elif kind == "exit":
-            exited = True
-            exit_code = ev.get("exit_code")
+            kind = ev.get("kind")
+            if kind == "exec":
+                if command is not None:
+                    # The same (session, process) was started again; that is a different command.
+                    break
+                command = render_argv(ev.get("argv"))
+                cwd = decode_file_uri(ev.get("cwd"))
+                thread_id = str(ev.get("thread") or "") or None
+            elif kind == "output":
+                text = str(ev.get("text") or "")
+                if not text:
+                    continue
+                if out_chars + len(text) > cap:
+                    rem = max(0, cap - out_chars)
+                    text = text[:rem]
+                    truncated = True
+                if text:
+                    if str(ev.get("stream") or "stdout") == "stderr":
+                        stderr_buf.append(text)
+                    else:
+                        stdout_buf.append(text)
+                    out_chars += len(text)
+            elif kind == "exit":
+                exited = True
+                exit_code = ev.get("exit_code")
 
     return {
         "tool_call_id": target,
+        "found": selected is not None,
         "thread_id": thread_id,
+        "process": selected[1] if selected else None,
         "command": command,
         "cwd": cwd,
         "exited": exited,
@@ -518,12 +616,37 @@ def find_and_kill_dot_processes(
     *,
     tool_call_id: str | None = None,
     dry_run: bool = False,
+    log_dir: Path | None = None,
+    protocol_grace_seconds: float = PROTOCOL_KILL_GRACE_SECONDS,
 ) -> dict[str, Any]:
-    """Find (and optionally tree-terminate) local child processes tagged with CODEX_THREAD_ID."""
+    """Find (and optionally tree-terminate) local child processes tagged with CODEX_THREAD_ID.
+
+    With `log_dir`, a running proxy for that log dir is first asked to inject `process/terminate`
+    for the thread's live processes (so the harness sees a clean exit). The environment scan
+    always runs afterwards and tree-kills anything still alive. `thread_id` is matched exactly.
+    """
     tid = (thread_id or "").strip()
     if not tid:
         raise ValidationError("thread_id is required.")
     tcid = (tool_call_id or "").strip() or None
+    protocol: dict[str, Any] | None = None
+    if log_dir is not None:
+        from .exec_proxy import control_request
+
+        params: dict[str, Any] = {"thread_id": tid}
+        if tcid:
+            params["tool_call_id"] = tcid
+        try:
+            protocol = control_request(log_dir, "list" if dry_run else "terminate", params)
+        except BridgeError as exc:
+            protocol = {"error": str(exc), "code": exc.code}
+        if protocol is None:
+            protocol = {"available": False}
+        else:
+            protocol.setdefault("available", True)
+        if not dry_run and protocol.get("terminated") and protocol_grace_seconds > 0:
+            time.sleep(protocol_grace_seconds)
+
     excluded = {os.getpid()}
     ppid = getattr(os, "getppid", None)
     if callable(ppid):
@@ -554,6 +677,8 @@ def find_and_kill_dot_processes(
         "matched_pids": pids,
         "killed_pids": killed,
     }
+    if protocol is not None:
+        out["protocol"] = protocol
     if errors:
         out["errors"] = errors
     return out

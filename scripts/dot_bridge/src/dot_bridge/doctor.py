@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: 0BSD
+"""Profile diagnostics shared by the offline and live doctor paths."""
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from .errors import BridgeError
+from .gateway import managed_owner
+from .profiles import ProfileContext
+
+
+def unconfigured_gateway(profile: ProfileContext) -> str | None:
+    """Only a cg_profile home has an expectation about the presence of a gateway."""
+    home = profile.codex_home
+    path = profile.config_path
+    owners = [p for p in profile.discovered if p.codex_home == home and not p.share_codex_home]
+    if not owners or not path or not path.is_file() or not (home / ".dot_bridge" / "managed.json").is_file():
+        return None
+    registry = json.loads(path.read_text(encoding="utf-8-sig")).get("profiles") or {}
+    if not isinstance(registry, dict):
+        return None
+    if path != (Path.home() / ".cg_profiles.json").resolve() and not any(p.name in registry for p in owners):
+        return None
+    if any((registry.get(p.name) or {}).get("gateway") is not None for p in owners):
+        return None
+    owner = managed_owner(home)
+    if owner["running"]:
+        message = f"Managed gateway on port {owner['port']} has no gateway entry."
+        if owner.get("in_use"):
+            message += " The active provider uses this gateway."
+        return f'{message} Run dot_bridge --codex-home "{home}" gateway stop --if-unused'
+    return None
+
+
+def source_discovery(home: Path, live: dict[str, Any] | None) -> dict[str, Any]:
+    """Report a scan when available. Offline, only the last good list is persisted."""
+    from .worker_plane import SOURCE_TTL_S, WorkerPool, _iso
+
+    if live is not None:
+        scan = live.get("scan", {})
+        error = live.get("source_error") or live.get("error")
+        reasons = list(scan.get("degraded_reasons") or [])
+        if scan.get("degraded") and scan.get("stale_reason"):
+            reasons.append(scan["stale_reason"])
+        if error:
+            return {"source": "live", "state": "unavailable", "severity": "warning", "reason": error}
+        count = live.get("source_count", 0)
+        state = "degraded" if scan.get("degraded") else "ready" if count else "empty"
+        return {
+            "source": "live",
+            "state": state,
+            "severity": "ok" if state == "ready" else "warning",
+            "count": count,
+            "reasons": reasons,
+            "stale_since": scan.get("stale_since"),
+        }
+
+    if not (home / ".dot_bridge" / "workers" / "sources.json").is_file():
+        return {"source": "cache", "state": "missing", "severity": "info"}
+    now = time.time()
+    try:
+        pool = WorkerPool(home, None, None, diagnostics_only=True)
+        cached = pool._load_source_cache(now, allow_stale=True)
+    except (BridgeError, OSError, TypeError, ValueError, OverflowError):
+        cached = None
+    if not cached:
+        return {"source": "cache", "state": "invalid", "severity": "warning"}
+    sources, stamp = cached
+    age = now - stamp
+    state = "fresh" if 0 <= age < SOURCE_TTL_S else "stale"
+    if not sources:
+        state = "empty"
+    return {
+        "source": "cache",
+        "state": state,
+        "severity": "ok" if state == "fresh" else "warning",
+        "count": len(sources),
+        "refreshed_at": _iso(stamp),
+        "age_seconds": int(age),
+    }
+
+
+def readiness(home: Path, *, catalog_age: int | None, dot_limited: bool, codex_credits: bool) -> dict[str, Any]:
+    """Cheap local observations only. A cold cache or an unseeded worker is normal."""
+    from .asb import drift_counters
+    from .auth import load_auth_file, load_refresh_report
+    from .ws import room_drift_counters
+
+    reasons = []
+    try:
+        creds = load_auth_file(home)
+        expired = creds.claims.is_expired(skew_seconds=0)
+        auth = "valid" if not expired else "refreshable" if creds.refresh_token else "expired"
+    except (BridgeError, ValueError, OSError):
+        auth = "unavailable"
+    if auth in ("expired", "unavailable"):
+        reasons.append("auth_" + auth)
+    if dot_limited:
+        reasons.append("dot_limited")
+    report = load_refresh_report(home) or {}
+    status = report.get("status")
+    return {
+        "ready": not reasons,
+        "reasons": reasons,
+        "auth": auth,
+        "last_refresh": status if status in ("ok", "failed") else None,
+        "catalog_age_s": catalog_age,
+        "worker_sources": source_discovery(home, None).get("count"),
+        "drift": {**drift_counters(home), **room_drift_counters(home)},
+        "dot_limited": dot_limited,
+        "codex_credits": "enabled" if codex_credits else "disabled",
+    }

@@ -34,6 +34,9 @@ def execute(monkeypatch):
         worker_prompt=lambda s, t: f"worker {t['prompt']}",
         evidence=json.loads,
     )
+    from dot_bridge import registry
+
+    monkeypatch.setitem(sys.modules, "_super_test.registry", registry)
     monkeypatch.setitem(sys.modules, "_super_test.supervise_protocol", protocol)
     spec = importlib.util.spec_from_file_location("_super_test.supervise", source)
     module = importlib.util.module_from_spec(spec)

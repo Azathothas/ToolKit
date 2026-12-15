@@ -9,6 +9,7 @@ from dot_bridge.asb import AsbClient
 from dot_bridge.delegate import DelegationManager
 from dot_bridge.result_recovery import recover_result
 from dot_bridge.wait_any import wait_any
+from dot_bridge.ws import RoomTurnResult
 
 
 @pytest.mark.parametrize("eof", [False, True])
@@ -86,8 +87,12 @@ def test_room_ledger_failure(monkeypatch):
     backend.send_message.return_value = {"message_id": "m"}
     ledger.record_turn.side_effect = record
     monkeypatch.setattr(
-        "dot_bridge.delegate.wait_for_dot_reply",
-        Mock(return_value=[{"role": "assistant", "text": "ok"}]),
+        "dot_bridge.delegate.run_room_turn",
+        Mock(
+            return_value=RoomTurnResult(
+                status="completed", complete=True, message_id="m", messages=[{"role": "assistant", "text": "ok"}]
+            )
+        ),
     )
     manager = DelegationManager(backend, Mock(), ledger=ledger)
     key = manager.delegate("task", mode="room", dot="D", wait=False)["id"]

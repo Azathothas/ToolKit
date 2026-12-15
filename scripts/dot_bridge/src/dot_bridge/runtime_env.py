@@ -7,25 +7,36 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import datetime as dt
+import email.utils
 import os
 import platform
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import httpx
 
+from .registry import process as bridge_env
+
 DEFAULT_CODEX_CLI_VERSION = "0.177.3"
+MIN_CODEX_CLI_VERSION = "0.177.4"
 DEFAULT_CODEX_DESKTOP_VERSION = "26.1209.2770.0"
+
+# Built-in guesses, used only when nothing answers; doctor and gateway status say so loudly.
+VERSION_TTL_SECONDS = 600.0
 
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:\.\d+)?)\b")
 _CACHE_LOCK = threading.Lock()
-_CACHED_CLI_VERSION: str | None = None
-_CACHED_DESKTOP_VERSION: str | None = None
+_VERSION_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
+_REFRESHING: set[str] = set()
+_BINARY_VERSIONS: dict[tuple[str, int, int], str | None] = {}
 _H2_AVAILABLE: bool | None = None
 
 # Standard Windows TimeZoneKeyName -> canonical IANA timezone mapping (CLDR subset covering major global zones).
@@ -83,10 +94,10 @@ WINDOWS_TO_IANA_TZ: dict[str, str] = {
 
 def reset_runtime_caches() -> None:
     """Clear cached version/HTTP2 probes (for unit tests)."""
-    global _CACHED_CLI_VERSION, _CACHED_DESKTOP_VERSION, _H2_AVAILABLE
+    global _H2_AVAILABLE
     with _CACHE_LOCK:
-        _CACHED_CLI_VERSION = None
-        _CACHED_DESKTOP_VERSION = None
+        _VERSION_CACHE.clear()
+        _BINARY_VERSIONS.clear()
         _H2_AVAILABLE = None
 
 
@@ -110,34 +121,117 @@ def make_httpx_client(
     follow_redirects: bool = False,
     http2: bool | None = None,
 ) -> httpx.Client:
-    """Build an httpx.Client enabling HTTP/2 by default when `h2` is installed."""
+    """Build an httpx.Client enabling HTTP/2 by default when `h2` is installed.
+
+    Every response's Date header feeds the server clock offset (see note_server_date).
+    """
     use_h2 = is_http2_available() if http2 is None else (http2 and is_http2_available())
-    return httpx.Client(timeout=timeout, follow_redirects=follow_redirects, http2=use_h2)
+    return httpx.Client(
+        timeout=timeout,
+        follow_redirects=follow_redirects,
+        http2=use_h2,
+        event_hooks={"response": [_note_response_date]},
+    )
 
 
 def detect_codex_cli_version(*, codex_bin: str | None = None) -> str:
-    """Detect installed `codex` CLI version once (cached), falling back cleanly."""
-    global _CACHED_CLI_VERSION
-    env_override = (os.environ.get("DOT_BRIDGE_CODEX_CLI_VERSION") or "").strip()
+    """The Codex CLI version the bridge claims (UA, `/wham/models?client_version=`).
+
+    `DOT_BRIDGE_CODEX_CLI_VERSION` wins; otherwise the HIGHEST version among every
+    discovered codex binary (a packaged Desktop build is often newer than a PATH CLI, and
+    the catalog gates models by version). `codex_cli_version_info` says which binary.
+    """
+    if codex_bin:
+        version = codex_binary_version(codex_bin)
+        return version or DEFAULT_CODEX_CLI_VERSION
+    return str(codex_cli_version_info()["version"])
+
+
+def codex_cli_version_info() -> dict[str, Any]:
+    """{version, source: env|detected|default, path, binary_source, candidates}. Re-detected every
+    VERSION_TTL_SECONDS (stale value served while a background re-detect runs)."""
+    env_override = (bridge_env.get("DOT_BRIDGE_CODEX_CLI_VERSION") or "").strip()
     if env_override and _SEMVER_RE.fullmatch(env_override):
-        return env_override
+        return {"version": env_override, "source": "env", "path": None, "binary_source": None, "candidates": []}
+    return _ttl_cached("cli", _detect_cli_version_info)
+
+
+def _detect_cli_version_info() -> dict[str, Any]:
+    candidates = [
+        {"path": c.path, "source": c.source, "version": codex_binary_version(c.path)} for c in codex_candidates()
+    ]
+    versioned = [c for c in candidates if c["version"]]
+    if not versioned:
+        return {
+            "version": DEFAULT_CODEX_CLI_VERSION,
+            "source": "default",
+            "path": None,
+            "binary_source": None,
+            "candidates": candidates,
+        }
+    best = max(versioned, key=lambda c: _version_key(c["version"]))
+    return {
+        "version": best["version"],
+        "source": "detected",
+        "path": best["path"],
+        "binary_source": best["source"],
+        "candidates": candidates,
+    }
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def codex_binary_version(path: str) -> str | None:
+    """`<path> --version`, cached per (path, mtime, size): an update re-reads it."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.normcase(path), stat.st_mtime_ns, stat.st_size)
     with _CACHE_LOCK:
-        if _CACHED_CLI_VERSION is not None:
-            return _CACHED_CLI_VERSION
-    detected = DEFAULT_CODEX_CLI_VERSION
-    exe = codex_bin or shutil.which("codex")
-    if exe:
-        try:
-            res = run_subprocess_tree_safe([exe, "--version"], timeout=3.0)
-            out = (res.stdout or "") + " " + (res.stderr or "")
-            m = _SEMVER_RE.search(out)
-            if m:
-                detected = m.group(1)
-        except Exception:
-            pass
+        if key in _BINARY_VERSIONS:
+            return _BINARY_VERSIONS[key]
+    version: str | None = None
+    try:
+        res = run_subprocess_tree_safe([path, "--version"], timeout=5.0)
+        match = _SEMVER_RE.search((res.stdout or "") + " " + (res.stderr or ""))
+        version = match.group(1) if match else None
+    except (OSError, subprocess.SubprocessError):
+        version = None
     with _CACHE_LOCK:
-        _CACHED_CLI_VERSION = detected
-    return detected
+        _BINARY_VERSIONS[key] = version
+    return version
+
+
+def _ttl_cached(name: str, compute) -> dict[str, Any]:
+    """Serve `compute()` for VERSION_TTL_SECONDS (monotonic). After that the stale value is
+    served while one background thread re-detects, so no request waits on subprocesses."""
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        entry = _VERSION_CACHE.get(name)
+        if entry is not None:
+            value, stamp = entry
+            if now - stamp < VERSION_TTL_SECONDS or name in _REFRESHING:
+                return value
+            _REFRESHING.add(name)
+            threading.Thread(target=_refresh_cached, args=(name, compute), daemon=True).start()
+            return value
+    value = compute()
+    with _CACHE_LOCK:
+        _VERSION_CACHE[name] = (value, time.monotonic())
+    return value
+
+
+def _refresh_cached(name: str, compute) -> None:
+    try:
+        value = compute()
+        with _CACHE_LOCK:
+            _VERSION_CACHE[name] = (value, time.monotonic())
+    finally:
+        with _CACHE_LOCK:
+            _REFRESHING.discard(name)
 
 
 def _scan_hkcu_codex_packages() -> list[tuple[tuple[int, ...], str, Path | None]]:
@@ -172,60 +266,71 @@ def _scan_hkcu_codex_packages() -> list[tuple[tuple[int, ...], str, Path | None]
                         if isinstance(val, str) and val.strip():
                             pkg_root = Path(val.strip())
                 except OSError:
-                    pass
-                found.append((tuple(int(p) for p in ver_str.split(".")), ver_str, pkg_root))
+                    pass  # a package without PackageRootFolder still gives its version
+                found.append((_version_key(ver_str), ver_str, pkg_root))
     except OSError:
-        pass
+        pass  # no AppModel repository key: no packaged app for this user
     found.sort(key=lambda item: item[0])
     return found
 
 
 def detect_codex_desktop_version(*, windows_apps_dir: Path | None = None) -> str:
-    """Detect installed OpenAI.Codex MSIX desktop version once (cached), falling back cleanly."""
-    global _CACHED_DESKTOP_VERSION
-    env_override = (os.environ.get("DOT_BRIDGE_CODEX_DESKTOP_VERSION") or "").strip()
-    if env_override and _SEMVER_RE.fullmatch(env_override):
-        return env_override
-    with _CACHE_LOCK:
-        if _CACHED_DESKTOP_VERSION is not None:
-            return _CACHED_DESKTOP_VERSION
+    """The Codex Desktop version the bridge claims in its ASB user agent."""
+    if windows_apps_dir is not None:
+        return str(_detect_desktop_version_info(windows_apps_dir)["version"])
+    return str(codex_desktop_version_info()["version"])
 
-    detected = DEFAULT_CODEX_DESKTOP_VERSION
+
+def codex_desktop_version_info() -> dict[str, Any]:
+    """{version, source: env|registry|windows_apps|default}, re-detected every VERSION_TTL_SECONDS."""
+    env_override = (bridge_env.get("DOT_BRIDGE_CODEX_DESKTOP_VERSION") or "").strip()
+    if env_override and _SEMVER_RE.fullmatch(env_override):
+        return {"version": env_override, "source": "env"}
+    return _ttl_cached("desktop", lambda: _detect_desktop_version_info(None))
+
+
+def _detect_desktop_version_info(windows_apps_dir: Path | None) -> dict[str, Any]:
     # Tier 1: HKCU AppModel registry (readable by standard non-admin Windows users).
     if windows_apps_dir is None:
         hkcu_pkgs = _scan_hkcu_codex_packages()
         if hkcu_pkgs:
-            detected = hkcu_pkgs[-1][1]
-            with _CACHE_LOCK:
-                _CACHED_DESKTOP_VERSION = detected
-            return detected
-
+            return {"version": hkcu_pkgs[-1][1], "source": "registry"}
     # Tier 2: Direct WindowsApps directory scan (when caller supplies dir or user has read ACL).
     candidates_dir = windows_apps_dir
     if candidates_dir is None and os.name == "nt":
-        prog_files = os.environ.get("PROGRAMFILES")
+        prog_files = bridge_env.get("PROGRAMFILES")
         if prog_files:
             candidates_dir = Path(prog_files) / "WindowsApps"
+    versions: list[tuple[tuple[int, ...], str]] = []
     if candidates_dir is not None and candidates_dir.is_dir():
-        versions: list[tuple[tuple[int, ...], str]] = []
         try:
             for entry in os.scandir(candidates_dir):
-                name = entry.name
-                if not name.startswith("OpenAI.Codex_"):
-                    continue
-                parts = name.split("_")
-                if len(parts) >= 2 and _SEMVER_RE.fullmatch(parts[1]):
-                    ver_str = parts[1]
-                    versions.append((tuple(int(p) for p in ver_str.split(".")), ver_str))
+                parts = entry.name.split("_")
+                if entry.name.startswith("OpenAI.Codex_") and len(parts) >= 2 and _SEMVER_RE.fullmatch(parts[1]):
+                    versions.append((_version_key(parts[1]), parts[1]))
         except OSError:
-            pass
-        if versions:
-            versions.sort()
-            detected = versions[-1][1]
+            pass  # WindowsApps is usually unreadable without admin; the default below is reported
+    if versions:
+        return {"version": max(versions)[1], "source": "windows_apps"}
+    return {"version": DEFAULT_CODEX_DESKTOP_VERSION, "source": "default"}
 
-    with _CACHE_LOCK:
-        _CACHED_DESKTOP_VERSION = detected
-    return detected
+
+def version_advisories() -> list[str]:
+    """Doctor/status lines for every version the bridge could not detect and is guessing."""
+    out: list[str] = []
+    cli = codex_cli_version_info()
+    if cli["source"] == "default":
+        out.append(
+            f"No codex binary answered --version; claiming the built-in CLI version {cli['version']}, which may be "
+            "stale and hide newer models. Install codex, set DOT_BRIDGE_CODEX_BIN, or DOT_BRIDGE_CODEX_CLI_VERSION."
+        )
+    desktop = codex_desktop_version_info()
+    if desktop["source"] == "default":
+        out.append(
+            f"No Codex Desktop package found; claiming the built-in Desktop version {desktop['version']}. "
+            "Set DOT_BRIDGE_CODEX_DESKTOP_VERSION if the ASB plane refuses it."
+        )
+    return out
 
 
 def _same_path(a: Path, b: Path) -> bool:
@@ -235,72 +340,182 @@ def _same_path(a: Path, b: Path) -> bool:
         return str(a).casefold() == str(b).casefold()
 
 
+@dataclass(frozen=True)
+class CodexCandidate:
+    path: str
+    source: str  # explicit | electron | package | path | bundle
+
+
+def private_codex() -> Path:
+    """CLI provisioned by post-install, independent of the uv tool environment."""
+    if os.name == "nt":
+        return Path(bridge_env["LOCALAPPDATA"]) / "DotBridge/tools/codex.exe"
+    return Path(bridge_env.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dot-bridge/tools/codex"
+
+
+def codex_candidates(
+    explicit: str | None = None,
+    *,
+    avoid_paths=None,
+    reject_batch_shims: bool = False,
+    which=None,
+    package_roots=None,
+) -> list[CodexCandidate]:
+    """Every real `codex` binary, in THE lookup order every caller uses:
+
+    explicit (argument, DOT_BRIDGE_CODEX_BIN, DOT_RECORDER_CODEX) -> Desktop Electron
+    resources -> private post-install CLI -> OpenAI.Codex MSIX packages -> PATH -> macOS app bundle.
+    Duplicates (same file) appear once. `avoid_paths` and CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH
+    are skipped, so the exec wrapper never finds itself. `which`/`package_roots` are test seams.
+    """
+    avoid: list[Path] = list(avoid_paths or ())
+    wrapper_env = (bridge_env.get("CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH") or "").strip()
+    if wrapper_env:
+        avoid.append(Path(wrapper_env))
+    out: list[CodexCandidate] = []
+
+    def _add(candidate: Path, source: str) -> None:
+        if not candidate.is_file():
+            return
+        if reject_batch_shims and os.name == "nt" and candidate.suffix.lower() in (".cmd", ".bat"):
+            return
+        if any(_same_path(candidate, bad) for bad in avoid):
+            return
+        if any(_same_path(candidate, Path(seen.path)) for seen in out):
+            return
+        out.append(CodexCandidate(str(candidate), source))
+
+    for raw in (explicit, bridge_env.get("DOT_BRIDGE_CODEX_BIN"), bridge_env.get("DOT_RECORDER_CODEX")):
+        if raw and raw.strip():
+            _add(Path(raw.strip()).expanduser(), "explicit")
+    res_dir = (bridge_env.get("CODEX_ELECTRON_RESOURCES_PATH") or "").strip()
+    if res_dir:
+        for name in ("codex.exe", "codex"):
+            _add(Path(res_dir) / name, "electron")
+    if os.name != "nt" or bridge_env.get("LOCALAPPDATA"):
+        _add(private_codex(), "private")
+    if os.name == "nt" or package_roots is not None:
+        for root in (package_roots or codex_package_roots)():
+            for rel in _PACKAGED_CODEX_RELATIVE:
+                _add(root / rel, "package")
+    if which is not None:
+        found = which("codex")
+        if found:
+            _add(Path(found), "path")
+    else:
+        names = ("codex.exe", "codex.cmd", "codex") if os.name == "nt" else ("codex",)
+        for directory in (bridge_env.get("PATH") or "").split(os.pathsep):
+            if directory.strip():
+                for name in names:
+                    _add(Path(directory.strip()) / name, "path")
+    if sys.platform == "darwin":
+        for app in (Path("/Applications"), Path.home() / "Applications"):
+            _add(app / "Codex.app" / "Contents" / "Resources" / "codex", "bundle")
+    return out
+
+
+def compatible_codex(version: str | None) -> bool:
+    return bool(version and _version_key(version) >= _version_key(MIN_CODEX_CLI_VERSION))
+
+
+def explicit_codex(path: str) -> bool:
+    return any(
+        value and _same_path(Path(path), Path(value.strip()).expanduser())
+        for value in (bridge_env.get("DOT_BRIDGE_CODEX_BIN"), bridge_env.get("DOT_RECORDER_CODEX"))
+    )
+
+
 def find_codex_binary(
     *,
     explicit: str | None = None,
     avoid_paths: set[Path] | None = None,
     reject_batch_shims: bool = False,
 ) -> str | None:
-    """Multi-tier real `codex` binary discovery with self-recursion guard for wrapper mode."""
-    avoid: list[Path] = list(avoid_paths or ())
-    wrapper_env = (os.environ.get("CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH") or "").strip()
-    if wrapper_env:
-        avoid.append(Path(wrapper_env))
+    """Honor explicit selection, then prefer the first compatible CLI in discovery order."""
+    found = codex_candidates(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
+    if len(found) > 1 and found[0].source != "explicit":
+        for candidate in found:
+            if compatible_codex(codex_binary_version(candidate.path)):
+                return candidate.path
+    # Preserve the candidate for version diagnostics and an upgrade prompt.
+    return found[0].path if found else None
 
-    def _acceptable(candidate: Path) -> bool:
-        if not candidate.is_file():
-            return False
-        if reject_batch_shims and os.name == "nt" and candidate.suffix.lower() in (".cmd", ".bat"):
-            return False
-        return not any(_same_path(candidate, bad) for bad in avoid)
 
-    # Tier 1: Explicit argument or DOT_BRIDGE_CODEX_BIN / DOT_RECORDER_CODEX.
-    for raw in (
-        explicit,
-        os.environ.get("DOT_BRIDGE_CODEX_BIN"),
-        os.environ.get("DOT_RECORDER_CODEX"),
-    ):
-        if raw and raw.strip():
-            p = Path(raw.strip()).expanduser()
-            if _acceptable(p):
-                return str(p)
+_PACKAGED_CODEX_RELATIVE = (
+    Path("app") / "resources" / "codex.exe",
+    Path("resources") / "codex.exe",
+    Path("codex.exe"),
+)
 
-    # Tier 2: Desktop Electron resources directory.
-    res_dir = (os.environ.get("CODEX_ELECTRON_RESOURCES_PATH") or "").strip()
-    if res_dir:
-        base = Path(res_dir)
-        for name in ("codex.exe", "codex"):
-            p = base / name
-            if _acceptable(p):
-                return str(p)
 
-    # Tier 3: HKCU MSIX package resources on Windows.
-    if os.name == "nt":
-        for _ver_tuple, _ver_str, pkg_root in reversed(_scan_hkcu_codex_packages()):
-            if pkg_root is None:
-                continue
-            for rel in (
-                Path("app") / "resources" / "codex.exe",
-                Path("resources") / "codex.exe",
-                Path("codex.exe"),
-            ):
-                p = pkg_root / rel
-                if _acceptable(p):
-                    return str(p)
+def _appx_install_locations() -> list[Path]:
+    """Ask the Appx deployment service for OpenAI.Codex install locations (Windows only).
 
-    # Tier 4: Scan PATH entries skipping wrapper/avoid paths.
-    names = ("codex.exe", "codex.cmd", "codex") if os.name == "nt" else ("codex",)
-    path_env = os.environ.get("PATH") or ""
-    for directory in path_env.split(os.pathsep):
-        if not directory.strip():
-            continue
-        dpath = Path(directory.strip())
-        for name in names:
-            p = dpath / name
-            if _acceptable(p):
-                return str(p)
+    The HKCU repository key can lack PackageRootFolder; Get-AppxPackage answers for the
+    current user without read access to WindowsApps.
+    """
+    if os.name != "nt":
+        return []
+    shell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if not shell:
+        return []
+    script = "Get-AppxPackage -Name OpenAI.Codex | ForEach-Object { $_.InstallLocation }"
+    try:
+        res = run_subprocess_tree_safe([shell, "-NoProfile", "-NonInteractive", "-Command", script], timeout=15.0)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if res.returncode != 0:
+        return []
+    return [Path(line.strip()) for line in (res.stdout or "").splitlines() if line.strip()]
 
-    return None
+
+def codex_package_roots() -> list[Path]:
+    """Newest-first OpenAI.Codex package roots: HKCU repository, then the Appx query (cached)."""
+    roots = [root for _v, _s, root in reversed(_scan_hkcu_codex_packages()) if root is not None]
+    if roots:
+        return roots
+    cached = _ttl_cached("appx", lambda: {"roots": [str(p) for p in _appx_install_locations()]})
+    return [Path(p) for p in cached["roots"]]
+
+
+def locate_refresh_codex(
+    explicit: str | None = None,
+    *,
+    which=None,
+    package_roots=None,
+) -> tuple[str, str]:
+    """(path, source) of the first codex binary for token refresh, in the `codex_candidates` order.
+
+    An explicit setting (argument, else DOT_BRIDGE_CODEX_BIN) that names no file is an
+    error, never a silent fallback.
+    """
+    found = locate_refresh_codex_all(explicit, which=which, package_roots=package_roots)
+    return found[0].path, found[0].source
+
+
+def locate_refresh_codex_all(
+    explicit: str | None = None,
+    *,
+    which=None,
+    package_roots=None,
+) -> list[CodexCandidate]:
+    """Every refresh candidate, first one first. The auth ladder tries the rest in order."""
+    from .errors import AuthError
+
+    raw = explicit if explicit is not None else bridge_env.get("DOT_BRIDGE_CODEX_BIN")
+    if raw and raw.strip() and not Path(raw.strip()).expanduser().is_file():
+        raise AuthError(
+            "The configured codex binary is not a file. Fix --codex-bin or DOT_BRIDGE_CODEX_BIN.",
+            code="refresh_unavailable",
+        )
+    found = codex_candidates(explicit, which=which, package_roots=package_roots, reject_batch_shims=False)
+    if not found:
+        raise AuthError(
+            "No codex binary for token refresh: none configured, none on PATH, no OpenAI.Codex package. "
+            "Set --codex-bin or DOT_BRIDGE_CODEX_BIN, or run `codex login` again.",
+            code="refresh_unavailable",
+        )
+    return found
 
 
 def codex_cli_user_agent() -> str:
@@ -313,6 +528,73 @@ def codex_desktop_user_agent() -> str:
     if arch.lower() in ("amd64", "x64"):
         arch = "x86_64"
     return f"Codex Desktop/{detect_codex_desktop_version()} ({sys_name}; {arch})"
+
+
+# ---------------------------------------------------------------- server clock
+# JWT expiry is judged on the SERVER's clock: a laptop whose clock runs ahead would
+# otherwise see every freshly rotated token as expired and refresh forever. Every client
+# from make_httpx_client records the offset from each response's Date header.
+
+CLOCK_SKEW_MIN_SECONDS = 5.0  # Date has 1 s resolution plus latency: below this, trust the local clock
+CLOCK_SKEW_TTL_SECONDS = 6 * 3600.0
+_SKEW_LOCK = threading.Lock()
+_SKEW: dict[str, Any] = {}
+
+
+def note_server_date(value: str | None, *, local_now: float | None = None) -> float | None:
+    """Record server-minus-local seconds from an HTTP Date header. Returns the offset."""
+    if not value:
+        return None
+    try:
+        server = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if server is None or server.tzinfo is None:
+        return None
+    return note_clock_offset(server.timestamp() - (time.time() if local_now is None else local_now), "date_header")
+
+
+def note_clock_offset(offset: float, source: str) -> float:
+    with _SKEW_LOCK:
+        _SKEW.update(offset=float(offset), source=source, at=time.monotonic())
+    return float(offset)
+
+
+def server_clock_offset() -> float:
+    """Seconds to ADD to the local clock to get the server's; 0 when unknown, small or stale."""
+    with _SKEW_LOCK:
+        if not _SKEW or time.monotonic() - _SKEW["at"] > CLOCK_SKEW_TTL_SECONDS:
+            return 0.0
+        offset = _SKEW["offset"]
+    return offset if abs(offset) >= CLOCK_SKEW_MIN_SECONDS else 0.0
+
+
+def clock_skew_report() -> dict[str, Any]:
+    """For doctor/status: the measured offset, its source and age, or measured=False."""
+    with _SKEW_LOCK:
+        if not _SKEW:
+            return {"measured": False}
+        return {
+            "measured": True,
+            "clock_skew_s": round(_SKEW["offset"], 1),
+            "source": _SKEW["source"],
+            "age_s": round(time.monotonic() - _SKEW["at"], 1),
+            "applied": server_clock_offset_unlocked(),
+        }
+
+
+def server_clock_offset_unlocked() -> bool:
+    fresh = time.monotonic() - _SKEW["at"] <= CLOCK_SKEW_TTL_SECONDS
+    return bool(fresh and abs(_SKEW["offset"]) >= CLOCK_SKEW_MIN_SECONDS)
+
+
+def reset_clock_skew() -> None:
+    with _SKEW_LOCK:
+        _SKEW.clear()
+
+
+def _note_response_date(response: httpx.Response) -> None:
+    note_server_date(response.headers.get("date"))
 
 
 def _read_windows_tz_key_name() -> str | None:
@@ -335,7 +617,7 @@ def _read_windows_tz_key_name() -> str | None:
 
 def resolve_iana_timezone(*, tz_env: str | None = None, windows_tz_name: str | None = None) -> str | None:
     """Resolve an IANA timezone string cleanly on both POSIX and Windows."""
-    raw_tz = (tz_env if tz_env is not None else os.environ.get("TZ") or "").strip()
+    raw_tz = (tz_env if tz_env is not None else bridge_env.get("TZ") or "").strip()
     if raw_tz and "/" in raw_tz:
         return raw_tz
     if raw_tz in WINDOWS_TO_IANA_TZ:
@@ -372,8 +654,14 @@ def resolve_iana_timezone(*, tz_env: str | None = None, windows_tz_name: str | N
     return None
 
 
-def terminate_process_tree(pid: int) -> None:
-    """Best-effort process-tree termination on Windows (taskkill /T /F) and POSIX (killpg)."""
+def terminate_process_tree(pid: int, *, grace_seconds: float = 1.0) -> None:
+    """End a process tree: graceful first, forced after `grace_seconds`.
+
+    POSIX: SIGTERM to the process group (or the process), then SIGKILL only if it is still
+    alive when the grace runs out. Windows: `taskkill /T /F` at once. A console-less child
+    cannot be sent CTRL_BREAK from another console, so the graceful channel there is the
+    caller's own (the managed gateway's stop file), tried before this is called.
+    """
     if pid <= 0:
         return
     if os.name == "nt":
@@ -385,7 +673,7 @@ def terminate_process_tree(pid: int) -> None:
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            pass
+            pass  # already gone, or taskkill missing: nothing more this function can do
         return
     killpg = getattr(os, "killpg", None)
     getpgid = getattr(os, "getpgid", None)
@@ -399,18 +687,52 @@ def terminate_process_tree(pid: int) -> None:
         except OSError:
             use_group = False
 
-    def _sig(sig: int) -> None:
+    def _sig(sig: int) -> bool:
         try:
             if use_group and callable(killpg):
                 killpg(pgid, sig)
             else:
                 os.kill(pid, sig)
         except OSError:
-            pass
+            return False
+        return True
 
-    _sig(signal.SIGTERM)
-    time.sleep(0.05)
+    if not _sig(signal.SIGTERM):
+        return
+    deadline = time.monotonic() + max(0.0, grace_seconds)
+    while time.monotonic() < deadline:
+        if _exited(pid) or not _sig(0):
+            return
+        time.sleep(0.05)
     _sig(getattr(signal, "SIGKILL", signal.SIGTERM))
+
+
+def _exited(pid: int) -> bool:
+    """True when our child `pid` has exited (a zombie), WITHOUT reaping it: its Popen owner
+    still collects the status. False for a live process or one that is not our child."""
+    waitid = getattr(os, "waitid", None)
+    if waitid is None:
+        return False
+    try:
+        info = waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except (ChildProcessError, OSError):
+        return False
+    return info is not None
+
+
+def codex_child_env(*, windows: bool | None = None) -> dict[str, str]:
+    """Prepare a new CLI process without inheriting its parent's packaged Core identity.
+
+    Keep permission profiles and sandbox choices intact. The registered Core markers
+    describe the original process, not an independently launched CLI executable.
+    """
+    env = dict(bridge_env.copy())
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        env.pop("CODEX_WINDOWS_REGISTERED_CORE", None)
+        env.pop("CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY", None)
+    return env
 
 
 def run_subprocess_tree_safe(

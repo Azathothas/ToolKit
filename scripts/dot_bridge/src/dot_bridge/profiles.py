@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ProfileIsolationError, ValidationError
+from .registry import process as bridge_env
 
 
 def _expand_path(raw: str) -> Path:
@@ -29,10 +30,12 @@ def default_codex_home() -> Path:
 def cg_profiles_config_path(override: str | Path | None = None) -> Path:
     if override is not None:
         return _expand_path(str(override))
-    env_path = os.environ.get("CG_PROFILES_CONFIG")
+    env_path = bridge_env.get("CG_PROFILES_CONFIG")
     if env_path and env_path.strip():
         return _expand_path(env_path)
-    return (Path.home() / ".cg_profiles.json").resolve()
+    from .registry import registered_path
+
+    return registered_path(Path.home(), "~/.cg_profiles.json").resolve()
 
 
 @dataclass(frozen=True)
@@ -212,7 +215,7 @@ def resolve_profile(
     3. CODEX_HOME environment variable (never silently falls back if set and missing)
     4. Default ~/.codex
     """
-    environ = env if env is not None else os.environ
+    environ = env if env is not None else bridge_env
     cfg_path = cg_profiles_config_path(config_path)
     discovered = discover_profiles(cfg_path, require_config_exists=config_path is not None)
     index = _index_profiles(discovered)

@@ -16,19 +16,42 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import collections
-import os
+import datetime as dt
+import json
+import logging
+import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
+from concurrent.futures import CancelledError
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from .analytics import AnalyticsLedger, ModelCapabilityResolver, estimate_tokens
+from filelock import FileLock, Timeout
+
+from .analytics import AnalyticsLedger, ModelCapabilityResolver, _ensure_private_dir, estimate_tokens
+from .arguments import check_dot_tier, check_model
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient
-from .backend import DotsBackendClient, dot_display_label
-from .errors import DelegationError, ValidationError, redact_text
-from .ws import DotsWsClient, wait_for_dot_reply
+from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_label
+from .credits import require_codex_credits
+from .errors import FORBIDDEN_MESSAGES, BridgeError, DelegationError, ValidationError, redact_text
+from .registry import process as bridge_env
+from .upstream import request_deadline
+from .ws import (
+    DotsWsClient,
+    RoomLiveWatcher,
+    RoomTurnResult,
+    TurnTiming,
+    id_hash,
+    settle_room,
+    wait_for_room_turn,
+)
+
+log = logging.getLogger("dot_bridge.room")
 
 MAX_DEPTH = 1
 MAX_ACTIVE_DELEGATIONS = 8
@@ -38,8 +61,512 @@ MAX_RECORD_HISTORY = 128
 DEFAULT_DELEGATE_TIMEOUT = 240.0
 
 
+ROOM_PRIORITIES = ("interactive", "background")
+DEFAULT_BACKGROUND_LOCK_TIMEOUT = 2.0
+ROOM_BUSY_RETRY_AFTER = 5.0
+ROOM_LOCK_FILE = "room-turn.lock"
+ROOM_ABANDONED_FILE = "room-abandoned.json"
+ABANDONED_MAX_AGE = 900.0
+RECONCILE_ATTEMPTS = 3
+RECONCILE_DELAY = 2.0
+_TOKEN_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "dot-bridge:room-idempotency")
+_RPC_PATH_RE = re.compile(r"/?oaiproto\.[A-Za-z0-9_.]+(?:/[A-Za-z0-9_]+)?")
+
+# Public text per error code. Raw exception text can name internal RPC paths, so it stays in the debug log.
+PUBLIC_ERROR_TEXT: dict[str, str] = {
+    **FORBIDDEN_MESSAGES,
+    "asb_rpc_error": "The Codex cloud backend rejected the request. Retry later.",
+    "thread_not_found": "The worker thread no longer exists. Start a new delegation.",
+    "usage_limit_exceeded": "The usage limit for this profile is spent. Wait for the reset or use another profile.",
+    "backend_error": "The ChatGPT backend request failed. Retry later.",
+    "auth_error": "The ChatGPT login is missing or expired. Run `codex login`.",
+    "room_busy": "The Dot room is busy with another turn. Retry after it finishes.",
+    "room_send_uncertain": "The room message could not be confirmed. Retry with the same idempotency key.",
+    "internal_error": "The delegation failed unexpectedly. Retry, and check the bridge log if it repeats.",
+}
+_SAFE_MESSAGE_ERRORS = ("validation_error", "delegation_error")
+ROOM_RESULT_TEXT: dict[str, str] = {
+    "room_turn_failed": "The Dot turn failed. Check the Dot room.",
+    "room_turn_interrupted": "The Dot turn was interrupted before it finished.",
+    "room_turn_ended": "The Dot turn ended with an unrecognised status.",
+    "room_empty_reply": "The Dot finished its turn without a reply message.",
+}
+
+
+def default_background_lock_timeout() -> float:
+    raw = (bridge_env.get("DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT") or "").strip()
+    try:
+        return max(0.0, min(float(raw), 30.0)) if raw else DEFAULT_BACKGROUND_LOCK_TIMEOUT
+    except ValueError:
+        return DEFAULT_BACKGROUND_LOCK_TIMEOUT
+
+
+def default_room_timing() -> TurnTiming:
+    raw = (bridge_env.get("DOT_BRIDGE_ROOM_QUIET_SECONDS") or "").strip()
+    try:
+        quiet = max(0.0, min(float(raw), 120.0)) if raw else None
+    except ValueError:
+        quiet = None
+    return TurnTiming() if quiet is None else TurnTiming(quiet_seconds=quiet)
+
+
+def public_error(exc: BaseException) -> tuple[str, str]:
+    """Return (code, text) that is safe to store and return. Detail goes to the debug log only."""
+    code = getattr(exc, "code", None)
+    code = code if isinstance(code, str) and code else "internal_error"
+    log.debug("dot_bridge: delegation error %s: %s", code, _RPC_PATH_RE.sub("<rpc>", redact_text(str(exc))))
+    if code in _SAFE_MESSAGE_ERRORS or (code.startswith("room_") and isinstance(exc, BridgeError)):
+        text = _RPC_PATH_RE.sub("<rpc>", str(exc))
+        return code, text
+    return code, PUBLIC_ERROR_TEXT.get(code, PUBLIC_ERROR_TEXT["internal_error"])
+
+
+class RoomBusyError(BridgeError):
+    """Another room turn holds the profile's room. Retryable."""
+
+    code = "room_busy"
+
+    def __init__(self, message: str | None = None, *, retry_after: float = ROOM_BUSY_RETRY_AFTER) -> None:
+        super().__init__(message or PUBLIC_ERROR_TEXT["room_busy"], details={"retry_after": retry_after})
+        self.retry_after = retry_after
+        self.retryable = True
+
+
+@dataclass
+class _ProcessRoomLock:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    interactive_waiting: int = 0
+    holder_deadline: float | None = None
+
+
+_PROCESS_LOCKS: dict[str, _ProcessRoomLock] = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+
+
+def _process_lock(key: str) -> _ProcessRoomLock:
+    with _PROCESS_LOCKS_GUARD:
+        return _PROCESS_LOCKS.setdefault(key, _ProcessRoomLock())
+
+
+def _profile_dir(home: Path | None) -> Path | None:
+    if not isinstance(home, Path):
+        return None
+    folder = home / ".dot_bridge"
+    _ensure_private_dir(folder)
+    return folder
+
+
+@contextmanager
+def room_turn_lock(
+    home: Path | None,
+    priority: str = "interactive",
+    timeout: float = DEFAULT_DELEGATE_TIMEOUT,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> Iterator[None]:
+    """Hold the profile's room turn: an in-process lock plus the profile-wide file lock.
+
+    interactive waits up to `timeout`; background waits at most `timeout` (callers pass a short one) and never
+    overtakes a waiting interactive turn in this process. Raises RoomBusyError when the wait ends, and
+    CancelledError when `cancel_event` fires. The lock is always released on exit, including cancellation.
+    """
+    if priority not in ROOM_PRIORITIES:
+        raise ValidationError(f"priority must be one of {ROOM_PRIORITIES}.")
+    folder = _profile_dir(home)
+    key = str(folder) if folder else "<memory>"
+    state = _process_lock(key)
+    deadline = time.monotonic() + max(0.0, timeout)
+    interactive = priority == "interactive"
+
+    def busy() -> RoomBusyError:
+        held = state.holder_deadline
+        wait = min(max(1.0, held - time.monotonic()), 60.0) if held else ROOM_BUSY_RETRY_AFTER
+        return RoomBusyError(retry_after=round(wait, 1))
+
+    def wait_slice() -> float:
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("Room turn cancelled while waiting for the room.")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise busy()
+        return min(0.2, remaining)
+
+    if interactive:
+        with _PROCESS_LOCKS_GUARD:
+            state.interactive_waiting += 1
+    acquired = False
+    try:
+        while True:
+            if not interactive and state.interactive_waiting:
+                time.sleep(wait_slice())
+                continue
+            if state.lock.acquire(timeout=wait_slice()):
+                acquired = True
+                break
+    finally:
+        if interactive:
+            with _PROCESS_LOCKS_GUARD:
+                state.interactive_waiting -= 1
+    file_lock = FileLock(str(folder / ROOM_LOCK_FILE), timeout=0) if folder else None
+    try:
+        while file_lock is not None:
+            try:
+                file_lock.acquire(timeout=wait_slice())
+                break
+            except Timeout:
+                continue
+        state.holder_deadline = time.monotonic() + max(0.0, timeout) if interactive else None
+        yield
+    finally:
+        state.holder_deadline = None
+        if file_lock is not None and file_lock.is_locked:
+            file_lock.release()
+        if acquired:
+            state.lock.release()
+
+
+def room_idempotency_token(room_id: str, idempotency_key: str | None) -> str:
+    """A caller key maps to one stable token per room; without a key every send is new."""
+    if idempotency_key is None or not str(idempotency_key).strip():
+        return str(uuid.uuid4())
+    return str(uuid.uuid5(_TOKEN_NAMESPACE, id_hash(room_id) + ":" + str(idempotency_key).strip()))
+
+
+@dataclass(frozen=True)
+class AbandonedTurn:
+    """A cancelled or timed-out room turn whose late reply must not reach the next turn. Hashes only."""
+
+    pre_turn_hashes: frozenset[str]
+    turn_hash: str | None
+    message_hash: str
+    at: float
+
+
+class AbandonedRegistry:
+    """Profile-wide record of abandoned room turns, persisted as hashes so ids never touch disk."""
+
+    def __init__(self, home: Path | None) -> None:
+        self.folder = _profile_dir(home)
+        self._memory: dict[str, AbandonedTurn] = {}
+        self._guard = threading.Lock()
+
+    def _load(self) -> dict[str, AbandonedTurn]:
+        if self.folder is None:
+            return dict(self._memory)
+        try:
+            raw = json.loads((self.folder / ROOM_ABANDONED_FILE).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            log.debug("dot_bridge: unreadable abandoned-turn record; ignoring it")
+            return {}
+        out: dict[str, AbandonedTurn] = {}
+        for room_key, row in (raw.get("rooms") or {}).items() if isinstance(raw, dict) else ():
+            try:
+                out[str(room_key)] = AbandonedTurn(
+                    frozenset(str(h) for h in row["pre"]), row.get("turn"), str(row["msg"]), float(row["at"])
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+
+    def _save(self, rows: dict[str, AbandonedTurn]) -> None:
+        if self.folder is None:
+            self._memory = dict(rows)
+            return
+        from .sessions import _atomic_write_json
+
+        payload = {
+            "version": 1,
+            "rooms": {
+                k: {"pre": sorted(v.pre_turn_hashes), "turn": v.turn_hash, "msg": v.message_hash, "at": v.at}
+                for k, v in rows.items()
+            },
+        }
+        _atomic_write_json(self.folder / ROOM_ABANDONED_FILE, payload)
+
+    def get(self, room_id: str) -> AbandonedTurn | None:
+        with self._guard:
+            row = self._load().get(id_hash(room_id))
+        if row is not None and time.time() - row.at > ABANDONED_MAX_AGE:
+            self.clear(room_id)
+            return None
+        return row
+
+    def record(self, room_id: str, turn: AbandonedTurn) -> None:
+        with self._guard:
+            rows = self._load()
+            rows[id_hash(room_id)] = turn
+            self._save(rows)
+
+    def clear(self, room_id: str) -> None:
+        with self._guard:
+            rows = self._load()
+            if rows.pop(id_hash(room_id), None) is not None:
+                self._save(rows)
+
+
+def _wait_rest_quiet(
+    backend: DotsBackendClient,
+    room_id: str,
+    *,
+    quiet: float,
+    deadline: float,
+    cancel_event: threading.Event | None,
+) -> None:
+    """Without a live view, wait until the newest room message has not changed for `quiet` seconds."""
+    newest: Any = object()
+    since = time.monotonic()
+    while time.monotonic() < deadline:
+        page = backend.read_messages_raw(room_id, limit=1, deadline=deadline)
+        items = page.get("items") if isinstance(page.get("items"), list) else []
+        head = (items[-1].get("id"), items[-1].get("updated_at")) if items and isinstance(items[-1], dict) else None
+        if head != newest:
+            newest, since = head, time.monotonic()
+        elif time.monotonic() - since >= quiet:
+            return
+        if cancel_event is not None and cancel_event.wait(min(1.0, max(0.05, deadline - time.monotonic()))):
+            raise CancelledError("Room turn cancelled while the room settled.")
+        if cancel_event is None:
+            time.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
+
+
+class RoomAccounting:
+    """The provider owns the success classification once a room reply is available."""
+
+    def __init__(self):
+        self.pending = None
+
+    def defer(self, record, **fields):
+        self.pending = record, fields
+
+    def finish(self, status: str, error_code: str | None = None):
+        if self.pending is not None:
+            record, fields = self.pending
+            self.pending = None
+            record(**dict(fields, status=status, error_code=error_code))
+
+
+def send_room_message(
+    backend: DotsBackendClient,
+    *,
+    dot_id: str,
+    room_id: str,
+    text: str,
+    token: str,
+    keyed: bool,
+    deadline: float | None = None,
+    cancel_event: threading.Event | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[str, str, bool]:
+    """Post once. Returns (message_id, request_id, reconciled).
+
+    A keyed send first looks for an earlier post with the same token. An uncertain post is reconciled by
+    request_id before the same token is posted again, so a retry never doubles a message.
+    """
+    from .backend import request_id_for_token
+
+    request_id = request_id_for_token(token)
+
+    def check_time(delay: float = 0) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            if attempted:
+                raise RoomSendUncertainError("Room send remains unconfirmed. Retry with the same idempotency key.")
+            raise CancelledError("Room turn cancelled before the message was sent.")
+        if deadline is not None and time.monotonic() + delay >= deadline:
+            if attempted:
+                raise RoomSendUncertainError("Room send remains unconfirmed. Retry with the same idempotency key.")
+            raise RoomBusyError("The room turn expired before sending. Retry shortly.")
+
+    attempted = False
+
+    def lookup() -> str | None:
+        check_time()
+        try:
+            found = backend.find_message_by_request_id(room_id, request_id)
+        except Exception as exc:
+            # A broken lookup cannot settle a post that may already have arrived.
+            if not attempted:
+                raise
+            raise RoomSendUncertainError(
+                "Could not reconcile the room send. Retry with the same idempotency key."
+            ) from exc
+        mid = found.get("id") if isinstance(found, dict) else None
+        return mid if isinstance(mid, str) and mid.strip() else None
+
+    if keyed and (existing := lookup()):
+        return existing, request_id, True
+
+    def post():
+        check_time()
+        return backend.send_message(text, dot_name=dot_id, idempotency_token=token)
+
+    try:
+        sent = post()
+    except RoomSendUncertainError as original:
+        attempted = True
+        try:
+            for attempt in range(RECONCILE_ATTEMPTS):
+                if existing := lookup():
+                    return existing, request_id, True
+                if attempt + 1 < RECONCILE_ATTEMPTS:
+                    check_time(RECONCILE_DELAY)
+                    if cancel_event is None:
+                        sleep_fn(RECONCILE_DELAY)
+                    else:
+                        cancel_event.wait(RECONCILE_DELAY)
+            sent = post()
+        except Exception as exc:
+            # A refused replay says nothing about delivery of the first attempt.
+            raise original from exc
+    attempted = True
+    message_id = sent.get("message_id") if isinstance(sent, dict) else None
+    if not isinstance(message_id, str) or not message_id.strip():
+        message_id = None
+    if not message_id:
+        if existing := lookup():
+            return existing, request_id, True
+        raise RoomSendUncertainError("The room accepted the message without an id. Reconcile before retrying.")
+    return message_id, request_id, False
+
+
+def run_room_turn(
+    backend: DotsBackendClient,
+    *,
+    dot_obj: dict[str, Any],
+    room_id: str,
+    text: str,
+    timeout: float,
+    idempotency_key: str | None = None,
+    priority: str = "interactive",
+    lock_timeout: float | None = None,
+    cancel_event: threading.Event | None = None,
+    on_progress: Callable[[str, dict[str, Any]], None] | None = None,
+    ws_client: DotsWsClient | None = None,
+    timing: TurnTiming | None = None,
+    use_live: bool = True,
+    on_sent: Callable[[str], None] | None = None,
+) -> RoomTurnResult:
+    """One serialized Dot room turn: lock, settle, post once, wait for that turn's complete reply.
+
+    Raises RoomBusyError (retryable) when the room is not free in time, CancelledError when cancelled before
+    the post. After the post every outcome is a RoomTurnResult.
+    """
+    if priority not in ROOM_PRIORITIES:
+        raise ValidationError(f"priority must be one of {ROOM_PRIORITIES}.")
+    t = timing or default_room_timing()
+    background = priority == "background"
+    started = time.monotonic()
+    deadline = started + max(1.0, timeout)
+    wait_lock = (
+        (default_background_lock_timeout() if lock_timeout is None else lock_timeout)
+        if background
+        else (max(1.0, timeout) if lock_timeout is None else lock_timeout)
+    )
+    home = getattr(getattr(backend, "auth", None), "codex_home", None)
+    abandoned = AbandonedRegistry(home if isinstance(home, Path) else None)
+    token = room_idempotency_token(room_id, idempotency_key)
+    with (
+        room_turn_lock(
+            home if isinstance(home, Path) else None, priority, min(wait_lock, timeout), cancel_event=cancel_event
+        ),
+        request_deadline(deadline, cancel=cancel_event),
+    ):
+        watcher = RoomLiveWatcher(backend, room_id, ws_client=ws_client).start() if use_live else None
+        try:
+            pending = abandoned.get(room_id)
+            pre_turns, pre_known, busy = settle_room(
+                watcher,
+                deadline=deadline,
+                background=background,
+                pending_turn_hashes=pending.pre_turn_hashes if pending else frozenset(),
+                abandoned_pending=pending is not None,
+                cancel_event=cancel_event,
+                timing=t,
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Room turn cancelled before the message was sent.")
+            if busy:
+                raise RoomBusyError()
+            if pending is not None and not pre_known:
+                _wait_rest_quiet(
+                    backend,
+                    room_id,
+                    quiet=t.quiet_seconds,
+                    deadline=min(deadline, time.monotonic() + 90.0),
+                    cancel_event=cancel_event,
+                )
+            if time.monotonic() >= deadline:
+                raise RoomBusyError("The room turn expired before sending. Retry shortly.")
+
+            def record_unresolved(message: str, turn_hash: str | None = None):
+                abandoned.record(
+                    room_id,
+                    AbandonedTurn(
+                        frozenset(id_hash(tid) for tid in pre_turns), turn_hash, id_hash(message), time.time()
+                    ),
+                )
+
+            message_id = None
+            try:
+                message_id, request_id, reconciled = send_room_message(
+                    backend,
+                    dot_id=str(dot_obj.get("id") or ""),
+                    room_id=room_id,
+                    text=text,
+                    token=token,
+                    keyed=idempotency_key is not None,
+                    deadline=deadline,
+                    cancel_event=cancel_event,
+                )
+                if pending is not None:
+                    abandoned.clear(room_id)
+                if on_sent is not None:
+                    on_sent(message_id)
+                ignore = frozenset({pending.turn_hash} if pending and pending.turn_hash else ())
+                result = wait_for_room_turn(
+                    backend,
+                    dot=dot_obj,
+                    room_id=room_id,
+                    message_id=message_id,
+                    watcher=watcher,
+                    pre_turns=pre_turns,
+                    pre_known=pre_known,
+                    ignore_turn_hashes=ignore,
+                    deadline=deadline,
+                    cancel_event=cancel_event,
+                    timing=t,
+                    on_progress=on_progress,
+                )
+            except RoomSendUncertainError:
+                record_unresolved(message_id or token)
+                raise
+            except Exception as exc:
+                if message_id is None:
+                    raise
+                record_unresolved(message_id)
+                if getattr(exc, "status_code", None) == 504 or isinstance(exc, TimeoutError):
+                    return RoomTurnResult(
+                        status="timeout",
+                        complete=False,
+                        message_id=message_id,
+                        error_code="timeout",
+                        request_id=request_id,
+                        reconciled=reconciled,
+                    )
+                raise
+            result.request_id = request_id
+            result.reconciled = reconciled
+            if result.status in ("cancelled", "timeout"):
+                record_unresolved(message_id, result.turn_hash)
+            return result
+        finally:
+            if watcher is not None:
+                watcher.close()
+
+
 def default_max_active() -> int:
-    raw = os.environ.get("DOT_BRIDGE_MAX_CONCURRENT")
+    raw = bridge_env.get("DOT_BRIDGE_MAX_CONCURRENT")
     if raw and raw.strip().isdigit():
         return max(1, min(int(raw.strip()), 32))
     return MAX_ACTIVE_DELEGATIONS
@@ -63,8 +590,17 @@ class DelegationRecord:
     usage: dict[str, Any] = field(default_factory=dict)
     messages: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
+    error_code: str | None = None
     request_id: str | None = None
     ephemeral: bool = True
+    name: str | None = None
+    durable: bool = False
+    complete: bool | None = None
+    completion: str | None = None
+    reconciled: bool = False
+    idempotency_key: str | None = None
+    response_id: str | None = None
+    retry_after: float | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     done_event: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -72,13 +608,19 @@ class DelegationRecord:
         out: dict[str, Any] = {
             "id": self.id,
             "mode": self.mode,
+            "followup_supported": False,
             "status": self.status,
             "dot": self.dot,
             "model": self.model,
             "effort": self.effort,
-            "created_at": self.created_at,
-            "finished_at": self.finished_at,
+            "created_at": dt.datetime.fromtimestamp(self.created_at, dt.UTC).isoformat(),
+            "finished_at": dt.datetime.fromtimestamp(self.finished_at, dt.UTC).isoformat()
+            if self.finished_at
+            else None,
+            "name": self.name,
         }
+        if self.durable:
+            out["preview"] = redact_text(self.task)[:96]
         if self.result_text is not None:
             out["text"] = self.result_text
         if self.thread_id:
@@ -93,11 +635,27 @@ class DelegationRecord:
             out["messages"] = self.messages
         if self.error:
             out["error"] = self.error
+        if self.error_code:
+            out["error_code"] = self.error_code
+        if self.retry_after is not None:
+            out["retry_after"] = self.retry_after
+        if self.mode == "room":
+            out["complete"] = bool(self.complete)
+            if self.completion:
+                out["completion"] = self.completion
+            if self.reconciled:
+                out["reconciled"] = True
         return out
+
+    def fail(self, exc: BaseException) -> None:
+        self.error_code, self.error = public_error(exc)
+        retry_after = getattr(exc, "retry_after", None)
+        self.retry_after = float(retry_after) if isinstance(retry_after, (int, float)) else None
 
 
 class DelegationManager:
-    """Manages isolated Plane 2 aeon_child subagents and serialized Plane 1 room delegations."""
+    """Manages serialized Plane 1 room delegations (Dot credits, the default) and isolated Plane 2 aeon_child
+    subagents (Codex credits, only with `allow_codex_credits`, see credits.py)."""
 
     def __init__(
         self,
@@ -114,8 +672,13 @@ class DelegationManager:
         queue_timeout: float = DEFAULT_QUEUE_TIMEOUT,
         server_depth: int = 0,
         server_source_dot: str | None = None,
+        room_timing: TurnTiming | None = None,
+        allow_codex_credits: bool = False,
     ) -> None:
         self.backend = backend
+        # mode="subagent" spends Codex credits: refused unless the operator opted in.
+        self.allow_codex_credits = bool(allow_codex_credits)
+        self.room_timing = room_timing
         self.asb = asb
         self.ws_client = ws_client
         self.ledger = ledger or AnalyticsLedger(backend.auth.codex_home)
@@ -134,15 +697,67 @@ class DelegationManager:
         self._active_slots = 0
         self._wait_queue: collections.deque[str] = collections.deque()
         self._records: dict[str, DelegationRecord] = {}
-        self._room_locks: dict[str, threading.Lock] = {}
+        self._by_key: dict[tuple[str, str], str] = {}
+        self.results_root: Path | None = None
 
-    def _get_room_lock(self, room_id: str) -> threading.Lock:
+    def _checkpoint(self, rec):
+        if not self.results_root or not rec.durable:
+            return
+        from .sessions import _atomic_write_json, _ensure_private_dir
+
+        root = self.results_root
+        _ensure_private_dir(root)
+        with FileLock(str(root / "results.lock"), timeout=10):
+            _atomic_write_json(root / (rec.id + ".json"), {"version": 1, "result": rec.to_dict()})
+            if rec.finished_at:
+                (root / (rec.id + ".cancel")).unlink(missing_ok=True)
+                files = sorted(root.glob("dlg_*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+                for path in files[MAX_RECORD_HISTORY:]:
+                    if self._saved(path.stem).get("finished_at"):
+                        path.unlink(missing_ok=True)
+
+    def _saved(self, worker_id):
+        if not self.results_root or not re.fullmatch("dlg_[a-f0-9]{16}", worker_id):
+            return {}
+        try:
+            item = json.loads((self.results_root / (worker_id + ".json")).read_text(encoding="utf-8"))
+            if item["version"] == 1 and item["result"]["id"] == worker_id:
+                return item["result"]
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        raise DelegationError("Unreadable delegation result. Keep the checkpoint.", code="invalid_registry")
+
+    def request_stop(self, worker_id):
+        record = self._saved(worker_id)
+        if not record or not self.results_root:
+            raise DelegationError("Unknown delegation id. Check delegate list.", code="unknown_id")
+        with FileLock(str(self.results_root / "results.lock"), timeout=5):
+            record = self._saved(worker_id)
+            if record.get("status") in ("running", "queued"):
+                (self.results_root / (worker_id + ".cancel")).touch()
+                record.update(remote_cancel="requested", retry_advice="Check delegate status.")
+        return record
+
+    def recent(self):
         with self._lock:
-            lock = self._room_locks.get(room_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._room_locks[room_id] = lock
-            return lock
+            records = {k: v.to_dict() for k, v in self._records.items() if v.durable}
+        if self.results_root:
+            for path in self.results_root.glob("dlg_*.json"):
+                if path.stem not in records and (record := self._saved(path.stem)):
+                    records[path.stem] = record
+        fields = {"id", "name", "status", "preview", "created_at", "finished_at"}
+        return [
+            {k: v for k, v in row.items() if k in fields}
+            for row in sorted(records.values(), key=lambda row: row["created_at"])
+        ]
+
+    def drain(self):
+        with self._lock:
+            unfinished = [r.done_event for r in self._records.values() if r.durable]
+        for event in unfinished:
+            event.wait()
 
     def _prune_finished_locked(self) -> None:
         if len(self._records) <= MAX_RECORD_HISTORY:
@@ -152,6 +767,7 @@ class DelegationManager:
         excess = len(self._records) - MAX_RECORD_HISTORY
         for rec in finished[:excess]:
             self._records.pop(rec.id, None)
+        self._by_key = {k: v for k, v in self._by_key.items() if v in self._records}
 
     def _acquire_slot(
         self,
@@ -234,7 +850,7 @@ class DelegationManager:
         task: str,
         *,
         dot: str | None = None,
-        mode: str = "subagent",
+        mode: str = "room",
         wait: bool = True,
         model: str | None = None,
         effort: str | None = None,
@@ -247,17 +863,38 @@ class DelegationManager:
         queue_timeout: float | None = None,
         depth: int = 0,
         source_dot: str | None = None,
+        name: str | None = None,
         request_id: str | None = None,
         sandbox_mode: str = DEFAULT_SANDBOX_MODE,
         approval_policy: str = DEFAULT_APPROVAL_POLICY,
         allow_danger_sandbox: bool = False,
         on_progress: Callable[[str, dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
+        idempotency_key: str | None = None,
+        response_id: str | None = None,
+        room_accounting: RoomAccounting | None = None,
+        priority: str = "interactive",
+        lock_timeout: float | None = None,
     ) -> dict[str, Any]:
+        """Run one delegation.
+
+        Room mode only: `idempotency_key` makes retries reuse one room post (a duplicate in flight waits for
+        the first and returns its result; a retry after a completed turn returns that result). `priority`
+        "background" waits at most `lock_timeout` (default 2 s) for the room and then fails with the
+        retryable code `room_busy`; "interactive" waits up to `timeout`.
+        """
         if not task or not task.strip():
             raise ValidationError("task is required for delegation.")
         if mode not in ("subagent", "room"):
-            raise ValidationError(f"Unsupported delegation mode {mode!r}; expected 'subagent' or 'room'.")
+            raise ValidationError(f"Unsupported delegation mode {mode!r}; expected 'room' or 'subagent'.")
+        if mode == "subagent":
+            require_codex_credits(self.allow_codex_credits, "Delegation mode 'subagent'")
+        else:
+            check_dot_tier(service_tier)
+        if priority not in ROOM_PRIORITIES:
+            raise ValidationError(f"Unsupported priority {priority!r}; expected one of {ROOM_PRIORITIES}.")
+        if idempotency_key is not None and (not str(idempotency_key).strip() or len(str(idempotency_key)) > 256):
+            raise ValidationError("idempotency_key must be 1-256 characters.")
 
         effective_depth = max(self.server_depth, int(depth))
         if effective_depth >= self.max_depth:
@@ -270,6 +907,16 @@ class DelegationManager:
         if mode == "room":
             resolved_room_target = self._check_room_cycle(dot, effective_source)
 
+        key = (resolved_room_target[1], str(idempotency_key)) if (resolved_room_target and idempotency_key) else None
+        if key is not None:
+            with self._lock:
+                prior = self._records.get(self._by_key.get(key, ""))
+            if prior is not None and prior.status in ("queued", "running", "completed"):
+                # Same key: never a second room post. Wait for the first and share its outcome.
+                out = self.status(prior.id, wait=wait, timeout=timeout, cancel_event=cancel_event)
+                out["deduplicated"] = True
+                return out
+
         delegation_id = f"dlg_{secrets.token_hex(8)}"
         effective_q_timeout = self.queue_timeout if queue_timeout is None else max(0.0, float(queue_timeout))
         # When wait=False (async fire-and-return), check immediate slot admission unless caller passed queue_timeout.
@@ -277,7 +924,7 @@ class DelegationManager:
             effective_q_timeout = 0.0
 
         effective_model, effective_effort, effective_cw = (
-            self.model_resolver.resolve(model=model, effort=effort, context_window=model_context_window)
+            check_model(self.model_resolver, model, effort, model_context_window, service_tier)
             if mode == "subagent"
             else (model, effort or DEFAULT_ASB_EFFORT, None)
         )
@@ -292,14 +939,32 @@ class DelegationManager:
             room_id=resolved_room_target[1] if resolved_room_target else None,
             request_id=request_id,
             ephemeral=ephemeral,
+            name=name,
+            durable=bool(self.results_root and not wait and mode == "subagent"),
+            response_id=response_id,
+            idempotency_key=str(idempotency_key) if idempotency_key is not None else None,
         )
         if cancel_event is not None and cancel_event.is_set():
             rec.cancel_event.set()
 
         # Register queued record BEFORE slot acquisition so cancel_by_request/cancel_all/list_active see it!
         with self._lock:
-            self._prune_finished_locked()
-            self._records[delegation_id] = rec
+            if key is not None:
+                prior = self._records.get(self._by_key.get(key, ""))
+                if prior is not None and prior.status in ("queued", "running", "completed"):
+                    winner = prior.id
+                else:
+                    winner = None
+                    self._by_key[key] = delegation_id
+            else:
+                winner = None
+            if winner is None:
+                self._records[delegation_id] = rec
+                self._prune_finished_locked()
+        if winner is not None:
+            out = self.status(winner, wait=wait, timeout=timeout, cancel_event=cancel_event)
+            out["deduplicated"] = True
+            return out
 
         try:
             self._acquire_slot(
@@ -311,13 +976,20 @@ class DelegationManager:
         except Exception as exc:
             with self._lock:
                 rec.status = "cancelled" if rec.cancel_event.is_set() else "failed"
-                rec.error = redact_text(str(exc))
+                rec.fail(exc)
                 rec.finished_at = time.time()
             rec.done_event.set()
             raise
 
         with self._lock:
             rec.status = "running"
+        try:
+            self._checkpoint(rec)
+        except Exception:
+            with self._lock:
+                self._records.pop(rec.id, None)
+            self._release_slot()
+            raise
 
         def _bridge_cancel() -> None:
             if cancel_event is None:
@@ -354,11 +1026,14 @@ class DelegationManager:
                         room_id=resolved_room_target[1],
                         timeout=timeout,
                         on_progress=on_progress,
+                        priority=priority,
+                        lock_timeout=lock_timeout,
+                        room_accounting=room_accounting,
                     )
             except Exception as exc:
                 with self._lock:
-                    if not rec.cancel_event.is_set():
-                        rec.error = redact_text(str(exc))
+                    if not rec.cancel_event.is_set() or isinstance(exc, RoomSendUncertainError):
+                        rec.fail(exc)
                     tid_for_cleanup = rec.thread_id
                 if mode == "subagent" and tid_for_cleanup and rec.ephemeral:
                     try:
@@ -370,8 +1045,21 @@ class DelegationManager:
                     if rec.finished_at is None:
                         rec.status = "cancelled" if rec.cancel_event.is_set() else outcome
                         rec.finished_at = time.time()
+                    try:
+                        self._checkpoint(rec)
+                    except Exception:
+                        rec.error = rec.error or "Result checkpoint failed. Collect this result before disconnect."
                     rec.done_event.set()
                 self._release_slot()
+
+        def observe_stop():
+            root = self.results_root
+            if root is not None:
+                signal = root / (delegation_id + ".cancel")
+                while not rec.done_event.wait(0.25):
+                    if signal.is_file():
+                        rec.cancel_event.set()
+                        return
 
         worker = threading.Thread(target=_worker, name=f"dot-bridge-{delegation_id}", daemon=True)
         try:
@@ -379,12 +1067,14 @@ class DelegationManager:
         except Exception as exc:
             with self._lock:
                 rec.status = "failed"
-                rec.error = redact_text(str(exc))
+                rec.fail(exc)
                 rec.finished_at = time.time()
             rec.done_event.set()
             self._release_slot()
             raise
 
+        if rec.durable:
+            threading.Thread(target=observe_stop, daemon=True).start()
         if cancel_event is not None:
             watcher = threading.Thread(target=_bridge_cancel, name=f"dot-bridge-cancel-{delegation_id}", daemon=True)
             watcher.start()
@@ -484,85 +1174,97 @@ class DelegationManager:
         room_id: str,
         timeout: float,
         on_progress: Callable[[str, dict[str, Any]], None] | None,
+        priority: str = "interactive",
+        lock_timeout: float | None = None,
+        room_accounting: RoomAccounting | None = None,
     ) -> str:
         dot_display = dot_display_label(dot_obj)
-        room_lock = self._get_room_lock(room_id)
-        deadline = time.monotonic() + max(1.0, timeout)
         started = time.monotonic()
+        if rec.response_id:
+            self._record_turn(profile=self.profile_name, plane="room", status="started", response_id=rec.response_id)
 
-        acquired = False
-        while time.monotonic() < deadline:
-            if rec.cancel_event.is_set():
-                return "cancelled"
-            if room_lock.acquire(timeout=0.2):
-                acquired = True
-                break
-        if not acquired:
+        def _sent(message_id: str) -> None:
             with self._lock:
-                rec.error = f"Timed out waiting for exclusive room lock on {dot_display!r}."
-            return "timeout"
+                rec.message_id = message_id
 
-        telemetry_meta: dict[str, Any] = {}
         try:
-            if rec.cancel_event.is_set():
-                return "cancelled"
-            sent = self.backend.send_message(rec.task, dot_name=dot_display)
-            sent_id = str(sent.get("message_id") or "")
-            with self._lock:
-                rec.message_id = sent_id
-            remaining = max(0.5, deadline - time.monotonic())
-            replies = wait_for_dot_reply(
+            result = run_room_turn(
                 self.backend,
-                dot=dot_obj,
+                dot_obj=dot_obj,
                 room_id=room_id,
-                after=sent_id,
-                wait_seconds=remaining,
+                text=rec.task,
+                timeout=timeout,
+                idempotency_key=rec.idempotency_key,
+                priority=priority,
+                lock_timeout=lock_timeout,
                 cancel_event=rec.cancel_event,
                 on_progress=on_progress,
                 ws_client=self.ws_client,
-                telemetry_out=telemetry_meta,
+                timing=self.room_timing,
+                on_sent=_sent,
             )
-            dot_replies = [
-                m
-                for m in replies
-                if m.get("is_from_dot") or m.get("role") == "assistant" or m.get("from") == dot_display
-            ]
-            reply_text = "\n\n".join(str(m.get("text") or "") for m in dot_replies if m.get("text"))
-            in_est = estimate_tokens(rec.task)
-            out_est = estimate_tokens(reply_text)
-            usage_est = {"input_tokens": in_est, "output_tokens": out_est, "total_tokens": in_est + out_est}
-            wall_ms = int((time.monotonic() - started) * 1000)
-
-            with self._lock:
-                if rec.done_event.is_set():
-                    return rec.status
-                rec.messages = replies
-                rec.usage = usage_est
-                if rec.cancel_event.is_set():
-                    final_status = "cancelled"
-                elif dot_replies:
-                    rec.result_text = reply_text
-                    final_status = "completed"
-                else:
-                    final_status = "timeout"
-                    rec.error = f"No reply received from Dot {dot_display!r} within timeout."
-
+        except CancelledError:
             self._record_turn(
                 profile=self.profile_name,
                 plane="room",
-                turn_id=sent_id or None,
-                model=f"dot:{dot_display}",
-                status=final_status,
-                error_code=None if final_status == "completed" else final_status,
-                server_notice=telemetry_meta.get("server_notice"),
-                is_throttled=bool(telemetry_meta.get("is_throttled")),
-                wall_ms=wall_ms,
-                usage=usage_est,
-                estimated_tokens=True,
+                status="cancelled",
+                response_id=rec.response_id,
+                wall_ms=int((time.monotonic() - started) * 1000),
             )
-            return final_status
-        finally:
-            room_lock.release()
+            return "cancelled"
+        except BridgeError as exc:
+            self._record_turn(
+                profile=self.profile_name,
+                plane="room",
+                response_id=rec.response_id,
+                model=f"dot:{dot_display}",
+                status="failed",
+                error_code=exc.code,
+                wall_ms=int((time.monotonic() - started) * 1000),
+            )
+            raise
+        reply_text = result.text
+        in_est = estimate_tokens(rec.task)
+        out_est = estimate_tokens(reply_text)
+        usage_est = {"input_tokens": in_est, "output_tokens": out_est, "total_tokens": in_est + out_est}
+        with self._lock:
+            if rec.done_event.is_set():
+                return rec.status
+            rec.message_id = result.message_id
+            rec.messages = result.messages
+            rec.usage = {**usage_est, "estimated": True}
+            rec.complete = result.complete
+            rec.completion = result.completion
+            rec.reconciled = result.reconciled
+            final_status = "cancelled" if rec.cancel_event.is_set() else result.status
+            if final_status == "completed" and result.complete:
+                rec.result_text = reply_text
+            elif final_status == "timeout":
+                rec.error_code = "timeout"
+                rec.error = f"No complete reply from Dot {dot_display!r} within the timeout."
+            elif final_status == "failed":
+                rec.error_code = result.error_code or "room_turn_failed"
+                rec.error = ROOM_RESULT_TEXT.get(rec.error_code, "The Dot turn did not complete.")
+        fields = dict(
+            profile=self.profile_name,
+            plane="room",
+            response_id=rec.response_id,
+            turn_ms=int((time.monotonic() - started) * 1000),
+            turn_id=None,
+            model=f"dot:{dot_display}",
+            status=final_status,
+            error_code=None if final_status == "completed" else (rec.error_code or final_status),
+            server_notice=result.server_notice,
+            is_throttled=result.is_throttled,
+            wall_ms=int((time.monotonic() - started) * 1000),
+            usage=usage_est,
+            estimated_tokens=True,
+        )
+        if room_accounting is not None and final_status == "completed":
+            room_accounting.defer(self._record_turn, **fields)
+        else:
+            self._record_turn(**fields)
+        return final_status
 
     def status(
         self,
@@ -575,16 +1277,28 @@ class DelegationManager:
         with self._lock:
             rec = self._records.get(delegation_id)
         if rec is None:
-            raise DelegationError(f"Unknown delegation id: {delegation_id!r}.")
+            saved = self._saved(delegation_id)
+            if not saved:
+                raise DelegationError("Unknown delegation id. Check dot_delegate_list.", code="unknown_id")
+            deadline = time.monotonic() + timeout
+            while wait and not saved.get("finished_at") and time.monotonic() < deadline:
+                if (cancel_event or threading.Event()).wait(min(0.15, max(0, deadline - time.monotonic()))):
+                    raise CancelledError
+                saved = self._saved(delegation_id)
+                if not saved:
+                    raise DelegationError("Result expired. Start a new worker.", code="expired")
+            return saved
         if wait and not rec.done_event.is_set():
             deadline = time.monotonic() + max(0.0, timeout)
             while not rec.done_event.is_set() and time.monotonic() < deadline:
                 if cancel_event is not None and cancel_event.is_set():
-                    self.cancel(delegation_id)
-                    break
+                    raise CancelledError("Status observation cancelled")
                 rec.done_event.wait(timeout=min(0.2, max(0.01, deadline - time.monotonic())))
         with self._lock:
-            return rec.to_dict()
+            result = rec.to_dict()
+            if wait and not rec.done_event.is_set():
+                result.update(reason="wait_deadline", retry_advice="Continue polling this ID.")
+            return result
 
     def cancel(self, delegation_id: str) -> dict[str, Any]:
         with self._lock:

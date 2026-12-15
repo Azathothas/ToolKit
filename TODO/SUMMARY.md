@@ -5,15 +5,17 @@ that reads this and acts on it is reading what was true last time.
 
 ---
 
-## 2026-12-13T20:59:53Z, dot_bridge Phase 4B + cg_profile hardening, and it ends on `TOOL-48`
+## 2026-12-15 Bridge and profile record
 
-| row | measured |
-| --- | --- |
-| Commits | this commit on `main` (`TOOL-48`, plus open follow-ups `TOOL-49`, `TOOL-50`, `TOOL-51`) |
-| Released | nothing. Re-installed `dot_bridge`, `dot_executor`, and `cg_profile` in `~/bin`; updated `dot-bridge` skill |
-| Work | **`TOOL-48` done**: Plane 3 loopback `exec-server` recorder/guardrails (`dot_bridge exec`, `dot_executor`), dynamic max-context (`872000 -> 828400`) and `effort="medium"` defaults, HTTP/2 + dynamic Desktop/CLI version & IANA TZ, OAuth/HTTP/redaction hardening, 38 core MCP tools + gated `dot_supervise`, and `cg_profile` `plan_active_until` + `chatgpt_account_id` collision warnings |
-| Driven | ⭐ **live verified**: Desktop `26.1209.5187.0`, `Asia/Kathmandu`, `http2_available: true`, `plan_active_until` parity across both profiles, default `effort: medium` + `872000 -> 828400`, and `dot_bridge exec wrap --print-wiring` |
-| Checks | `dot_bridge` 417 passed (14 POSIX-only skipped) + ruff clean, `cg_profile` 73 cases (68 offline passed, 5 live skipped), Security (7/7), Deep (12/12), Live (2/2), and full 24/24 repo gate green |
-| Health | 13 open, 0 blocked |
-
-⛔ **What the session got wrong.** Initial Phase 4B code omitted WebSocket `Origin` rejection and JSON-RPC batch/binary frame policy checks in `exec_proxy.py`, used a 5-method `--read-only-fs` denylist instead of an explicit allowlist, double-expanded `--context-window default` in `sessions.py`/`delegate.py`, and dropped `id_token` `chatgpt_subscription_active_until` during claim merging. All 7 security and 12 deep-review items were fixed with regression tests and re-verified before closing.
+| Area | Before | At verification |
+| --- | --- | --- |
+| Elapsed | Windows probe at 07:09:19 UTC | 11 min 42 s to the 07:21:01 UTC record count |
+| Work | One record pass | One complete, zero deferred or failed. Eight new entries closed and 15 open. |
+| Commits | Working tree on `main` | No commit, staging, push or deployment by this pass |
+| Changes | Five files with prior edits | 1,132 lines added and 93 removed relative to the starting files |
+| Size | 395,599 LF lines across 923 non-ignored files | 396,638 lines, net +1,039 |
+| Gate | 25/25 passed | 25/25 passed. Documentation coverage 100% with 587 examples. |
+| Python | Three full runs in `TOOL-66` | Each passed 2,215 and skipped 16. One later slot check failed once and passed on rerun. |
+| PowerShell | Reconciliation reported 37 Pester passes | 37/37 passed. The profile suite passed 79 and skipped five live cases. |
+| Cost | Local checks | Cost and bandwidth unmeasured |
+| Health | 304 entries, 17 open | 327 entries, 32 open. Dirty tree. Live acceptance, rollout and public tag verification remain open. |

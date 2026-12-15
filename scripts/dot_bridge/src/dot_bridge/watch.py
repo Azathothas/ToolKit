@@ -32,7 +32,7 @@ from websockets.exceptions import WebSocketException
 from .backend import DotsBackendClient
 from .errors import BridgeError, redact_text
 from .messages import is_message_error, normalize_message
-from .runtime_env import run_subprocess_tree_safe
+from .runtime_env import codex_child_env, run_subprocess_tree_safe
 from .ws import DotsWsClient, PushEvent
 
 _THREAD_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -89,7 +89,7 @@ def route_message_to_codex_thread(
     if not exe:
         return {"routed": False, "method": "none", "error": "codex executable not found on PATH"}
 
-    env = dict(os.environ)
+    env = codex_child_env()
     env["CODEX_HOME"] = str(codex_home)
 
     def _default_runner(

@@ -1,0 +1,468 @@
+# SPDX-License-Identifier: 0BSD
+"""Codex checkout paths and explicit Claude host targets. Never infer a Dot profile from a Claude directory."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from filelock import FileLock
+
+from .agent_spec import SKILL_PATH as SKILL
+from .distribution import CHECKOUT
+from .errors import ValidationError
+from .install_mcp import (
+    MCP_SERVER_NAME,
+    _atomic_write_bytes,
+    _atomic_write_text,
+    _backup_file,
+    build_mcp_server_entry,
+    inspect_server,
+    launcher_directory,
+)
+from .registry import process as bridge_env
+
+# Written beside a Claude config at first install: what the document looked like before
+# the installer touched it, so uninstall can return it to that shape.
+INSTALL_RECORD_SUFFIX = ".dot_bridge-install.json"
+INSTALL_RECORD_VERSION = 1
+_BACKUP_NAME_RE = re.compile(r"^[^\\/:]+\.dot_bridge-backup-\d{8}T\d{6}Z(?:-\d+)?$")
+
+
+def checkout_moves(plan, source_root):
+    """Group selected homes by previous checkout, even when the old launcher is gone."""
+    from .desktop import _provider_entry, read_config_strict
+    from .install_mcp import DEFAULT_MODEL_PROVIDER_ID, migrated_provider, update_codex_config
+
+    if not isinstance(plan, dict) or not all(
+        Path(home).is_absolute() and isinstance(g, bool) for home, g in plan.items()
+    ):
+        raise ValidationError("Expected a map from absolute Codex homes to gateway flags.")
+    counts = {}
+    for home, gateway in plan.items():
+        update_codex_config(Path(home), preserve_settings=True, dry_run=True)
+        config = read_config_strict(Path(home))
+        servers = config.get("mcp_servers")
+        entries = [servers.get(MCP_SERVER_NAME)] if isinstance(servers, dict) else []
+        active = config.get("model_provider", DEFAULT_MODEL_PROVIDER_ID if gateway else None)
+        if active == DEFAULT_MODEL_PROVIDER_ID and migrated_provider(config, Path(home)):
+            entries.append(_provider_entry(config).get("auth"))
+        previous = set()
+        for entry in entries:
+            if isinstance(entry, dict) and (directory := launcher_directory(entry.get("command"))):
+                previous.add(directory)
+        for source in previous - {source_root}:
+            counts[source] = counts.get(source, 0) + 1
+    return [
+        {"source": str(source), "destination": str(source_root), "count": count}
+        for source, count in sorted(counts.items())
+    ]
+
+
+def claude_host_dir(target, config_dir, desktop_dir):
+    """One folder per target. Returns (folder, deprecations).
+
+    --claude-desktop-dir names the Chat-tab folder (the one Desktop Edit Config opens).
+    --claude-config-dir names a Claude Code folder; for the Chat tab it is a deprecated alias.
+    """
+    notes = []
+    if target == "claude-desktop":
+        if config_dir and desktop_dir and Path(config_dir).expanduser() != Path(desktop_dir).expanduser():
+            raise ValidationError("--claude-config-dir and --claude-desktop-dir disagree. Use --claude-desktop-dir.")
+        if config_dir and not desktop_dir:
+            notes.append("--claude-config-dir with --target claude-desktop is deprecated; use --claude-desktop-dir.")
+        return desktop_dir or config_dir, notes
+    if desktop_dir:
+        raise ValidationError(
+            "--claude-desktop-dir names the Chat-tab folder. Use --claude-config-dir for Claude Code."
+        )
+    return config_dir, notes
+
+
+def claude_path(target, directory, scope="user"):
+    if target == "claude-desktop":
+        if scope != "user":
+            raise ValidationError("Desktop Chat uses user scope.")
+        if not directory:
+            raise ValidationError("Use --claude-desktop-dir with the folder opened by Desktop Edit Config.")
+        return Path(directory).expanduser().resolve() / "claude_desktop_config.json"
+    if scope == "project":
+        return Path.cwd() / ".mcp.json"
+    root = directory or bridge_env.get("CLAUDE_CONFIG_DIR")
+    if root:
+        return Path(root).expanduser().resolve() / ".claude.json"
+    return Path.home() / ".claude.json"
+
+
+def _config(path):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError
+        return result
+
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+        if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
+            raise ValueError
+        return doc
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError) as exc:
+        raise ValidationError("Cannot read Claude configuration. Preserve the original and check its JSON.") from exc
+
+
+def _record_path(path):
+    return path.with_name(path.name + INSTALL_RECORD_SUFFIX)
+
+
+def _read_install_record(path):
+    record_path = _record_path(path)
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ValidationError(f"Installer record {record_path.name} is unreadable. Check or remove it.") from exc
+    backup = record.get("pre_install_backup") if isinstance(record, dict) else None
+    if (
+        not isinstance(record, dict)
+        or record.get("version") != INSTALL_RECORD_VERSION
+        or not all(isinstance(record.get(k), bool) for k in ("file_existed", "mcp_servers_existed", "final_newline"))
+        or not (backup is None or (isinstance(backup, str) and _BACKUP_NAME_RE.match(backup)))
+    ):
+        raise ValidationError(f"Installer record {record_path.name} has an unknown shape or version.")
+    return record
+
+
+def _load_original(backup):
+    try:
+        return backup.read_bytes(), _config(backup)
+    except (ValidationError, OSError):
+        return None
+
+
+def _finish_uninstall(path, record, legacy_original):
+    """Return the document to its pre-install shape once the bridge entry is gone."""
+    if not path.is_file():
+        return
+    raw = path.read_bytes()
+    doc = _config(path)
+    if record is not None:
+        created_servers = not record["mcp_servers_existed"]
+        newline = record["final_newline"]
+        created_file = not record["file_existed"]
+        name = record["pre_install_backup"]
+        original = _load_original(path.with_name(name)) if name else None
+    else:
+        original = legacy_original
+        created_servers = original is not None and "mcpServers" not in original[1]
+        newline = raw.endswith(b"\n")
+        created_file = False
+    popped = created_servers and doc.get("mcpServers") == {}
+    if popped:
+        doc.pop("mcpServers")
+    if original is not None and original[1] == doc:
+        _atomic_write_bytes(path, original[0])
+        return
+    if created_file and doc == {}:
+        path.unlink()
+        return
+    if popped:
+        _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + ("\n" if newline else ""))
+    elif raw.endswith(b"\n") != newline:
+        _atomic_write_bytes(path, raw + b"\n" if newline else raw.rstrip(b"\r\n"))
+
+
+def claude_entry(home, tool_set, default_effort=None):
+    local = build_mcp_server_entry(home, tool_set=tool_set, default_effort=default_effort)
+    args = local["args"]
+    if not CHECKOUT:
+        return {"type": "stdio", "command": local["command"], "args": args}
+    # Direct argv avoids a second Windows command parser for checkout batch files.
+    return {"type": "stdio", "command": sys.executable, "args": ["-P", "-m", "dot_bridge", *args]}
+
+
+def install_claude(ctx, target, directory, scope, tool_set, uninstall, dry_run, *, default_effort=None):
+    path = claude_path(target, directory, scope)
+    home = ctx.codex_home
+    entry = None if uninstall else claude_entry(home, tool_set, default_effort)
+    out = {
+        "target": target,
+        "config_path": str(path),
+        "profile": ctx.name,
+        "codex_home": str(home),
+        "entry": entry,
+        "scope": scope,
+        "dry_run": dry_run,
+        "backup_path": None,
+        "action": "uninstall" if uninstall else "install",
+        "restart_required": True,
+    }
+
+    def update():
+        doc = _config(path)
+        if scope == "local":
+            projects = doc.get("projects", {})
+            key = Path.cwd().as_posix()
+            if not isinstance(projects, dict) or not isinstance(projects.get(key, {}), dict):
+                raise ValidationError("Invalid Claude project settings.")
+            host = projects.get(key, {})
+        else:
+            host = doc
+        servers = host.get("mcpServers", {})
+        if not isinstance(servers, dict):
+            raise ValidationError("Invalid mcpServers configuration.")
+        current = servers.get(MCP_SERVER_NAME)
+        if current is not None:
+            args = current.get("args") if isinstance(current, dict) else None
+            if not isinstance(args, list) or "mcp" not in args:
+                raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
+            if args[:3] == ["-P", "-m", "dot_bridge"]:
+                args = args[3:]
+            elif not launcher_directory(current.get("command")):
+                raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
+            if args[:2] != ["--codex-home", str(home)]:
+                raise ValidationError("Claude entry belongs to a different Codex home.")
+        out["changed"] = entry != current
+        if dry_run or not out["changed"]:
+            return out
+        existed = path.is_file()
+        raw = path.read_bytes() if existed else b""
+        record = _read_install_record(path) if scope != "local" else None
+        # Never restore an older document over settings edited by another Claude process.
+        # Only use the previous bytes if the entire document still matches after removal.
+        legacy_original = None
+        if uninstall and scope != "local" and record is None:
+            candidates = [
+                p for p in path.parent.glob(path.name + ".dot_bridge-backup-*") if p.is_file() and not p.is_symlink()
+            ]
+            if candidates:
+                legacy_original = _load_original(max(candidates, key=lambda p: p.stat().st_mtime_ns))
+        backup = _backup_file(path)
+        out["backup_path"] = str(backup) if backup else None
+        new_record = None
+        if not uninstall and current is None and scope != "local":
+            new_record = {
+                "version": INSTALL_RECORD_VERSION,
+                "file_existed": existed,
+                "mcp_servers_existed": "mcpServers" in doc,
+                "final_newline": raw.endswith(b"\n") if existed else True,
+                "pre_install_backup": backup.name if backup else None,
+            }
+        cli = shutil.which("claude") if target == "claude-code" else None
+        if cli and (not current or uninstall):
+            command = [cli, "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
+            if not uninstall:
+                command.append(json.dumps(entry))
+            env = bridge_env.copy()
+            if directory:
+                env["CLAUDE_CONFIG_DIR"] = str(Path(directory).expanduser().resolve())
+            try:
+                subprocess.run(command, env=env, check=True, capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ValidationError("Claude MCP command failed. Check the selected scope and backup.") from exc
+        else:
+            if scope == "local":
+                raise ValidationError("Local scope requires the Claude CLI. Remove the old entry before replacing it.")
+            if entry:
+                doc.setdefault("mcpServers", {})[MCP_SERVER_NAME] = entry
+            else:
+                servers.pop(MCP_SERVER_NAME, None)
+            newline = "\n" if not existed or raw.endswith(b"\n") else ""
+            _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + newline)
+        if uninstall and scope != "local":
+            _finish_uninstall(path, record, legacy_original)
+            _record_path(path).unlink(missing_ok=True)
+        if new_record is not None:
+            _atomic_write_text(_record_path(path), json.dumps(new_record, indent=2) + "\n")
+        if scope != "local" and _config(path).get("mcpServers", {}).get(MCP_SERVER_NAME) != entry:
+            raise ValidationError("Claude entry verification failed. Check the backup and active config directory.")
+        return out
+
+    if dry_run:
+        return update()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".bridge.lock", timeout=10):
+        return update()
+
+
+def claude_code_dirs(code_dirs, *, all_profiles=False, environ=None):
+    """Claude Code folders doctor inspects: the ones given, plus CLAUDE_CONFIG_DIR.
+
+    `all_profiles` adds every ~/claude-profiles/*/.claude and the default ~/.claude.
+    None stands for the default location (~/.claude.json and ~/.claude/skills).
+    """
+    env = bridge_env if environ is None else environ
+    dirs = [Path(d).expanduser() for d in code_dirs or ()]
+    current = (env.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if current:
+        dirs.append(Path(current).expanduser())
+    if all_profiles:
+        dirs.extend(p for p in sorted((Path.home() / "claude-profiles").glob("*/.claude")) if p.is_dir())
+        dirs.append(None)
+    seen, out = set(), []
+    for d in dirs:
+        key = None if d is None else os.path.normcase(str(d.resolve()))
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def _quote(path):
+    return f'"{path}"'
+
+
+def skill_repair(target, directory=None, home=None):
+    """Exact command that installs or refreshes the checkout skill for one host."""
+    if target == "codex":
+        return f"dot_bridge --codex-home {_quote(home)} install-skill --target codex --force"
+    command = "dot_bridge install-skill --target claude-code"
+    if directory is not None:
+        command += f" --claude-config-dir {_quote(directory)}"
+    return command + " --force"
+
+
+def inspect_hosts(home, code_dirs, desktop_dir, probe, *, all_claude_profiles=False, environ=None):
+    hosts = {}
+    rows = [("claude-code", d) for d in claude_code_dirs(code_dirs, all_profiles=all_claude_profiles, environ=environ)]
+    rows.append(("claude-desktop", desktop_dir))
+    for target, directory in rows:
+        key = f"{target}:{directory}" if directory and target == "claude-code" else target
+        row = {"configured": False, "repair": f"dot_bridge install-mcp --target {target}"}
+        hosts[key] = row
+        if target == "claude-desktop":
+            # dot_bridge has no file-based skill folder for the Chat tab to read or install.
+            row.update(
+                documents={"status": "unsupported"}, skill_supported=False, skill_installed=None, skill_current=None
+            )
+            if not directory:
+                row["repair"] += " --claude-desktop-dir <folder from Edit Config>"
+                row["probe_skipped"] = "Specify the Chat configuration folder with --claude-desktop-dir."
+                continue
+            row["repair"] += f" --claude-desktop-dir {_quote(directory)}"
+            path = claude_path(target, directory)
+        else:
+            if directory is not None:
+                row["repair"] += f" --claude-config-dir {_quote(directory)}"
+                path = Path(directory).expanduser().resolve() / ".claude.json"
+                skills = Path(directory).expanduser() / "skills"
+            else:
+                path = Path.home() / ".claude.json"
+                skills = Path.home() / ".claude" / "skills"
+            from .documentation import inspect_docs
+
+            row["documents"] = inspect_docs(skills.parent, "claude-code")
+            row.update(skill_status(skills / "dot-bridge" / "SKILL.md"))
+            row["skill_repair"] = skill_repair(target, directory)
+        row["config_path"] = str(path)
+        try:
+            entry = _config(path).get("mcpServers", {}).get(MCP_SERVER_NAME)
+            if entry is not None:
+                row["configured"] = True
+                if not isinstance(entry, dict):
+                    raise ValidationError("Invalid bridge server entry.")
+                status = inspect_server(entry, home, probe=probe)
+                status.pop("repair")
+                row.update(status)
+        except ValidationError as exc:
+            row.update(reachable=False, error=str(exc))
+    return hosts
+
+
+def skill_advisories(hosts):
+    """One advisory per host whose skill is stale, or missing beside a configured server."""
+    notes = []
+    for name, row in hosts.items():
+        if row.get("skill_supported") is False or "skill_repair" not in row:
+            continue
+        where = row.get("skill_link_target") or row.get("skill_path")
+        stale = row.get("skill_installed") and row.get("skill_current") is False
+        missing = row.get("configured") and not row.get("skill_installed")
+        for key, document in row.get("documents", {}).items():
+            if key == "skills/dot-bridge/SKILL.md" and (stale or missing):
+                continue
+            if document["status"] in ("stale", "modified", "unverified") or (
+                row.get("configured") and document["status"] == "missing"
+            ):
+                notes.append(
+                    f"{name}: {key} {document['status']}. Review edits, then {row['skill_repair']} and reconnect."
+                )
+        if stale:
+            via = f" (through link {row['skill_path']})" if row.get("skill_linked") else ""
+            notes.append(f"{name}: skill at {where}{via} differs from the checkout. Repair: {row['skill_repair']}")
+        elif missing:
+            notes.append(f"{name}: bridge configured but its skill is missing. Repair: {row['skill_repair']}")
+    return notes
+
+
+def _is_link(path):
+    """A symlink or a Windows junction (Path.is_junction needs Python 3.12)."""
+    try:
+        if path.is_symlink():
+            return True
+        tag = getattr(os.lstat(path), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return tag == 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT; cloud placeholders carry other tags
+
+
+def skill_status(path):
+    """Content check against the checkout, following links and naming their target."""
+    path = Path(path)
+    links = [p for p in (path, path.parent, path.parent.parent) if _is_link(p)]
+    exists = path.is_file()
+    try:
+        current = (
+            exists and SKILL.is_file() and path.read_text(encoding="utf-8-sig") == SKILL.read_text(encoding="utf-8-sig")
+        )
+    except (OSError, UnicodeError):
+        current = None
+    out = {
+        "skill_path": str(path),
+        "skill_installed": exists,
+        "skill_current": current,
+        "skill_linked": bool(links),
+    }
+    if links:
+        out["skill_link"] = str(links[0])
+        try:
+            out["skill_link_target"] = str(path.resolve())
+        except OSError:
+            out["skill_link_target"] = None
+    return out
+
+
+def _skill_root(home, target, directory):
+    if target == "agents":
+        return Path.home() / ".agents"
+    if target == "codex":
+        return Path(home)
+    return Path(directory or bridge_env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+
+
+def install_skill(home, target, directory, dry_run, *, uninstall=False, detach_link=False, force=False):
+    from .documentation import refresh
+    from .registry import registered_path
+
+    root = _skill_root(home, target, directory)
+    dest = registered_path(root, "H/skills/{name}/SKILL.md", name="dot-bridge")
+    rows = refresh(root, target, preview=dry_run, remove=uninstall, detach=detach_link, force=force, strict=True)
+    primary = rows["skills/dot-bridge/SKILL.md"]
+    info = skill_status(dest)
+    return dict(
+        target=target,
+        path=str(dest),
+        action=primary["action"],
+        changed=any(r["action"] != "none" for r in rows.values()),
+        dry_run=dry_run,
+        backup=primary["action"] not in ("install", "none"),
+        backup_path=primary["backup_path"],
+        linked=info["skill_linked"],
+        documents=rows,
+        **info,
+    )

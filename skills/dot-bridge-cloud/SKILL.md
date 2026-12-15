@@ -1,0 +1,503 @@
+---
+name: dot-bridge-cloud
+description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
+---
+<!-- bridge-sha256: PinnedSha256=2a72f2abdd98fb9170e4c6ff4380492b48553d1e840c0956109eb1ee37c77a6a -->
+
+# dot-bridge-cloud
+
+Read this index before choosing a tool. Check tools/list and agent_capabilities when offered. Verify profile, route, fallback, credits, model, effort and file roots. Run operator commands on the gateway host. Workers use their own shell.
+- dot-bridge: Client delegation, agent_spawn, waits, results, recovery and close.
+- dot-bridge-operator: Gateway, room messages, projects, recorder, logs, doctor, usage and acceptance.
+- dot-bridge-cloud: Managed workers, slots, keep-alive, env, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
+- dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
+- cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
+
+Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+
+## Managed worker on the gateway host
+
+Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
+Use Dot credits. Check the route and wait for the first turn. Check `inputs_ready` before direct file access.
+
+One managed slot serves each account. A single worker can keep its container for follow-ups.
+A completed batch assignment releases its container. An idle worker can yield to queued work.
+
+Keep-alive traffic cannot reserve a slot. Session expiry, stream heartbeats and container cleanup are separate.
+Poll status without spending a model turn. After close, verify both the archive and the stopped container.
+
+Request writes explicitly. The built-in offline setup has a blank installer and start skill.
+
+Check overrides for added skills and setup. Disabled networking can still leave platform proxy variables.
+Inspect the selected configuration before building a snapshot. A failed fresh lookup can block admission.
+
+## Tailnet on the operator PC
+
+Select a connected managed worker. Use a scoped OAuth file on the operator PC.
+Bad credentials can block spawn. A later join error can leave the turn intact.
+
+Only the operator manages membership. Verify the joined peer before SSH or SCP.
+
+The leading colon selects the worker side. Compare the file digest after each transfer.
+
+```sh
+dot_bridge tailnet status --worker NAME
+dot_bridge tailnet join --worker NAME --tailscale-oauth-file FILE
+dot_bridge tailnet status --worker NAME --live
+dot_bridge tailnet ssh --worker NAME -- hostname
+dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
+dot_bridge tailnet scp --worker NAME -- :/workspace/report.txt report.txt
+dot_bridge tailnet leave --worker NAME --tailscale-oauth-file FILE
+dot_bridge tailnet reap --tailscale-oauth-file FILE --dry-run
+```
+
+Verify removal.
+If leave is unverified, check the node separately before retrying. Review the reap count before deleting anything.
+
+## Command reference
+
+Run on the operator host. Replace sample IDs, folders and filenames before use. Read the selected profile first.
+
+Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
+
+The tables give parser defaults. Runtime policy can override them.
+
+Shared options apply to each command. An inherited option keeps an earlier value when omitted. A question mark means optional input.
+
+The plus sign requires one or more values. An ellipsis takes the remaining arguments. Each group permits one member.
+
+### Shared controls
+
+`Global controls`
+
+```sh
+dot_bridge --help
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `-h --help` | `help Help arity 0, default 'inherited or absent'` | `show this help message and exit` |
+| `--json` | `as_json StoreTrue arity 0, default False` | `Emit JSON output.` |
+| `--profile` | `profile Store arity 1, default None` | `Target cg_profile name or alias.` |
+| `--codex-home` | `codex_home Store arity 1, default None, local path` | `Explicit CODEX_HOME directory (never falls back if missing).` |
+| `--config` | `cg_config Store arity 1, default None, local path` | `Override ~/.cg_profiles.json path.` |
+| `--allow-cross-profile` | `allow_cross_profile StoreTrue arity 0, default False` | `Permit per-call cross-profile access.` |
+| `--allow-direct-refresh` | `allow_direct_refresh StoreTrue arity 0, default False` | `Allow auth.lock direct OAuth refresh.` |
+| `--base-url` | `base_url Store arity 1, default None` | `Override Plane 1 ChatGPT backend-api URL.` |
+| `--asb-url` | `asb_url Store arity 1, default None` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+
+### env
+
+`Direct, agent-free access to a cloud environment: a managed worker's container (--worker) or the Dot's own workspace (--target dot-workspace). Every call is audited locally (env history).`
+
+```sh
+dot_bridge env --help
+```
+
+### env status
+
+`Connection status and phase.`
+
+```sh
+dot_bridge env status --worker NAME
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+
+### env info
+
+`Shell and working directory.`
+
+```sh
+dot_bridge env info --worker NAME
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+
+### env exec
+
+`Run one argv (after --) with no agent.`
+
+```sh
+dot_bridge env exec --worker NAME -- hostname
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--output-bytes-cap` | `output_bytes_cap Store/int arity 1, default None` | `Bytes of stdout/stderr or file data returned (default 65536).` |
+| `--cwd` | `cwd Store arity 1, default None` | `Absolute working directory (worker default /workspace).` |
+| `--timeout-ms` | `timeout_ms Store/int arity 1, default None` | `Command timeout, 1000..600000 (default 60000).` |
+| `argv` | `argv Store arity ..., default None` | `-- COMMAND ARGS...` |
+
+### env read
+
+`Read one file.`
+
+```sh
+dot_bridge env read --worker NAME /workspace/in
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--output-bytes-cap` | `output_bytes_cap Store/int arity 1, default None` | `Bytes of stdout/stderr or file data returned (default 65536).` |
+| `path` | `path Store arity 1, default None, required` | `path` |
+| `--out` | `out Store arity 1, default None, local path` | `Write the bytes to this local file instead of printing.` |
+
+### env write
+
+`Write one file (verified by sha256).`
+
+```sh
+dot_bridge env write --worker NAME /workspace/in --text data
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `path` | `path Store arity 1, default None, required` | `path` |
+| `--from` | `from_file Store arity 1, default None, local path, group 1 required` | `Local file to upload.` |
+| `--text` | `text Store arity 1, default None, group 1 required` | `Text to write (UTF-8).` |
+
+### env ls
+
+`List a directory.`
+
+```sh
+dot_bridge env ls --worker NAME /workspace
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `path` | `path Store arity 1, default None, required` | `path` |
+
+### env push
+
+`Upload a local file (chunked, sha256-verified).`
+
+```sh
+dot_bridge env push --worker NAME input.txt /workspace/in
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `local` | `local Store arity 1, default None, required` | `local` |
+| `remote` | `remote Store arity 1, default None, required` | `remote` |
+
+### env pull
+
+`Download a remote file (chunked, sha256-verified).`
+
+```sh
+dot_bridge env pull --worker NAME /workspace/in output.txt
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `remote` | `remote Store arity 1, default None, required` | `remote` |
+| `local` | `local Store arity 1, default None, required` | `local` |
+| `--force` | `force StoreTrue arity 0, default False` | `Replace an existing local file.` |
+
+### env history
+
+`Recent direct calls from the local audit log.`
+
+```sh
+dot_bridge env history
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--limit` | `limit Store/int arity 1, default 50` | `limit` |
+
+### workers
+
+`Inspect and manage forked Dot workers (backend=dots, worker plane).`
+
+```sh
+dot_bridge workers list
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `workers_action` | `workers_action Store arity 1, default None, required, choices list, probe, gc, close` | `workers action` |
+| `key` | `key Store arity ?, default None` | `close: the worker key, or a key-hash prefix from workers list.` |
+| `--model` | `model Store arity 1, default 'gpt-6.2-sol'` | `probe: requested model.` |
+| `--effort` | `effort Store arity 1, default 'low'` | `probe: requested reasoning effort.` |
+| `--context-window` | `context_window Store/int arity 1, default None` | `probe: requested context window (at least 32000).` |
+| `--older-than` | `older_than Store/float arity 1, default 86400.0` | `gc: idle seconds before archiving.` |
+| `--refresh` | `refresh StoreTrue arity 0, default False` | `list: rescan Dot threads instead of the cache.` |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw thread ids and key hashes.` |
+| `--worker-strategy` | `worker_strategy Append arity 1, default None, choices prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
+
+Use `dot_bridge workers probe` to test a fork. Review idle entries before `dot_bridge workers gc`. Use `dot_bridge workers close KEY` for one worker.
+
+### tailnet
+
+`Opt-in tailnet nodes for managed-container workers (single-use tagged keys, rootless Tailscale SSH as agent, verified teardown). Needs --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.`
+
+```sh
+dot_bridge tailnet --help
+```
+
+### tailnet status
+
+`Safe tailnet fields per worker.`
+
+```sh
+dot_bridge tailnet status --worker NAME --live
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None` | `Only this worker.` |
+| `--live` | `live StoreTrue arity 0, default False` | `Also check the node, this PC's view and a ping.` |
+
+### tailnet join
+
+`Join a managed worker's container.`
+
+```sh
+dot_bridge tailnet join --worker NAME --tailscale-oauth-file FILE
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+
+### tailnet leave
+
+`Remove the node and verify it is gone.`
+
+```sh
+dot_bridge tailnet leave --worker NAME --tailscale-oauth-file FILE
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+
+### tailnet reap
+
+`Delete orphaned tagged devices (offline, not held here).`
+
+```sh
+dot_bridge tailnet reap --tailscale-oauth-file FILE --dry-run
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `Count only.` |
+
+### tailnet ssh
+
+`OpenSSH as agent to the worker's node (-- ARGS).`
+
+```sh
+dot_bridge tailnet ssh --worker NAME -- hostname
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+| `argv` | `argv Store arity ..., default None` | `-- [SSH OPTIONS] [COMMAND]` |
+
+### tailnet scp
+
+`scp with :/remote/path for the node side.`
+
+```sh
+dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+| `argv` | `argv Store arity ..., default None` | `-- SRC DST (remote side as :/path)` |
+
+### cloudenv
+
+`The private Codex Cloud environment config managed workers fork onto (toolchains, a logged-out tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.`
+
+```sh
+dot_bridge cloudenv --help
+```
+
+### cloudenv show
+
+`Local spec, live config and the worker resolution.`
+
+```sh
+dot_bridge cloudenv show
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw config and version ids.` |
+| `--script` | `script StoreTrue arity 0, default False` | `Print the rendered install script only (offline).` |
+| `--start-skill` | `start_skill StoreTrue arity 0, default False` | `Print the start skill only (offline).` |
+
+### cloudenv create
+
+`Create the config once and wait for a ready version.`
+
+```sh
+dot_bridge cloudenv create
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Return before the new version is ready.` |
+| `--timeout` | `timeout Store/float arity 1, default 1800.0` | `Seconds to wait for a ready version.` |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw config and version ids.` |
+
+### cloudenv update
+
+`Draft the current sources and approve them.`
+
+```sh
+dot_bridge cloudenv update
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Return before the new version is ready.` |
+| `--timeout` | `timeout Store/float arity 1, default 1800.0` | `Seconds to wait for a ready version.` |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw config and version ids.` |
+
+### cloudenv build
+
+`Run the install in an onboarding environment and snapshot it.`
+
+```sh
+dot_bridge cloudenv build
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Return before the new version is ready.` |
+| `--timeout` | `timeout Store/float arity 1, default 1800.0` | `Seconds to wait for a ready version.` |
+
+### cloudenv verify
+
+`Check the live config against the sources (exit 1 when not).`
+
+```sh
+dot_bridge cloudenv verify
+```
+
+### cloudenv offline
+
+`The network-disabled config agent_spawn network=false forks onto: show it, or create it once.`
+
+```sh
+dot_bridge cloudenv offline
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--show-ids` | `show_ids StoreTrue arity 0, default False` | `Print raw config and version ids.` |
+| `selection` | `selection Store arity ?, default 'show', choices show, create` | `selection` |
+
+### cloudenv select
+
+`Choose the config workers fork onto.`
+
+```sh
+dot_bridge cloudenv select base
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `selection` | `selection Store arity 1, default None, required` | `A config name, an asenvcfg_ id, base, or default (clear the choice).` |
+
+## Negotiated MCP tools
+
+Use tools/list before calling. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
+
+HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
+
+Credits enable Codex routes. A root bounds workspace reads. Files denote a server result root on HTTP.
+
+Without a result root, HTTP uses inline files. Destructive operations can require separate permission even when listed.
+
+Personal fields require an explicit request where offered. Keep the default redaction for shared output.
+
+### env_exec
+
+`Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.`
+
+`env_exec({"argv": ["hostname"], "worker": "review"})`
+
+Required inputs are `argv`.
+
+Check availability for `argv, cwd, output_bytes_cap, target, timeout_ms, worker`.
+
+### env_read
+
+`Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).`
+
+`env_read({"path": "/workspace/in", "worker": "review"})`
+
+Required inputs are `path`.
+
+Check availability for `output_bytes_cap, path, target, worker`.
+
+### env_status
+
+`Status, phase, shell and working directory of a cloud environment (also target=pc).`
+
+`env_status({"worker": "review"})`
+
+Required inputs are `none`.
+
+Check availability for `target, worker`.
+
+### env_write
+
+`Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.`
+
+`env_write({"path": "/workspace/in", "text": "data", "worker": "review"})`
+
+Required inputs are `path`.
+
+Check availability for `data_base64, path, target, text, worker`.
+
+| Worker dependency | Pinned version |
+| --- | --- |
+| `tailbridge` | `PinnedRef=b91b50123aabc66d5d3cee8f389f3b93fb571560` |
+| `tailbridge-fallback` | `PinnedRef=c8deb01374efc59e34ea66dbe5e7d4c2468f494e` |
+| `go` | `1.27.5` |
+| `rustup` | `1.29.3` |
+| `rust` | `1.100.1` |
+| `rg` | `16.0.0` |
+| `fd` | `10.5.2` |
+| `jq` | `1.8.2` |
+| `yq` | `4.55.1` |
+| `shellcheck` | `0.12.0` |
+| `ninja` | `1.13.2` |
+| `cmake` | `4.5.1` |
+| `soar` | `0.14.2` |
+| `rootbox-image` | `trixie-slim` |

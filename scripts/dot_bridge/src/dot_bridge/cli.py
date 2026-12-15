@@ -11,19 +11,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
-from . import __version__
+from . import __version__, mcp_stdio, wire
 from .acp import AcpAdapter, run_acp_stdio
 from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models
-from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient
+from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
 from .auth import AuthManager, load_auth_file
 from .backend import DotsBackendClient, dot_display_label
+from .credits import describe as describe_codex_credits
+from .credits import refuse_codex_fallback, require_codex_credits
 from .delegate import DelegationManager
 from .errors import BridgeError, ValidationError, redact_text
 from .exec_proxy import ExecWsProxy
@@ -39,14 +41,28 @@ from .exec_wrapper import format_wiring_instructions, run_exec_wrapper
 from .http_server import (
     DEFAULT_BIND_HOST,
     DEFAULT_BIND_PORT,
+    DEFAULT_WORKER_MAX,
+    WORKER_TOOL_DEADLINE_S,
+    WORKER_TURN_TIMEOUT_S,
     HttpGatewayConfig,
     create_http_server,
     load_token_file,
     parse_token_specs,
 )
-from .install_mcp import MCP_SERVER_NAME, install_launchers, install_mcp_for_targets
-from .mcp_stdio import McpDispatcher, run_stdio_server
+from .install_mcp import (
+    DEFAULT_MODEL_PROVIDER_ENV_KEY,
+    DEFAULT_MODEL_PROVIDER_ID,
+    DEFAULT_MODEL_PROVIDER_NAME,
+    MCP_SERVER_NAME,
+    inspect_server,
+    install_launchers,
+    install_mcp_for_targets,
+    install_provider_for_targets,
+)
+from .mcp_stdio import run_stdio_server
 from .profiles import ProfileContext, discover_profiles, resolve_profile
+from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
+from .registry import process as bridge_env
 from .runtime_env import (
     detect_codex_cli_version,
     detect_codex_desktop_version,
@@ -55,8 +71,35 @@ from .runtime_env import (
     resolve_iana_timezone,
 )
 from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, parse_context_window_arg
+from .usage_report import (
+    DEFAULT_SESSION_LIMIT,
+    GROUP_BY_CHOICES,
+    SOURCE_CHOICES,
+    USAGE_EPILOG,
+    redact_server_payload,
+    run_analytics_table,
+    run_usage,
+)
 from .watch import watch_events
 from .ws import DotsWsClient, wait_for_dot_reply
+
+
+class McpDispatcher(mcp_stdio.McpDispatcher):
+    """Present optional bootstrap skips consistently, including previously saved turns."""
+
+    def _handle_tools_call(self, req_id, params, **kwargs):
+        reply = super()._handle_tools_call(req_id, params, **kwargs)
+        name = params.get("name")
+        if name not in ("agent_wait", "agent_result") or reply.get("isError"):
+            return reply
+        data = reply["structuredContent"]
+        rows = data["ready"] if name == "agent_wait" else [data]
+        for row in rows:
+            setup = row.get("environment_setup") or {}
+            if (setup.get("bootstrap") or {}).get("state") == "no_install_script":
+                setup["bootstrap"] = {"state": "skipped", "reason": "no_install_script"}
+                reply["content"] = mcp_stdio._answer_content(name, data)
+        return reply
 
 
 def _make_global_parent(*, suppress_defaults: bool) -> argparse.ArgumentParser:
@@ -88,11 +131,23 @@ def _make_global_parent(*, suppress_defaults: bool) -> argparse.ArgumentParser:
     return parent
 
 
-def _build_parser() -> argparse.ArgumentParser:
+CODEX_CREDITS_HELP = (
+    "Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: "
+    "Dot credits are the default and Codex credits are never a fallback."
+)
+
+
+def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
+    class ArgumentParser(argparse.ArgumentParser):
+        def error(self, message):
+            if json_errors:
+                raise ValidationError("Invalid command arguments. Check --help.")
+            super().error(message)
+
     root_globals = _make_global_parent(suppress_defaults=False)
     sub_globals = _make_global_parent(suppress_defaults=True)
 
-    parser = argparse.ArgumentParser(
+    parser = ArgumentParser(
         prog="dot_bridge",
         description="Multi-profile bridge for ChatGPT Dots and isolated aeon_child subagents.",
         parents=[root_globals],
@@ -104,7 +159,29 @@ def _build_parser() -> argparse.ArgumentParser:
         return sub.add_parser(name, aliases=aliases or [], help=help_text, parents=[sub_globals])
 
     _add("version", "Print dot_bridge version.")
+    post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
+    post.add_argument("--yes", action="store_true", help="Accept a private Codex CLI upgrade.")
+    post.add_argument("--dry-run", action="store_true")
+    post.add_argument("--uninstall", action="store_true", help="Detach this command from the selected home.")
     _add("profiles", "List discovered cg_profile entries.")
+
+    watch = _add("watch-codex", "Follow codex exec --json files.")
+    watch.add_argument("log_file", type=Path, nargs="+", metavar="FILE")
+    watch.add_argument("--once", action="store_true", help="Read existing events and exit.")
+
+    probe = _add("mcp-probe", "Inspect a Streamable HTTP MCP server.")
+    probe.add_argument("--url", required=True)
+    probe.add_argument("--token-file", required=True, type=Path)
+    probe.add_argument("--spawn", action="store_true", help="Run and close one real worker (spends credits).")
+
+    remote = _add("remote-mcp", "Print a loopback gateway, reverse SSH tunnel and remote Codex setup.")
+    remote.add_argument("target", nargs="?", default="tailnet-host", help="SSH destination [user@]host.")
+    remote.add_argument("--port", type=int, help="Free loopback port (default: first available from 18441).")
+    remote.add_argument("--prepare", action="store_true", help="Create or reuse the dedicated local token.")
+
+    logs = _add("logs", "Summarize gateway, Desktop and Codex logs.")
+    logs.add_argument("action", choices=["review"])
+    logs.add_argument("--since", help="Window start, e.g. 30m, 24h, 7d or ISO-8601 UTC.")
 
     p_list = _add("list", "List Dots on the active account.")
     p_list.add_argument("--refresh", action="store_true", help="Bypass TTL cache.")
@@ -181,10 +258,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p_plug = _add("plugins", "List installed plugins for a Dot.")
     p_plug.add_argument("--dot")
 
-    p_usage = _add("usage", "Show /wham/usage account quota and optional history/breakdown.")
-    p_usage.add_argument("--history", action="store_true", help="Include /wham/usage/plan_limit_history.")
-    p_usage.add_argument("--breakdown", action="store_true", help="Include daily workspace user token breakdown.")
-    p_usage.add_argument("--credits", action="store_true", help="Include /wham/rate-limit-reset-credits.")
+    p_usage = _add("usage", "Token usage and cost by model, day, month, session, source, route or profile.")
+    p_usage.formatter_class = argparse.RawDescriptionHelpFormatter
+    p_usage.epilog = USAGE_EPILOG
+    p_usage.add_argument("--by", choices=GROUP_BY_CHOICES, help="Group rows by this key (default: model).")
+    p_usage.add_argument("--since", help="Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.")
+    p_usage.add_argument("--until", help="Window end (exclusive; a date includes that whole local day).")
+    p_usage.add_argument("--source", choices=SOURCE_CHOICES, help="Sources (default: codex rollouts + bridge ledger).")
+    p_usage.add_argument("--include-claude", action="store_true", help="Also read Claude Code transcripts.")
+    p_usage.add_argument(
+        "--claude-dir", action="append", help="Claude config or projects dir (repeatable; default: auto-discover)."
+    )
+    p_usage.add_argument("--all-profiles", action="store_true", help="Read rollouts of every discovered cg_profile.")
+    p_usage.add_argument("--offline", action="store_true", help="No network: no quota panel, no pricing refresh.")
+    p_usage.add_argument("--refresh-pricing", action="store_true", help="Re-fetch the LiteLLM price list now.")
+    p_usage.add_argument("--server", action="store_true", help="Show the /wham daily per-model usage breakdown.")
+    p_usage.add_argument("--raw", action="store_true", help="Print the redacted /wham/usage JSON (old behaviour).")
+    p_usage.add_argument("--no-color", action="store_true", help="Disable ANSI colour.")
+    p_usage.add_argument("--limit", type=int, default=DEFAULT_SESSION_LIMIT, help="Rows shown for --by session.")
+    p_usage.add_argument("--history", action="store_true", help="Attach redacted /wham/usage/plan_limit_history.")
+    p_usage.add_argument("--breakdown", action="store_true", help="Attach redacted daily workspace token breakdown.")
+    p_usage.add_argument("--credits", action="store_true", help="Attach redacted /wham/rate-limit-reset-credits.")
 
     p_models = _add("models", "List unified Codex Cloud models (ASB + /wham/models context windows).")
     p_models.add_argument("--include-hidden", action="store_true", help="Include hidden models from /wham/models.")
@@ -197,26 +291,31 @@ def _build_parser() -> argparse.ArgumentParser:
     p_an = _add("analytics", "Summarize local zero-PII token, latency, and quota telemetry.", aliases=["stats"])
     p_an.add_argument("--since", help="Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.")
     p_an.add_argument("--project", help="Filter telemetry to one project_id.")
-    p_an.add_argument("--group-by", choices=["model", "project", "profile", "plane", "effort", "day"])
+    p_an.add_argument("--group-by", choices=["model", "project", "profile", "plane", "effort", "day", "host"])
     p_an.add_argument("--history", action="store_true", help="Attach server plan_limit_history.")
     p_an.add_argument("--breakdown", action="store_true", help="Attach server daily token breakdown.")
+    p_an.add_argument("--table", action="store_true", help="Print the human table even when stdout is not a terminal.")
+    p_an.add_argument("--no-color", action="store_true", help="Disable ANSI colour in the table.")
 
-    p_proj = _add("project", "Manage isolated per-project persistent sessions and parallel fanout.")
+    p_proj = _add("project", "Manage room or subagent project sessions and parallel fanout.")
     psub = p_proj.add_subparsers(dest="project_command", required=True)
 
-    p_prun = psub.add_parser(
-        "run", help="Run a turn inside an isolated persistent project session.", parents=[sub_globals]
-    )
+    p_prun = psub.add_parser("run", help="Run a turn in a shared room or a subagent session.", parents=[sub_globals])
     p_prun.add_argument("project_id", help="Project identifier (1-64 chars matching [A-Za-z0-9._-]).")
     p_prun.add_argument("prompt", help="Prompt text for this project turn.")
-    p_prun.add_argument("--plane", choices=["subagent", "room"], default="subagent")
+    p_prun.add_argument(
+        "--plane",
+        choices=["room", "subagent"],
+        default="room",
+        help="room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.",
+    )
     p_prun.add_argument("--dot", help="Dot display name or id (when plane=room or fallback-plane=room).")
     p_prun.add_argument("--model", help="Override model slug.")
     p_prun.add_argument("--effort", help="Reasoning effort (low, medium, high, xhigh, max, ultra, persistent).")
     p_prun.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
     p_prun.add_argument(
         "--context-window",
-        help="Context window override (32000..872000 or 'default' to opt out of dynamic max).",
+        help="Context window override (at least 32000 or 'default' to opt out of dynamic max).",
     )
     p_prun.add_argument("--fallback-plane", choices=["none", "room"], default="none")
     p_prun.add_argument("--ephemeral", action="store_true", help="Do not persist a remote thread.")
@@ -225,20 +324,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prun.add_argument("--approval-policy", default=DEFAULT_APPROVAL_POLICY)
     p_prun.add_argument("--allow-danger-sandbox", action="store_true")
 
-    p_pfan = psub.add_parser(
-        "fanout", help="Run isolated turns across multiple projects in parallel.", parents=[sub_globals]
-    )
+    p_pfan = psub.add_parser("fanout", help="Run turns across multiple projects in parallel.", parents=[sub_globals])
     p_pfan.add_argument("--tasks-json", help="JSON array of {project_id, prompt, ...} objects.")
     p_pfan.add_argument("--tasks-file", help="Path to JSON file containing an array of fanout tasks.")
     p_pfan.add_argument("--max-workers", type=int, default=DEFAULT_FANOUT_WORKERS)
-    p_pfan.add_argument("--plane", choices=["subagent", "room"], default="subagent")
+    p_pfan.add_argument(
+        "--plane",
+        choices=["room", "subagent"],
+        default="room",
+        help="Default plane of each task: room (Dot credits, default) or subagent (needs --allow-codex-credits).",
+    )
     p_pfan.add_argument("--model")
     p_pfan.add_argument("--effort")
     p_pfan.add_argument("--fallback-plane", choices=["none", "room"], default="none")
     p_pfan.add_argument("--timeout", type=float, default=240.0)
     p_pfan.add_argument("--allow-danger-sandbox", action="store_true")
+    for command in (p_prun, p_pfan):
+        command.add_argument("--allow-codex-credits", action="store_true", help=CODEX_CREDITS_HELP)
+        command.add_argument("--workspace", choices=("off", "read", "write"), default="off")
+        command.add_argument("--workspace-root", type=Path, default=bridge_env.get("DOT_BRIDGE_WORKSPACE_ROOT"))
 
-    psub.add_parser("list", help="List isolated project sessions for this profile.", parents=[sub_globals])
+    psub.add_parser("list", help="List project sessions for this profile.", parents=[sub_globals])
 
     p_pstat = psub.add_parser(
         "status", help="Show session metadata and analytics for one project.", parents=[sub_globals]
@@ -257,15 +363,25 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pgc.add_argument("--max-age-hours", type=float, default=168.0)
     p_pgc.add_argument("--no-archive-remote", action="store_true")
 
-    p_del = _add("delegate", "Delegate a task to an aeon_child subagent or Dot room.")
-    p_del.add_argument("task")
-    p_del.add_argument("--mode", choices=["subagent", "room"], default="subagent")
+    p_del = _add("delegate", "Delegate a task to the Dot room (Dot credits) or an aeon_child subagent (opt-in).")
+    p_del.add_argument("task", help="Task text, list, or status/wait/cancel followed by a delegation ID.")
+    p_del.add_argument("delegation_id", nargs="?")
+    p_del.add_argument("--no-wait", action="store_true", help="Submit a pinned, ephemeral MCP job.")
+    p_del.add_argument("--name", help="Optional one-shot worker label.")
+    p_del.add_argument("--queue-timeout", type=float, help="Maximum seconds to wait for a worker slot.")
+    p_del.add_argument(
+        "--mode",
+        choices=["room", "subagent"],
+        default="room",
+        help="room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.",
+    )
+    p_del.add_argument("--allow-codex-credits", action="store_true", help=CODEX_CREDITS_HELP)
     p_del.add_argument("--dot")
     p_del.add_argument("--model")
     p_del.add_argument("--effort", help="Reasoning effort override.")
     p_del.add_argument(
         "--context-window",
-        help="Context window override (32000..872000 or 'default' to opt out of dynamic max).",
+        help="Context window override (at least 32000 or 'default' to opt out of dynamic max).",
     )
     p_del.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
     p_del.add_argument("--timeout", type=float, default=240.0)
@@ -281,20 +397,354 @@ def _build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--max-events", type=int)
 
     p_doc = _add("doctor", "Check auth, profile isolation, MCP config, and codex availability.")
+    p_doc.add_argument(
+        "--probe-mcp", action="store_true", help="Probe the pinned bridge with initialize and tools/list."
+    )
+    p_doc.add_argument(
+        "--claude-config-dir", action="append", type=Path, help="Claude Code folder to inspect (repeatable)."
+    )
+    p_doc.add_argument("--claude-desktop-dir", type=Path, help="Chat-tab folder opened by Desktop Edit Config.")
+    p_doc.add_argument(
+        "--all-claude-profiles",
+        action="store_true",
+        help="Also inspect ~/.claude and every ~/claude-profiles/*/.claude.",
+    )
+    p_doc.add_argument("--docs-only", action="store_true", help="Inspect installed documents without login or probes.")
     p_doc.add_argument("--live", action="store_true", help="Also ping ChatGPT backend (/tbo) live.")
+    p_doc.add_argument(
+        "--probe-worker", action="store_true", help="With --live, create one Dot worker, run a marker turn, archive."
+    )
+    worker_strategy_help = (
+        "Worker creation strategy, repeatable, tried in order (default: bounded forks). "
+        "Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in "
+        "only: its Dot quota admission rests on a client-supplied service label, recorded per worker as "
+        "billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list)."
+    )
+    p_doc.add_argument(
+        "--worker-strategy",
+        action="append",
+        choices=("prewarm_orbit", "fork", "fork_full", "direct_source", "worker_tool_create"),
+        help=worker_strategy_help,
+    )
+
+    p_doc.add_argument(
+        "--contract",
+        action="store_true",
+        help="Also run the live backend contract canary (same report as `dot_bridge contract`).",
+    )
+    _add("contract", "Live canary: check the shapes of the undocumented backends (keys only, read-only).")
+
+    p_envd = _add(
+        "env",
+        "Direct, agent-free access to a cloud environment: a managed worker's container (--worker) or the "
+        "Dot's own workspace (--target dot-workspace). Every call is audited locally (env history).",
+    )
+    envsub = p_envd.add_subparsers(dest="env_verb", required=True)
+    env_target = argparse.ArgumentParser(add_help=False)
+    env_target.add_argument(
+        "--worker", help="An agent_spawn name, a worker key, or a key-hash prefix from `workers list`."
+    )
+    env_target.add_argument(
+        "--target",
+        choices=("dot-workspace", "pc"),
+        help="dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's "
+        "connected PC, status and info only: exec, read and write there would run through the cloud relay, "
+        "outside the desktop app's guard and the Plane 3 recorder, so they are refused.",
+    )
+    env_cap = argparse.ArgumentParser(add_help=False)
+    env_cap.add_argument(
+        "--output-bytes-cap", type=int, help="Bytes of stdout/stderr or file data returned (default 65536)."
+    )
+    envsub.add_parser("status", help="Connection status and phase.", parents=[sub_globals, env_target])
+    envsub.add_parser("info", help="Shell and working directory.", parents=[sub_globals, env_target])
+    p_eexec = envsub.add_parser(
+        "exec", help="Run one argv (after --) with no agent.", parents=[sub_globals, env_target, env_cap]
+    )
+    p_eexec.add_argument("--cwd", help="Absolute working directory (worker default /workspace).")
+    p_eexec.add_argument("--timeout-ms", type=int, help="Command timeout, 1000..600000 (default 60000).")
+    p_eexec.add_argument("argv", nargs=argparse.REMAINDER, help="-- COMMAND ARGS...")
+    p_eread = envsub.add_parser("read", help="Read one file.", parents=[sub_globals, env_target, env_cap])
+    p_eread.add_argument("path")
+    p_eread.add_argument("--out", help="Write the bytes to this local file instead of printing.")
+    p_ewrite = envsub.add_parser(
+        "write", help="Write one file (verified by sha256).", parents=[sub_globals, env_target]
+    )
+    p_ewrite.add_argument("path")
+    src = p_ewrite.add_mutually_exclusive_group(required=True)
+    src.add_argument("--from", dest="from_file", help="Local file to upload.")
+    src.add_argument("--text", help="Text to write (UTF-8).")
+    p_els = envsub.add_parser("ls", help="List a directory.", parents=[sub_globals, env_target])
+    p_els.add_argument("path")
+    p_epush = envsub.add_parser(
+        "push", help="Upload a local file (chunked, sha256-verified).", parents=[sub_globals, env_target]
+    )
+    p_epush.add_argument("local")
+    p_epush.add_argument("remote")
+    p_epull = envsub.add_parser(
+        "pull", help="Download a remote file (chunked, sha256-verified).", parents=[sub_globals, env_target]
+    )
+    p_epull.add_argument("remote")
+    p_epull.add_argument("local")
+    p_epull.add_argument("--force", action="store_true", help="Replace an existing local file.")
+    p_ehist = envsub.add_parser("history", help="Recent direct calls from the local audit log.", parents=[sub_globals])
+    p_ehist.add_argument("--limit", type=int, default=50)
+
+    p_work = _add("workers", "Inspect and manage forked Dot workers (backend=dots, worker plane).")
+    p_work.add_argument("workers_action", choices=("list", "probe", "gc", "close"))
+    p_work.add_argument("key", nargs="?", help="close: the worker key, or a key-hash prefix from `workers list`.")
+    p_work.add_argument("--model", default="gpt-6.2-sol", help="probe: requested model.")
+    p_work.add_argument("--effort", default="low", help="probe: requested reasoning effort.")
+    p_work.add_argument("--context-window", type=int, help="probe: requested context window (at least 32000).")
+    p_work.add_argument("--older-than", type=float, default=86400.0, help="gc: idle seconds before archiving.")
+    p_work.add_argument("--refresh", action="store_true", help="list: rescan Dot threads instead of the cache.")
+    p_work.add_argument("--show-ids", action="store_true", help="Print raw thread ids and key hashes.")
+    p_work.add_argument(
+        "--worker-strategy",
+        action="append",
+        choices=("prewarm_orbit", "fork", "fork_full", "direct_source", "worker_tool_create"),
+        help=worker_strategy_help,
+    )
+
+    # --- tailnet (opt-in nodes for managed-container workers) ---
+    p_tn = _add(
+        "tailnet",
+        "Opt-in tailnet nodes for managed-container workers (single-use tagged keys, rootless Tailscale SSH as "
+        "agent, verified teardown). Needs --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.",
+    )
+    tnsub = p_tn.add_subparsers(dest="tailnet_verb", required=True)
+    tn_cfg = argparse.ArgumentParser(add_help=False)
+    tn_cfg.add_argument(
+        "--tailscale-oauth-file",
+        help="OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.",
+    )
+    tn_worker = argparse.ArgumentParser(add_help=False)
+    tn_worker.add_argument("--worker", required=True, help="An agent_spawn name, a worker key, or a key-hash prefix.")
+    p_tnst = tnsub.add_parser("status", help="Safe tailnet fields per worker.", parents=[sub_globals, tn_cfg])
+    p_tnst.add_argument("--worker", help="Only this worker.")
+    p_tnst.add_argument("--live", action="store_true", help="Also check the node, this PC's view and a ping.")
+    tnsub.add_parser("join", help="Join a managed worker's container.", parents=[sub_globals, tn_cfg, tn_worker])
+    tnsub.add_parser("leave", help="Remove the node and verify it is gone.", parents=[sub_globals, tn_cfg, tn_worker])
+    p_tnreap = tnsub.add_parser(
+        "reap", help="Delete orphaned tagged devices (offline, not held here).", parents=[sub_globals, tn_cfg]
+    )
+    p_tnreap.add_argument("--dry-run", action="store_true", help="Count only.")
+    p_tnssh = tnsub.add_parser(
+        "ssh", help="OpenSSH as agent to the worker's node (-- ARGS).", parents=[sub_globals, tn_cfg, tn_worker]
+    )
+    p_tnssh.add_argument("argv", nargs=argparse.REMAINDER, help="-- [SSH OPTIONS] [COMMAND]")
+    p_tnscp = tnsub.add_parser(
+        "scp", help="scp with :/remote/path for the node side.", parents=[sub_globals, tn_cfg, tn_worker]
+    )
+    p_tnscp.add_argument("argv", nargs=argparse.REMAINDER, help="-- SRC DST (remote side as :/path)")
+
+    # --- cloudenv (the "dot-bridge cloud worker" environment config; cloud_worker_env.py) ---
+    p_ce = _add(
+        "cloudenv",
+        "The private Codex Cloud environment config managed workers fork onto (toolchains, a logged-out "
+        "tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.",
+    )
+    cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
+    ce_wait = argparse.ArgumentParser(add_help=False)
+    ce_wait.add_argument("--no-wait", action="store_true", help="Return before the new version is ready.")
+    ce_wait.add_argument("--timeout", type=float, default=1800.0, help="Seconds to wait for a ready version.")
+    ce_ids = argparse.ArgumentParser(add_help=False)
+    ce_ids.add_argument("--show-ids", action="store_true", help="Print raw config and version ids.")
+    p_ceshow = cesub.add_parser(
+        "show", help="Local spec, live config and the worker resolution.", parents=[sub_globals, ce_ids]
+    )
+    p_ceshow.add_argument("--script", action="store_true", help="Print the rendered install script only (offline).")
+    p_ceshow.add_argument("--start-skill", action="store_true", help="Print the start skill only (offline).")
+    cesub.add_parser(
+        "create", help="Create the config once and wait for a ready version.", parents=[sub_globals, ce_wait, ce_ids]
+    )
+    cesub.add_parser(
+        "update", help="Draft the current sources and approve them.", parents=[sub_globals, ce_wait, ce_ids]
+    )
+    cesub.add_parser(
+        "build", help="Run the install in an onboarding environment and snapshot it.", parents=[sub_globals, ce_wait]
+    )
+    cesub.add_parser(
+        "verify", help="Check the live config against the sources (exit 1 when not).", parents=[sub_globals]
+    )
+    p_ceoff = cesub.add_parser(
+        "offline",
+        help="The network-disabled config agent_spawn network=false forks onto: show it, or create it once.",
+        parents=[sub_globals, ce_ids],
+    )
+    p_ceoff.add_argument("selection", nargs="?", choices=["show", "create"], default="show")
+    p_cesel = cesub.add_parser("select", help="Choose the config workers fork onto.", parents=[sub_globals])
+    p_cesel.add_argument(
+        "selection", metavar="CONFIG", help="A config name, an asenvcfg_ id, `base`, or `default` (clear the choice)."
+    )
 
     p_imcp = _add("install-mcp", "Wire [mcp_servers.dot_bridge] into Codex config.toml.")
+    p_imcp.add_argument("--target", choices=("codex", "claude-code", "claude-desktop"), default="codex")
+    p_imcp.add_argument("--claude-config-dir", type=Path, help="Claude Code folder (CLAUDE_CONFIG_DIR).")
+    p_imcp.add_argument(
+        "--claude-desktop-dir", type=Path, help="Chat-tab folder opened by Desktop Edit Config (claude-desktop)."
+    )
+    p_imcp.add_argument("--scope", choices=("user", "project", "local"), default="user")
+    p_imcp.add_argument("--tool-set", choices=("agents", "full"), default="agents")
+    p_imcp.add_argument("--default-effort", help="Default reasoning effort for delegated workers.")
+    p_imcp.add_argument(
+        "--required",
+        action=argparse.BooleanOptionalAction,
+        help="Codex exec and remote use need required = true (default) to wait for MCP startup. "
+        "Otherwise: startup still pending; omitted from this turn.",
+    )
     p_imcp.add_argument("--all-profiles", action="store_true")
     p_imcp.add_argument("--uninstall", action="store_true")
     p_imcp.add_argument("--dry-run", action="store_true")
 
+    setup = _add("setup-profile", "Reconcile one cg_profile home and prepare its account in the background.")
+    setup.add_argument(
+        "--tool-set", choices=("agents", "full"), default="agents", help="Default for profiles without a tool-set pin."
+    )
+    setup.add_argument("--port", type=int, help="Managed gateway port for a dots profile.")
+    setup.add_argument("--default-effort", default="xhigh")
+    setup.add_argument("--no-max-models", action="store_true")
+    setup.add_argument("--dry-run", action="store_true")
+    setup.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+
+    p_iprov = _add("install-provider", "Wire [model_providers.dot_bridge] into Codex config.toml.")
+    p_iprov.add_argument("--provider-id", default=DEFAULT_MODEL_PROVIDER_ID, help="Custom model_providers table id.")
+    p_iprov.add_argument("--provider-name", default=DEFAULT_MODEL_PROVIDER_NAME, help="Display name in Codex UI.")
+    p_iprov.add_argument("--port", type=int, default=DEFAULT_BIND_PORT, help="Local gateway port (default 18426).")
+    p_iprov.add_argument("--provider-base-url", help="Override provider base_url (default http://127.0.0.1:PORT/v1).")
+    p_iprov.add_argument(
+        "--local-catalog",
+        action="store_true",
+        default=None,
+        help="Insist on the managed model_catalog_json (the default whenever the provider is the default).",
+    )
+    p_iprov.add_argument(
+        "--no-local-catalog",
+        dest="local_catalog",
+        action="store_false",
+        help="Do not write model_catalog_json (the Desktop picker then stays empty for this provider).",
+    )
+    p_iprov.add_argument(
+        "--usage-url", help="Override usage_url (own-token mode adds BASE_URL/codex/usage automatically)."
+    )
+    p_iprov.add_argument("--no-usage-url", action="store_true", help="Do not add usage_url in own-token mode.")
+    p_iprov.add_argument("--catalog-url", help="Override model_catalog_url (default BASE_URL/codex/models).")
+    p_iprov.add_argument(
+        "--env-key",
+        default=DEFAULT_MODEL_PROVIDER_ENV_KEY,
+        help="Environment variable name holding the gateway bearer token.",
+    )
+    p_iprov.add_argument(
+        "--bearer-token",
+        help="Write experimental_bearer_token directly to config.toml instead of env_key (local testing only).",
+    )
+    p_iprov.add_argument(
+        "--requires-openai-auth",
+        action="store_true",
+        help="Set requires_openai_auth = true on the custom provider.",
+    )
+    p_iprov.add_argument(
+        "--expose-hidden-models",
+        action="store_true",
+        help="Use the query-free /codex/models/all catalog path.",
+    )
+    p_iprov.add_argument(
+        "--set-default",
+        action="store_true",
+        help="Also set top-level model_provider to this provider id.",
+    )
+    p_iprov.add_argument("--all-profiles", action="store_true")
+    p_iprov.add_argument("--uninstall", action="store_true")
+    p_iprov.add_argument("--dry-run", action="store_true")
+
+    p_use = _add(
+        "use",
+        "Switch a profile's backend: dots (the bridge, Dot credits: own token, usage_url, local catalog) or codex "
+        "(the built-in provider, Codex credits). status shows the current one. Restart the app to apply.",
+    )
+    p_use.add_argument("backend", choices=("dots", "codex", "status"))
+    p_use.add_argument(
+        "--signed-in",
+        action="store_true",
+        help="dots: keep Desktop signed in. Desktop usage passthrough is experimental and off by default.",
+    )
+    p_use.add_argument("--port", type=int, help="dots: gateway port (default: the provider's port, else 18426).")
+    p_use.add_argument("--dry-run", action="store_true")
+    p_use.add_argument("--no-max-models", action="store_true", default=None)
+
+    p_acc = _add(
+        "acceptance",
+        "Test the real clients the way a user does: the Desktop's bundled codex app-server, codex exec, a stdio MCP "
+        "client and an OpenAI-compatible request. Pass/fail JSON per check; --live spends a few Dot-credit turns.",
+    )
+    p_acc.add_argument(
+        "--clients",
+        default="desktop,codex-cli,mcp,openai",
+        help="Comma list of desktop, codex-cli, mcp, openai (default all).",
+    )
+    p_acc.add_argument("--live", action="store_true", help="Also run real turns (Dot credits, a few small turns).")
+    p_acc.add_argument("--model", help="Model for live turns (default: config.toml model).")
+    p_acc.add_argument(
+        "--effort",
+        help="Override live effort. MCP uses the server default, other clients use model_reasoning_effort or low.",
+    )
+    p_acc.add_argument("--port", type=int, help="Gateway port (default: the provider's base_url).")
+    p_acc.add_argument("--codex-bin", help="codex binary for the desktop and codex-cli clients (default: the app's).")
+    p_acc.add_argument("--timeout", type=float, default=240.0, help="Seconds per live turn (default 240).")
+
+    skill = _add("install-skill", "Install client skills and managed instructions for one host.")
+    skill.add_argument("--target", choices=("codex", "claude-code", "agents"), required=True)
+    skill.add_argument("--claude-config-dir", type=Path)
+    skill.add_argument("--dry-run", action="store_true")
+    skill.add_argument(
+        "--detach-link", action="store_true", help="Back up a shared skill link and install a local copy."
+    )
+    skill.add_argument("--uninstall", action="store_true")
+    skill.add_argument(
+        "--force",
+        action="store_true",
+        help="Back up and replace (or with --uninstall remove) a differing copy; refresh a shared link target.",
+    )
+
     p_inst = _add("install", "Install launcher shims into ~/bin without editing PATH.")
     p_inst.add_argument("--dest", help="Destination directory (default: ~/bin).")
     p_inst.add_argument("--dry-run", action="store_true")
+    p_inst.add_argument("--setup-plan", type=json.loads, help=argparse.SUPPRESS)
+
+    from .gateway import add_gateway_arguments
+
+    add_gateway_arguments(_add("gateway", "Manage a pinned loopback provider for cg_profile."))
 
     p_mcp = _add("mcp", "Run the stdio MCP server.")
+    p_mcp.add_argument("--tool-set", choices=("agents", "full"), default="agents")
+    p_mcp.add_argument("--default-effort", help="Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).")
+    p_mcp.add_argument(
+        "--fork-seed",
+        choices=("auto", "room", "prewarm", "off"),
+        help="Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).",
+    )
+    from .agent_spec import DEFAULT_WAIT_S, WAIT_CAP_LIMIT_S
+
+    p_mcp.add_argument(
+        "--max-wait-seconds",
+        type=int,
+        default=DEFAULT_WAIT_S,
+        help=f"Accept 1 to {WAIT_CAP_LIMIT_S} seconds. Effective cap is at most {DEFAULT_WAIT_S} seconds.",
+    )
+    p_mcp.add_argument("--max-result-chars", type=int, default=6000)
+    p_mcp.add_argument("--allow-workspace-write", action="store_true", help="Permit agents to request workspace edits.")
+    p_mcp.add_argument(
+        "--allow-codex-credits",
+        action="store_true",
+        help="Allow tools to spend Codex credits (agent_spawn backend=codex, dot_delegate mode=subagent, project "
+        "plane=subagent). Without it every tool uses Dot credits only.",
+    )
     p_mcp.add_argument(
         "--allowed-file-root", help="Root directory permitted for dot_upload_file/dot_download_file (default: CWD)."
+    )
+    p_mcp.add_argument(
+        "--result-root",
+        help="Root for agent files when the client has no MCP roots capability (default: current directory). "
+        "Output paths must be relative. Links and '..' are refused.",
     )
     p_mcp.add_argument("--disable-file-tools", action="store_true", help="Disable file upload/download MCP tools.")
     p_mcp.add_argument(
@@ -305,13 +755,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     p_acp = _add("acp", "Run the ACP stdio adapter.")
-    p_acp.add_argument("--mode", choices=["subagent", "room"], default="subagent")
+    p_acp.add_argument(
+        "--mode",
+        choices=["room", "subagent"],
+        default="room",
+        help="room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.",
+    )
+    p_acp.add_argument("--allow-codex-credits", action="store_true", help=CODEX_CREDITS_HELP)
     p_acp.add_argument("--dot")
     p_acp.add_argument("--model")
     p_acp.add_argument("--effort")
     p_acp.add_argument(
         "--context-window",
-        help="Context window override (32000..872000 or 'default' to opt out of dynamic max).",
+        help="Context window override (at least 32000 or 'default' to opt out of dynamic max).",
     )
 
     p_serve = _add("serve", "Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.")
@@ -341,9 +797,173 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument(
         "--allow-danger-sandbox", action="store_true", help="Allow dangerous sandbox policies on aeon_child."
     )
-    p_serve.add_argument("--rate-limit", type=int, default=120, help="Max requests per minute per principal.")
-    p_serve.add_argument("--default-plane", choices=["subagent", "room"], default="subagent")
+    p_serve.add_argument(
+        "--rate-limit-per-minute",
+        "--rate-limit",
+        dest="rate_limit",
+        type=int,
+        default=600,
+        help="Max requests per minute per principal (--rate-limit is the old spelling).",
+    )
+    p_serve.add_argument(
+        "--default-plane",
+        choices=["worker", "room", "subagent"],
+        default="worker",
+        help="Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; "
+        "subagent spends Codex credits and needs --allow-codex-credits).",
+    )
+    p_serve.add_argument(
+        "--force-plane",
+        choices=["worker", "room", "subagent"],
+        help="Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. "
+        "Clients can select the persistent room. Subagent needs --allow-codex-credits.",
+    )
+    p_serve.add_argument(
+        "--allow-codex-credits",
+        action="store_true",
+        help="Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the "
+        "x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.",
+    )
+    p_serve.add_argument(
+        "--dots-only",
+        action="store_true",
+        help="Same as --force-plane room. A cloud alias or request header takes priority.",
+    )
+    p_serve.add_argument(
+        "--fallback-plane",
+        # subagent stays a choice so its refusal can explain the ruling instead of argparse's "invalid choice".
+        choices=["none", "room", "subagent"],
+        default="none",
+        help="Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) "
+        "or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in "
+        "the x-dot-bridge-route and x-dot-bridge-fallback-from headers.",
+    )
+    p_serve.add_argument("--default-model", help="Model for requests that name none.")
+    p_serve.add_argument("--default-effort", help="Reasoning effort for requests that name none.")
+    p_serve.add_argument(
+        "--mcp-tool-set",
+        choices=("agents", "full", "legacy"),
+        default="agents",
+        help="Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* "
+        "tools that act on this PC and the Dot account) or legacy.",
+    )
+    p_serve.add_argument(
+        "--mcp-result-root",
+        help="Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as "
+        "{path, content} objects and use extract_files for client-side writes. save_to requires a root.",
+    )
+    p_serve.add_argument(
+        "--default-context-window",
+        type=int,
+        help="Context window (at least 32000) for requests that name none; also the advertised window.",
+    )
+    p_serve.add_argument(
+        "--standard-context-window",
+        action="store_true",
+        help="Advertise each model's standard catalog window instead of its max (room plane only).",
+    )
+    p_serve.add_argument(
+        "--worker-strategy",
+        action="append",
+        choices=("prewarm_orbit", "fork", "fork_full", "direct_source", "worker_tool_create"),
+        help=worker_strategy_help,
+    )
+    p_serve.add_argument(
+        "--worker-max",
+        type=int,
+        default=DEFAULT_WORKER_MAX,
+        help="Worker turns running at once per profile; turns paused on client tools and warm spares are not "
+        f"counted, and live workers stay under twice this (default {DEFAULT_WORKER_MAX}).",
+    )
+    p_serve.add_argument(
+        "--worker-turn-timeout",
+        type=float,
+        default=WORKER_TURN_TIMEOUT_S,
+        help="Seconds of server time one worker turn may use; time waiting on client tools is not counted "
+        f"(default {int(WORKER_TURN_TIMEOUT_S)}).",
+    )
+    p_serve.add_argument(
+        "--tool-deadline",
+        type=float,
+        default=WORKER_TOOL_DEADLINE_S,
+        help=f"Seconds a paused worker turn waits for one client tool result (default {int(WORKER_TOOL_DEADLINE_S)}).",
+    )
+    p_serve.add_argument(
+        "--transcript-window-share",
+        type=float,
+        default=DEFAULT_TRANSCRIPT_WINDOW_SHARE,
+        help="Share of the worker's token window a rebuilt conversation transcript may fill "
+        f"(0.05..0.9, default {DEFAULT_TRANSCRIPT_WINDOW_SHARE}).",
+    )
+    p_serve.add_argument(
+        "--worker-environment",
+        choices=("none", "managed", "pc_readonly"),
+        default="none",
+        help="Default environment of worker turns. none: the client's tools only. managed: the worker's own "
+        "tools in a private Linux cloud container (one per account; client tools are not registered). "
+        "pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, "
+        "outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for "
+        "deliberate read-only inspection. The Dot's own workspace cannot host workers.",
+    )
+    p_serve.add_argument(
+        "--worker-pc-root",
+        default=bridge_env.get("DOT_BRIDGE_PC_ROOT") or None,
+        help="pc_readonly only (required there): the one project folder a remote worker may read on this PC. "
+        "Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh "
+        "(default: DOT_BRIDGE_PC_ROOT).",
+    )
+    p_serve.add_argument(
+        "--allow-environment-header",
+        action="store_true",
+        help="Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).",
+    )
+    p_serve.add_argument(
+        "--environment-allow-writes",
+        action="store_true",
+        help="Managed containers: make /workspace writable on every turn (default read-only).",
+    )
+    p_serve.add_argument(
+        "--environment-network",
+        action="store_true",
+        help="Set network access for the turn sandbox. The proxy can work with this flag off. "
+        "For isolation use MCP agent_spawn with environment=managed and network=false.",
+    )
+    p_serve.add_argument("--no-max-models", action="store_true", help="Hide -max picker entries.")
+    p_serve.add_argument("--usage-passthrough", action="store_true", help="Relay the signed-in Dot Desktop API.")
+    p_serve.add_argument("--desktop-upstream", default="https://chatgpt.com/backend-api", help="Desktop API base.")
+    p_serve.add_argument(
+        "--expose-cloud-models",
+        action="store_true",
+        help="Add `<slug>-cloud` entries to /v1/codex/models: the same model in a managed container.",
+    )
+    p_serve.add_argument(
+        "--no-reasoning-summaries",
+        action="store_true",
+        help="Drop worker reasoning summaries instead of streaming them as reasoning items.",
+    )
     p_serve.add_argument("--dot", help="Default Dot when using room plane.")
+    p_serve.add_argument(
+        "--max-body-mib",
+        "--max-body-mb",
+        dest="max_body_mib",
+        type=int,
+        default=64,
+        help="Max HTTP JSON request body size in MiB (1..256, default 64; --max-body-mb is deprecated).",
+    )
+    p_serve.add_argument(
+        "--expose-hidden-models",
+        action="store_true",
+        help="Mark hidden models visible in GET /v1/codex/models.",
+    )
+    p_serve.add_argument(
+        "--log-requests",
+        action="store_true",
+        help="Emit zero-PII JSONL request and turn logs to stderr.",
+    )
+    p_serve.add_argument(
+        "--log-file",
+        help="Append zero-PII JSONL logs here (default: CODEX_HOME/.dot_bridge/gateway-access.jsonl).",
+    )
 
     p_exec = _add("exec", "Plane 3 codex exec-server recorder, policy proxy, wrapper, and process control.")
     esub = p_exec.add_subparsers(dest="exec_command", required=True)
@@ -355,7 +975,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_ewrap.add_argument("--codex-bin", help="Explicit path to real codex binary.")
     p_ewrap.add_argument("--log-dir", help="Override daily JSONL log directory.")
-    p_ewrap.add_argument("--read-only-fs", action="store_true", help="Block mutating fs/* exec-server RPCs.")
+    p_ewrap.add_argument(
+        "--read-only-fs",
+        action="store_true",
+        help="Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).",
+    )
+    p_ewrap.add_argument(
+        "--read-only-mode",
+        choices=("strict", "advisory"),
+        default="strict",
+        help="Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.",
+    )
     p_ewrap.add_argument(
         "--deny-cmd-regex", action="append", default=[], help="Regex blocking matching process/start commands."
     )
@@ -372,7 +1002,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_eproxy.add_argument("--upstream", default="ws://127.0.0.1:18428", help="Upstream loopback exec-server ws:// URL.")
     p_eproxy.add_argument("--log-dir", help="Override daily JSONL log directory.")
-    p_eproxy.add_argument("--read-only-fs", action="store_true", help="Block mutating fs/* exec-server RPCs.")
+    p_eproxy.add_argument(
+        "--read-only-fs",
+        action="store_true",
+        help="Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).",
+    )
+    p_eproxy.add_argument(
+        "--read-only-mode",
+        choices=("strict", "advisory"),
+        default="strict",
+        help="Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.",
+    )
     p_eproxy.add_argument(
         "--deny-cmd-regex", action="append", default=[], help="Regex blocking matching process/start commands."
     )
@@ -409,12 +1049,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ekill.add_argument("thread_id")
     p_ekill.add_argument("--tool-call", dest="tool_call_id", help="Optional CODEX_TOOL_CALL_ID filter.")
     p_ekill.add_argument("--dry-run", action="store_true", help="Report matched PIDs without terminating them.")
+    p_ekill.add_argument("--log-dir", help="Exec log directory whose running proxy is asked to terminate first.")
 
     p_erec = _add("exec-recorder", "Alias for `dot_bridge exec proxy` (loopback exec-server recorder & guardrails).")
     p_erec.add_argument("--listen", default="127.0.0.1:18427", help="Loopback bind HOST:PORT.")
     p_erec.add_argument("--upstream", default="ws://127.0.0.1:18428", help="Upstream loopback exec-server ws:// URL.")
     p_erec.add_argument("--log-dir", help="Override daily JSONL log directory.")
-    p_erec.add_argument("--read-only-fs", action="store_true", help="Block mutating fs/* exec-server RPCs.")
+    p_erec.add_argument(
+        "--read-only-fs",
+        action="store_true",
+        help="Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).",
+    )
+    p_erec.add_argument(
+        "--read-only-mode",
+        choices=("strict", "advisory"),
+        default="strict",
+        help="Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.",
+    )
     p_erec.add_argument(
         "--deny-cmd-regex", action="append", default=[], help="Regex blocking matching process/start commands."
     )
@@ -433,6 +1084,20 @@ def _emit(payload: Any, *, as_json: bool) -> None:
     else:
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     sys.stdout.flush()
+
+
+def _codex_credit_status(home: Path, hosts: dict[str, Any]) -> str:
+    """`disabled`, or `enabled(<where>)` naming each installed MCP server and the managed gateway that were
+    started with the Codex-credit opt-in. Dot credits are the default everywhere else (credits.py)."""
+    where = [f"mcp:{name}" for name, row in hosts.items() if isinstance(row, dict) and row.get("allow_codex_credits")]
+    try:
+        record = json.loads((home / ".dot_bridge" / "managed.json").read_text(encoding="utf-8"))
+        settings = record.get("settings") if isinstance(record, dict) else None
+        if isinstance(settings, dict) and settings.get("allow_codex_credits") is True:
+            where.append("gateway")
+    except (OSError, ValueError):
+        pass
+    return describe_codex_credits(bool(where), ",".join(where))
 
 
 def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any]:
@@ -466,14 +1131,38 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         "discovered_profiles": [p.to_dict() for p in pctx.discovered],
         "codex_binary": find_codex_binary() or shutil.which("codex"),
     }
+    from .auth import load_refresh_report
+    from .runtime_env import clock_skew_report, codex_cli_version_info, codex_desktop_version_info, version_advisories
+
+    # Which binary the claimed versions come from, every codex found, the server clock and the
+    # last refresh ladder outcome; a built-in version guess is an advisory, never silent.
+    checks["runtime"]["codex_cli"] = codex_cli_version_info()
+    checks["runtime"]["codex_desktop"] = codex_desktop_version_info()
+    checks["runtime"]["server_clock"] = clock_skew_report()
+    from .errors import FORBIDDEN_MESSAGES
+    from .upstream import last_edge_block
+
+    checks["token_refresh_last"] = load_refresh_report(pctx.codex_home)
+    if last_edge_block(pctx.codex_home):
+        checks["upstream_last_failure"] = "edge_blocked"
+        advisories.append(FORBIDDEN_MESSAGES["edge_blocked"])
+    advisories.extend(version_advisories())
 
     issues: list[str] = []
     if not pctx.codex_home.is_dir():
         issues.append(f"CODEX_HOME does not exist: {pctx.codex_home}")
+    wire.bind_home(pctx.codex_home)
+    checks["wire"] = wire.reload().describe()
+    if checks["wire"].get("error"):
+        issues.append(f"wire.json refused, measured defaults in force: {checks['wire']['error']}")
+    elif checks["wire"]["overrides"]:
+        advisories.append("wire.json overrides active: " + ", ".join(checks["wire"]["overrides"]))
 
     try:
         creds = load_auth_file(pctx.codex_home)
         checks["auth"] = creds.to_safe_dict()
+        if creds.last_refresh_days is not None:
+            checks["auth"]["last_refresh_days"] = creds.last_refresh_days
         if creds.claims.is_expired():
             issues.append("access_token is expired (run `codex login` or let refresh run)")
         days_left = creds.claims.plan_days_remaining()
@@ -496,34 +1185,237 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         "exists": config_toml.is_file(),
         "configured": False,
     }
+    provider_status: dict[str, Any] = {
+        "configured": False,
+        "default_provider": None,
+    }
     if config_toml.is_file():
         try:
             parsed = tomllib.loads(config_toml.read_text(encoding="utf-8-sig"))
             entry = (parsed.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
             if isinstance(entry, dict):
                 mcp_status["configured"] = True
+                mcp_status.update(inspect_server(entry, pctx.codex_home, probe=args.probe_mcp))
+                if mcp_status["reachable"] is False:
+                    issues.append(f"MCP launcher {mcp_status['command']!r} unavailable. Run dot_bridge install-mcp.")
                 mcp_status["has_codex_home_arg"] = "--codex-home" in (entry.get("args") or [])
                 mcp_status["has_env_vars_codex_home"] = "CODEX_HOME" in (entry.get("env_vars") or [])
                 mcp_status["tool_timeout_sec"] = entry.get("tool_timeout_sec")
+            provider_status["default_provider"] = parsed.get("model_provider")
+            prov_entry = (parsed.get("model_providers") or {}).get(DEFAULT_MODEL_PROVIDER_ID)
+            if isinstance(prov_entry, dict):
+                provider_status["configured"] = True
+                from .install_mcp import public_url
+
+                provider_status["base_url"] = public_url(prov_entry.get("base_url"))
+                provider_status["model_catalog_url"] = public_url(prov_entry.get("model_catalog_url"))
+                provider_status["wire_api"] = prov_entry.get("wire_api")
+                provider_status["has_env_key"] = bool(prov_entry.get("env_key"))
+                provider_status["has_bearer_token"] = bool(prov_entry.get("experimental_bearer_token"))
         except (OSError, tomllib.TOMLDecodeError) as exc:
             mcp_status["error"] = str(exc)
             issues.append(f"Invalid config.toml: {exc}")
+    from .documentation import inspect_docs
+    from .hosts import inspect_hosts, skill_advisories, skill_repair, skill_status
+
+    mcp_status["documents"] = inspect_docs(pctx.codex_home)
+    checks["user_skills"] = inspect_docs(Path.home() / ".agents", "agents")
+    checks["remote_documents"] = {"status": "unverified", "repair": "Repeat remote-mcp and check the receipt."}
+    mcp_status.update(skill_status(pctx.codex_home / "skills" / "dot-bridge" / "SKILL.md"))
+    mcp_status["skill_repair"] = skill_repair("codex", home=pctx.codex_home)
+    hosts = inspect_hosts(
+        pctx.codex_home,
+        args.claude_config_dir,
+        args.claude_desktop_dir,
+        args.probe_mcp,
+        all_claude_profiles=args.all_claude_profiles,
+    )
+    for host, details in hosts.items():
+        if details.get("reachable") is False:
+            issues.append(f"{host} unavailable. Run {details['repair']}.")
+    checks["hosts"] = {"codex": mcp_status, **hosts}
+    for host, details in checks["hosts"].items():
+        if details.get("different_install"):
+            advisories.append(f"{host} MCP points to a different install. Run {details['repair']}.")
+    advisories.extend(skill_advisories(checks["hosts"]))
     checks["mcp_config"] = mcp_status
+    checks["model_provider_config"] = provider_status
+    checks["codex_credits"] = _codex_credit_status(pctx.codex_home, checks["hosts"])
+
+    from .agents import require_quota
+    from .quota_cache import load_preflight, reset_passed, store_preflight
 
     if args.live:
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend:
             dots = backend.list_dots(use_cache=False)
+            with AsbClient(auth, asb_url=args.asb_url) as asb:
+                preflight = QuotaInspector(backend, asb, AnalyticsLedger(pctx.codex_home)).preflight()
+                checks["codex_quota"] = dict(preflight, cached=False)
+                if preflight.get("source") != "none":
+                    store_preflight(pctx.codex_home, preflight)
+                from .worker_plane import ORBIT_ORIGINATORS, WorkerPool, doctor_section, pool_options_from_env
+
+                try:
+                    pool = WorkerPool(
+                        pctx.codex_home,
+                        backend,
+                        asb,
+                        source_originators=ORBIT_ORIGINATORS,
+                        **pool_options_from_env(strategies=args.worker_strategy, spares=0),
+                    )
+                    try:
+                        checks["worker_plane"], worker_advice = doctor_section(pool, probe=args.probe_worker)
+                        advisories.extend(worker_advice)
+                    finally:
+                        pool.close()
+                except BridgeError as exc:
+                    checks["worker_plane"] = {"error": exc.code}
+                    advisories.append(f"Dot worker plane check failed ({exc.code}).")
             checks["live_ping"] = {
                 "ok": True,
                 "dot_count": len(dots),
                 "dots": [d.get("display_name") for d in dots],
             }
+    else:
+        cached = load_preflight(pctx.codex_home)
+        if cached is not None:
+            checks["codex_quota"] = dict(cached["preflight"], cached=True, fetched_at=cached["fetched_at"])
+    if getattr(args, "contract", False):
+        from .contract import run_checks
 
+        auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
+        with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
+            checks["contract"] = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
+        if not checks["contract"]["ok"]:
+            advisories.append("Backend contract drift or errors; see contract.checks.")
+    # Exhausted Codex credits are advice, never a failed check: Dots and rooms still operate.
+    if "codex_quota" in checks:
+        try:
+            require_quota(checks["codex_quota"])
+        except BridgeError as exc:
+            reset = exc.details.get("reset_at")
+            if checks["codex_quota"]["cached"]:
+                when = f"Cached quota from {checks['codex_quota']['fetched_at']}: "
+                if reset_passed(reset):
+                    advisories.append(when + f"exhausted until {reset}, which has passed. Run doctor --live.")
+                else:
+                    advisories.append(when + str(exc))
+            else:
+                advisories.append(str(exc))
+    # The Desktop's view: backend, the picker's catalog file, and whether Send is enabled.
+    from .desktop import doctor_section as desktop_section
+
+    checks["desktop"], desktop_issues, desktop_advice = desktop_section(
+        pctx.codex_home, checks.get("codex_quota"), profile=pctx.name
+    )
+    issues.extend(desktop_issues)
+    advisories.extend(desktop_advice)
+
+    from .doctor import source_discovery, unconfigured_gateway
+
+    try:
+        stale = unconfigured_gateway(pctx)
+        if stale:
+            issues.append(stale)
+    except (BridgeError, OSError, ValueError) as exc:
+        issues.append(f"Could not verify the managed gateway: {exc}")
+    from .worker_plane import read_drift
+
+    if "drift" not in checks.get("worker_plane", {}):
+        drift = read_drift(pctx.codex_home / ".dot_bridge" / "workers")
+        if drift:
+            checks.setdefault("worker_plane", {})["drift"] = drift
+            advisories.append("ASB or room wire drift seen. See worker_plane.drift.")
+    discovery = source_discovery(pctx.codex_home, checks.get("worker_plane"))
+    checks["worker_source_discovery"] = discovery
+    if discovery["severity"] == "warning" and discovery["source"] == "cache":
+        advisories.append(f"Dot worker source cache is {discovery['state']}. Run doctor --live to check discovery.")
     checks["ok"] = len(issues) == 0
     checks["issues"] = issues
     checks["advisories"] = advisories
     return checks
+
+
+def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: Any) -> int:
+    from .env_access import open_target
+
+    access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
+    verb = args.env_verb
+    if verb == "status":
+        res = access.status()
+    elif verb == "info":
+        res = access.info()
+    elif verb == "exec":
+        from .agents import require_inputs_ready
+
+        require_inputs_ready(access)
+        argv = list(args.argv)
+        if argv and argv[0] == "--":
+            argv = argv[1:]
+        res = access.exec(argv, cwd=args.cwd, timeout_ms=args.timeout_ms, output_bytes_cap=args.output_bytes_cap)
+        if not args.as_json:
+            sys.stdout.write(res["stdout"])
+            sys.stderr.write(res["stderr"])
+            code = res["exit_code"]
+            if code is None:
+                sys.stderr.write("dot_bridge: the environment reported no exit code (exit_code_missing)\n")
+                return 1
+            return int(code) if 0 <= int(code) <= 255 else 1
+    elif verb == "read":
+        if args.out:
+            res = access.pull(args.path, Path(args.out), force=True)
+        else:
+            res = access.read(args.path, output_bytes_cap=args.output_bytes_cap)
+            if not args.as_json and res.get("encoding") == "utf-8":
+                sys.stdout.write(res["text"])
+                return 0
+    elif verb == "write":
+        data = Path(args.from_file).read_bytes() if args.from_file else str(args.text).encode("utf-8")
+        res = access.write(args.path, data)
+    elif verb == "ls":
+        res = access.ls(args.path)
+    elif verb == "push":
+        res = access.push(Path(args.local), args.remote)
+    elif verb == "pull":
+        res = access.pull(args.remote, Path(args.local), force=args.force)
+    else:
+        raise ValidationError(f"Unknown env verb {verb!r}.")
+    _emit(res, as_json=args.as_json)
+    return 0
+
+
+def _run_tailnet(args: argparse.Namespace, pctx: ProfileContext, asb: Any, backend: Any = None) -> int:
+    import subprocess
+
+    from .env_access import resolve_worker_row
+    from .tailnet_worker import TailnetConfig, TailnetWorkers
+
+    workers = TailnetWorkers(pctx.codex_home, asb, TailnetConfig.from_env(args.tailscale_oauth_file), backend=backend)
+    verb = args.tailnet_verb
+    khash = resolve_worker_row(pctx.codex_home, args.worker)[0] if getattr(args, "worker", None) else None
+    if verb == "status":
+        res = workers.status(khash, live=args.live)
+    elif verb == "join":
+        res = workers.join(str(khash))
+    elif verb == "leave":
+        try:
+            env_id = workers.env_for(str(khash))
+        except BridgeError:
+            env_id = None
+        res = workers.leave(str(khash), env_id)
+    elif verb == "reap":
+        res = workers.reap(dry_run=args.dry_run)
+    elif verb in ("ssh", "scp"):
+        argv = list(args.argv)
+        if argv and argv[0] == "--":
+            argv = argv[1:]
+        # The resolved address stays in this process's memory; only the exit code is reported.
+        return subprocess.call(workers.ssh_argv(str(khash), argv, scp=verb == "scp"))
+    else:
+        raise ValidationError(f"Unknown tailnet verb {verb!r}.")
+    _emit(res, as_json=args.as_json)
+    return 0
 
 
 def _parse_listen_host_port(spec: str) -> tuple[str, int]:
@@ -548,13 +1440,32 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.flush()
             return 1
 
-    parser = _build_parser()
-    args = parser.parse_args(argv)
+    raw_args = sys.argv[1:] if argv is None else argv
+    parser = _build_parser(json_errors="--json" in raw_args)
+    try:
+        args = parser.parse_args(raw_args)
+    except ValidationError as exc:
+        _emit({"error": str(exc), "code": exc.code}, as_json=True)
+        return 2
 
     try:
         if args.command == "version":
-            _emit({"version": __version__} if args.as_json else __version__, as_json=args.as_json)
+            from .distribution import version_info
+
+            info = version_info()
+            _emit(info if args.as_json else "{version} ({install}, {source})".format(**info), as_json=args.as_json)
             return 0
+
+        if args.command == "post-install":
+            from .post_install import post_install
+
+            ctx = resolve_profile(
+                codex_home=args.codex_home,
+                profile=args.profile,
+                config_path=args.cg_config,
+                require_existing_codex_home=False,
+            )
+            return post_install(ctx.codex_home, yes=args.yes, dry_run=args.dry_run, uninstall=args.uninstall)
 
         if args.command == "profiles":
             profs = [
@@ -563,14 +1474,94 @@ def main(argv: list[str] | None = None) -> int:
             _emit({"profiles": profs}, as_json=args.as_json)
             return 0
 
+        if args.command == "watch-codex":
+            from .watch_codex import watch
+
+            watch(args.log_file, once=args.once, as_json=args.as_json)
+            return 0
+
+        if args.command == "mcp-probe":
+            from .mcp_probe import probe
+
+            _emit(probe(args.url, args.token_file, spawn=args.spawn), as_json=args.as_json)
+            return 0
+
         if args.command == "install":
+            from .hosts import checkout_moves
+            from .install_mcp import project_root
+
+            moves = checkout_moves(args.setup_plan, project_root()) if args.setup_plan is not None else []
             res = install_launchers(dest_dir=args.dest, dry_run=args.dry_run)
+            res["checkout_moves"] = moves
+            if args.codex_home:
+                from .documentation import refresh
+
+                res["documents"] = refresh(Path(args.codex_home).expanduser(), preview=args.dry_run)
             _emit(res, as_json=args.as_json)
+            return 0
+
+        if args.command == "setup-profile":
+            from .install_mcp import setup_profile
+
+            if not args.codex_home or args.profile:
+                raise ValidationError("setup-profile requires one explicit --codex-home.")
+            result = setup_profile(
+                Path(args.codex_home),
+                tool_set=args.tool_set,
+                port=args.port,
+                effort=args.default_effort,
+                max_models=not args.no_max_models,
+                dry_run=args.dry_run,
+                background=args.background,
+            )
+            _emit(result, as_json=args.as_json)
             return 0
 
         if args.command == "install-mcp":
             explicit_home = Path(args.codex_home).expanduser() if args.codex_home else None
+            if args.target != "codex":
+                from .hosts import claude_host_dir, install_claude
+
+                if args.required is not None:
+                    raise ValidationError("--[no-]required applies only to Codex.")
+                if args.all_profiles or args.allow_direct_refresh or args.allow_cross_profile:
+                    raise ValidationError("Claude requires one pinned profile and no fallback options.")
+                folder, deprecations = claude_host_dir(args.target, args.claude_config_dir, args.claude_desktop_dir)
+                ctx = resolve_profile(
+                    codex_home=explicit_home,
+                    profile=args.profile or (None if explicit_home else "default"),
+                    config_path=args.cg_config,
+                )
+                result = install_claude(
+                    ctx,
+                    args.target,
+                    folder,
+                    args.scope,
+                    args.tool_set,
+                    args.uninstall,
+                    args.dry_run,
+                    default_effort=args.default_effort,
+                )
+                if args.target == "claude-code" and not args.uninstall:
+                    from .documentation import refresh
+                    from .hosts import _skill_root
+
+                    root = (
+                        _skill_root(ctx.codex_home, args.target, folder)
+                        if args.scope == "user"
+                        else Path.cwd() / ".claude"
+                    )
+                    result["documents"] = refresh(root, args.target, preview=args.dry_run)
+                if deprecations:
+                    result["deprecations"] = deprecations
+                _emit({"results": [result]}, as_json=args.as_json)
+                return 0
+            if args.claude_config_dir or args.claude_desktop_dir or args.scope != "user":
+                raise ValidationError("Select a Claude target for Claude settings.")
             results = install_mcp_for_targets(
+                required=args.required,
+                tool_set=args.tool_set,
+                default_effort=args.default_effort,
                 codex_home=explicit_home,
                 profile_name=args.profile,
                 all_profiles=args.all_profiles,
@@ -583,8 +1574,74 @@ def main(argv: list[str] | None = None) -> int:
             _emit({"results": results}, as_json=args.as_json)
             return 0
 
+        if args.command == "install-provider":
+            explicit_home = Path(args.codex_home).expanduser() if args.codex_home else None
+            prov_base = args.provider_base_url or f"http://{DEFAULT_BIND_HOST}:{args.port}/v1"
+            results = install_provider_for_targets(
+                codex_home=explicit_home,
+                profile_name=args.profile,
+                all_profiles=args.all_profiles,
+                config_path=Path(args.cg_config) if args.cg_config else None,
+                provider_id=args.provider_id,
+                name=args.provider_name,
+                base_url=prov_base,
+                model_catalog_url=args.catalog_url,
+                env_key=None if args.bearer_token else args.env_key,
+                bearer_token=args.bearer_token,
+                requires_openai_auth=args.requires_openai_auth,
+                expose_hidden_models=args.expose_hidden_models,
+                local_catalog=args.local_catalog,
+                usage_url=False if args.no_usage_url else args.usage_url,
+                set_default=args.set_default,
+                uninstall=args.uninstall,
+                dry_run=args.dry_run,
+            )
+            _emit({"results": results}, as_json=args.as_json)
+            return 0
+
+        if args.command in ("use", "acceptance"):
+            from .desktop import use_backend
+
+            explicit_home = Path(args.codex_home).expanduser() if args.codex_home else None
+            uctx = resolve_profile(
+                codex_home=explicit_home,
+                profile=args.profile,
+                require_existing_codex_home=True,
+                config_path=args.cg_config,
+            )
+            label = "explicit-home" if explicit_home else uctx.name
+            if args.command == "use":
+                result = use_backend(
+                    uctx.codex_home,
+                    args.backend,
+                    signed_in=args.signed_in,
+                    max_models=False if args.no_max_models else None,
+                    port=args.port,
+                    dry_run=args.dry_run,
+                    profile=label,
+                )
+                _emit(result, as_json=args.as_json)
+                return 0
+            from .acceptance import run_acceptance
+
+            report = run_acceptance(
+                uctx.codex_home,
+                profile_context=uctx,
+                clients=args.clients,
+                live=args.live,
+                model=args.model,
+                effort=args.effort,
+                port=args.port,
+                codex_bin=args.codex_bin,
+                timeout=args.timeout,
+            )
+            _emit(report, as_json=True)
+            return 0 if report["ok"] else 1
+
         strict_mode = args.command in ("mcp", "serve", "acp")
-        require_exists = args.command not in ("doctor", "exec", "exec-recorder")
+        require_exists = args.command not in ("doctor", "exec", "exec-recorder") and not (
+            args.command == "gateway" and args.action == "configure"
+        )
         pctx = resolve_profile(
             codex_home=args.codex_home,
             profile=args.profile,
@@ -593,6 +1650,21 @@ def main(argv: list[str] | None = None) -> int:
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
+        if args.command == "remote-mcp":
+            from .remote_mcp import instructions, plan
+
+            data = plan(pctx.codex_home, args.target, args.port, prepare=args.prepare)
+            _emit(data if args.as_json else instructions(data), as_json=args.as_json)
+            return 0
+
+        if args.command == "logs":
+            from .log_review import review
+
+            _emit(review(pctx.codex_home, args.since), as_json=args.as_json)
+            return 0
+
+        # Backend wire overrides (wire.json) are read from the resolved profile's home.
+        wire.bind_home(pctx.codex_home)
 
         if args.command == "exec-recorder" or (args.command == "exec" and args.exec_command == "proxy"):
             host, port = _parse_listen_host_port(args.listen)
@@ -606,6 +1678,7 @@ def main(argv: list[str] | None = None) -> int:
                     listen_port=port,
                     upstream_port=up_port,
                     read_only_fs=args.read_only_fs,
+                    read_only_mode=getattr(args, "read_only_mode", None),
                 )
                 _emit({"wiring": text} if args.as_json else text, as_json=args.as_json)
                 return 0
@@ -615,6 +1688,7 @@ def main(argv: list[str] | None = None) -> int:
             policy = ExecPolicyGuard.from_options(
                 read_only_fs=args.read_only_fs,
                 deny_cmd_regexes=args.deny_cmd_regex,
+                read_only_mode=args.read_only_mode,
             )
             proxy = ExecWsProxy(
                 upstream_url=args.upstream,
@@ -632,7 +1706,9 @@ def main(argv: list[str] | None = None) -> int:
             ecmd = args.exec_command
             if ecmd == "wrap":
                 if getattr(args, "print_wiring", False):
-                    text = format_wiring_instructions(read_only_fs=args.read_only_fs)
+                    text = format_wiring_instructions(
+                        read_only_fs=args.read_only_fs, read_only_mode=getattr(args, "read_only_mode", None)
+                    )
                     _emit({"wiring": text} if args.as_json else text, as_json=args.as_json)
                     return 0
                 pass_args = list(args.exec_args)
@@ -644,6 +1720,7 @@ def main(argv: list[str] | None = None) -> int:
                 policy = ExecPolicyGuard.from_options(
                     read_only_fs=args.read_only_fs,
                     deny_cmd_regexes=args.deny_cmd_regex,
+                    read_only_mode=args.read_only_mode,
                 )
                 return run_exec_wrapper(
                     pass_args,
@@ -688,12 +1765,49 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 0
             if ecmd == "kill":
+                log_dir = (
+                    Path(args.log_dir).expanduser().resolve() if args.log_dir else default_exec_log_dir(pctx.codex_home)
+                )
                 _emit(
-                    find_and_kill_dot_processes(args.thread_id, tool_call_id=args.tool_call_id, dry_run=args.dry_run),
+                    find_and_kill_dot_processes(
+                        args.thread_id, tool_call_id=args.tool_call_id, dry_run=args.dry_run, log_dir=log_dir
+                    ),
                     as_json=args.as_json,
                 )
                 return 0
 
+        if args.command == "install-skill":
+            from .hosts import install_skill
+
+            _emit(
+                install_skill(
+                    pctx.codex_home,
+                    args.target,
+                    args.claude_config_dir,
+                    args.dry_run,
+                    uninstall=args.uninstall,
+                    detach_link=args.detach_link,
+                    force=args.force,
+                ),
+                as_json=args.as_json,
+            )
+            return 0
+
+        if args.command == "gateway":
+            from .gateway import run_gateway_command
+
+            result = run_gateway_command(pctx.codex_home, args)
+            if args.action == "token":
+                _emit(result["token"], as_json=False)
+            else:
+                _emit(result, as_json=args.as_json)
+            return 0
+
+        if args.command == "doctor" and args.docs_only:
+            from .documentation import inspect_docs
+
+            _emit(inspect_docs(pctx.codex_home), as_json=args.as_json)
+            return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
             _emit(report, as_json=args.as_json)
@@ -713,12 +1827,22 @@ def main(argv: list[str] | None = None) -> int:
                 base_url=args.base_url,
                 asb_url=args.asb_url,
                 allowed_file_root=file_root,
+                tool_set=args.tool_set,
+                max_wait_seconds=args.max_wait_seconds,
+                max_result_chars=args.max_result_chars,
+                allow_workspace_write=args.allow_workspace_write,
                 enable_destructive_tools=not args.disable_destructive_tools,
                 allow_danger_sandbox=args.allow_danger_sandbox,
+                allow_codex_credits=args.allow_codex_credits,
+                result_root=Path(args.result_root) if args.result_root else Path.cwd(),
+                default_effort=args.default_effort,
+                fork_seed=args.fork_seed,
             )
             return run_stdio_server(dispatcher)
 
         if args.command == "acp":
+            if args.mode == "subagent":
+                require_codex_credits(args.allow_codex_credits, "ACP --mode subagent")
             auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
             backend = DotsBackendClient(auth, base_url=args.base_url)
             asb = AsbClient(auth, asb_url=args.asb_url)
@@ -733,11 +1857,17 @@ def main(argv: list[str] | None = None) -> int:
                 default_context_window=parse_context_window_arg(args.context_window),
                 profile_name=pctx.name,
                 ledger=ledger,
+                allow_codex_credits=args.allow_codex_credits,
             )
             return run_acp_stdio(adapter)
 
         if args.command == "serve":
-            env_token = os.environ.get("DOT_BRIDGE_HTTP_TOKEN")
+            # Refuse a Codex-credit plane before anything starts (create_http_server checks again).
+            refuse_codex_fallback(args.fallback_plane, "--fallback-plane")
+            for flag, plane in (("--default-plane", args.default_plane), ("--force-plane", args.force_plane)):
+                if plane == "subagent":
+                    require_codex_credits(args.allow_codex_credits, f"{flag} subagent")
+            env_token = bridge_env.get("DOT_BRIDGE_HTTP_TOKEN")
             raw_tokens = list(args.token)
             if env_token and env_token.strip():
                 raw_tokens.append(env_token.strip())
@@ -756,17 +1886,63 @@ def main(argv: list[str] | None = None) -> int:
                 allowed_file_root=serve_file_root,
                 enable_destructive_tools=args.enable_destructive_tools,
                 allow_danger_sandbox=args.allow_danger_sandbox,
+                allow_codex_credits=args.allow_codex_credits,
+                tool_set=args.mcp_tool_set,
+                result_root=Path(args.mcp_result_root) if args.mcp_result_root else None,
+                default_effort=args.default_effort,
+                fork_seed=getattr(args, "fork_seed", None),
             )
+            force_plane = "room" if args.dots_only else args.force_plane
+            if not 1 <= int(args.max_body_mib) <= 256:
+                raise ValidationError("--max-body-mib must be between 1 and 256.")
+            if args.rate_limit < 1:
+                raise ValidationError("--rate-limit-per-minute must be at least 1.")
+            if args.worker_max < 1:
+                raise ValidationError("--worker-max must be at least 1.")
+            if args.default_context_window is not None and args.default_context_window < 32000:
+                raise ValidationError("--default-context-window must be at least 32000.")
+            if args.default_effort is not None:
+                _validate_effort(args.default_effort)
             cfg = HttpGatewayConfig(
                 host=args.host,
                 port=args.port,
                 principals=tuple(principals_list),
                 allowed_hosts=tuple(args.allowed_host),
+                max_body_bytes=int(args.max_body_mib) * 1024 * 1024,
                 rate_limit_per_min=args.rate_limit,
                 default_plane=args.default_plane,
+                force_plane=force_plane,
+                fallback_plane=args.fallback_plane,
+                allow_codex_credits=args.allow_codex_credits,
                 default_dot=args.dot,
+                default_model=args.default_model,
+                default_effort=args.default_effort.strip().lower() if args.default_effort else None,
+                default_context_window=args.default_context_window,
+                standard_context_window=args.standard_context_window,
+                worker_strategies=tuple(args.worker_strategy or ()),
+                worker_max=args.worker_max,
+                worker_turn_timeout_s=args.worker_turn_timeout,
+                worker_tool_deadline_s=args.tool_deadline,
+                transcript_window_share=args.transcript_window_share,
+                worker_environment=args.worker_environment,
+                worker_pc_root=args.worker_pc_root,
+                allow_environment_header=args.allow_environment_header,
+                environment_allow_writes=args.environment_allow_writes,
+                environment_network=args.environment_network,
+                expose_cloud_models=args.expose_cloud_models,
+                expose_max_models=not args.no_max_models,
+                usage_passthrough=args.usage_passthrough,
+                desktop_upstream=args.desktop_upstream,
+                reasoning_summaries=not args.no_reasoning_summaries,
+                expose_hidden_models=args.expose_hidden_models,
+                log_requests=args.log_requests,
+                log_file=Path(args.log_file).expanduser()
+                if args.log_file
+                else pctx.codex_home / ".dot_bridge" / "gateway-access.jsonl",
             )
             server = create_http_server(dispatcher, cfg)
+            # Keeps the managed model_catalog_json (the Desktop picker) in step from the first moment.
+            server.prime_local_catalog()
             sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{cfg.port}\n")
             sys.stderr.flush()
             try:
@@ -778,9 +1954,89 @@ def main(argv: list[str] | None = None) -> int:
                 dispatcher.close()
             return 0
 
+        if args.command == "cloudenv" and args.cloudenv_verb == "show" and (args.script or args.start_skill):
+            from .cloud_worker_env import build_spec
+
+            spec = build_spec()
+            sys.stdout.write(spec.install_script if args.script else spec.start_skill)
+            sys.stdout.flush()
+            return 0
+
+        if args.command == "env" and args.env_verb == "history":
+            from .env_access import history
+
+            _emit(history(pctx.codex_home, max(1, int(args.limit))), as_json=args.as_json)
+            return 0
+
+        if args.command == "usage":
+            # Local readers first; the network (quota panel, pricing refresh) only when not --offline.
+            return run_usage(args, pctx)
+
+        if args.command in ("analytics", "stats") and not (args.history or args.breakdown):
+            if args.table or (not args.as_json and sys.stdout.isatty()):
+                return run_analytics_table(args, pctx.codex_home)
+            ledger = AnalyticsLedger(pctx.codex_home)
+            _emit(ledger.summarize(since=args.since, project=args.project, group_by=args.group_by), as_json=True)
+            return 0
+
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
+            if args.command == "contract":
+                from .contract import run_checks
+
+                report = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
+                _emit(report, as_json=args.as_json)
+                return 0 if report["ok"] else 1
+            if args.command == "env":
+                return _run_env(args, pctx, backend, asb)
+            if args.command == "tailnet":
+                return _run_tailnet(args, pctx, asb, backend)
+            if args.command == "cloudenv":
+                from .cloud_worker_env import cloudenv_command
+
+                payload, code = cloudenv_command(
+                    asb,
+                    pctx.codex_home,
+                    args.cloudenv_verb,
+                    value=getattr(args, "selection", None),
+                    wait=not getattr(args, "no_wait", False),
+                    timeout_s=float(getattr(args, "timeout", 1800.0)),
+                    show_ids=bool(getattr(args, "show_ids", False)),
+                )
+                _emit(payload, as_json=args.as_json)
+                return code
+            if args.command == "workers":
+                from .worker_plane import ORBIT_ORIGINATORS, WorkerPool, pool_options_from_env, workers_command
+
+                pool = WorkerPool(
+                    pctx.codex_home,
+                    backend,
+                    asb,
+                    source_originators=ORBIT_ORIGINATORS,
+                    **pool_options_from_env(strategies=args.worker_strategy, spares=0),
+                )
+                try:
+                    if args.workers_action != "gc":
+                        # Every CLI start sweeps stale workers of dead processes (bounded; never fails the command).
+                        pool.janitor_pass()
+                    _emit(
+                        workers_command(
+                            pool,
+                            args.workers_action,
+                            show_ids=args.show_ids,
+                            refresh=args.refresh,
+                            model=args.model,
+                            effort=args.effort,
+                            context_window=args.context_window,
+                            older_than_s=args.older_than,
+                            key=args.key,
+                        ),
+                        as_json=args.as_json,
+                    )
+                finally:
+                    pool.close()
+                return 0
             if args.command == "list":
                 dots = backend.list_dots(use_cache=not args.refresh)
                 _emit(
@@ -932,30 +2188,6 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "usage":
-                res = backend.get_usage()
-                if args.history or args.breakdown or args.credits:
-                    enriched: dict[str, Any] = {"usage": res}
-                    if args.history:
-                        try:
-                            enriched["plan_limit_history"] = backend.get_plan_limit_history()
-                        except BridgeError as exc:
-                            enriched["plan_limit_history_error"] = str(exc)
-                    if args.breakdown:
-                        try:
-                            enriched["daily_token_breakdown"] = backend.get_daily_workspace_user_token_usage_breakdown()
-                        except BridgeError as exc:
-                            enriched["daily_token_breakdown_error"] = str(exc)
-                    if args.credits:
-                        try:
-                            enriched["reset_credits"] = backend.get_rate_limit_reset_credits()
-                        except BridgeError as exc:
-                            enriched["reset_credits_error"] = str(exc)
-                    _emit(enriched, as_json=args.as_json)
-                else:
-                    _emit(res, as_json=args.as_json)
-                return 0
-
             if args.command == "models":
                 _emit(
                     discover_unified_models(backend, asb, include_hidden=args.include_hidden),
@@ -983,12 +2215,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if args.history:
                     try:
-                        summary["server_plan_limit_history"] = backend.get_plan_limit_history()
+                        summary["server_plan_limit_history"] = redact_server_payload(backend.get_plan_limit_history())
                     except BridgeError as exc:
                         summary["server_plan_limit_history_error"] = str(exc)
                 if args.breakdown:
                     try:
-                        summary["server_daily_token_breakdown"] = (
+                        summary["server_daily_token_breakdown"] = redact_server_payload(
                             backend.get_daily_workspace_user_token_usage_breakdown()
                         )
                     except BridgeError as exc:
@@ -999,115 +2231,93 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "project":
                 ledger = AnalyticsLedger(pctx.codex_home)
                 quota = QuotaInspector(backend, asb, ledger)
-                alt_closables: list[Any] = []
-
-                def _find_alternates() -> list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]]:
-                    if not pctx.allow_cross_profile:
-                        return []
-                    out_alts: list[tuple[str, DotsBackendClient, AsbClient, QuotaInspector]] = []
-                    seen = {str(pctx.codex_home)}
-                    for entry in pctx.discovered:
-                        if str(entry.codex_home) in seen or not entry.codex_home.is_dir():
-                            continue
-                        seen.add(str(entry.codex_home))
-                        try:
-                            alt_auth = AuthManager(entry.codex_home, allow_direct_refresh=args.allow_direct_refresh)
-                            alt_backend = DotsBackendClient(alt_auth, base_url=args.base_url)
-                            alt_asb = AsbClient(alt_auth, asb_url=args.asb_url)
-                            alt_ledger = AnalyticsLedger(entry.codex_home)
-                            alt_quota = QuotaInspector(alt_backend, alt_asb, alt_ledger)
-                            alt_closables.extend([alt_backend, alt_asb])
-                            out_alts.append((entry.name, alt_backend, alt_asb, alt_quota))
-                        except BridgeError:
-                            continue
-                    return out_alts
-
                 smgr = ProjectSessionManager(
                     backend,
                     asb,
                     profile_name=pctx.name,
                     ledger=ledger,
                     quota=quota,
-                    alternate_profile_finder=_find_alternates if pctx.allow_cross_profile else None,
+                    # Only run and fanout take the opt-in; the other project verbs start no turn.
+                    allow_codex_credits=getattr(args, "allow_codex_credits", False),
                 )
-                try:
-                    pcmd = args.project_command
-                    if pcmd == "list":
-                        items = smgr.list_projects()
-                        _emit({"projects": items, "count": len(items)}, as_json=args.as_json)
-                        return 0
-                    if pcmd == "status":
-                        _emit(smgr.status(args.project_id), as_json=args.as_json)
-                        return 0
-                    if pcmd == "reset":
-                        _emit(
-                            smgr.reset(args.project_id, archive_remote=not args.no_archive_remote),
-                            as_json=args.as_json,
-                        )
-                        return 0
-                    if pcmd == "archive":
-                        _emit(smgr.archive(args.project_id, remove_record=args.remove), as_json=args.as_json)
-                        return 0
-                    if pcmd == "gc":
-                        _emit(
-                            smgr.gc(
-                                max_age_hours=args.max_age_hours,
-                                archive_remote=not args.no_archive_remote,
-                            ),
-                            as_json=args.as_json,
-                        )
-                        return 0
-                    if pcmd == "run":
-                        res = smgr.run(
-                            args.project_id,
-                            args.prompt,
-                            plane=args.plane,
-                            dot=args.dot,
-                            model=args.model,
-                            effort=args.effort,
-                            service_tier=args.service_tier,
-                            context_window=parse_context_window_arg(args.context_window),
-                            ephemeral=args.ephemeral,
-                            fallback_plane=args.fallback_plane,
-                            allow_cross_profile=pctx.allow_cross_profile,
-                            timeout=args.timeout,
-                            sandbox_mode=args.sandbox_mode,
-                            approval_policy=args.approval_policy,
-                            allow_danger_sandbox=args.allow_danger_sandbox,
-                        )
-                        _emit(res, as_json=args.as_json)
-                        return 0 if res.get("status") == "completed" else 1
-                    if pcmd == "fanout":
-                        raw_json: str
-                        if args.tasks_file:
+                pcmd = args.project_command
+                if pcmd == "list":
+                    items = smgr.list_projects()
+                    _emit({"projects": items, "count": len(items)}, as_json=args.as_json)
+                    return 0
+                if pcmd == "status":
+                    _emit(smgr.status(args.project_id), as_json=args.as_json)
+                    return 0
+                if pcmd == "reset":
+                    _emit(
+                        smgr.reset(args.project_id, archive_remote=not args.no_archive_remote),
+                        as_json=args.as_json,
+                    )
+                    return 0
+                if pcmd == "archive":
+                    _emit(smgr.archive(args.project_id, remove_record=args.remove), as_json=args.as_json)
+                    return 0
+                if pcmd == "gc":
+                    _emit(
+                        smgr.gc(
+                            max_age_hours=args.max_age_hours,
+                            archive_remote=not args.no_archive_remote,
+                        ),
+                        as_json=args.as_json,
+                    )
+                    return 0
+                if pcmd == "run":
+                    res = smgr.run(
+                        args.project_id,
+                        args.prompt,
+                        workspace=args.workspace,
+                        workspace_base=args.workspace_root,
+                        plane=args.plane,
+                        dot=args.dot,
+                        model=args.model,
+                        effort=args.effort,
+                        service_tier=args.service_tier,
+                        context_window=parse_context_window_arg(args.context_window),
+                        ephemeral=args.ephemeral,
+                        fallback_plane=args.fallback_plane,
+                        allow_cross_profile=pctx.allow_cross_profile,
+                        timeout=args.timeout,
+                        sandbox_mode=args.sandbox_mode,
+                        approval_policy=args.approval_policy,
+                        allow_danger_sandbox=args.allow_danger_sandbox,
+                    )
+                    _emit(res, as_json=args.as_json)
+                    return 0 if res.get("status") == "completed" else 1
+                if pcmd == "fanout":
+                    raw_json: str
+                    if args.tasks_file:
+                        try:
                             raw_json = Path(args.tasks_file).expanduser().read_text(encoding="utf-8-sig")
-                        elif args.tasks_json:
-                            raw_json = args.tasks_json
-                        else:
-                            raise ValidationError("Pass --tasks-json or --tasks-file for project fanout.")
-                        try:
-                            tasks = json.loads(raw_json)
-                        except ValueError as exc:
-                            raise ValidationError(f"Invalid fanout tasks JSON: {exc}") from exc
-                        res = smgr.fanout(
-                            tasks,
-                            max_workers=args.max_workers,
-                            default_plane=args.plane,
-                            default_model=args.model,
-                            default_effort=args.effort,
-                            default_fallback_plane=args.fallback_plane,
-                            allow_cross_profile=pctx.allow_cross_profile,
-                            timeout=args.timeout,
-                            allow_danger_sandbox=args.allow_danger_sandbox,
-                        )
-                        _emit(res, as_json=args.as_json)
-                        return 0 if res.get("failed", 0) == 0 else 1
-                finally:
-                    for obj in alt_closables:
-                        try:
-                            obj.close()
-                        except Exception:
-                            pass
+                        except (OSError, UnicodeError) as exc:
+                            raise ValidationError("Cannot read --tasks-file as UTF-8.") from exc
+                    elif args.tasks_json:
+                        raw_json = args.tasks_json
+                    else:
+                        raise ValidationError("Pass --tasks-json or --tasks-file for project fanout.")
+                    try:
+                        tasks = json.loads(raw_json)
+                    except ValueError as exc:
+                        raise ValidationError(f"Invalid fanout tasks JSON: {exc}") from exc
+                    res = smgr.fanout(
+                        tasks,
+                        workspace=args.workspace,
+                        workspace_base=args.workspace_root,
+                        max_workers=args.max_workers,
+                        default_plane=args.plane,
+                        default_model=args.model,
+                        default_effort=args.effort,
+                        default_fallback_plane=args.fallback_plane,
+                        allow_cross_profile=pctx.allow_cross_profile,
+                        timeout=args.timeout,
+                        allow_danger_sandbox=args.allow_danger_sandbox,
+                    )
+                    _emit(res, as_json=args.as_json)
+                    return 0 if res["outcome"] == "completed" else 1
 
             if args.command == "delegate":
                 mgr = DelegationManager(
@@ -1115,9 +2325,32 @@ def main(argv: list[str] | None = None) -> int:
                     asb,
                     ledger=AnalyticsLedger(pctx.codex_home),
                     profile_name=pctx.name,
+                    allow_codex_credits=args.allow_codex_credits,
                 )
+                mgr.results_root = pctx.codex_home / ".dot_bridge" / "delegations"
+                if args.task in ("status", "wait", "cancel", "list") and not args.no_wait:
+                    if args.task == "list" and not args.delegation_id:
+                        _emit({"workers": mgr.recent()}, as_json=args.as_json)
+                        return 0
+                    if not args.delegation_id or args.task == "list":
+                        raise ValidationError("Use delegate list or delegate status|wait|cancel ID.")
+                    res = mgr.status(args.delegation_id, wait=args.task == "wait", timeout=args.timeout)
+                    if args.task == "cancel" and res["status"] in ("running", "queued"):
+                        res = mgr.request_stop(args.delegation_id)
+                    _emit(res, as_json=args.as_json)
+                    return 0
+                if args.delegation_id:
+                    raise ValidationError("Unexpected delegation ID. Quote multi-word tasks.")
+                if args.no_wait:
+                    from .async_cli import submit
+
+                    res = submit(args, pctx.codex_home)
+                    _emit(res, as_json=args.as_json)
+                    return 0
                 res = mgr.delegate(
                     args.task,
+                    name=args.name,
+                    queue_timeout=args.queue_timeout,
                     dot=args.dot,
                     mode=args.mode,
                     wait=True,
@@ -1130,6 +2363,18 @@ def main(argv: list[str] | None = None) -> int:
                     approval_policy=args.approval_policy,
                     allow_danger_sandbox=args.allow_danger_sandbox,
                 )
+                if res["status"] in ("running", "queued"):
+                    stopped = mgr.cancel(res["id"])
+                    if stopped["status"] == "completed":
+                        res = stopped
+                    else:
+                        res = {
+                            **stopped,
+                            "status": "timeout",
+                            "reason": "execution_deadline",
+                            "remote_cancel": "unknown",
+                            "retry_advice": "Check remote activity before retrying.",
+                        }
                 _emit(res, as_json=args.as_json)
                 return 0 if res.get("status") == "completed" else 1
 

@@ -1,11 +1,18 @@
-"""`python -m dot_bridge` entry point.
+"""`python -m dot_bridge` and the `dot_bridge` / `dot-bridge` console scripts.
+
+Every entry point goes through `run`, so every one gets UTF-8 streams: a Windows console
+or pipe otherwise defaults to cp1252 with errors=strict, and the first non-ASCII character
+in model output ends the process with UnicodeEncodeError.
 
 SPDX-License-Identifier: 0BSD
 """
 
 import os
+import subprocess
 import sys
 from datetime import UTC
+
+from .registry import process as bridge_env
 
 
 def _ensure_streams() -> None:
@@ -13,7 +20,7 @@ def _ensure_streams() -> None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if callable(reconfigure):
             try:
@@ -23,18 +30,47 @@ def _ensure_streams() -> None:
                 pass
 
 
-_ensure_streams()
-try:
-    from .cli import main
-except Exception:
-    import traceback
-    from datetime import datetime
+def cg_profile() -> int:
+    """Run the packaged Windows profile manager against this installation."""
+    _ensure_streams()
+    if os.name != "nt":
+        print("cg_profile requires Windows and PowerShell 7.5+.", file=sys.stderr)
+        return 2
+    from .distribution import resource
+    from .install_mcp import launcher_command
 
-    sys.stderr.write(
-        f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ} dot_bridge could not start "
-        f"(run `uv sync --frozen` in scripts/dot_bridge, or use a launcher):\n{traceback.format_exc()}"
-    )
-    sys.stderr.flush()
-    raise SystemExit(2) from None
+    command = ["pwsh", "-NoProfile", "-File", str(resource("cg_profile.ps1")), *sys.argv[1:]]
+    try:
+        return subprocess.call(command, env=dict(bridge_env.copy(), CG_PROFILE_BRIDGE=launcher_command()))
+    except FileNotFoundError:
+        print("Install PowerShell 7.5+ and put pwsh on PATH.", file=sys.stderr)
+        return 2
 
-raise SystemExit(main())
+
+def run() -> None:
+    """Console-script and `-m` entry: UTF-8 streams, Git Bash path conversion, then the CLI."""
+    _ensure_streams()
+    try:
+        from .cli import _build_parser, main
+        from .errors import ValidationError
+        from .msys_paths import maybe_convert
+    except Exception:
+        import traceback
+        from datetime import datetime
+
+        sys.stderr.write(
+            f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ} dot_bridge could not start "
+            f"(run `uv sync --frozen` in scripts/dot_bridge, or use a launcher):\n{traceback.format_exc()}"
+        )
+        sys.stderr.flush()
+        raise SystemExit(2) from None
+    try:
+        sys.argv[1:] = maybe_convert(sys.argv[1:], lambda: _build_parser(json_errors=True))
+    except ValidationError as exc:
+        sys.stderr.write(f"dot_bridge: {exc}\n")
+        raise SystemExit(2) from None
+    raise SystemExit(main())
+
+
+if __name__ == "__main__":
+    run()

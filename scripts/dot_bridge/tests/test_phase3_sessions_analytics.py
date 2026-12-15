@@ -115,7 +115,7 @@ class _FakeBroadcastAsbState:
                                 "id": "gpt-6.2-sol",
                                 "displayName": "GPT-6.2 Sol",
                                 "defaultReasoningEffort": "medium",
-                                "supportedReasoningEfforts": ["low", "medium", "high"],
+                                "supportedReasoningEfforts": ["low", "medium", "high", "xhigh"],
                             },
                         ]
                     },
@@ -813,7 +813,10 @@ def test_project_sessions_isolation_recreate_lifecycle_and_zero_pii(tmp_path: Pa
     backend = _make_mock_backend(auth)
     ledger = AnalyticsLedger(home)
     registry = ProjectSessionRegistry(home)
-    smgr = ProjectSessionManager(backend, asb, profile_name="alpha", ledger=ledger, registry=registry)
+    # The subagent plane spends Codex credits: this case opts in and names it on every call.
+    smgr = ProjectSessionManager(
+        backend, asb, profile_name="alpha", ledger=ledger, registry=registry, allow_codex_credits=True
+    )
 
     canary_a = "CANARY_ALPHA_719_TOP_SECRET"
     canary_b = "CANARY_BETA_842_TOP_SECRET"
@@ -825,6 +828,7 @@ def test_project_sessions_isolation_recreate_lifecycle_and_zero_pii(tmp_path: Pa
             {"project_id": "proj-beta", "prompt": canary_b, "effort": "medium"},
         ],
         max_workers=2,
+        default_plane="subagent",
     )
     assert fan["total"] == 2
     assert fan["completed"] == 2
@@ -838,14 +842,14 @@ def test_project_sessions_isolation_recreate_lifecycle_and_zero_pii(tmp_path: Pa
 
     # Second turn on proj-alpha resumes same thread.
     tid_alpha = by_proj["proj-alpha"]["thread_id"]
-    r2 = smgr.run("proj-alpha", "FOLLOWUP_ALPHA_999")
+    r2 = smgr.run("proj-alpha", "FOLLOWUP_ALPHA_999", plane="subagent")
     assert r2["thread_id"] == tid_alpha
     assert r2["recreated"] is False
     assert r2["session"]["turn_count"] == 2
 
     # Archive remote thread externally -> next run auto-recreates cleanly.
     asb.archive_thread(tid_alpha)
-    r3 = smgr.run("proj-alpha", "AFTER_ARCHIVE_RECREATE")
+    r3 = smgr.run("proj-alpha", "AFTER_ARCHIVE_RECREATE", plane="subagent")
     assert r3["recreated"] is True
     assert r3["thread_id"] != tid_alpha
     assert r3["session"]["turn_count"] == 1
@@ -894,7 +898,7 @@ def test_delegation_default_limit_8_and_fifo_queue(tmp_path: Path) -> None:
     asb = state.make_client(auth)
     backend = _make_mock_backend(auth)
     ledger = AnalyticsLedger(home)
-    mgr = DelegationManager(backend, asb, max_active=2, ledger=ledger, profile_name="alpha")
+    mgr = DelegationManager(backend, asb, max_active=2, ledger=ledger, profile_name="alpha", allow_codex_credits=True)
 
     results: list[dict[str, Any]] = []
     errors: list[Exception] = []
@@ -973,9 +977,7 @@ def test_unified_models_quota_rest_and_failover(tmp_path: Path) -> None:
 
     # Healthy alternate profile beta.
     state_b = _FakeBroadcastAsbState()
-    asb_b = state_b.make_client(auth_b)
-    backend_b = _make_mock_backend(auth_b, dot_name="InternB", usage_exhausted=False, primary_used_pct=5)
-    quota_b = QuotaInspector(backend_b, asb_b, AnalyticsLedger(home_b))
+    state_b.make_client(auth_b)
 
     smgr = ProjectSessionManager(
         backend_exhausted,
@@ -983,14 +985,16 @@ def test_unified_models_quota_rest_and_failover(tmp_path: Path) -> None:
         profile_name="alpha",
         ledger=ledger_a,
         quota=quota_a,
-        alternate_profile_finder=lambda: [("beta", backend_b, asb_b, quota_b)],
+        allow_codex_credits=True,
     )
 
     with pytest.raises(UsageLimitExceededError):
-        smgr.run("proj-failclosed", "hello", fallback_plane="none", allow_cross_profile=False)
+        smgr.run("proj-failclosed", "hello", plane="subagent", fallback_plane="none", allow_cross_profile=False)
 
-    # Opt-in fallback_plane="room" routes to Plane 1 room with [Project: ...] label.
-    res_room = smgr.run("proj-roomfb", "check server", fallback_plane="room", allow_cross_profile=False)
+    # Opt-in fallback_plane="room" routes to Plane 1 room (Dot credits) with [Project: ...] label.
+    res_room = smgr.run(
+        "proj-roomfb", "check server", plane="subagent", fallback_plane="room", allow_cross_profile=False
+    )
     assert res_room["plane"] == "room"
     assert res_room["status"] == "completed"
     assert "[Project: proj-roomfb]" in res_room["text"]
@@ -1000,11 +1004,11 @@ def test_unified_models_quota_rest_and_failover(tmp_path: Path) -> None:
         "profile": "alpha",
     }
 
-    # Opt-in allow_cross_profile=True fails over to healthy beta profile.
-    res_xprof = smgr.run("proj-xprof", "run on beta", fallback_plane="none", allow_cross_profile=True)
-    assert res_xprof["profile"] == "beta"
-    assert res_xprof["failover_used"] == {"from": "profile:alpha", "to": "profile:beta"}
-    assert "run on beta" in res_xprof["text"]
+    # allow_cross_profile never fails over onto another profile's Codex credits (a Codex-credit fallback):
+    # the healthy beta profile is not used and the turn fails closed.
+    with pytest.raises(UsageLimitExceededError):
+        smgr.run("proj-xprof", "run on beta", plane="subagent", fallback_plane="none", allow_cross_profile=True)
+    assert state_b.prewarm_requests == [] and state_b.add_user_message_requests == []
 
 
 # ---------------------------------------------------------------------------
@@ -1042,7 +1046,8 @@ def test_analytics_rollups_mcp_http_acp_and_cli(
             sessions=sessions,
         )
 
-    dispatcher = McpDispatcher(pctx, client_factory=_bundle_factory)
+    # Project turns below run on the subagent plane (Codex credits), named explicitly behind the opt-in.
+    dispatcher = McpDispatcher(pctx, client_factory=_bundle_factory, tool_set="legacy", allow_codex_credits=True)
 
     # 1. MCP Phase 3 tools: dot_project_run, dot_project_fanout, dot_project_list, dot_project_status,
     #    dot_analytics, dot_quota, enriched dot_models & dot_usage, dot_project_reset, dot_project_archive.
@@ -1054,13 +1059,18 @@ def test_analytics_rollups_mcp_http_acp_and_cli(
         assert resp["result"]["isError"] is False, resp
         return resp["result"]["structuredContent"]
 
-    run_out = _mcp_call("dot_project_run", {"project_id": "mcp-proj", "prompt": "hello mcp", "effort": "high"})
+    run_out = _mcp_call(
+        "dot_project_run", {"project_id": "mcp-proj", "prompt": "hello mcp", "effort": "high", "plane": "subagent"}
+    )
     assert run_out["status"] == "completed"
     assert "hello mcp" in run_out["text"]
 
     fan_out = _mcp_call(
         "dot_project_fanout",
-        {"tasks": [{"project_id": "mcp-p1", "prompt": "p1"}, {"project_id": "mcp-p2", "prompt": "p2"}]},
+        {
+            "tasks": [{"project_id": "mcp-p1", "prompt": "p1"}, {"project_id": "mcp-p2", "prompt": "p2"}],
+            "plane": "subagent",
+        },
     )
     assert fan_out["completed"] == 2
 
@@ -1088,11 +1098,18 @@ def test_analytics_rollups_mcp_http_acp_and_cli(
     assert "plan_limit_history" in usg and "reset_credits" in usg
 
     _mcp_call("dot_project_reset", {"project_id": "mcp-proj"})
-    _mcp_call("dot_project_archive", {"project_id": "mcp-p1", "remove_record": True})
+    archived = _mcp_call("dot_project_archive", {"project_id": "mcp-p1", "remove": True})
+    assert archived["removed"] is True
 
     # 2. HTTP Gateway Phase 3 endpoints.
     token = "phase3-secret-token"
-    cfg = HttpGatewayConfig(host="127.0.0.1", port=0, principals=parse_token_specs([token]))
+    cfg = HttpGatewayConfig(
+        host="127.0.0.1",
+        port=0,
+        principals=parse_token_specs([token]),
+        default_plane="subagent",
+        allow_codex_credits=True,
+    )
     server = create_http_server(dispatcher, cfg)
     port = server.server_address[1]
     srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1116,14 +1133,19 @@ def test_analytics_rollups_mcp_http_acp_and_cli(
         sol = next(m for m in h_models["data"] if m["id"] == "gpt-6.2-sol")
         assert sol["context_window"] == 500000
 
-        h_turn = _http_req("POST", "/v1/projects/http-proj/turns", {"prompt": "via http", "effort": "high"})
+        h_turn = _http_req(
+            "POST", "/v1/projects/http-proj/turns", {"prompt": "via http", "effort": "high", "plane": "subagent"}
+        )
         assert h_turn["status"] == "completed"
         assert "via http" in h_turn["text"]
 
         h_fan = _http_req(
             "POST",
             "/v1/projects/fanout",
-            {"tasks": [{"project_id": "hf-1", "prompt": "one"}, {"project_id": "hf-2", "prompt": "two"}]},
+            {
+                "tasks": [{"project_id": "hf-1", "prompt": "one"}, {"project_id": "hf-2", "prompt": "two"}],
+                "default_plane": "subagent",
+            },
         )
         assert h_fan["completed"] == 2
 
@@ -1169,6 +1191,7 @@ def test_analytics_rollups_mcp_http_acp_and_cli(
         default_context_window=500000,
         profile_name="alpha",
         ledger=acp_ledger,
+        allow_codex_credits=True,
     )
     out_stream = io.StringIO()
     snew = adapter.handle_message(
@@ -1250,7 +1273,7 @@ def test_review_security_hardening_regressions(two_profiles_env: dict[str, Path]
         )
 
     # 4. Serve-mode MCP blocks dot_project_reset & dot_project_archive when enable_destructive_tools=False.
-    dispatcher = McpDispatcher(pctx, client_factory=_bundle_factory, enable_destructive_tools=False)
+    dispatcher = McpDispatcher(pctx, client_factory=_bundle_factory, tool_set="legacy", enable_destructive_tools=False)
     for gated in ("dot_project_reset", "dot_project_archive"):
         resp = dispatcher.handle_message(
             {
@@ -1360,7 +1383,6 @@ def test_review_security_hardening_regressions(two_profiles_env: dict[str, Path]
 def test_review_correctness_concurrency_regressions(tmp_path: Path) -> None:
     home_a = _make_auth_home(tmp_path, "alpha")
     home_b = _make_auth_home(tmp_path, "beta")
-    home_c = _make_auth_home(tmp_path, "gamma")
     auth_a = AuthManager(home_a)
 
     # 1. Pre-turn Attach error aborts BEFORE calling AddUserMessage (no leaked remote turn).
@@ -1457,61 +1479,46 @@ def test_review_correctness_concurrency_regressions(tmp_path: Path) -> None:
         _make_midstream_eof_asb("TURN_STATUS_FAILED").run_turn("mid-fail", ephemeral=False)
 
     # 3. Sessions: room failover does NOT clobber plane="subagent"; ephemeral=True does not overwrite thread_id;
-    #    cross-profile failover archives its one-shot thread and falls through healthy[0] -> healthy[1].
+    #    there is no cross-profile failover onto another profile's Codex credits.
     state_a = _FakeBroadcastAsbState()
     asb_a = state_a.make_client(auth_a)
     backend_a = _make_mock_backend(auth_a)
-    smgr = ProjectSessionManager(backend_a, asb_a, profile_name="alpha")
+    smgr = ProjectSessionManager(backend_a, asb_a, profile_name="alpha", allow_codex_credits=True)
 
     # Establish persistent subagent project + stream via on_delta.
     streamed: list[str] = []
-    r1 = smgr.run("keep-plane", "turn 1", on_delta=streamed.append)
+    r1 = smgr.run("keep-plane", "turn 1", plane="subagent", on_delta=streamed.append)
     assert streamed and "turn 1" in "".join(streamed)
     orig_tid = r1["thread_id"]
 
     # Ephemeral turn does NOT overwrite persisted thread_id and archives its remote thread.
-    r_eph = smgr.run("keep-plane", "scratch", ephemeral=True)
+    r_eph = smgr.run("keep-plane", "scratch", plane="subagent", ephemeral=True)
     assert r_eph["thread_id"] in state_a.archive_requests
     assert smgr.registry.get("keep-plane")["thread_id"] == orig_tid  # type: ignore[index]
 
     # Now exhaust primary -> transient room failover must NOT clobber persisted plane="subagent"!
     state_a.exhausted = True
-    r_fb = smgr.run("keep-plane", "fallback turn", fallback_plane="room")
+    r_fb = smgr.run("keep-plane", "fallback turn", plane="subagent", fallback_plane="room")
     assert r_fb["plane"] == "room"
     assert smgr.registry.get("keep-plane")["plane"] == "subagent"  # type: ignore[index]
 
-    # Cross-profile failover: beta appears healthy in preflight (10%) but hits UsageLimitExceededError at runtime;
-    # must continue to gamma (20%), succeed, and archive gamma's one-shot ephemeral thread!
+    # No cross-profile failover: another profile's Codex credits are never a fallback (credits.py).
     auth_b = AuthManager(home_b)
-    auth_c = AuthManager(home_c)
     state_b = _FakeBroadcastAsbState()
-    state_b.exhausted = True  # AddUserMessage will fail 429 even though backend preflight says 10%!
-    asb_b = state_b.make_client(auth_b)
-    backend_b = _make_mock_backend(auth_b, usage_exhausted=False, primary_used_pct=10)
-    quota_b = QuotaInspector(backend_b, asb_b, AnalyticsLedger(home_b))
-
-    state_c = _FakeBroadcastAsbState()
-    asb_c = state_c.make_client(auth_c)
-    backend_c = _make_mock_backend(auth_c, usage_exhausted=False, primary_used_pct=20)
-    quota_c = QuotaInspector(backend_c, asb_c, AnalyticsLedger(home_c))
-
+    state_b.make_client(auth_b)
     smgr_x = ProjectSessionManager(
-        _make_mock_backend(auth_a, usage_exhausted=True),
-        asb_a,
-        profile_name="alpha",
-        alternate_profile_finder=lambda: [
-            ("beta", backend_b, asb_b, quota_b),
-            ("gamma", backend_c, asb_c, quota_c),
-        ],
+        _make_mock_backend(auth_a, usage_exhausted=True), asb_a, profile_name="alpha", allow_codex_credits=True
     )
-    rx = smgr_x.run("xprof-fallback", "try gamma", allow_cross_profile=True)
-    assert rx["profile"] == "gamma"
-    assert rx["thread_id"] in state_c.archive_requests
+    with pytest.raises(UsageLimitExceededError):
+        smgr_x.run("xprof-fallback", "try gamma", plane="subagent", allow_cross_profile=True)
+    assert state_b.prewarm_requests == [] and state_b.add_user_message_requests == []
 
     # 4. Queued delegation is visible in list_active() with status="queued" and cancellable via cancel_by_request().
     state_q = _FakeBroadcastAsbState()
     state_q.delay_seconds = 0.4
-    mgr_q = DelegationManager(_make_mock_backend(auth_a), state_q.make_client(auth_a), max_active=1)
+    mgr_q = DelegationManager(
+        _make_mock_backend(auth_a), state_q.make_client(auth_a), max_active=1, allow_codex_credits=True
+    )
     first_res = mgr_q.delegate("blocker", mode="subagent", wait=False)
     assert first_res["status"] == "running"
 

@@ -4522,6 +4522,8 @@ uv run --directory scripts/dot_bridge --frozen --no-sync dot_bridge doctor --con
 Exit 0 with all pinned fixture SHA-256 digests verified and all planted `dot_bridge` guard
 mutations proved (`theatre=0 broken=0`).
 
+⚠ **Amended 2026-12-14.** `dot_bridge doctor --contract` now exists as a live, keys-only shape canary (`TOOL-57`), which is not the offline SHA-pinned replay this entry asks for. The mutation plants and the pinned fixtures remain open, and the Prove command above passes without them.
+
 ---
 
 ## TOOL-50. `dot_bridge` lacks persistent cross-profile rest-window broker state, retry-budget damping, and `/v1/messages` plus `/healthz?deep=1` parity on `serve`
@@ -4626,3 +4628,1687 @@ pwsh -NoProfile -File scripts/common/check-gate.ps1
 
 Exit 0 with `go`, `secrets`, and `mutations` all `ok`, plus new `secrets_test.go` cases proving
 every added credential shape fails the check when planted.
+
+---
+
+## TOOL-52. `dot_bridge` cannot serve the full Codex model catalog as a native ChatGPT/Codex desktop provider over Dots-only quota
+
+**Source** the operator, on 2026-12-14: enable `dot_bridge` to serve its full model listing natively inside the ChatGPT/Codex desktop app (with model and effort selection across parent and subagent turns using Dots-only quota on an account whose primary Codex quota is exhausted), live-verified with monitored gateway logs, and file the full tool-bridging/managed-lifecycle feature as an open follow-up (`TOOL-53`). Authored and built in the same session on that instruction (ruling 36).
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+1. `dot_bridge serve` exposed only OpenAI-formatted `GET /v1/models`, not the Codex-native `ModelsResponse` catalog (`{"models": [...]}` with `supported_reasoning_levels`, `context_window`, `max_context_window`, `service_tiers`, and `multi_agent_version`) that `OpenAI.Codex` (`codex.exe` 0.177.4) requests via `model_catalog_url`.
+2. `detect_codex_cli_version()` checked `PATH` before `find_codex_binary()`, resolving an older CLI (`0.177.0`) instead of the installed MSIX desktop binary (`0.177.4`), which caused `/wham/models` to omit `gpt-6.3-astra`.
+3. Passing `--default-plane room` to `dot_bridge serve` still routed requests carrying an explicit `model` slug to Plane 2 ASB, failing immediately with HTTP 429 on accounts whose Codex credits are depleted even though Plane 1 Dots quota remains available.
+4. `POST /v1/responses` capped request bodies at 1 MiB, did not decode `gzip`/`deflate`, dumped Codex's 40+ KiB `developer`/XML boilerplate verbatim into the Dot room, omitted normalized `input_tokens_details`/`output_tokens_details`, and emitted no structured zero-PII request/turn access logs.
+
+## Premise
+
+⭐ **Measured live on 2026-12-14 against `OpenAI.Codex` `26.1209.5187.0` (`codex.exe` `0.177.4`) on an isolated profile with 100% depleted weekly Codex credits:**
+
+- `codex.exe` natively supports `[model_providers.<id>]` with `base_url`, `model_catalog_url`, `wire_api = "responses"`, `env_key`, `requires_openai_auth = false`, and `supports_websockets = false`, fetching `GET <model_catalog_url>?client_version=0.177.4` and sending native turns with `x-codex-turn-metadata` (`thread_id`, `turn_id`, `agent_name`, `model`, `reasoning_effort`) to `POST <base_url>/responses`.
+- Plane 2 ASB (`codex-cloud-backend.chatgpt.com/grpc`) returned `Your workspace is out of credits` across all tested models (`gpt-6.2-sol`, `gpt-6.3-astra`), `threadSource` values (`aeon_child`, `aeon`, `orbit`), and `X-OpenAI-Product-Sku` headers, while Plane 1 Dots (`/messaging/rooms/{room_id}/messages`) remained available on its separate quota pool.
+- `GET /wham/models?client_version=0.177.4` returned all 13 models (9 visible + 4 hidden) with full reasoning efforts (`low`..`ultra`, `persistent`) and `872000` max context windows even while Codex credits were depleted.
+
+## Approach
+
+1. **`runtime_env.py`**: check `find_codex_binary()` before `shutil.which("codex")` in `detect_codex_cli_version()` so MSIX `codex.exe` (`0.177.4`) takes precedence.
+2. **`http_server.py` & `cli.py`**:
+   - Add authenticated `GET /v1/codex/models` forwarding valid `?client_version=...` to `/wham/models` (with local `$CODEX_HOME/models_cache.json` fallback and opt-in `?include_hidden=true` / `--expose-hidden-models`).
+   - Add `--dots-only` (`--force-plane room`), `--force-plane`, `--fallback-plane`, `--max-body-mb` (1..32 MiB with bounded `gzip`/`deflate` decompression), `--log-requests`, and `--log-file` (zero-PII JSONL telemetry).
+   - Strip Codex `developer`/XML boilerplate when routing `/v1/responses` to Plane 1 Dots, tag subagent turns from `x-codex-turn-metadata`, echo selected `model`, and normalize Responses API `usage`.
+3. **`install_mcp.py` & `cli.py`**: add `dot_bridge install-provider` (comment-preserving TOML splice with backup, `tomllib` verification, `env_key = "DOT_BRIDGE_HTTP_TOKEN"` default, redacted token return, `--set-default`, and `--uninstall`) plus `model_provider_config` status in `doctor`.
+4. **Offline & live verification**: add `scripts/dot_bridge/tests/test_codex_native_provider.py`, run `pytest` + `ruff`, wire and restart the isolated profile via `cg_profile`, and verify live `codex.exe app-server` and ChatGPT/Codex desktop startup logs.
+
+## Consumers
+
+None. Opt-in local provider and gateway surface inside `scripts/dot_bridge/`.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -q -p no:cacheprovider
+```
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync ruff check --no-cache src tests
+```
+
+Exit 0 with 424 pytest passed, ruff clean, and live `codex.exe app-server` + Desktop startup verified against `GET /v1/codex/models` (`status=200`, `models_count=13`) and `POST /v1/responses` (`plane="room"`, `status=200`, `DOT_NATIVE_LIVE_OK`).
+
+---
+
+## Closing
+
+**Closed 2026-12-14T02:07:44Z.** Implemented the quickest-path native Codex model provider and Dots-only gateway, verified 424 offline tests + ruff clean, and live-verified against `OpenAI.Codex` `26.1209.5187.0` (`codex.exe` `0.177.4`) on an isolated `cg_profile` account with 100% depleted weekly Codex credits. Both `codex app-server` (full 13-model catalog + `gpt-6.3-astra` `effort="high"` turn completing in 10.5 s with `DOT_NATIVE_LIVE_OK`) and restarted Desktop app startup (`GET /v1/codex/models` HTTP 200, 13 models in 273 ms) succeeded over Dots quota with zero-PII JSONL access logs. Full tool-call bridging and managed lifecycle remain tracked under `TOOL-53`.
+
+⚠ **Amended 2026-12-14.** The "over Dots quota" evidence above is the room route, which sends no model or effort. The worker route that does is `TOOL-57`.
+
+```text
+424 passed, 14 skipped
+All checks passed!
+{"method": "GET", "path": "/v1/codex/models", "status": 200, "models_count": 13}
+{"method": "POST", "path": "/v1/responses", "status": 200, "plane": "room", "model": "gpt-6.3-astra", "effort": "high"}
+```
+
+---
+
+## TOOL-53. Native Codex provider over Dots-only quota lacks Responses API tool-call bridging, per-thread context isolation, and managed `cg_profile` gateway lifecycle
+
+**Source** the operator, on 2026-12-14: after enabling the quickest-path native `dot_bridge` model provider in `TOOL-52`, track the full proper native Codex/Dots integration for future sessions.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+Live ChatGPT/Codex desktop testing of `TOOL-52` exposed seven concrete gaps between the quick-path bridge and full native Codex parity:
+
+1. **Desktop UI model picker shows `"Custom"` with an empty `"Select model"` list:** Although standalone `codex.exe app-server` loads all 13 models cleanly, the Desktop-spawned `codex.exe` logged `Unknown model gpt-6.3-astra` with no `codex_models_manager::cache` lines after `GET /v1/codex/models` returned 13 models. Setting `requires_openai_auth = false` also put Desktop into `electron-owner-atoms:signed-out`, and `model_catalog_url` carried `?include_hidden=true` before Codex appended `?client_version=...`.
+2. **Reasoning effort slider exposes only four levels:** Even once models resolve, `webview.asar` (`Q3tq` and `Xvtr`) defaults `enabled-reasoning-efforts` to `low`, `medium`, `high`, and `xhigh` and gates `ultra` behind Statsig flag `1186680773`, hiding `max`, `ultra`, and `persistent`.
+3. **Default context window shows `258k` instead of `828k`:** `GET /v1/codex/models` forwards upstream `context_window: 272000` (`258,400` at 95%) instead of promoting `context_window` to `max_context_window` (`872,000` -> `828k` at 95%) by default.
+4. **Chatty Plane 1 Dot persona and missing tool-call middleware:** Plane 1 room replies speak as the default personal Dot, omit local tool-calling (`exec_command`, `apply_patch`, `spawn_agent`, `node_repl`, MCP tools), and stall on background `gpt-6-luna` helper turns that collide on the single room lock.
+5. **Per-thread and parent/subagent room isolation:** Concurrent parent (`/root`) and subagent turns serialize through one shared Dot room lock rather than isolated per-`thread_id` state or separate Dot threads/rooms.
+6. **Managed gateway lifecycle in `cg_profile`:** Operators still start `dot_bridge serve` manually alongside `cg_profile launch`; `cg_profile` does not auto-provision tokens/ports, verify gateway health in `doctor`, or stop the gateway on `stop`.
+7. **Server-side Dot model/effort selection and dual-plane behavior:** Plane 1 `list_dots()` reports `model_picker_enabled: false` and `POST /messaging/rooms/{room_id}/messages` accepts no `model` or `effort` field, whereas Plane 2 ASB (`aeon_child`) honors native models, full efforts, `872K` context, and `dynamicTools` when Codex credits are available (and fails with out-of-credits when depleted).
+
+## Premise
+
+⭐ **Measured on 2026-12-14** across `OpenAI.Codex` `26.1209.5187.0` (`codex.exe` `0.177.4`, `webview.asar`, `logs_2.sqlite`, `.codex-global-state.sqlite`, and `rollout-*.jsonl`) and `scripts/dot_bridge/src/dot_bridge/http_server.py`:
+
+- Desktop-spawned `codex.exe` fetched `GET /v1/codex/models` (HTTP 200, 13 models) yet logged `Unknown model gpt-6.3-astra` and recorded `model_context_window: 258400`, while `webview.asar` fell back to `composer.mode.local.model.custom` (`"Custom"`).
+- With `requires_openai_auth = false`, `account/read` and `getAuthStatus` returned `null`, placing Desktop global state under `electron-owner-atoms:signed-out`.
+- `webview.asar` modules `OeLR`, `j44z`, `Xvtr`, `Q3tq`, `iepk`, and `hI9J` govern custom provider catalogs (`model_catalog_url` and local `model_catalog_json`), `enabled-reasoning-efforts`, and Statsig gating for `ultra`.
+- `codex.exe` sends `tools[]`, `x-codex-turn-metadata` (`thread_id`, `turn_id`, `root_turn_id`, `agent_name`, `model`, `reasoning_effort`), and `function_call_output` / `custom_tool_call_output` items to `POST /v1/responses`.
+
+## Approach
+
+1. **Diagnose and fix Desktop model picker, effort slider, and signed-in state:**
+   - Remove `?include_hidden=true` from `model_catalog_url` (or normalize double-`?` query strings) and evaluate local `model_catalog_json` alongside `model_catalog_url` so Desktop never hits `Unknown model`.
+   - Verify how `[model_providers.dot_bridge]` vs overriding `[model_providers.openai]` and `requires_openai_auth` interacts with `webview.asar` (`Q3tq`, `Xvtr`, `OeLR`, `j44z`) and `.codex-global-state.sqlite` so all models and effort levels (`low`..`ultra`/`persistent`) appear natively.
+2. **Promote default `context_window` to `max_context_window`:** In `GET /v1/codex/models`, set `context_window = max_context_window` (`872000`, `828k` effective) by default when larger, with an opt-out flag if needed.
+3. **Full middleware layer for `dot_bridge serve` (`http_server.py` + helper module):**
+   - Probe remaining Dots endpoints (`backend.py`: custom/personal Dots, `start_dot_thread`, Dot instructions) to verify every capability available on Dot quota.
+   - Add local fast-path handling for Codex internal helper turns (such as `gpt-6-luna` titles) so they never block the room lock.
+   - Add persona-stripping prompt framing, incremental per-`thread_id` / `agent_name` state isolation, and a Responses API tool-call bridge (`tools[]` <-> strict JSON protocol modeled on `workspace_turn.py` emitting `function_call` / `custom_tool_call` SSE events and round-tripping `function_call_output`).
+   - Keep Plane 2 ASB (`subagent` / `aeon_child`) cleanly supported when Codex credits exist, and keep Plane 1 (`--dots-only`) honest and transparent about server-side model behavior.
+4. **Managed `cg_profile` gateway lifecycle (`scripts/cg_profile/cg_profile.ps1`):** Add opt-in per-profile gateway settings (port, mode, token file under `$CODEX_HOME/.dot_bridge/`, `DOT_BRIDGE_HTTP_TOKEN` injection) so `launch`, `status`, `doctor`, and `stop` manage the profile's loopback gateway cleanly.
+5. **Live verification target:** Run the next session from a quota-restored secondary profile while targeting the `default` profile for full diagnosis, implementation, and live Desktop verification.
+
+⛔ Never bypass server-side billing or credit controls, never log prompts/tool outputs/tokens in gateway logs, and keep Plane 2 failover (`--fallback-plane`) and cross-profile routing fail-closed by default.
+
+## Consumers
+
+None. Local desktop profile and bridge tooling in `scripts/dot_bridge/` and `scripts/cg_profile/`.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -q -p no:cacheprovider
+```
+
+```bash
+pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1
+```
+
+```bash
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+Exit 0 with offline tests covering promoted `872k` context catalogs, Desktop model/effort exposure, Responses API `function_call` / `custom_tool_call` round-trips, helper-turn isolation, per-`thread_id` state, and `cg_profile` managed gateway start/status/stop, plus live Desktop verification on the `default` profile showing full model picker, all effort levels, `828k` context ring, zero `Unknown model` warnings, and real tool-calling turns.
+
+### QA integration
+
+B26 and B27 belong here. Verify a tool round trip, a developer instruction and a fact from turn one at turn seven. Reject unsupported requests explicitly. TOOL-54 covers state integrity. TOOL-55 covers worker recovery. TOOL-56 covers host setup.
+
+### Working tree evidence
+
+The earlier experiment separated two routes. Its ASB Prewarm requested 872000 tokens and measured 828400 effective tokens.
+The room test measured a working reply with exhausted Codex quota. It never established an exact model override for room messages.
+
+Live default-profile checks returned 13 catalog entries. The Astra row offered seven effort values and an 872000-token window.
+A direct function request returned a call, consumed the output and retained a random value across seven inputs.
+A real Codex client used developer `additional_tools`, including namespaced custom tools. It read a random fixture through local MCP and returned the correct value.
+The sandbox rejected a separate shell test. The bridge returned the failure to the model.
+A missed push delayed a short reply for 117 seconds. WebSocket waiting now rechecks the room after a five-second window.
+The profile gateway started, reported healthy and stopped with a temporary provider configuration.
+
+### Desktop retest on 2026-12-14
+
+The initial Windows activation ignored the gateway environment. The Desktop composer reported a missing provider variable.
+The launch selector now treats a managed gateway as a custom environment before it chooses the activation method.
+The original rule failed the new test. The corrected launch preserved the package identity and passed the real Desktop retry.
+
+The Windows CLI inherited the packaged parent process registration. A separate executable did not have that identity.
+The bridge clears the two registration variables for independent Codex children. A readable fixture and read-only sandbox passed with both Codex binaries.
+The temporary private directory used in the first probe also prevented sandbox reads. No system permission changes were necessary.
+
+The operator's Desktop screenshots showed Astra High, Ultra and Extra High. The successful test turn recorded Ultra and an effective client window of 828400.
+Four Responses calls returned HTTP 200 through the room. The rollout contained successful spawn, wait and close calls. No unknown-model warning appeared.
+The ordinary SVG request selected Extra High and went directly to the room. Its animation follow-up used a client execution tool.
+Neither request launched an explicit helper. The bridge sends no model, effort or window field in the ordinary room message.
+
+**Open priority**. Make the picker truthful in room mode. Route an explicitly selected worker through a supported control or show that the Dot controls model selection.
+Require a server-confirmed worker identity and actual settings before claiming model parity. Keep shared room retention visible.
+The observed Luna helper request still hit a 40-second cancellation. Verify helper classification, signed-in behavior, all effort levels and context isolation.
+The provider was temporary. The stock provider was restored, the gateway stopped and the MCP tools stayed installed.
+
+### Proposed routing for new chats
+
+The operator asked on 2026-12-14 whether the main Dot could coordinate one worker per Codex chat.
+This proposal is unimplemented. The target is an ordinary coding conversation that needs no manual MCP instructions.
+Apply it only to a deliberately selected worker mode. Keep direct room chat available as a distinct choice.
+
+| Route to investigate | Decisive question |
+| --- | --- |
+| Direct worker | Can a supported client operation create, address, observe and close one Dot worker with explicit settings? |
+| Coordinator then direct | Can the main Dot create the worker once and return a usable handle for later turns on the same quota? |
+| Coordinator relay | Can the Dot reliably forward every user turn and tool result to one named worker without substituting its own answer? |
+| Separate Dot conversation | Is there an actual context boundary between chats, beyond message grouping and client cache keys? |
+| Local coding loop | If remote identity cannot be established, can Codex retain the transcript and tools while the Dot handles explicit bounded tasks? |
+
+Inspect `http_server.py` for selection and routing, `responses.py` for history and tools, and `dots_workers.py` for coordinator reports.
+Compare the same synthetic workload across supported routes. Observe direct room messages as a control.
+A single-worker refusal and a successful four-assignment run are separate findings. Repeat the single-worker case before choosing a design.
+
+| Proposed acceptance | Evidence to require |
+| --- | --- |
+| Selection | Trace UI, rollout, Responses request, outbound operation and service confirmation separately. Compare Ultra with Extra High. Reject unsupported settings explicitly. |
+| Quota | Correlate the operation with service accounting where available. Record availability during Codex exhaustion separately from billing proof. |
+| Chat identity | Allocate on first user work. Give forks separate bindings. Verify that titles, summaries, retries and reconnects create no extra workers. |
+| Continuity | Route user turns and tool results to the same worker. Confirm service identity independently of reported names and shared room recall. |
+| Model changes | Test per-turn effort updates and a model change. Show any replacement, context transfer or loss before proceeding. |
+| Coding | Use a disposable fixture. Require a failing test, minimal patch, passing rerun, a follow-up edit and a correctly handled permission denial. |
+| Failure | Reconnect after dispatch, after tool execution and before acknowledgement. Require one edit, no duplicate billing claim and no stale result. |
+| Concurrency | Interleave two chats, then four. Measure title contention, queue time, repeated context and unrelated answer leakage. |
+
+Prefer the simplest route that passes these checks. If direct access is unavailable, state which operation or evidence is missing.
+A coordinator can provide useful continuity without proving remote identity. Label that distinction in the UI and records.
+Keep account, quota and retention choices explicit. No automatic fallback or change to the stock provider is approved here.
+
+---
+
+## Closing
+
+**Closed 2026-12-14T14:30:00Z.** `TOOL-57` built what this entry asked for, and what it could not prove is `TOOL-58`.
+
+| Asked for | Where it stands |
+| --- | --- |
+| 872k catalog promotion and all seven efforts | built; the Astra window reads 828400 |
+| Responses tool-call bridge, function and custom, with namespaces | built in `provider_bridge.py` and `responses.py`; a real client tool round trip passed |
+| Per-conversation state | built as bindings by thread, cache key or history prefix, with a generation counter |
+| Managed `cg_profile` gateway start, status, stop | built; the README of `cg_profile` has the keys and the lifecycle |
+| Server-side model and effort | answered: the room route cannot carry them; a forked Dot worker can, and confirms them per turn |
+| Routing for new chats | answered: the direct Dot worker route exists, so no coordinator relay is needed |
+| Live Desktop picker, helper turns and sub-agents on the worker plane | not proven; `TOOL-58` |
+
+```text
+pytest: 991 passed, 15 skipped, 1 failed (see TOOL-57 and TOOL-58)
+Pester: cases=80 passed=75 failed=0 skipped=5
+```
+
+⚠ The routing proposal above was written before the worker route was measured. Its coordinator rows are superseded by the measurements in `TOOL-57`.
+
+## TOOL-54. Protect MCP observers, inputs and project state
+
+**Source** the operator's bridge QA report, 2026-12-14.
+**Category** tooling, **Priority** P1, **Effort** S, **Status** open
+
+---
+
+## Problem
+
+The offline cases below are proven. What is open is the live runs: observer cancellation, fanout and generation counters through a real worker. The worker plane runs without Codex credits, so these no longer wait for the 2026-12-19 reset.
+
+The defects the offline cases cover: a cancelled wait stops work. Invalid options can delete state. A second client can overwrite a binding.
+
+## Premise
+
+Read the status loop in `delegate.py`, dispatch in `mcp_stdio.py` and the registry in `sessions.py`. The dispatcher coerces strings to booleans. Only individual registry writes take a file lock.
+
+## Approach
+
+Keep cancellation local to the observing request. Validate against the published schema. Hold one project lock from lookup through save or cleanup.
+
+| QA tasks | Acceptance |
+| --- | --- |
+| B02 B13 B15 H16 N14 | Cancel each observer on two clients. Distinguish numeric and string IDs. Keep workers alive and return a cancellation result. Check local hints. |
+| B08 B18 B19 B20 B29 B30 N06 N16 | Reject string booleans, ignored options, invalid model settings and malformed fanout rows before dispatch. Accept the standard window. Name each bad field. |
+| B04 B05 B06 B07 B25 | Race two managers. Require one binding. Preserve invalid bytes and failed archive handles across reset, archive, removal and collection. Refuse unknown resets. Simulate telemetry failure after completion. |
+| B09 B10 B11 N11 | Retain explicit standard context. Isolate temporary metadata. Separate generation counters from lifetime analytics and clear stale window fields. |
+| B12 B17 B21 | Poll new fanout rows. Scope phase notifications to open requests. Count success, failure, cancellation and timeout separately. |
+| B16 B22 B23 | Check destructive gates. Match supervisor prompts to available tools. Distinguish missing, duplicate, busy and invalid jobs. |
+
+## Consumers
+
+Local bridge clients only.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests
+```
+
+Require exit zero, the cases above through real stdio, the repository gate and distinct caller, fault and record reviews.
+
+### Working tree evidence
+
+All 25 initial bridge regressions failed before the fixes. An additional home-isolation test showed that the installer fixture discovered the real default home.
+The suite now redirects both home variables and checks the target list before writing.
+The observer regressions exercise both waits with distinct string and integer request IDs.
+Fault tests cover a damaged registry, telemetry failure, competing managers, four cleanup paths and unknown resets.
+The live stdio dispatcher rejected string removal, unsupported wait and invalid effort. The project list remained empty.
+
+### Verification, 2026-12-15
+
+The concurrency cases cover cancellation by session, peer waits and bounded admission.
+The independent client trial in `TOOL-58` confirms parallel assignments and follow-ups.
+It does not exercise project fanout counters or cancellation from two observers.
+Repeat those cases and check generation counters on a live `backend=dots` worker.
+
+## TOOL-55. Recover background workers and deliver results across hosts
+
+**Source** the operator's bridge QA report, 2026-12-14.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+One-shot jobs lose their results at restart. The parent cannot follow up on a named background job.
+
+## Premise
+
+Read the process-local records in `delegate.py`, shutdown in `mcp_stdio.py` and the blocking call in `sessions.py`.
+
+## Approach
+
+Use a profile-local job store with atomic writes and exclusive locks. H10 uses option B. Hosts share reads. Only owners control live workers. Adopt abandoned workers explicitly. Keep project delegation ephemeral for this session.
+
+| QA tasks | Acceptance |
+| --- | --- |
+| B03 B14 B32 B33 B36 F01 F03 N08 N18 | Recover an answer after disconnect by ID. Deduplicate retry keys. Distinguish expiry, missing jobs, timeouts and cleanup. Exercise CLI list, status, wait and cancellation. Bound retention. |
+| B28 F02 F04 H08 H09 H10 | Spawn two named workers in under two seconds each. Reject duplicate names. Restart, adopt after owner loss, follow up with memory and close. Retain failed archives. |
+| B24 B31 B35 F05 H04 H05 H06 N04 N05 N10 | Mix valid and unknown IDs. Preserve roster order. Deliver once per session. Cap waits at 30 seconds. Page 100000 characters exactly. Keep a 3091-character answer below 1.3 times its size. |
+| F06 F07 N09 N15 N17 | Show previews, phases, UTC times, queue, usage and cancellation acknowledgement. Report changed paths, overlaps, diff and test gaps. |
+| H11 H15 | Require explicit workspace roots and pinned profiles. Test ownership and analytics from two hosts without logging task text. |
+
+## Consumers
+
+Local bridge clients only.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests
+```
+
+Require exit zero, the cases above through real stdio, the repository gate and distinct caller, fault and record reviews.
+
+### Working tree evidence
+
+The small stdio tool set provides named workers, indexed results, per-session delivery, owner locks and adoption.
+Synthetic transports verified inbox isolation, recovery, queued follow-up, archive retries and 100000-character pagination.
+A live named worker returned in 1.21 seconds.
+Close succeeded and the roster returned to zero.
+Two real stdio processes with a synthetic transport passed forced exit, ownership transfer and result recovery.
+A separate CLI submission returned a durable ID. List, wait and status recovered the backend credit failure in new processes.
+
+### Verification, 2026-12-15
+
+`TOOL-61` covers concurrent waits and delivery after flush. Queue writes precede cancellation.
+Peers see pending targets. A member interrupt leaves siblings running on supported backends.
+Backends with shared cancellation reject that request before enqueue.
+The four-worker trial in `TOOL-58` confirmed separate follow-ups.
+
+Adoption records undelivered corrections as dropped in `agents.py:3333`.
+Test recovery before the first receipt and after owner death on two live hosts.
+Check remote member control, changed paths, overlaps, diffs and test gaps.
+Verify the budget check before a supervisor round. An expired thread cannot guarantee memory.
+
+One Windows run of `test_t03_upload_retires_without_close` still saw the slot holder after four seconds.
+The same group passed on rerun without edits. Investigate the intermittent release before relying on a fixed timeout.
+
+## TOOL-56. Install and verify the bridge for Codex and both Claude tabs
+
+**Source** the operator's bridge QA report, 2026-12-14.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+A configured server can fail to start. Code and Chat need independent setup checks.
+
+## Premise
+
+Measured an invalid Unix launcher in the default Windows configuration. Read `cli.py` and `install_mcp.py`. The doctor checks only for a table.
+
+## Approach
+
+Use H03 option B. Keep `dot_bridge` and expose `agent_*` in the small tool set. Verify host facts before assuming limits. The separate ChatGPT app stays excluded under H18.
+
+| QA tasks | Acceptance |
+| --- | --- |
+| B01 H01 H02 H12 H17 H17a F08 | Exercise dry run, backups, merges and removal on copies. Probe command, home, skill, initialize and tools/list per host. Test Codex directly. Collect Claude results through the other session. |
+| B34 F09 F10 H03 H07 H13 H14 N02 N03 N13 N20 N21 | Check seven to nine tools under 8 KiB, accurate hints, portable instructions, costs and permission guidance. Drive two workers from the skill alone. |
+| N01 N07 N12 N19 | Verify JSON errors, CLI workspace rules, explicit home labels and checkpoint cleanup instructions. |
+| V1 V2 V3 V4 V5 V6 V7 V8 | Verify Code command, timeout, output, progress, subscriptions, names, permissions, skills and configuration scopes. |
+| V9 V10 V18 V19 | Verify Codex timeouts, progress, startup failures and UI presentation. |
+| V11 V12 V13 V14 V15 V16 V17 | Verify Chat path, command, limits, notifications, permissions and configuration sharing. Run the ownership and restart cases across all three hosts. |
+
+## Consumers
+
+Local bridge clients only.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests
+```
+
+Require exit zero, the cases above through real stdio, the repository gate and distinct caller, fault and record reviews.
+
+### Working tree evidence
+
+The installed default MCP command failed the new doctor probe before repair.
+After backup and restart, Codex app-server listed the full tool set (50 tools). The agents-only list contains seven tools in 5,245 bytes.
+The installed Claude CLI confirmed user, project and local scopes for add-json and remove.
+Disposable Code and Chat configurations passed dry run, install, tools/list and removal with unrelated settings intact.
+The default Codex skill now has a local copy. The shared source and other profiles stayed untouched.
+The Claude Code session confirmed its real user installation, MCP tool names, skill discovery and lifecycle checks. Chat was left unchanged at the operator's request.
+The original Code skill predates the room route. Refresh and retest in that session. Code and Chat use separate files.
+The Desktop user confirmed the spawn and close approval prompts. No permission grants were automated.
+The Chat installer requires the directory selected in Edit Config. No automatic path assumption is necessary.
+
+### Claude reply acceptance matrix
+
+| Cases | Change and proof still required |
+| --- | --- |
+| C01 C03 C06 C11 | Cached Codex preflight now rejects a known limit before spawn or send. Live refusal included reset time. Verify admission after reset. Doctor keeps the quota advisory separate from host health. |
+| C02 C08 | Compare skill contents, support uninstall and back up a shared link before profile-local installation. Check the other host's stale copy separately. |
+| C04 C05 C07 | Compact wait rosters, separate original and latest previews. H10 defines a new MCP process as a new session. Each session reads each completion once. |
+| C09 C10 | Accept the Desktop directory alias. Preserve original JSON bytes only when the whole restored document matches. Retest the installed CLI under concurrent edits. |
+| C12 C13 | Report confirmed, pending or unnecessary remote archive. Release owner leases on shutdown and reap free locks at startup. A live idle owner may still hold a lease. |
+
+### Verification, 2026-12-15
+
+`TOOL-59` covers isolated installation. `TOOL-62` covers the eight-tool default and remote authentication.
+`TOOL-65` covers previews, migration and preservation of user settings.
+The independent Code trial found matching skill and server stamps. It received text results and completed four assignments.
+The client sent no progress token.
+
+Keep the joint-host gate open. Check Chat installation, timeouts, output limits, progress display and permission prompts in the applications.
+Test concurrent edits, ownership transfer and restart across all three hosts.
+
+## TOOL-57. dot_bridge worker plane: direct model/effort/context workers on Dot quota
+
+**Source** the operator, on 2026-12-14: native Codex Desktop needed a provider that picks the model, effort and context window while Codex credits were exhausted, and the room route could not.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+The room route sends no model, effort or window field, so the Desktop picker was cosmetic and a four-helper run returned coordinator text with no worker behind it. A new Codex chat had no addressable Dot worker, no client tool loop and no per-chat state. The bridge also had no managed gateway settings in `cg_profile`, no usage report across Codex, Claude and the bridge, and a recorder with open defects.
+
+## Premise
+
+⭐ **Measured on 2026-12-14** against live Dot services on the default profile with the Codex weekly allowance at 100 percent and workspace credits depleted.
+
+- The Dot thread list held 50 threads. None came from the earlier four-helper run, so those helper reports were coordinator text and not workers.
+- A fresh `aeon_child` Prewarm and turn is refused (`USAGE_LIMIT_EXCEEDED`). A turn on an existing Dot-managed worker thread is admitted and completes in 5.8 to 6.5 s with exact markers. The `/wham/usage` meter did not move.
+- Per-turn model and effort are honoured server side. The same thread reported a 258400 window for `gpt-6.3-astra` and 475000 for `gpt-6.2-sol`. Reasoning tokens were 12 at high effort and 0 at low.
+- A `Fork` of a worker thread succeeds in about 7 s, and a turn on the fork is admitted with credits exhausted. With `model_context_window: 872000` the turn reported 828400, using about 22.5k input tokens against 33k on the source thread.
+- The room route cannot carry model or effort: the Dot reports `model_picker_enabled: false`. A single-helper room request was declined in 5 s.
+
+## Approach
+
+One read path per capability, each behind a named seam. Every undocumented field or endpoint sits behind an alias table, logs unknown shapes by key only, and has an explicit fallback chain that reports the route actually used.
+
+- **Worker plane** (`worker_plane.py`): a forked Dot worker per conversation. Strategies `fork`, then `fork_full`; `prewarm_orbit`, `direct_source` and `worker_tool_create` are opt-in and never an automatic fallback. Per-turn model, effort and window with the window re-asserted on every turn, a lease registry, idle sweep, recovery and typed errors.
+- **Provider integration** (`provider_bridge.py`, `responses.py`, `http_server.py`, `catalog.py`): `--force-plane worker|room|subagent` with `--fallback-plane`, one binding per conversation, delta input with a generation counter, a native client tool loop, sub-agent bindings by `agent_name`, truthful `x-dot-bridge-*` headers, one catalog for `/v1/codex/models` and validation, and optional signed-in authentication. The catalog check also validates against the requesting client's version, because the backend filters models by `client_version`.
+- **Room transport** (`messages.py`, `ws.py`, `delegate.py`): idempotent sends, turn correlation from room-live state, a late-reply guard, one room lock with a fast-fail `room_busy`, and a tolerant text-protocol parse.
+- **Exec recorder** (`exec_*.py`): protocol-level kill, advisory and strict modes, drift logging and the corrected commands.
+- **Usage** (`usage_*.py`, `pricing.py`): one table across Codex rollouts, the bridge ledger and Claude, with prices from overrides, then a cached LiteLLM table, then a bundled set, and a privacy backstop.
+- **Cloud environments** (`cloud_env.py`, `env_access.py`, `cloud_worker_env.py`): modes `none`, `managed` and `pc_readonly`, the `SLUG-cloud` catalog alias, direct `env` commands and one container per account. The Dot's own workspace is refused with a typed error.
+- **Tailnet opt-in** (`tailnet_worker.py`): a single-use key join of the managed container, with a supervisor under `setsid`.
+- **Contract canary and `wire.json`** (`contract.py`, `wire.py`): a live, keys-only check of nine backend shapes, with drift fingerprints, and a validated override file for backend names. A file that fails any rule is ignored whole.
+- **Managed gateway** (`gateway.py`, `cg_profile.ps1`): an in-process serve child, a lease and stop file, a token reused across restarts, settings comparison and the gateway keys that [the cg_profile README](../scripts/cg_profile/README.md) lists.
+- **Hardening from the three reviews**: single-flight token refresh, a turn deadline that excludes client tool time, tool calls restricted to the advertised set, slot and thread release when a registry write fails, expanded redaction, body and rate caps, and a raised default worker limit with spares outside it.
+
+The gateway defaults to `fallback=none`. Only `room` can serve as a fallback. Codex credits require an explicit opt-in and route. MCP reports coordinator fallback separately.
+
+## Decision
+
+Ruled 2026-12-14. The default worker strategies are `fork`, then a bounded `fork_full`. Direct `prewarm_orbit` remains opt-in because its billing basis is a client service label. The operator approved automatic source creation with `prewarm_orbit` first, then the room. `--fork-seed off` disables seeding. Client tools handle sub-agents by default. Tailnet access requires opt-in. The control relay has no site-specific default.
+
+## Consumers
+
+None: this entry changes no file that `docs/consumers.md` lists. The code is local to `scripts/dot_bridge/` and `scripts/cg_profile/`.
+
+## Prove
+
+⛔ **The acceptance, and it is a command.**
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests
+```
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync ruff check --no-cache src tests
+```
+
+```bash
+pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1
+```
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync dot_bridge doctor --contract --json
+```
+
+Check the exit codes, report skips separately and require `failed=0` from the profile harness. The live contract check covers nine shapes.
+
+---
+
+## Closing
+
+**Closed 2026-12-14T14:30:00Z.** The worker plane and local integration pass the later checks below. The default Dots provider uses own-token authentication. A profile without a gateway gets MCP only and keeps its provider. The first rollout used signed-in authentication. The later live failure and outstanding acceptance work belong to `TOOL-58`.
+
+Initial live results with Codex credits exhausted:
+
+- A real `codex exec` on the default home was served by a worker, confirmed `xhigh`, and answered correctly.
+- A two-turn chat with a client tool round trip returned the right value: the first turn took 64 s, the second 2.3 s. A cancelled turn (HTTP 499 after 25 s) was followed by a clean next turn in 8.6 s. A gateway restart between turns recovered the binding.
+- First turns on eight fresh forks took 2.4 to 3.8 s with a 828400 window each, after idle gaps up to 420 s.
+- A managed container provisions on a worker's first turn (18 to 201 s), keeps its files between turns, and stops within 30 s of archiving the worker. It runs as a non-root user with no sudo, and a 32 MiB write succeeded where 48 MiB was refused. One container per account: a second gets `caas_session_limit_reached`.
+- Tailnet stage 3b passed with the stock DERP-over-WebSocket client. An admin ping answered in about 400 ms, an admin HTTP call returned 200, root SSH was refused by policy, and teardown was verified by an API delete.
+- Catalog: the 13-model catalog loads, the Astra window shows 828400, and the contract canary read 9 of 9 ok.
+
+```text
+pytest: 991 passed, 15 skipped, 1 failed in 132 s  (failed: test_every_path_like_option_is_classified, a new `config` option not yet classified)
+ruff:   All checks passed!  (last run before the final edits)
+Pester: cases=80 passed=75 failed=0 skipped=5   (the five need -Live)
+```
+
+The output above records the first run. `msys_paths.py` now classifies `cg_config` and `mcp_result_root` as local paths. The later suites below include that case.
+
+### Cloud worker checks, 2026-12-14
+
+These are the original cloud worker setup observations. A fork inherits its source thread's skill list.
+The bridge now puts the start skill and the paths in its instructions.
+
+- The platform does not run `install_script` itself. A fork onto the config gets a container whose
+  environment spec carries `installScript` and `startSkill`, but nothing runs the script. An onboarding
+  environment does not run it either.
+- `BeginConfigDraftApproval` refuses a plain draft ("asynchronous approval requires an onboarding
+  environment"). `ApproveConfigDraft` publishes a draft at once, with no build.
+- What works is the snapshot build (`cloudenv build`, also run by `create` and `update`):
+  `CreateOnboardingDraft` without a thread gives an environment, the bridge runs the install script
+  there (`bootstrap`: WriteFile, then a detached `setsid` run as the container user, polled to the
+  end), and `BeginOnboardingDraftApproval` snapshots the environment. When the operation succeeds, the
+  config's current version is the snapshot. `CompleteOnboardingDraftApproval` needs a thread and is
+  not called. The build takes about 3 minutes and uses the account's one container session.
+- Before publishing, the bridge checks the setup report. A failed step, including Go or skills,
+  blocks publication even when the installer exits successfully. Retry `cloudenv build` after
+  correcting the failure. Bootstrap checks the required steps again before trusting a saved digest.
+- Every worker container then starts from the snapshot: tools, skills, `/workspace/AGENTS.md` and the
+  facts file are there. Processes are not: `cw-session-start`, or the bridge's join, starts the
+  tailnet daemon.
+- `bootstrap(asb, env_id)` is idempotent. It answers `current` in about 3 s on a container that
+  already ran this exact script, so the bridge can call it after provisioning as a safety net.
+- The install runs as `agent` (uid 1000) on every path, so the root half (apt, sudo) never runs and
+  `sudo` is absent. `rootbox` is the root path: `apt-get install` works inside it.
+- Skills: `ListSkills` reports `~/.agents/skills` (and `~/.codex/skills`). A forked worker's
+  in-context skill list comes from its source thread, so the model does not list them, and the start
+  skill is not delivered to a fork. The model reads them when told where they are, so the proposed fix was to
+  add `start_skill_text()` to the worker's developer instructions.
+
+Offline configuration. Measured 2026-12-14 in an onboarding container of that config: the proxy variables are still set, but the
+proxy answers CONNECT with 403 (curl exit 56), direct connections fail (curl exit 6), DNS does not resolve
+(`getent` exit 2), and `/workspace` is writable by `agent` (uid 1000).
+
+### Desktop and worker measurements, 2026-12-14
+
+Measured on 2026-12-14 against the app 26.1209.5187 and its bundled codex 0.177.4:
+
+- The app runs `codex.exe -c features.code_mode_host=true app-server` with `CODEX_HOME` set to the profile home.
+- With a custom provider, only a top-level `model_catalog_json` populates `model/list`. With `model_catalog_url` alone it returns `[]`, even though codex fetched the catalog and wrote `models_cache.json`. The app then shows "Custom" with an empty "Select model", and logs `Unknown model ... fallback model metadata`.
+- Without the relay, signed-in Desktop reads Codex usage. An exhausted account gives `ordinaryUsageAllowed: false` and greys out Send.
+- Codex accepts `usage_url` only on a provider with its own authentication. In that mode `account/read` returns no account, and `account/rateLimits/read` sends `GET <usage_url>` with the provider's token. The body must be `{"reached": bool, "usage_periods": [one period]}`. The period is `{"period": "month", "period_start", "period_end", "current_usage_amount": {"amount": "0.00", "unit": "usd"}, "effective_usage_limit": null}`, with epoch seconds and decimal strings. Any other shape fails with "Invalid monthly usage response from the gateway". The gateway's route answers with Dot quota: `reached` holds for 15 minutes after a Dot quota refusal, until a Dot turn is served again, and the amount is an API-equivalent estimate from the local ledger (unpriced models count 0). Codex then returns `ordinaryUsageAllowed: null`, `limitName: "Dot Bridge"` and an `individualLimit` of `unlimited`.
+- Without `usage_url`, own-token mode makes `account/rateLimits/read` fail ("codex account authentication required").
+- The slider filters efforts through `enabled-reasoning-efforts`. It can label `ultra` as "Max" for eligible signed-in accounts. The catalog alias requests the literal effort `max`.
+- `-c model_providers.X.field=...` overrides fail on provider tables ("provider name must not be empty"). Test configuration variants in a scratch `CODEX_HOME` outside `%TEMP%`.
+
+Managed worker QA on the same date:
+
+- A long tool loop on a 128k window compacted mid-turn at about 190k. Twice the next turn lost the conversation. The turn configuration omitted the auto-compact limit, so the model default applied.
+- A threadless onboarding environment ran 1.4 s after a worker container stopped. New workers saw refusals 116 to 124 s after close and succeeded at 276 s. Only worker spawns inform the estimate.
+- During one writable turn, `pip install` coincided with loss of write access across the file system, including `/workspace`. The failure did not recur. A context rebuild could have restored the source thread's read-only sandbox. The cause remains unproven.
+- With turn-level network access off on the online worker configuration, `curl` and `pip` still worked through the proxy. Direct DNS failed. On the offline configuration, CONNECT returned 403 or 200 followed by TLS EOF. Direct curl exited 6, DNS failed and `/workspace` remained writable.
+
+Windows, Codex weekly meter at 100 percent:
+
+| Measure | Value |
+| --- | --- |
+| Fork of a worker thread | About 7 s |
+| First turn on a no-environment fork | 2.4 to 3.8 s in 8 fresh forks, also after 150 s and 420 s idle |
+| First turn on a managed container | 18 s once, 50 to 201 s when the slot was recently used |
+| Base input of a fork turn | 33821 input tokens for a one-line prompt on turn 1 (16512 cached), 33838 on turn 2 (33792 cached); measured 2026-12-14. The bridge's part is about 180 tokens (developer instructions; no dynamic tools); the rest is the forked Dot worker thread (persona, built-in tools, one inherited turn). Turning apps, skill instructions and web search off through UpdateConfig did not shrink it (34074) and reset the cache for that turn. ReadTurnInputUsage, which would itemise it, answers "input usage is unavailable for this account". Managed turns: 35k to 60k. |
+| Base input of a `prewarm_orbit` thread | About 5.4k tokens |
+| Container stop after archive | 7 s (3 of 3). The close waits up to 90 s. |
+| Container idle survival | 10 minutes with files kept |
+| First-turn outliers in a Codex `exec` run | 64 s, 87 s and 417 s against 2 to 7 s typical |
+| `unconfirmed` headers on a first response | 3 of 24 requests |
+| Recovery after a client kill (HTTP 499) | The next turn answered in 8.6 s |
+| Tailnet steps | Container ready 41 to 118 s. Install 11 to 28 s. Join to `Running` about 14 s. DERP ping about 400 ms. |
+
+### Round 5 local gate, 2026-12-14T21:56:56Z
+
+The Windows 11 gate at `1f34c73` with the local bridge work reported 150 problems in 121.72 s.
+The same command after repair passed in 75.06 s. No check was skipped. This run covers the local tree only.
+
+```text
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+VERDICT: the tree agrees with itself.
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests
+1590 passed, 16 skipped in 248.62s (0:04:08)
+ruff check src tests
+All checks passed!
+ruff format --check
+163 files already formatted
+pwsh -NoProfile -Command "Invoke-Pester -Script scripts/cg_profile/tests -Quiet"
+cases=84 passed=79 failed=0 skipped=5 mutations=0 proved=0 theatre=0 misfired=0 broken=0 unrun=0
+```
+
+The four Pester spec files also passed 20 of 20 with `-PassThru`. The five custom suite skips require `-Live`.
+All 83 Python test files contributed cases. The CLI maps `--config` to the local path `cg_config`.
+The individual `ste`, `docs` and `record` checks passed through `sh scripts/common/check.sh`.
+
+- Reader review. The Python parser and both shell readers agree on the old and labelled digests.
+  All 14 rows retain their original values. The installer renders eight payloads and passes `sh -n` and ShellCheck.
+- Failure review. Three malformed digest variants failed. A failed installer command failed its step.
+  Pester's scratch destination under AppData reached profile validation before the seed guard.
+  Moving the test destination beside the other scratch profiles reached the intended refusal.
+- Claim review. An isolated MCP dispatcher listed 8 worker tools and 51 full tools.
+  The manuals now distinguish primary and fallback builds, direct file inputs and the base image.
+  Compact results distinguish accepted effort, an unaccepted model and missing evidence. Tables use ASCII.
+
+### Worker and profile checks, 2026-12-14
+
+The pass C and round reports distinguish live turns, local clients with scripted workers and offline tests.
+
+| Check | Result |
+| --- | --- |
+| First use, three bare stdio MCP processes on two signed-in homes | Three `agent_spawn` calls returned the marker on `dot_worker`, strategy `fork`, without fallback. Each confirmed `gpt-6.3-astra`, `low`, and 828400 effective tokens from 872000 requested. The profile with no fork source created one and reused it on the next run. All three archives were confirmed. |
+| MCP on one existing profile | All four live MCP checks passed. Separate default, managed online and managed offline workers returned markers. Both containers stopped. |
+| HTTP MCP, round 1 | One live fork confirmed Astra at low effort. The client received five progress events and verified file bytes, hash, disabled server save and archive. |
+| Desktop after the switch | The 17:13 to 17:20 UTC log review counted 80 of 80 HTTP 200 responses on the Dot worker route. A Max chat confirmed `max`. The title helper confirmed `low`. See `TOOL-58` for the limits of this sample. |
+| Scratch homes with a scripted worker | Two real CLI calls succeeded across token rotation without a shell token variable. The bundled app-server listed Max and read usage. Three simultaneous token requests shared one gateway start. Repeated install reported no change. |
+| Managed recovery, round 4 | Four simultaneous token calls shared one replacement after a failed challenge. A fifth reused the healthy child. Busy probes now return a retry error. |
+| Round 6 reconciliation | Twelve failing tests used incomplete fixtures. The fixes supply computer inventory, configuration fields, challenge replies and matching worker and turn evidence. The report records 23 Pester passes and 79 harness passes with five live skips. |
+
+The final blind Codex trials used existing installations. On Windows, the sample project passed six tests locally and on both cloud Python versions. All eight uploaded files matched. On the remote client, ten tests passed and all three extracted files matched their hashes. Both trials confirmed Astra at the requested `medium` effort with no fallback. Both ended with empty rosters and confirmed container stops. The local slot still showed a 180 s cooldown.
+
+The installed profile default is `xhigh` unless `delegateEffort` overrides it. Bare MCP can use the catalog default, as in the first row. Check the actual route, fork strategy, model, effort and effective window before accepting a turn.
+
+### Documentation check, 2026-12-14
+
+Windows 11, PowerShell 7.7.1, local changes at `1f34c73`. The repository gate passed all 24 checks. Pytest collected 1697 cases from all 85 test files. The live canary result above belongs to the original worker run.
+
+```text
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests
+1681 passed, 16 skipped in 261.08s (0:04:21)
+Repeat after the manual edits, same command
+1681 passed, 16 skipped in 278.56s (0:04:38)
+uv run --directory scripts/dot_bridge --frozen --no-sync ruff check --no-cache src tests
+All checks passed!
+uv run --directory scripts/dot_bridge --frozen --no-sync ruff format --check --no-cache src tests
+160 files already formatted
+pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1
+cases=84 passed=79 failed=0 skipped=5 mutations=0 proved=0 theatre=0 misfired=0 broken=0 unrun=0
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+VERDICT: the tree agrees with itself.
+```
+
+- Install review. Compared `cg_profile help`, `Invoke-Install`, `Invoke-ProfileSetup` and `Invoke-Backend`. Corrected the gateway prerequisite and the effects of `-NoRestart`.
+- Client review. Compared bridge `--help` with the four helpers. Documented the dedicated remote home, the two effort defaults and the degraded probe result.
+- Evidence review. Checked the Desktop report against later log observations and the cloud connection code. Separated app-server checks from UI acceptance and startup from network policy.
+
+## TOOL-58. dot_bridge worker plane: Desktop acceptance and the remaining gaps
+
+**Source** the audit and the agent reports of `TOOL-57`, 2026-12-14.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+The local gate passes. The remaining work concerns live Desktop behavior, independent installation and the limits below.
+
+## Premise
+
+The initial audit listed a failed path test, missing Desktop proof, slow first turns, a pending tailbridge pin and uncertain container privileges. It also questioned credit resets, routing, memory growth and worker cleanup. The following checks update that audit.
+
+### Resolved or measured
+
+- `TOOL-57` records the corrected path classification and passing suites. The twelve round 6 fixture failures also cleared.
+- Setup no longer assigns a gateway to a profile that has none. A prior install changed an implicit provider. The rollout restored the profile from backup. The MCP-only test now checks preview and repeated setup.
+- The live signed-in passthrough broke workspace loading and blocked Send. The probe had passed while the app failed. The rollout disabled the relay. Passthrough remains experimental and off by default. Own-token mode uses command authentication, a local catalog and `usage_url`. Remote Control and other account-linked features are off in that mode.
+- The platform permits one managed container per account. MCP queues assignments and reports cooldown. A successful archive and a confirmed container stop are separate results. The base runs without sudo. `rootbox` gives package access inside a separate user-space environment. The host account remains unprivileged.
+- The offline configuration disables network access. The platform still injects proxy variables. CONNECT returned 403 or 200 followed by TLS EOF. Direct DNS failed. Platform file transfers still work. A turn flag alone did not block the online proxy.
+- `cloud_worker/pins.tsv` now pins tailbridge at `b91b501` with fallback `c8deb01`. The bridge manual documents shutdown and adoption. Gateway shutdown preserves eligible sessions for adoption. Explicit close archives the fork.
+
+### Independent trials, 2026-12-15
+
+- A fresh working-tree copy reused signed-in homes and a warm cache. All four live MCP checks passed.
+  A separate default spawn confirmed a fork without fallback. Repeat install made no change.
+  The MCP-only profile kept its provider. See `TOOL-65` for the checkout switch.
+- The blind Code trial completed four parallel assignments and two follow-ups. It extracted eight files and passed 13 local tests.
+  The online configuration failed verification and offline staging stalled. A later check confirmed container removal.
+  `TOOL-66` covers the offline regressions. Repeat the cloud job after rollout.
+- The remote skill copy passed its digest check. A known seed now suppresses repeated `scan_empty` warnings.
+  `TOOL-61` measures server contention. `TOOL-62` records fresh-shell authentication.
+
+### Open checks
+
+1. Repeat visible Desktop acceptance. Check Send, picker changes, chat, title, summary, tool calls and sub-agents against gateway records.
+2. Repeat local, remote and Code trials after rollout. Check installed skills, discovery, wait timing, first-turn outliers and cleanup.
+3. Run the fresh-clone test below. Verify the public tag separately under `TOOL-81`.
+4. Verify live `pc_readonly` enforcement. Recheck credit admission after the reported reset and rule out stale cache entries.
+5. Check worker routing in `delegate` and `project`. The CLI still offers only `room` and `subagent` there.
+6. Measure `WorkerPool._key_locks` and `SlidingWindowLimiter._hits` under many distinct keys.
+
+## Approach
+
+Use a disposable workspace. Capture `first_output_ms` for a chat, title, summary, picker change and sub-agent. Check the actual window, composer and gateway records together. Keep the experimental relay off. Never substitute direct prewarm or room text for proof of a fork.
+
+For the fresh clone, use an isolated profile and follow only the README install steps. Sign in once. Check MCP-only setup before adding a gateway. Repeat install and verify no change. Run a default spawn, a managed spawn and a real Desktop chat.
+
+## Consumers
+
+None: no file listed in `docs/consumers.md` is touched.
+
+## Prove
+
+```bash
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+Run these checks on a running Dots profile and a separate MCP-only profile, respectively.
+
+```powershell
+dot_bridge acceptance --profile NAME --live
+dot_bridge acceptance --profile OTHER --clients mcp --live
+```
+
+Require a clean gate and successful client checks. Correlate each user and helper turn with its worker.
+Record the route, strategy, billing basis, confirmed effort and effective window.
+Check the default fork at `xhigh` with the catalog maximum and no fallback.
+Record each independent trial and the remaining checks above before closure.
+
+## TOOL-59. Install a self-contained bridge with `uv tool install`
+
+**Source** the operator, package trials, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+An installed command loses the profile script and worker files when the checkout moves.
+
+## Premise
+
+The package trial reproduced the dependency on checkout paths. The distribution test now builds a
+wheel and runs it outside the checkout.
+
+## Approach
+
+Collect the profile script, five skills, their index and guidance, and nine worker files in
+`hatch_build.py:11`. Resolve the launcher from the installation receipt. Check that the launcher
+and receipt agree before removal.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_distribution.py
+```
+
+Require exit zero. Check the cases above against the recorded result.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T07:17:31Z.** The operator chose `uv tool install --python 3.13 ./scripts/dot_bridge` and
+`dot_bridge post-install`. The wheel carries the resources without a separate release archive.
+Isolated Windows and Debian installs exposed eight tools. Repeat setup and removal passed. Both
+trials reported missing sign-in. The public tag still needs `TOOL-81`.
+
+```text
+7 passed in 39.00s
+```
+
+## TOOL-60. Generate and check the bridge and profile references and skills
+
+**Source** the operator, documentation audit, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+Manuals and installed skills can disagree with the options, tools and routes that clients see.
+
+## Premise
+
+The documentation audit compared the manuals and skills with command parsers, profile metadata,
+MCP discovery and the HTTP route table.
+
+## Approach
+
+Generate the reference sections and skills in `docs.py:378`. Compare their bytes, examples and
+declared coverage in pytest and the `bridge-docs` gate. Keep human review for live behavior.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_docs.py
+uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
+```
+
+Require exit zero. Check the cases above against the recorded result.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T07:17:31Z.** The drift tests reject missing flags, changes to generated text and deleted skill content.
+The offline check covers the declared inventory. The package check also compares resources in the
+wheel.
+
+```text
+42 passed in 21.70s
+Bridge coverage 100%: 85 commands, 198 options, 25 profile verbs, 52 tools, 68 variants, 19 routes, 157 inputs, 173 files, 180 codes, 587 examples
+```
+
+## TOOL-61. Run MCP calls concurrently and drain work before gateway updates
+
+**Source** the operator, concurrency and gateway trials, 2026-12-15.
+**Category** tooling, **Priority** P0, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A slow recovery delays unrelated waits. A source change can interrupt active turns or discard work
+after a spawn receipt.
+
+## Premise
+
+The concurrency trial paired a 200 ms wait with a 1.5 s simulated recovery. The wait exceeded its
+deadline by 1,328 ms on stdio and 1,327 ms on HTTP.
+
+## Approach
+
+Release the registry lock during recovery and recheck ownership. Bind delivery to the final flush
+in `agents.py:329`. Track requests and background work in `gateway.py:483`.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_mcp_concurrency.py tests/test_concurrency_lifecycle.py tests/test_managed_gateway.py
+```
+
+Require exit zero. Check the cases above against the recorded result.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T07:17:31Z.** The repeat trial measured 6 ms of excess time on each transport. Independent assignments can run
+together. Failed writes release the completion for another wait.
+A healthy gateway queues a version change. It waits for requests, queued turns, final saves and
+cleanup before exit. Crash supervision remains in `TOOL-67`.
+
+The first focused run had one failure and 110 passes. `TOOL-55` records the slot check. The output below comes from the unchanged rerun.
+
+```text
+111 passed in 66.51s (0:01:06)
+```
+
+## TOOL-62. Authenticate remote MCP in fresh shells and limit default access
+
+**Source** the operator, remote trial and privacy review, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+Fresh shells lose exported credentials. The full tool list exposes account and computer
+operations. Errors can reveal personal data and local paths.
+
+## Premise
+
+A remote client lost access in a new shell. The privacy regressions reproduced raw response
+excerpts and nested ledger paths.
+
+## Approach
+
+Use the private header helper in `remote_mcp.py:275` and command authentication for the provider.
+Default stdio and HTTP to `agents`. Apply `redaction.py:83` to output and return classified
+errors.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_mcp_remote.py tests/test_mcp_privacy_defaults.py tests/test_r4_edge_helpers.py
+```
+
+Require exit zero. Check the cases above against the recorded result.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T07:17:31Z.** A live remote delegation and file write succeeded without a token environment variable. The
+dedicated home can still need `CODEX_HOME`.
+The default exposes eight tools. An explicit `full` selection survives setup. MCP omits personal
+fields and ledger paths by default.
+
+```text
+67 passed in 8.48s
+```
+
+## TOOL-63. Resolve model aliases once and protect login refresh and room retries
+
+**Source** the operator, routing and refresh review, 2026-12-15.
+**Category** tooling, **Priority** P0, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A project can resolve an alias twice. A long 403 response can give the wrong advice. Refresh can
+overwrite a newer login.
+
+## Premise
+
+Route and authentication tests reproduced suffix collisions, conflicting rotations and a
+structured diagnosis that changed with message length.
+
+## Approach
+
+Resolve exact names first in `model_aliases.py:89`. Classify bounded structured responses in
+`upstream.py:19`. Recheck identity, expiry and credential generation in `auth.py:912`. Require
+explicit retry identity for room reuse.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w1_route.py tests/test_w1_auth.py tests/test_w1_room.py
+```
+
+Require exit zero. Check the cases above against the recorded result.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T07:17:31Z.** The picker preserves aliases and restrictions. Dot routes reject unsupported service tiers.
+Refresh respects the deadline and stops on a changed login.
+Room cancellation stops new posts. An uncertain reply keeps its reconciliation reference. A cache
+hint alone cannot reuse a result.
+
+```text
+66 passed in 13.05s
+```
+
+## TOOL-64. Count usage once and retain partial measurements
+
+**Source** the operator, usage audit, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+Repeated terminal records inflate totals. A tool pause can count as a completed turn. Missing
+cache evidence can dilute the hit rate.
+
+## Premise
+
+The accounting fixture counted a repeated 110-token record as 220 tokens. A merged report could
+also retain the wrong pricing tier.
+
+## Approach
+
+Use profile and typed digest in `analytics.py:604`. Keep distinct exchanges and rows without
+digests. Report conflicts. Join the effective model and input tier with the counters.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_usage_accounting.py tests/test_setup_transaction.py
+```
+
+Require exit zero. Check the cases above against the recorded result.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T07:17:31Z.** The same fixture now reports 110 tokens in statistics, bridge totals and merged usage. Only
+measured inputs enter the cache denominator.
+Tool pauses stay separate from completed turns. Invalid effort refusals add no turn. These figures
+measure bridge activity. They cannot establish a Dot balance.
+
+```text
+46 passed in 6.38s
+```
+
+## TOOL-65. Preview profile setup and restrict install to the selected profile
+
+**Source** the operator, fresh-copy trial and profile review, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+An install from a second checkout can move several homes at once. A stale launcher can point to
+the wrong installation.
+
+## Premise
+
+The fresh-copy trial moved both homes. A repeat install made no changes. The trial restored the
+original files and checked their bytes.
+
+## Approach
+
+Preview `cg_profile setup NAME -DryRun` and `cg_profile install -Profile NAME -DryRun` in
+`cg_profile.ps1:2580` and `cg_profile.ps1:4131`. Check ownership before writes. Preserve explicit
+settings in `install_mcp.py:378`.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```powershell
+pwsh -NoProfile -Command 'Import-Module Pester -RequiredVersion 4.10.1 -ErrorAction Stop; $specs = Get-ChildItem scripts/cg_profile/tests/*.Tests.ps1 -Exclude cg_profile.tests.ps1; Invoke-Pester -Script $specs.FullName -Show Summary,Failed -EnableExit'
+```
+
+Require exit zero. Check the cases above against the recorded result.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T07:17:31Z.** MCP-only profiles keep their provider. Setup warns about checkout changes and checks gateway
+ownership. Packaged shortcuts use the matching launcher.
+An explicit MCP reinstall also preserves the verified entry's environment table. Its preview omits
+the values. The repeat test compares bytes.
+
+```text
+Tests Passed: 37, Failed: 0, Skipped: 0, Pending: 0, Inconclusive: 0
+```
+
+## TOOL-66. Close the 54 wave 1 findings across the bridge and profile
+
+**Source** the operator, round 14 triage and round 15 reconciliation, 2026-12-15.
+**Category** tooling, **Priority** P0, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+File transfers can cross a root or target the wrong machine. A retry can duplicate work. A partial
+answer can appear complete.
+
+## Premise
+
+The review merged 68 numbered reports into 54 distinct findings across 12 areas. Six were
+critical, 31 high, 16 medium and one low.
+
+## Approach
+
+Pin file parents in `result_files.py:327` and verify reads in `input_files.py:141`. Bind transfers
+and cleanup to the same worker generation. Separate admission evidence, remote status and text
+completeness.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests
+```
+
+```powershell
+pwsh -NoProfile -Command 'Import-Module Pester -RequiredVersion 4.10.1 -ErrorAction Stop; $specs = Get-ChildItem scripts/cg_profile/tests/*.Tests.ps1 -Exclude cg_profile.tests.ps1; Invoke-Pester -Script $specs.FullName -Show Summary,Failed -EnableExit'
+```
+
+Require exit zero. Count skipped tests separately. The three full results come from the reconciliation runs.
+
+---
+
+## Closing
+
+**Closed 2026-12-15T07:17:31Z.** Reconciliation matched 52 findings to pytest and two to Pester. Six integration cases also cover
+environment preservation, visibility, worker choices, partial results and tier refusal.
+Three consecutive full runs passed the same cases on Windows 11. The profile suite skipped five
+live cases. The offline checks do not establish Desktop acceptance.
+
+| Area | Findings | Regression checks |
+| --- | --- | --- |
+| Output and input | 4 | Pinned paths, complete labels and explicit draft recovery |
+| Teams | 10 | Durable queues, delivery, interrupts and partial usage |
+| Cloud | 6 | Verified targets, retirement, deadlines and cooldowns |
+| Worker transport | 4 | Admission evidence, text recovery, retry delays and attach deadlines |
+| Authentication | 5 | Rotation ownership, expiry, deadlines and 403 diagnosis |
+| Gateway | 3 | Drain, port migration and discovery failures |
+| Routing | 5 | Alias precedence, picker metadata and retry identity |
+| Rooms | 4 | Cancellation, uncertain delivery, poll deadlines and turn counts |
+| Usage | 3 | Duplicate records, pricing and hidden models |
+| Privacy | 2 | Response excerpts and local paths |
+| Setup | 5 | Launcher ownership, alternate homes, shortcuts, migration and repair advice |
+| Package | 3 | Receipt checks, CLI selection and safe removal |
+
+The later focused run in `TOOL-61` exposed intermittent slot retention. See `TOOL-55`.
+On POSIX, a writer in the same directory can still replace a temporary name between verification and removal.
+
+```text
+2215 passed, 16 skipped in 530.89s (0:08:50)
+2215 passed, 16 skipped in 514.34s (0:08:34)
+2215 passed, 16 skipped in 517.50s (0:08:37)
+Tests Passed: 37, Failed: 0, Skipped: 0, Pending: 0, Inconclusive: 0
+```
+
+## TOOL-67. Recover interrupted requests and report Dot limits accurately (RES)
+
+**Source** the operator, resilience plan and Dot limit study, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** open
+
+---
+
+## Problem
+
+Code mode can hide the client shell. A worker refusal can stop a session with a billing error. A
+disconnected client risks duplicate work.
+
+## Premise
+
+Read the static preamble in `provider_bridge.py:127` and the quota mapping in `http_server.py:208`.
+The live study found a daily room notice and failed worker turns. It found no verified Dot balance
+or exact reset.
+
+## Approach
+
+Derive the code-mode preamble from the request's tool names. Describe the client dispatcher
+only when present. Test direct and code mode on fresh and resumed turns.
+Queue `dot_worker_limit` fairly within the deadline. Verify that the client retries a 429 or 503
+with `Retry-After`. This signal alone cannot establish a concurrency cap or exhausted credits.
+
+Track Dot limits by profile and plane in `analytics.py:1530`. Distinguish `orbit_daily_limit`
+from worker failures and other credit windows. Retain first and latest refusal times and safe
+retry hints. Clear a refusal on success and expire stale evidence.
+
+Expose `quota.dot` and `doctor` check `checks.dot_quota`. Show the same state in analytics and
+`fleet list`. Keep `reached=false` in `/v1/codex/usage` without a verified provider-wide block.
+Withhold percentages until recovery measurements support them.
+
+Preserve provider overrides when tuning request and stream retries. Persist enough state to
+reattach after restart and replay missed events once. Supervise the gateway with bounded backoff.
+Keep idle drain. Share a deadline and retry policy with jitter, server delays and circuit
+breakers.
+
+Reattach MCP work only for the same owner and session. Keep explicit adoption. Preview a
+reconnecting tunnel and test both Windows SSH clients. Preserve the environment table fix in
+`TOOL-65`.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_resilience.py
+```
+
+Add the named suite and require exit zero. Inject crashes, partial streams, resets, slow replies
+and bursts of 429 and 5xx responses. Require one upstream turn across all retries.
+Check independent fresh turns, shell access, isolation, recovery and stale limits.
+Never automate from free text.
+
+## TOOL-68. Support worker questions, steering and local `fleet` commands (F13)
+
+**Source** the operator, worker interaction plan, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+A parent can miss activity during a long call. An unattended child can wait indefinitely for
+input.
+
+## Premise
+
+The blind client trial needed polling. A separate command stalled for over two hours. Read the
+existing progress and wait paths in `agents.py:1888` and `agents.py:2585`.
+
+## Approach
+
+Send bounded, redacted progress over stdio and HTTP. Offer a cursor without a progress token. Wake
+waits on state changes. Surface structured `needs_input` questions and resume with the answer.
+Distinguish immediate steering from a queued follow-up.
+
+Add `fleet run`, `send`, `watch`, `list` and `stop` for Windows and POSIX. Use profile command
+authentication. Resume the same session with progress checkpoints and closed child input.
+Detect stalls from command duration or event timestamps. Stop the whole process tree on request.
+Bound automatic resume with backoff.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_fleet.py
+```
+
+Add the named suite and require exit zero. Verify progress, a live question and answer, steering mode, stall detection, resume and cleanup.
+Only transport errors, stream errors, nonzero exits or watchdog stalls can trigger recovery.
+
+## TOOL-69. Validate multimedia and scope uploaded files (A)
+
+**Source** the operator, media plan, package A, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+Clients lose attachments or risk sending private content to the wrong destination.
+
+## Premise
+
+Read `provider_bridge.py:208`. The live study found that a worker read a rendered page but refused
+the original PDF.
+
+## Approach
+
+Validate ordered image, document, audio and video parts before dispatch. Bound decoding and
+rendering. Disclose conversions. Scope `/v1/files` by caller, account, purpose and expiry. Reject
+server paths. Leave URL retrieval off by default.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_a.py
+```
+
+Add the named suite and require exit zero. Reject malformed data, oversized decodes, private redirects and foreign or expired files. Check
+deletion and recognition of a rendered page.
+
+## TOOL-70. Carry media through worker turns and recover generated images (B)
+
+**Source** the operator, media plan, package B, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+An accepted image can disappear on the way to a worker or on reconnect.
+
+## Premise
+
+The live transport probe accepted four image formats and an image tool reply. The opt-in credit
+route still needs proof.
+
+## Approach
+
+Extend `asb.py:990` and recovery with ordered media parts from A. Deduplicate output events before
+publication. Gate generation on route and billing evidence. Never open a returned host path or
+incur a separate charge automatically.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_b.py
+```
+
+Add the named suite and require exit zero. Verify a live Dot image and tool round trip. Replay duplicate events and partial replies. Use
+fixtures for the opt-in route until authorized.
+
+## TOOL-71. Transfer binary MCP inputs and capture managed outputs (C)
+
+**Source** the operator, media plan, package C, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+A client cannot send a PNG through ordinary file inputs. A released slot can lose the output.
+
+## Premise
+
+The trial refused PNG and PDF inputs. Read the current file reader in `input_files.py:84` and
+cleanup in `agents.py:1017`.
+
+## Approach
+
+Accept validated inline media and rooted paths. Capture named outputs before release. Verify
+generation, digest and containment. Return native MCP content and a manifest. Keep exports
+explicit and atomic.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_c.py
+```
+
+Add the named suite and require exit zero. Test root replacement, pagination, batches and HTTP without a root. Verify pixels and digest after
+a managed image rotation.
+
+## TOOL-72. Preserve media in Chat and Responses history and output (D)
+
+**Source** the operator, media plan, package D, 2026-12-15.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+Two requests with different images can match the same conversation prefix.
+
+## Premise
+
+Read `provider_bridge.py:503`. Chat conversion keeps the image type but drops its content and
+detail.
+
+## Approach
+
+Hash ordered content and detail. Preserve tool pairs across truncation, replay and restart. Emit
+generation events or negotiated artifact references in buffered and streamed replies. Keep binary
+data out of prompt text.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_d.py
+```
+
+Add the named suite and require exit zero. Change one image and require a prefix miss. Check mixed tool results, restart, stream parity and a
+live screenshot.
+
+## TOOL-73. Translate Anthropic Messages and token counts (E)
+
+**Source** the operator, media plan, package E, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+Messages clients cannot complete a tool exchange through the gateway.
+
+## Premise
+
+The live route returned 404. The route table at `routes.py:15` lacks both Messages endpoints. A
+mock client completed an image tool loop.
+
+## Approach
+
+Map system blocks, media, tool choice, results, cache hints and effort into the existing exchange.
+Preserve call order and limits. Return JSON or ordered SSE events with stop reasons and measured
+or estimated counts. Wire `POST /v1/messages` and `POST /v1/messages/count_tokens` through K for `TOOL-50`.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_e.py
+```
+
+Add the named suite and require exit zero. Compare buffered and streamed turns. Reject orphan results and invalid signatures. Exercise a live
+file read and verify the tool reply.
+
+## TOOL-74. Keep conversation affinity in an opt-in Dot account pool (F)
+
+**Source** the operator, media plan, package F, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+Switching accounts by changing providers can prevent a thread from resuming.
+
+## Premise
+
+The live switch required a stable provider name. Read the profile-bound worker pool in
+`worker_plane.py:1211`. The limit study found no reliable balance.
+
+## Approach
+
+Keep one provider and require explicit membership and history consent. Isolate principals, homes,
+ledgers and artifacts. Pin active work. Queue congestion and rotate only on proven refusal before
+output. Reattach uncertain submissions. Never replay tools or fall back to other credit sources.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_f.py
+```
+
+Add the named suite and require exit zero. Race resumes and remove a member. Verify isolation, cooldown, affinity and a simulated refusal
+followed by live acceptance.
+
+## TOOL-75. Attribute usage and hedge slow first output on request (G)
+
+**Source** the operator, media plan, package G, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+One slow response can delay a client. Racing requests can conceal cost or deliver two answers.
+
+## Premise
+
+Read the ledger at `analytics.py:612`. Exchange totals alone cannot distinguish a logical
+completion from both sides of a race.
+
+## Approach
+
+Record pseudonymous account, pool, surface, timing and outcome for each try. Exclude probes.
+During degradation allow one same-account spare for a fresh tool-free Dot turn without an
+environment. Select one winner before headers. Interrupt the loser and track cleanup.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_g.py
+```
+
+Add the named suite and require exit zero. Race simultaneous outputs and disconnect the client. Require one completion and both usage
+records. Keep the extra-cost live trial opt-in.
+
+## TOOL-76. Validate room tool batches and explicit attachments (H)
+
+**Source** the operator, media plan, package H, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+Malformed tool batches can lead to partial execution. A persistent room can retain unintended
+files.
+
+## Premise
+
+Read `delegate.py:433`. Wave 1 guards delivery and cancellation. A room upload is separate from a
+project text turn.
+
+## Approach
+
+Validate all names, schemas and choices under one nonce before dispatch. Permit one correlated
+syntax correction within the original deadline. Scope explicit uploads to the room and project.
+Never forward media on implicit fallback.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_h.py
+```
+
+Add the named suite and require exit zero. Reject stale nonces, duplicate keys and partial batches. Verify a scoped live attachment and the
+correction limit.
+
+## TOOL-77. Exercise clients offline with an echo plane (I)
+
+**Source** the operator, media plan, package I, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+Client protocol checks need a repeatable route without credentials or charges.
+
+## Premise
+
+Read `cli.py:816`. The forced plane choices cover workers, rooms and subagents.
+
+## Approach
+
+Add `serve --force-plane echo` with scripted tool, media, summary and error fixtures. Report the
+route and absence of billing. Bypass profiles and upstream connections. Forbid header activation
+and fallback.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_i.py
+```
+
+Add the named suite and require exit zero. Run both clients on loopback with outbound traffic denied. Verify no profile access, network
+dependency or billable call.
+
+## TOOL-78. Report credential age and offer idle refresh (J)
+
+**Source** the operator, media plan, package J, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+Operators need to distinguish stale credentials from missing or skewed timestamps.
+
+## Premise
+
+Read the age calculation in `auth.py:220` and the refresh lock in `auth.py:681`. Wave 1 protects
+rotations during active requests.
+
+## Approach
+
+Report unknown age and clock skew. Add optional idle refresh with jitter, a locked activity check
+and one refresh per home. Reuse the refresh strategies. Stop on shutdown or a sign-in requirement.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_j.py
+```
+
+Add the named suite and require exit zero. Use a controlled clock to race activity and rotation. Check disabled defaults and an opt-in
+refresh in a disposable profile.
+
+## TOOL-79. Integrate the media routes and verify installed references (K)
+
+**Source** the operator, media plan, package K, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+
+---
+
+## Problem
+
+Individual adapters cannot establish client compatibility or agreement with installed help.
+
+## Premise
+
+Read the shared dispatch table in `routes.py:15` and generation checks in `docs.py:378`. Packages
+A through J change both.
+
+## Approach
+
+Register file and Messages routes, commands, errors and capabilities. Reject conflicting
+credentials. Keep host, origin and rate checks. Test retry responses before headers and terminal
+SSE errors afterwards. Regenerate both manuals, skills, index and hints twice.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_w3_k.py
+uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
+```
+
+Add the named suite and require exit zero. Verify route and error parity, client retries, an unchanged second generation and wheel contents.
+Require drift mutations, full suites, the gate and a live client check.
+
+## TOOL-80. Show cloud release state and preserve checkpoints before slot reuse
+
+**Source** the operator, managed cloud lifetime study, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+A competing job can release a container while the compact roster still shows a readable result.
+
+## Premise
+
+On 2026-12-15 one online base worker lasted at least 3 h 25 min, including 3 h 16 min between
+model turns. Queue pressure released it. Its replacement lacked files, packages, processes and
+history. An eight-byte checkpoint restored correctly. The trial establishes neither a lifetime cap
+nor a keep-alive effect.
+
+## Approach
+
+Show age, last activity by type and release state. Warn before slot handoff in `agents.py:1017`.
+Offer explicit checkpoint export and verify restoration on a new worker. Test SSH and file
+transfer quoting with `TOOL-67`.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The change concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_cloud_lifecycle.py
+```
+
+Add the named suite and require exit zero. Queue a competing job. Check warnings, old result access, stop confirmation, restored bytes,
+cooldown and final cleanup.
+
+## TOOL-81. Verify a public bridge release tag from a clean container
+
+**Source** the operator, release plan, 2026-12-15.
+**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+A local wheel cannot prove that the public Git source contains all install resources.
+
+## Premise
+
+The distribution trial used local sources. Read the install example in
+`scripts/dot_bridge/README.md:97`. The public ref still needs a clean install.
+
+## Approach
+
+Tag the reviewed revision after the release checks. Verify the public tag resolves to that
+revision. Set `PUBLIC_GIT_URL` to the public HTTPS repository URL and `TAG` to the release tag.
+Use an empty container without checkout mounts or a warm cache.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The public tag targets new installations.
+
+## Prove
+
+```bash
+uv tool install --python 3.13 "git+${PUBLIC_GIT_URL}@${TAG}#subdirectory=scripts/dot_bridge"
+dot_bridge post-install --dry-run
+```
+
+Require exit zero from installation and preview. Verify the selected revision, repeat setup, eight
+tools, doctor and removal. Record missing sign-in separately. Refresh cloud content, gateways and
+skills before local, remote and independent client trials.

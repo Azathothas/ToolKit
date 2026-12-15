@@ -32,7 +32,7 @@ from dot_bridge.auth import AuthManager
 from dot_bridge.backend import DotsBackendClient
 from dot_bridge.delegate import DelegationManager
 from dot_bridge.errors import AsbRpcError, BackendError, DelegationError, ValidationError
-from dot_bridge.ws import DotsWsClient, parse_ws_frame, parse_ws_frames, wait_for_dot_reply
+from dot_bridge.ws import DotsWsClient, TurnTiming, parse_ws_frame, parse_ws_frames, wait_for_dot_reply
 
 
 class _FakeWsSocket:
@@ -147,7 +147,9 @@ def test_ws_instant_wakeup_and_progress_callback(tmp_path: Path) -> None:
     assert len(replies) == 1
     assert replies[0]["text"] == "Done via push"
     assert any("Thinking" in m for m in progress_msgs)
-    assert len(fake_sock.sent) == 1
+    # The subscribe batch, then unsubscribe when the waiter closes the stream itself.
+    assert len(fake_sock.sent) == 2
+    assert {c["command"]["type"] for c in fake_sock.sent[1]} == {"unsubscribe"}
     batch = fake_sock.sent[0]
     assert isinstance(batch, list) and len(batch) == 3
     assert batch[0]["command"]["type"] == "connect"
@@ -227,8 +229,9 @@ def test_parse_ws_frame_handles_room_live_topic_and_surfaces_celsius_errors() ->
         parse_ws_frames(json.dumps([{"id": 0, "type": "error", "error": "invalid_command_batch"}]))
 
 
-def test_asb_builtin_tool_aliasing_covers_all_29_names() -> None:
-    assert len(CLOUD_BUILTIN_TOOL_NAMES) == 29
+def test_asb_builtin_tool_aliasing_covers_aeon_child_and_dot_worker_names() -> None:
+    assert len(CLOUD_BUILTIN_TOOL_NAMES) == 34
+    assert {"list_agent_models", "request_plugin_install", "web__run"} <= CLOUD_BUILTIN_TOOL_NAMES
     for name in CLOUD_BUILTIN_TOOL_NAMES:
         aliased = alias_tool_name(name)
         assert aliased == f"local__{name}"
@@ -438,7 +441,15 @@ def test_delegation_guardrails_depth_cycle_max_active_and_room_serialization(tmp
         AuthManager(home), base_url="https://chatgpt.example.com/backend-api", http_client=b_client
     )
     asb = AsbClient(AuthManager(home), asb_url="https://asb.example.com/grpc", http_client=a_client)
-    mgr = DelegationManager(backend, asb, max_depth=1, max_active=2)
+    # Room turns now wait for completion; this fake has no live state, so a short quiet period ends them.
+    mgr = DelegationManager(
+        backend,
+        asb,
+        max_depth=1,
+        max_active=2,
+        room_timing=TurnTiming(quiet_seconds=0.2, initial_poll_interval=0.05),
+        allow_codex_credits=True,
+    )
 
     # Depth guardrail.
     with pytest.raises(DelegationError, match="depth limit"):

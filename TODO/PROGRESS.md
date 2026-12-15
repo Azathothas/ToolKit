@@ -10,20 +10,25 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-13T20:59:53Z; it ends on TOOL-48, dot_bridge Plane 3 + hardening and cg_profile expiry/collision checks, for the operator
-baseline        aaddbf3, full gate 24/24 ok (80 s, zero skips)
-head            this commit on main: Plane 3 exec recorder/guardrails, dynamic defaults, HTTP/2 hardening, and cg_profile expiry/collision diagnostics, TOOL-48 done
-entries         total 297  open 13  blocked 0  done 284
-this session    Phase 4B integration: dot_bridge Plane 3 + dynamic defaults + hardening, cg_profile expiry/collision checks, docs, future TODOs, gate, push, install, and skill update
+session started 2026-12-15T07:09:19Z (Windows probe)
+baseline        local bridge and profile changes, all 25 checks passed
+head            working tree on main
+entries         total 327  open 32  blocked 0  done 295
+this session    Reconciled the worker, package, documentation and wave 1 record
 ```
 
 ## Baseline
 
-Measured on this host unless a row says read.
+The Windows probe and local gate cover the working tree. The suite results come from
+[the tooling record](tooling.md). Other rows retain earlier measurements.
 
 | what | value | read from |
 | --- | --- | --- |
-| the gate | 24 checks, run at once; 80 s on this host at `aaddbf3` | `tools/check/main.go`; prior session |
+| the gate | 25/25 passed, no skips | `pwsh -NoProfile -File scripts/common/check-gate.ps1` |
+| `dot_bridge` pytest | 2,215 passed and 16 skipped on each of three consecutive runs | `TOOL-66`, Windows reconciliation |
+| Pester | 37/37 passed | `TOOL-65`, Pester 4.10.1 |
+| profile suite | 79 passed, 5 live cases skipped | `pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1` |
+| manuals and skills | 100% of the declared inventory, 587 examples | `TOOL-60`, `dot_bridge.docs --check` |
 | mutation rows | 2,161 at `2225272` | `tools/repo/mutations.json` |
 | CI | 20 jobs, 3 of them required; a `wsl-toolkit` push 752 to 780 s, its 12 shards at most 736 s | `gh run view` on the last five runs |
 | the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time | `.githooks/pre-push` |
@@ -33,13 +38,16 @@ Measured on this host unless a row says read.
 
 ### This host's state
 
+The inventory below comes from prior checks. The record pass did not change live profiles.
+
 | | what is there, and how to undo it |
 | --- | --- |
 | the tools | `%USERPROFILE%\bin\wsl-toolkit.exe` 9.0.1, `text-tool.exe`, `cc_profile.{ps1,cmd}`, `ag_profile.{ps1,cmd}`, `gc_profile{,.ps1,.cmd}`, `cg_profile.{ps1,cmd}`, `dot_bridge{,.ps1,.cmd}`, and `dot_executor{,.ps1,.cmd}` |
 | distributions | `podman-machine-default`, stopped and WSL's default, its engine empty and its disk sparse. `wsl-toolkit-jobs`, the default base, with no grant, no job and no session |
 | WSL's memory | `.wslconfig` caps the VM at `memory=16GB` and `swap=8GB`, with `autoMemoryReclaim=gradual` |
 | the podman connection | `podman-machine-default`, the rootless one, is the default again |
-| the skills | the installed skills match `main` plus the user `dot-bridge` skill linked across default skills folders |
+| the skills | Check the installed skills, guidance and running server before live acceptance. Restore the copies set aside for the blind trial. |
+| the provider | One profile used command authentication. A second kept its built-in provider and used the packaged MCP launcher in a snapshot trial. Verify each with `cg_profile backend NAME status`. |
 | herdr in the default base | one workspace, `work`, in the account's home |
 | scratch under `.tmp` | `check.exe`, `repo.exe`, `repo-pre-push.exe` and `consumer-wsl-toolkit.exe`, which the gate and the hooks rebuild; `go-tmp`; `bsd67-driver` |
 | git | `main` alone, and one worktree, this checkout |
@@ -47,55 +55,33 @@ Measured on this host unless a row says read.
 
 ## This session
 
-- ⭐ **`scripts/dot_bridge/` Plane 3 local executor recorder & guardrails (`exec_*.py`)**: loopback WebSocket recorder between stock `codex exec-server forward` and `codex exec-server --listen` with CSWSH `Origin` 403 rejection, JSON-RPC batch/binary policy filtering, explicit read-only `fs/*` allowlist (`--read-only-fs`), `--deny-cmd-regex`, `dot_bridge exec {wrap,proxy,watch,agents,activity,output,kill}`, `dot_executor` shims, and 4 `dot_exec_*` MCP tools (`dot_exec_kill` destructive-gated).
-- ⭐ **Dynamic defaults, `evo13` merge, and cross-repo hardening**: dynamic highest-available context window default (`--context-window default` opt-out) and `effort="medium"`, HTTP/2 (`h2`), dynamic Desktop (`26.1209.5187.0`)/CLI version and IANA timezone (`Asia/Kathmandu`) detection, `dot_delegate_wait_any` (38 core MCP tools + gated `dot_supervise`), 300 s proactive refresh skew, terminal-vs-transient OAuth handling, PEM/credential redaction, uniform OpenAI error envelopes, and SSE keep-alive cancellation.
-- ⭐ **`scripts/cg_profile/` expiry & collision diagnostics**: `show`/`doctor` report `plan_active_until`, warn on `<= 7d` expiry, detect `chatgpt_account_id` collisions vs shared workspaces without echoing raw UUIDs, and pass 73 cases (68 offline + 5 live).
-- **Verified, filed future TODOs, re-installed, and updated skill**: 417 `dot_bridge` pytest + ruff clean, 73-case `cg_profile` suite, Security/Deep/Live sign-offs, full 24/24 repo gate green, open follow-ups `TOOL-49`/`TOOL-50`/`TOOL-51` recorded, `~/bin` shims refreshed, and `dot-bridge` skill updated.
+- Recorded the self-contained package, generated references, concurrent calls and idle drain.
+- Checked remote authentication, privacy defaults, profile previews, alias selection, refresh and usage against the tests.
+- Matched the 54 findings to the reconciliation results. Updated the independent trials and filed the remaining work.
 
 ## In progress
 
-None. `TOOL-48` is closed on `main`. Open entries (`TOOL-49`, `TOOL-50`, `TOOL-51`, and `HOST-*`) wait on the order below.
+- `TOOL-55` records an intermittent slot-release failure. The same 111 focused cases passed on rerun.
+- `TOOL-58` records the fresh-copy and blind client trials. Cloud staging failed in the blind trial.
+  Keep experimental passthrough off. Verify the visible Desktop controls on the current build.
+- The Dot limit study found no verified balance or exact reset. Keep worker refusals separate from other credit windows.
+- The public tag, clean installation and final rollout remain open.
 
-## The work order, set by the operator on 2026-12-01
+## The work order
 
-The operator asked for the machines this session and left the agent environment for a
-later one.
-
-1. **The hosts**: `HOST-01`. **Closed:** five hosts provisioned, rebooted and checked.
-2. **The agent environment, in a later session**: `HOST-05`, then `HOST-06`, which
-   needs its env file, then `HOST-02`.
-3. **The data disk**: `HOST-04`.
-4. **More package managers**: `HOST-08` decides the seam, then `HOST-03`.
-5. **The benchmark**: `HOST-07`.
-6. **Throwaway machines**: `HOST-09`. **Closed:** Incus on all five hosts, Docker inside.
-7. **The operator's rulings, then the work**: `HOST-10` and `HOST-11`. **Closed:** both
-   ruled and built.
-8. **A PVM host kernel**: `HOST-13`.
-9. **What the measurements left open**: `HOST-12`, then `HOST-14`.
-10. **StormWatch, asked on 2026-12-05**: `TOOL-42`. **Closed:** script, suite, README and
-    skill, installed on the operator's PC.
-11. **gc_profile, asked on 2026-12-10**: `TOOL-43`. **Closed:** moved with its history, its fixes
-    and features driven on runtimes of both accounts, every runtime released.
-12. **gc_profile on GPU and TPU runtimes, from issues 48, 49 and 50, recorded on 2026-12-11**: `TOOL-44`. **Closed:** `up --gpu/--tpu`, the
-    capacity rule and the reconciliation, driven on runtimes of both accounts.
-13. **cg_profile for ChatGPT/Codex desktop, asked on 2026-12-13**: `TOOL-45`. **Closed:** script,
-    71-case / 60-mutation suite with hidden-desktop `-Live` isolation, README, deep/security reviews,
-    installed into `~/bin`.
-14. **dot_bridge and cg_profile default identity, asked on 2026-12-13**: `TOOL-46`. **Closed:**
-    `cg_profile default` `web\Codex` fix (72/72 cases, 66/66 mutations proved), `scripts/dot_bridge/`
-    multi-profile Dots and `aeon_child` bridge (42/42 pytest, live-verified across both profiles),
-    installed into `~/bin` with MCP wiring.
-15. **dot_bridge Phase 3 multi-project sessions, quota failover and analytics, asked on 2026-12-13**: `TOOL-47`. **Closed:**
-    persistent isolated project sessions (`sessions.py`), merged model context windows, quota
-    preflight/failover, zero-PII analytics ledger (`analytics.py`), 33 MCP tools, 51/51 offline
-    pytest, 5/5 live verification across both profiles, re-installed into `~/bin`.
-16. **dot_bridge Phase 4B local executor recorder, dynamic defaults, and cg_profile expiry/collision checks, asked on 2026-12-13**: `TOOL-48`. **Closed:**
-    Plane 3 `exec` proxy/recorder + `dot_executor`, dynamic max-context and `effort="medium"`
-    defaults, HTTP/2 + OAuth/HTTP/redaction hardening, 38 core MCP tools + gated `dot_supervise`,
-    417 pytest + 73 `cg_profile` cases, re-installed into `~/bin`, `dot-bridge` skill updated.
-17. **Future dot_bridge and gate hardening follow-ups**: `TOOL-49` (mutation plants and contract
-    fixtures), `TOOL-50` (persistent broker rest windows, retry-budget damping, `/v1/messages`, and
-    `/healthz?deep=1`), and `TOOL-51` (`secrets.go` credential-shape sync and pin-expiry check).
+1. **Worker integration.** **Closed:** `TOOL-52`, `TOOL-53` and `TOOL-57`.
+2. **Package, documentation and hardening.** **Closed:** `TOOL-59`, `TOOL-60`, `TOOL-61`, `TOOL-62`, `TOOL-63`, `TOOL-64`, `TOOL-65` and `TOOL-66`.
+3. **Resilience and worker interaction.** Start `TOOL-67` and `TOOL-68`. Check recovery with `TOOL-55`.
+4. **Media foundations.** Start `TOOL-69`, `TOOL-73`, `TOOL-74`, `TOOL-75` and `TOOL-77` on independent paths.
+5. **Room protocol and credential care.** Follow resilience with `TOOL-76` and `TOOL-78`.
+6. **Media transport and integration.** Connect `TOOL-70`, `TOOL-71` and `TOOL-72`. Review and reconcile before `TOOL-79`.
+7. **Cloud lifecycle.** Checkpoint before slot reuse in `TOOL-80`. Test both SSH clients.
+8. **Release and rollout.** Verify the public tag in `TOOL-81`. Refresh cloud content, gateways and skills.
+9. **Live acceptance.** Repeat observer, recovery, joint-host and Desktop checks under `TOOL-54`, `TOOL-55`, `TOOL-56` and `TOOL-58`.
+10. **Other bridge checks.** Keep `TOOL-49` and `TOOL-51`. `TOOL-50` retains rest windows, retry budgets and deep health.
+11. **Host environment.** Continue `HOST-05`, then `HOST-06` and `HOST-02`. The data disk is `HOST-04`.
+12. **Package managers and benchmark.** Decide `HOST-08` before `HOST-03`. Then measure `HOST-07`.
+13. **Kernel and measurements.** Continue `HOST-13`, `HOST-12` and `HOST-14`.
 
 ## Open questions for the operator
 

@@ -11,13 +11,13 @@ import os
 import re
 import stat
 import tempfile
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from .fileio import atomic_replace
 from .workspace_path import checked_path
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
@@ -106,28 +106,6 @@ def _validate(s, job, root, identity):
         _require({number for number, _ in seen} == set(range(current + 1)))
 
 
-def _replace_with_win_retry(src: str, dst: Path) -> None:
-    if os.name != "nt":
-        os.replace(src, dst)
-        return
-    last_err: OSError | None = None
-    for attempt in range(1, 10):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError as exc:
-            last_err = exc
-            time.sleep(0.03 * attempt)
-        except OSError as exc:
-            if getattr(exc, "winerror", None) in (5, 32):
-                last_err = exc
-                time.sleep(0.03 * attempt)
-                continue
-            raise
-    if last_err is not None:
-        raise last_err
-
-
 def _write(path, s):
     tmp_name: str | None = None
     try:
@@ -136,7 +114,7 @@ def _write(path, s):
             json.dump(s, tmp, allow_nan=False)
             tmp.flush()
             os.fsync(tmp.fileno())
-        _replace_with_win_retry(tmp_name, path)
+        atomic_replace(tmp_name, path)
     finally:
         if tmp_name is not None:
             Path(tmp_name).unlink(missing_ok=True)
@@ -172,6 +150,8 @@ def checkpoint(home: Path, root: Path, args: dict) -> Iterator[tuple[dict, Calla
         identity = _identity(args, root, store)
         if not store.exists() and not store.is_symlink():
             store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not run and not store.exists():
+        raise ValueError("Unknown job")
     _directory(store, ".")
     path, lock = store / f"{job}.json", store / f"{job}.lock"
     writable = action != "status"

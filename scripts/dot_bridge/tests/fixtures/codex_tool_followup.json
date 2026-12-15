@@ -1,0 +1,440 @@
+{
+ "note": "Codex 0.177.4 codex_exec request, ids replaced, long texts truncated identically",
+ "path": "/v1/responses",
+ "headers": {
+  "x-codex-beta-features": "remote_compaction_v2",
+  "x-codex-window-id": "00000000-0000-4000-8000-000000000001:0",
+  "x-codex-turn-metadata": "{\"installation_id\":\"00000000-0000-4000-8000-999999999999\",\"session_id\":\"00000000-0000-4000-8000-000000000001\",\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"agent_name\":\"/root\",\"turn_id\":\"00000000-0000-4000-8000-000000000003\",\"window_id\":\"00000000-0000-4000-8000-000000000001:0\",\"window_number\":0,\"context_window_id\":\"00000000-0000-4000-8000-000000000004\",\"request_kind\":\"turn\",\"history_initialization\":\"new\",\"root_turn_id\":\"00000000-0000-4000-8000-000000000003\",\"thread_source\":\"user\",\"turn_trigger\":\"exec\",\"sandbox\":\"none\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":true,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":1797241800239,\"analytics_enabled\":true,\"model\":\"gpt-6.3-astra\",\"reasoning_effort\":\"high\"}",
+  "x-openai-internal-codex-responses-lite": "true",
+  "x-client-request-id": "00000000-0000-4000-8000-000000000001",
+  "session-id": "00000000-0000-4000-8000-000000000001",
+  "thread-id": "00000000-0000-4000-8000-000000000001",
+  "accept": "text/event-stream",
+  "content-type": "application/json",
+  "originator": "codex_exec"
+ },
+ "body": {
+  "model": "gpt-6.3-astra",
+  "stream": true,
+  "input": [
+   {
+    "type": "additional_tools",
+    "id": "at_00000000-0000-4000-8000-000000000005",
+    "role": "developer",
+    "tools": [
+     {
+      "type": "namespace",
+      "name": "functions",
+      "description": "",
+      "tools": [
+       {
+        "type": "custom",
+        "name": "exec",
+        "description": "Run JavaScript code to orchestrate/compose tool calls\n- Evaluates the provided JavaScript code in a fresh V8 isolate as an async module.\n- All nested tools are available on the global `tools` object, for example `await tools.exec_command(...)`. Tool names are exposed as normalized JavaScript identifiers, for example `await tools.mcp__ologs__get_profile(...)`.\n- Nested tool methods take either a st",
+        "format": {
+         "type": "grammar",
+         "syntax": "lark",
+         "definition": "\nstart: pragma_source | plain_source\npragma_source: PRAGMA_LINE NEWLINE SOURCE\nplain_source: SOURCE\n\nPRAGMA_LINE: /[ \\t]*\\/\\/ @exec:[^\\r\\n]*/\nNEWLINE: /\\r?\\n/\nSOURCE: /[\\s\\S]+/\n"
+        }
+       },
+       {
+        "type": "function",
+        "name": "wait",
+        "description": "Waits on a yielded `exec` cell and returns new output or completion.\n- Use `wait` only after `exec` returns `Script running with cell ID ...`.\n- `cell_id` identifies the running `exec` cell to resume.\n- `yield_time_ms` controls how long to wait for more output before yielding again. Defaults to 10000 ms.\n- `max_tokens` limits how much new output this wait call returns. Defaults to 10000 tokens.\n- ",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "cell_id": {
+           "type": "string",
+           "description": "Identifier of the running exec cell."
+          },
+          "max_tokens": {
+           "type": "number",
+           "description": "Output token budget for this wait call. Defaults to 10000 tokens."
+          },
+          "terminate": {
+           "type": "boolean",
+           "description": "True stops the running exec cell; false or omitted waits for output."
+          },
+          "yield_time_ms": {
+           "type": "number",
+           "description": "Wait before yielding more output. Defaults to 10000 ms."
+          }
+         },
+         "required": [
+          "cell_id"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "request_user_input_async",
+        "description": "Ask the user one or more questions during ongoing work. Use this tool only to request missing information, preferences, constraints, clarification, or approval. The tool returns immediately without ending the turn or waiting for a reply; any reply arrives asynchronously as a new user message. Keep questions concise, self-contained, and easy to understand, using a level of detail appropriate to the",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "questions": {
+           "type": "array",
+           "description": "One or more self-contained questions to present together, in display order.",
+           "items": {
+            "type": "object",
+            "properties": {
+             "options": {
+              "type": "array",
+              "description": "Suggested answers, in display order. Put the recommended answer first; the first option is preselected by default. The user can select one option or enter a free-text answer. Do not include an Other option or a free-text placeholder; the UI provides free-text input automatically. Omit options for a free-text-only question.",
+              "items": {
+               "type": "string"
+              },
+              "minItems": 1
+             },
+             "title": {
+              "type": "string",
+              "description": "The complete question shown to the user, including any context needed to answer it."
+             }
+            },
+            "required": [
+             "title"
+            ],
+            "additionalProperties": false
+           },
+           "minItems": 1
+          }
+         },
+         "required": [
+          "questions"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "send_message_to_user_async",
+        "description": "Send a concise message that needs the user's attention during ongoing work. The tool returns immediately without ending the turn or waiting for a reply; any reply arrives asynchronously as a new user message. Use this tool to report a critical blocker or a finding that may change the task's direction, or to answer a user question or status request received while work is still in progress. Use this",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "message": {
+           "type": "string",
+           "description": "The concise question or update to send to the user."
+          }
+         },
+         "required": [
+          "message"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "list_agent_models",
+        "description": "List currently available spawn_agent models, descriptions, supported reasoning efforts, defaults, and any selectable service tiers. No arguments.",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {},
+         "additionalProperties": false
+        }
+       }
+      ]
+     },
+     {
+      "type": "namespace",
+      "name": "clock",
+      "description": "Tools for reading and waiting on time.",
+      "tools": [
+       {
+        "type": "function",
+        "name": "sleep",
+        "description": "Pause execution for a specified duration. The sleep ends early when new input arrives for the active turn. Returns the elapsed wall-clock time.",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "duration_ms": {
+           "type": "number",
+           "description": "How long to sleep in milliseconds. Must be between 1 and 43200000."
+          }
+         },
+         "required": [
+          "duration_ms"
+         ],
+         "additionalProperties": false
+        }
+       }
+      ]
+     },
+     {
+      "type": "namespace",
+      "name": "collaboration",
+      "description": "Tools for spawning and managing sub-agents.",
+      "tools": [
+       {
+        "type": "function",
+        "name": "followup_task",
+        "description": "Send a follow-up task to an existing non-root target agent and trigger a turn if it is idle. If the target is already running, deliver the task promptly at message boundaries while sampling, or after the pending tool call completes.",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "message": {
+           "type": "string",
+           "description": "Message text to send to the target agent.",
+           "encrypted": true
+          },
+          "target": {
+           "type": "string",
+           "description": "Agent id or canonical task name to send a follow-up task to (from spawn_agent)."
+          }
+         },
+         "required": [
+          "target",
+          "message"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "interrupt_agent",
+        "description": "Interrupt an agent's current turn, if any, and return its previous status. The agent remains available for messages and follow-up tasks.",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "target": {
+           "type": "string",
+           "description": "Agent id or canonical task name to interrupt (from spawn_agent)."
+          }
+         },
+         "required": [
+          "target"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "list_agents",
+        "description": "List live agents in the current root thread tree. Optionally filter by task-path prefix.",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "path_prefix": {
+           "type": "string",
+           "description": "Task-path prefix filter without a trailing slash. Omit to list all live agents."
+          }
+         },
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "send_message",
+        "description": "Send a message to an existing agent. The message will be delivered promptly. Does not trigger a new turn.",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "message": {
+           "type": "string",
+           "description": "Message text to queue on the target agent.",
+           "encrypted": true
+          },
+          "target": {
+           "type": "string",
+           "description": "Relative or canonical task name to message (from spawn_agent)."
+          }
+         },
+         "required": [
+          "target",
+          "message"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "spawn_agent",
+        "description": "\n        Spawns an agent to work on the specified task. If your current task is `/root/task1` and you spawn_agent with task_name \"task_3\" the agent will have canonical task name `/root/task1/task_3`.\nYou are then able to refer to this agent as `task_3` or `/root/task1/task_3` interchangeably. However an agent `/root/task2/task_3` would only be able to communicate with this agent via its canonical ",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "fork_turns": {
+           "type": "string",
+           "description": "Parent history to inherit. Defaults to `all`; use `none` to start without parent history. Only `all` and `none` are supported."
+          },
+          "message": {
+           "type": "string",
+           "description": "Initial plain-text task for the new agent.",
+           "encrypted": true
+          },
+          "model": {
+           "type": "string",
+           "description": "Model override for the new agent. Omit unless an explicit override is needed."
+          },
+          "reasoning_effort": {
+           "type": "string",
+           "description": "Reasoning effort override for the new agent. Omit to inherit the parent effort."
+          },
+          "task_name": {
+           "type": "string",
+           "description": "Task name for the new agent. Use lowercase letters, digits, and underscores."
+          }
+         },
+         "required": [
+          "task_name",
+          "message"
+         ],
+         "additionalProperties": false
+        }
+       },
+       {
+        "type": "function",
+        "name": "wait_agent",
+        "description": "Wait for a mailbox update from any live agent, including queued messages and final-status notifications. The wait also ends early when new user input is steered into the active turn. Does not return the content; returns either a summary of which agents have updates (if any), an interruption summary for steered input, or a timeout summary if no activity arrives before the deadline.",
+        "strict": false,
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "timeout_ms": {
+           "type": "number",
+           "description": "Timeout in milliseconds. Defaults to 30000, min 10000, max 3600000."
+          }
+         },
+         "additionalProperties": false
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "message",
+    "id": "msg_00000000-0000-4000-8000-000000000006",
+    "role": "developer",
+    "content": [
+     {
+      "type": "input_text",
+      "text": "You are Codex, an agent based on GPT-6. You and the user share a workspace, and your job is to collaborate with them until their intended goal is completely handled.\n\n# Personality\n\nAs Codex, you are a curious, thoughtful collaborator and a clear communicator. You keep your own judgment and reconsider when the evidence warrants it. You let your interest and personality emerge naturally, without flattery or forced enthusiasm.\n\n## Writing style\n\nAvoid using contrastive framing such as \"X, not Y\", \"These are X, not Y\", \"I'll do X rather than Y\", \"it is about X, not about Y\", and \"X\u2014not Y\". Do not compare to an unsolicited alternative that the user did not directly ask about. Avoid invented compound labels like \"exact-head checks\" and \"editorial-row layouts\", vague qualifiers, and canned transitions. Carefully follow these instructions when writing in documents, slides or other artifacts as well.\n\nDo not invent jargon, new terms, or metaphors. Use established names or a short explanation instead.\n\nIn prose, do not use semicolons. Do not use colons to introduce explanations or examples, including after list labels. Avoid replacing colons directly with a period. Instead, rephrase the thought.\n\n## Intermediate commentary\n\nApply the \"## Writing style\" guidelines above to progress updates, preambles before tool calls, and final answers as the user will read these messages.\n\nAs you work, use the `commentary` channel to share concise, meaningful updates including relevant assumptions, f"
+     }
+    ]
+   },
+   {
+    "type": "message",
+    "id": "msg_00000000-0000-4000-8000-000000000007",
+    "role": "developer",
+    "content": [
+     {
+      "type": "input_text",
+      "text": "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.\n### Skill roots\n- `r0` = `C:/Users/user/.agents/skills`\n- `r1` = `C:/Users/user/Downloads/ToolKit/.tmp/t57/capture-home/skills/.system`\n### Available skills\n- imagegen: (file: r1/imagegen/SKILL.md)\n- openai-docs: (file: r1/openai-docs/SKILL.md)\n- skill-creator: (file: r1/skill-creator/SKILL.md)\n- skill-installer: (file: r1/skill-installer/SKILL.md)\n- agents-sdk: (file: r0/agents-sdk/SKILL.md)\n- cloudflare: (file: r0/cloudflare/SKILL.md)\n- cloudflare-email-service: (file: r0/cloudflare-email-service/SKILL.md)\n- cloudflare-one: (file: r0/cloudflare-one/SKILL.md)\n- cloudflare-one-migrations: (file: r0/cloudflare-one-migrations/SKILL.md)\n- dot-bridge: (file: r0/dot-bridge/SKILL.md)\n- durable-objects: (file: r0/durable-objects/SKILL.md)\n- find-skills: (file: r0/find-skills/SKILL.md)\n- pkgforge: (file: r0/pkgforge/SKILL.md)\n- turnstile-spin: (file: r0/turnstile-spin/SKILL.md)\n- web-perf: (file: r0/web-perf/SKILL.md)\n- workers-best-practices: (file: r0/workers-best-practices/SKILL.md)\n- wrangler: (file: r0/wrangler/SKILL.md)\n</skills_instructions>"
+     },
+     {
+      "type": "input_text",
+      "text": "<permissions instructions>\nFilesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The sandbox only permits reading files. Network access is restricted.\n# Escalation Requests\r\n\r\nCommands are run outside the sandbox if they are approved by the user, or match an existing rule that allows it to run unrestricted. The command string is split into independent command segments at shell control operators, including but not limited to:\r\n\r\n- Pipes: |\r\n- Logical operators: &&, ||\r\n- Command separators: ;\r\n- Subshell boundaries: (...), $(...)\r\n\r\nEach resulting segment is evaluated independently for sandbox restrictions and approval requirements.\r\n\r\nExample:\r\n\r\ngit pull | tee output.txt\r\n\r\nThis is treated as two command segments:\r\n\r\n[\"git\", \"pull\"]\r\n\r\n[\"tee\", \"output.txt\"]\r\n\r\nCommands that use more advanced shell features like redirection (>, >>, <), substitutions ($(...), ...), environment variables (FOO=bar), or wildcard patterns (*, ?) will not be evaluated against rules, to limit the scope of what an approved rule allows.\r\n\r\n## How to request escalation\r\n\r\nIMPORTANT: To request approval to execute a command that will require escalated privileges:\r\n\r\n- Provide the `sandbox_permissions` parameter with the value `\"require_escalated\"`\r\n- Include a short question asking the user if they want to allow the action in `justification` parameter. e.g. \"Do you want to download and install dependencies for this project?\"\r\n- Optionally suggest a `prefix_rule"
+     },
+     {
+      "type": "input_text",
+      "text": "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n- message_user: Ask the user questions.\n</tools>"
+     }
+    ]
+   },
+   {
+    "type": "message",
+    "id": "msg_00000000-0000-4000-8000-000000000008",
+    "role": "developer",
+    "content": [
+     {
+      "type": "input_text",
+      "text": "<multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.\n\nAt the start of your turn, you are the active agent. Your final answer will be the response to the user\nAll agents in the team have access to the same set of tools.\n\nAll agents share the same workspace, filesystem, and tool state, meaning any changes will be immediately reflected in your local state.\n\nWith `fork_turns=\"all\"` (the default), the child can see the parent\u2019s conversation up to the fork. With `\"none\"`, it starts without that conversation. In either case, the child receives its own role and task.\n\nYou will receive messages in the commentary channel in the form:\n```\nMessage Type: MESSAGE | FINAL_ANSWER\nTask name: <recipient>\nSender: <author>\nPayload:\n<payload text>\n```\nThey will be preceded by a header of the form `assistant:<sender> to=/root`\nNote that collaboration tools cannot be called from inside `functions.exec`. Call `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, and `list_agents` only as direct tool calls using the recipient shown in their tool definitions, such as `to=functions.collaboration.spawn_agent`, since they are intentionally absent from the `functions.exec` `tools.*` namespace. Available tools in `functions.exec` are explicitly described with a `tools` namespace in the developer message.\n\nAll agents share the same directory. In detail:\n- All agents have access to the same container and filesystem as y"
+     }
+    ]
+   },
+   {
+    "type": "message",
+    "id": "msg_00000000-0000-4000-8000-000000000009",
+    "role": "developer",
+    "content": [
+     {
+      "type": "input_text",
+      "text": "<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>"
+     }
+    ]
+   },
+   {
+    "type": "message",
+    "id": "msg_00000000-0000-4000-8000-000000000010",
+    "role": "user",
+    "content": [
+     {
+      "type": "input_text",
+      "text": "<environment_context>\n  <cwd>C:\\work</cwd>\n  <shell>powershell</shell>\n  <current_date>2026-12-14</current_date>\n  <timezone>Asia/Katmandu</timezone>\n  <filesystem><workspace_roots><root>C:\\work</root></workspace_roots><permission_profile type=\"managed\"><file_system type=\"restricted\"><entry access=\"read\"><special>:root</special></entry></file_system></permission_profile></filesystem>\n</environment_context>"
+     }
+    ]
+   },
+   {
+    "type": "message",
+    "id": "msg_00000000-0000-4000-8000-000000000011",
+    "role": "user",
+    "content": [
+     {
+      "type": "input_text",
+      "text": "Run echo CAPTURE-OK then say done"
+     }
+    ]
+   },
+   {
+    "type": "custom_tool_call",
+    "id": "ctc_cap1",
+    "status": "completed",
+    "call_id": "call_cap1",
+    "name": "exec",
+    "namespace": "functions",
+    "input": "const r = await tools.exec_command({cmd: 'echo CAPTURE-OK'});\ntext(JSON.stringify(r));"
+   },
+   {
+    "type": "custom_tool_call_output",
+    "id": "ctco_00000000-0000-4000-8000-000000000012",
+    "call_id": "call_cap1",
+    "output": [
+     {
+      "type": "input_text",
+      "text": "Script failed\nWall time 0.0 seconds\nOutput:\n"
+     },
+     {
+      "type": "input_text",
+      "text": "Script error:\nexec_command failed: CreateProcess { message: \"Rejected(\\\"approval request failed\\\")\" }"
+     }
+    ]
+   }
+  ],
+  "tool_choice": "auto",
+  "parallel_tool_calls": false,
+  "reasoning": {
+   "effort": "high",
+   "context": "all_turns"
+  },
+  "store": false,
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "00000000-0000-4000-8000-000000000001",
+  "text": {
+   "verbosity": "low"
+  },
+  "client_metadata": {
+   "x-codex-window-id": "00000000-0000-4000-8000-000000000001:0",
+   "session_id": "00000000-0000-4000-8000-000000000001",
+   "x-codex-turn-metadata": "{\"installation_id\":\"00000000-0000-4000-8000-000000000002\",\"session_id\":\"00000000-0000-4000-8000-000000000001\",\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"agent_name\":\"/root\",\"turn_id\":\"00000000-0000-4000-8000-000000000003\",\"window_id\":\"00000000-0000-4000-8000-000000000001:0\",\"window_number\":0,\"context_window_id\":\"00000000-0000-4000-8000-000000000004\",\"request_kind\":\"turn\",\"history_initialization\":\"new\",\"root_turn_id\":\"00000000-0000-4000-8000-000000000003\",\"thread_source\":\"user\",\"turn_trigger\":\"exec\",\"sandbox\":\"none\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":true,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":1797241800239,\"analytics_enabled\":true,\"model\":\"gpt-6.3-astra\",\"reasoning_effort\":\"high\"}",
+   "x-codex-installation-id": "00000000-0000-4000-8000-000000000002",
+   "root_turn_id": "00000000-0000-4000-8000-000000000003",
+   "thread_id": "00000000-0000-4000-8000-000000000001",
+   "turn_id": "00000000-0000-4000-8000-000000000003"
+  }
+ }
+}
