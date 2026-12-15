@@ -98,7 +98,8 @@ def initialize(server, session):
 def recover(bridge, completed):
     bridge.asb.meta["fork-1"] = {"originator": "orbit_cca", "threadSource": "aeon_child"}
     if completed:
-        bridge.asb._try_recover_completed_turn = lambda thread, turn, **kw: ("completed", "first second", 1, None)
+        bridge.asb.listed_turns["fork-1"] = [{"id": "turn-1", "status": "TURN_STATUS_COMPLETED"}]
+        bridge.asb.list_items = lambda thread, **kw: {"data": {"values": [{"agentMessage": {"text": "first second"}}]}}
     else:
         for event in [
             notif("itemAgentMessageDelta", threadId="fork-1", turnId="turn-1", delta="first second"),

@@ -28,7 +28,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -79,6 +79,7 @@ from .cloud_env import (
     validate_pc_root,
     wait_stopped,
 )
+from .container_lock import ContainerLock, compute_root
 from .credits import require_codex_credits
 from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
@@ -210,8 +211,23 @@ CONTAINER_HOLDING_STATES = ("active", "idle", "archive_failed", "archiving")
 # Seconds `workers close` and agent_close wait for ReadEnvironmentStatuses to report the container stopped
 # (measured: about 30 s after archiving).
 CONTAINER_STOP_WAIT_S = 90.0
-# The account's container slot stays taken for a while after a container reports stopped.
-CONTAINER_COOLDOWN_S = 90.0
+
+
+@dataclass
+class _ForkReservation:
+    slot: ContainerLock
+    key: str
+    owner: str
+    dispatched: bool = False
+
+    def receipt(self):
+        return {"compute_owner": self.owner, "compute_account": self.slot.dir.parent.name}
+
+    def release(self):
+        return self.slot.release(session=self.owner, worker=self.key, stopped=True, provisioned=False) == "released"
+
+
+_reservation: ContextVar[_ForkReservation | None] = ContextVar("compute_reservation", default=None)
 
 
 class WorkerUnavailable(BridgeError):
@@ -852,6 +868,12 @@ class WorkerSession:
             "environment": self.environment.to_dict(),
         }
 
+    def check_capacity(self, status):
+        if status.get("failure") == "caas_session_limit_reached":
+            slot = ContainerLock.compute(compute_root(self.pool.home, self.pool.asb))
+            delay = slot.note_refused()
+            raise CloudEnvBusyError("Managed environment capacity refused.", retry_after=delay)
+
     def container_status(self) -> dict[str, Any] | None:
         """The managed container's registry status and phase (measured: `starting`/connecting while it
         provisions, `running`/connected once ready), or None for a worker without one."""
@@ -861,7 +883,11 @@ class WorkerSession:
         if env_id is None:
             return {"status": "not_attached", "phase": None}
         try:
-            return EnvService(self.pool.asb).status(env_id)
+            status = EnvService(self.pool.asb).status(env_id)
+            self.check_capacity(status)
+            return status
+        except CloudEnvBusyError as exc:
+            return {"status": "disconnected", "phase": "failed", "error": exc.code, "retry_after_s": exc.retry_after}
         except BridgeError as exc:
             if exc.code == "cloud_env_offline":
                 return {"status": "connecting", "phase": "starting", "retry_after_s": 5}
@@ -904,6 +930,7 @@ class WorkerSession:
                     st = svc.status(env_id, timeout=remaining(30))
                 except BridgeError:
                     st = {}
+                self.check_capacity(st)
                 if st.get("status") == "connected" and st.get("phase") in (None, "running"):
                     break
             if time.monotonic() >= deadline:
@@ -941,7 +968,10 @@ class WorkerSession:
             raise BridgeError(
                 "The input files could not be written into the container.",
                 code="input_upload_failed",
-                details={"cause": exc.code},
+                details={
+                    "cause": exc.code,
+                    **({"write_access_lost": True} if exc.details.get("write_access_lost") else {}),
+                },
             ) from exc
         return {
             "delivery": "managed_upload",
@@ -1145,6 +1175,10 @@ class WorkerSession:
                     )
             except BaseException as exc:
                 startup = worker_startup.get()
+                if first_dispatch and isinstance(exc, CloudEnvBusyError):
+                    slot = ContainerLock.compute(compute_root(self.pool.home, self.pool.asb))
+                    exc.retry_after = max(exc.retry_after or 0, slot.note_refused())
+                    exc.capacity_recorded = True
                 if first_dispatch and (rejected_before_commit(exc) or (startup and startup.submission == "rejected")):
                     self._mark_provisioning(False)
                 raise
@@ -1173,6 +1207,8 @@ class WorkerSession:
         """Rebuild `confirmed` for the turn that just ended, from server-side signals only."""
         self._usage_baseline = driver.meter.baseline if driver.status == TURN_COMPLETED and driver.meter.calls else None
         signals = driver.signals
+        if self.environment.mode == "managed" and driver.error_code == "cloud_env_busy":
+            ContainerLock.compute(compute_root(self.pool.home, self.pool.asb)).note_refused()
         if self._map_code(driver.error_code) == "dot_worker_limit":
             from .dot_limits import remember
 
@@ -1275,6 +1311,31 @@ class WorkerSession:
         status = "lost" if driver.error_code == "thread_not_found" else "idle"
         self.pool._record(self, status=status, turn_finished=True)
         self.pool.flush_drift()
+
+
+def managed_reservation_status(home, backend, asb, rows, khash=None):
+    from .env_access import Environments
+
+    for h, row in rows.items():
+        if h == khash or (row.get("environment") or {}).get("mode") != "managed":
+            continue
+        live = row.get("status") in CONTAINER_HOLDING_STATES
+        pending = row.get("status") == "archived" and row.get("container") not in ("stopped", "not_provisioned")
+        if live or pending:
+            return {
+                "holder": h[:12],
+                "reason": "live_managed_worker" if live else "container_stopping",
+                "retry_after_s": int(CLOUD_ENV_BUSY_RETRY_S),
+            }
+    if any("account" not in r or r["mode"] == "fork" for r in Environments(home, backend, asb).records().values()):
+        return {"reason": "standalone", "retry_after_s": 120}
+    slot = ContainerLock.compute(compute_root(home, asb))
+    held = slot.holder()
+    if held and (not khash or held.get("session") != rows.get(khash, {}).get("compute_owner")):
+        return {"reason": "reserved", "retry_after_s": 120}
+    if left := slot.cooldown_left():
+        return {"reason": "capacity", "retry_after_s": int(left) + 1}
+    return None
 
 
 class WorkerPool:
@@ -1510,6 +1571,8 @@ class WorkerPool:
                 row = rows[khash]
                 if row.get("status") in ("archived", "released"):
                     archived_at = _parse_iso(row.get("archived_at") or row.get("last_used_at")) or 0.0
+                    if row.get("compute_owner") and not row.get("compute_released"):
+                        continue
                     if now - archived_at >= ARCHIVED_ROW_RETENTION_S:
                         rows.pop(khash)
                         counts["pruned"] += 1
@@ -2240,6 +2303,9 @@ class WorkerPool:
                             startup.remaining(90)
                         began = time.monotonic()
                         try:
+                            claim = _reservation.get() if request.environment.mode == "managed" else None
+                            if claim:
+                                claim.dispatched = True
                             res = self.asb.fork_thread(
                                 source.thread_id,
                                 last_turn_id=source.first_turn_id if through_first_turn else None,
@@ -2247,6 +2313,12 @@ class WorkerPool:
                                 environments=envs,
                                 config=config,
                             )
+                        except BaseException as exc:
+                            if claim and rejected_before_commit(exc):
+                                claim.dispatched = False
+                                if isinstance(exc, CloudEnvBusyError):
+                                    exc.retry_after = max(exc.retry_after or 0, claim.slot.note_refused())
+                            raise
                         finally:
                             if startup:
                                 timings = startup.timings
@@ -2303,7 +2375,7 @@ class WorkerPool:
                         startup.thread_created, startup.archive = None, "unknown"
                     raise BridgeError("Fork outcome unknown.", code="worker_unavailable") from exc
                 thread_id = _thread_id_of(res).strip() if isinstance(res, dict) else ""
-                if thread_id:
+                if thread_id and thread_id != source.thread_id:
                     if startup:
                         startup.thread_created, startup.archive = True, "pending"
                     try:
@@ -2558,13 +2630,13 @@ class WorkerPool:
 
     @staticmethod
     def _bridge_setup(environment, setup):
-        from .cloud_worker_env import CONFIG_NAME
+        from .cloud_worker_env import worker_config_name
 
         return (
             environment.mode == "managed"
             and not environment.offline
             and setup
-            and setup.get("name") == CONFIG_NAME
+            and worker_config_name(setup.get("name"))
             and str(setup.get("source")).endswith(":named")
             and setup.get("bridge_setup", True)
         )
@@ -2810,9 +2882,13 @@ class WorkerPool:
         if startup:
             startup.archive = outcome
             startup.timings["close_ms"] = int((time.monotonic() - started) * 1000)
+        claim = _reservation.get() if environment.mode == "managed" else None
         if outcome == "confirmed":
+            if claim:
+                claim.dispatched = False
             return
         row = {
+            **(claim.receipt() if claim else {}),
             "thread_id": thread_id,
             "status": "archive_failed",
             "origin": "fork",
@@ -2839,7 +2915,7 @@ class WorkerPool:
                         "thread_hash": short_hash(thread_id, 32),
                     }
                     return
-            self.registry.update(key_hash("cleanup:" + thread_id), lambda _: row)
+            self.registry.update(claim.key if claim else key_hash("cleanup:" + thread_id), lambda _: row)
         except Exception as exc:
             _log.error("Could not record failed fork cleanup (%s)", type(exc).__name__)
 
@@ -3068,14 +3144,23 @@ class WorkerPool:
                     self._return_spare(window, spare)
                 raise BridgeError("No matching Dot spare.", code="busy")
             gate = self._managed_gate(khash) if env.mode == "managed" else None
+            claim = None
             try:
+                if gate is not None:
+                    slot = ContainerLock.compute(compute_root(self.home, self.asb))
+                    owner = secrets.token_hex(24)
+                    slot.acquire(client="managed", session=owner, worker=khash)
+                    claim = _ForkReservation(slot, khash, owner)
                 self._reserve_slot(key, evict=_spare_for is None)
             except BaseException:
                 if spare is not None:
                     self._return_spare(window, spare)
                 if gate is not None:
                     gate.release()
+                if claim:
+                    claim.release()
                 raise
+            token = _reservation.set(claim)
             try:
                 created = self._lease_spare(spare, specs, developer_instructions) if spare else None
                 if created is None:
@@ -3095,7 +3180,11 @@ class WorkerPool:
                     self._reserved -= 1
                 if gate is not None:
                     gate.release()
+                if claim and not claim.dispatched:
+                    claim.release()
                 raise
+            finally:
+                _reservation.reset(token)
             requested = {
                 "model": model.strip(),
                 "effort": norm_effort,
@@ -3169,6 +3258,7 @@ class WorkerPool:
                 row["environment"] = env.to_dict()
             if env.mode == "managed":
                 row["provisioning_possible"] = False
+                row.update(claim.receipt())
             try:
                 if spare and spare[0].thread_id == created.thread_id:
                     with self.registry.lock:
@@ -3201,10 +3291,16 @@ class WorkerPool:
                     # The registry still owns cleanup, even if the write outcome is uncertain.
                     raise RegistryUnavailableError("Could not commit the spare transfer.") from exc
                 if startup and created.archive_on_release:
-                    self._discard_unregistered(created.thread_id, env)
-                    outcome = startup.archive
+                    token = _reservation.set(claim)
+                    try:
+                        self._discard_unregistered(created.thread_id, env)
+                        outcome = startup.archive
+                    finally:
+                        _reservation.reset(token)
                 else:
                     outcome = self._archive_quietly(created.thread_id) if created.archive_on_release else "not_needed"
+                if claim and outcome == "confirmed":
+                    claim.release()
                 _log.warning(
                     "worker registry write failed after creation (%s); remote archive %s",
                     type(exc).__name__,
@@ -3260,34 +3356,53 @@ class WorkerPool:
         return khash
 
     def managed_slot_busy(self, khash: str | None = None) -> dict[str, Any] | None:
-        """Why a new managed worker would be refused now, or None. A live managed worker (other than
-        `khash`) holds the account's one container session; a container archived less than
-        CLOUD_ENV_BUSY_RETRY_S ago and not verified stopped may still hold it."""
-        from .container_lock import ContainerLock
-
+        """Admission preview. The atomic claim in acquire is authoritative."""
         with self.registry.lock:
             rows = self.registry.load()
-        now = self.clock()
-        cooldown = ContainerLock(self.home).cooldown_estimate()
-        for h, row in rows.items():
-            env = row.get("environment") if isinstance(row.get("environment"), dict) else {}
-            if h == khash or env.get("mode") != "managed":
-                continue
-            if row.get("status") in CONTAINER_HOLDING_STATES:
-                return {"holder": h[:12], "reason": "live_managed_worker", "retry_after_s": int(CLOUD_ENV_BUSY_RETRY_S)}
-            archived = _parse_iso(row.get("archived_at"))
-            if row.get("status") != "archived" or archived is None or row.get("container") == "not_provisioned":
-                continue
-            # Measured (QA 2026-12-14): a managed spawn 40 s after a close got caas_session_limit_reached
-            # although the container read `stopped`; one at 75 s worked. Unverified stops wait longer.
-            # The learned cool-down (container_lock): QA round 3 measured more than the 90 s once assumed.
-            window = max(
-                cooldown, CONTAINER_COOLDOWN_S if row.get("container") == "stopped" else CLOUD_ENV_BUSY_RETRY_S
-            )
-            if 0 <= now - archived < window:
-                left = max(1, int(window - (now - archived)) + 1)
-                return {"holder": h[:12], "reason": "container_stopping", "retry_after_s": left}
-        return None
+        return managed_reservation_status(self.home, self.backend, self.asb, rows, khash)
+
+    def _check_compute_owner(self, khash, row):
+        if not row or "compute_owner" not in row or row.get("compute_released"):
+            return
+        root = compute_root(self.home, self.asb)
+        slot = ContainerLock.compute(root)
+        if (
+            row.get("compute_account") == root.name
+            and row.get("status") == "archived"
+            and slot.released(row["compute_owner"], khash)
+        ):
+            return
+        held = slot.holder()
+        if (
+            row.get("compute_account") != root.name
+            or not held
+            or held.get("session") != row["compute_owner"]
+            or held.get("worker") != khash
+        ):
+            raise BridgeError("Managed reservation changed.", code="cleanup_pending")
+
+    def _finish_reservation(self, khash, row, state):
+        """Leave the receipt retryable if deletion succeeded but unlock failed."""
+        if not row or not row.get("compute_owner") or state not in ("stopped", "not_provisioned"):
+            return state
+        if row.get("compute_released"):
+            return state
+        root = compute_root(self.home, self.asb)
+        if row.get("compute_account") != root.name:
+            return "unverified"
+        claim = _ForkReservation(ContainerLock.compute(root), khash, row["compute_owner"])
+
+        def settle(current):
+            if current == row and (claim.slot.released(claim.owner, khash) or claim.release()):
+                current["compute_released"] = True
+            return current
+
+        saved = self.registry.update(khash, settle)
+        return (
+            state
+            if saved and saved.get("compute_owner") == claim.owner and saved.get("compute_released")
+            else "unverified"
+        )
 
     def post_provision(self, key: str) -> dict[str, Any] | None:
         """After a managed worker's first turn: the cloud worker config's bootstrap and start hook, as a
@@ -3306,26 +3421,26 @@ class WorkerPool:
         return post_provision(self.asb, env_id)
 
     def _managed_gate(self, khash: str) -> FileLock:
-        """Held while a managed worker is created and registered. The account allows one container
-        session at a time, so a second managed worker is refused at once instead of hanging on 429s."""
+        """Serialize local registry changes before taking the durable account fork slot."""
         gate = FileLock(str(self.root / "managed.lock"))
         try:
             gate.acquire(timeout=0)
         except Timeout as exc:
             raise CloudEnvBusyError(
-                "Another managed cloud worker is being created in this profile; the account allows one "
-                "container at a time.",
+                "Another managed fork is being created in this profile.",
                 retry_after=CLOUD_ENV_BUSY_RETRY_S,
             ) from exc
         try:
             holder = self.container_holder(khash)
+            if not holder and (busy := self.managed_slot_busy()):
+                raise CloudEnvBusyError("Managed slot unavailable.", retry_after=busy["retry_after_s"])
         except BaseException:
             gate.release()
             raise
         if holder is not None:
             gate.release()
             raise CloudEnvBusyError(
-                f"Managed cloud worker {holder[:12]} holds this account's one container session. Close it "
+                f"Managed cloud worker {holder[:12]} holds this account's fork slot. Close it "
                 f"(`dot_bridge workers close {holder[:12]}` or agent_close) and retry in a few minutes: an "
                 "archived worker's container frees its slot only after it stops.",
                 retry_after=CLOUD_ENV_BUSY_RETRY_S,
@@ -3414,6 +3529,7 @@ class WorkerPool:
                     return None
                 if row.get("owner") and row.get("owner") != self.owner and self._owner_alive(row.get("owner")):
                     raise BridgeError("This worker key is held by another live process.", code="busy")
+                self._check_compute_owner(khash, row)
                 row.update(owner=self.owner, owner_pid=os.getpid())
                 self.registry.save(rows)
         except BaseException:
@@ -3471,6 +3587,8 @@ class WorkerPool:
     ) -> tuple[str, str | None]:
         """Archive (or release) a session. Returns (remote_archive, container); container is None for
         workers without a managed container."""
+        if session.environment.mode == "managed":
+            self._check_compute_owner(session.key_hash, detached or self._row(session.key_hash))
         claim = None
         if detached is not None:
             claim = self._claim_archive(session.key_hash, detached)
@@ -3505,7 +3623,11 @@ class WorkerPool:
         now = _iso(self.clock())
 
         def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
-            if row is None or row.get("thread_id") != session.thread_id:
+            if (
+                row is None
+                or row.get("thread_id") != session.thread_id
+                or row.get("generation", 1) != session.generation
+            ):
                 return row
             if claim:
                 if row.get("status") != "archiving" or row.get("archive_claim") != claim:
@@ -3520,7 +3642,16 @@ class WorkerPool:
                     row["stop_environment_id"] = env_id
             return row
 
-        self.registry.update(session.key_hash, apply)
+        saved = self.registry.update(session.key_hash, apply)
+        if container:
+            if (
+                not saved
+                or saved.get("thread_id") != session.thread_id
+                or saved.get("generation", 1) != session.generation
+                or saved.get("status") != status
+            ):
+                return "unknown", "unverified"
+            container = self._finish_reservation(session.key_hash, saved, container)
         return outcome, container
 
     # --- warm spares ---
@@ -3695,6 +3826,7 @@ class WorkerPool:
             return self._sessions.get(key)
 
     def _recheck_stop(self, khash, row, timeout_s):
+        self._check_compute_owner(khash, row)
         state = row["container"]
         if state in ("stopping", "still_running", "unverified"):
             env_id = row.get("stop_environment_id")
@@ -3716,7 +3848,16 @@ class WorkerPool:
                         current["stop_environment_id"] = env_id
                 return current
 
-            self.registry.update(khash, record)
+            saved = self.registry.update(khash, record)
+            if (
+                not saved
+                or saved.get("generation") != row.get("generation")
+                or saved.get("thread_id") != row.get("thread_id")
+                or saved.get("container") != state
+            ):
+                return {"remote_archive": "unknown", "container": "unverified"}
+            row = saved
+        state = self._finish_reservation(khash, row, state)
         return {"remote_archive": "confirmed", "container": state}
 
     def release(
@@ -3748,13 +3889,7 @@ class WorkerPool:
                     )
                 ):
                     raise BridgeError("Worker binding changed before close.", code="worker_lost")
-                if (
-                    archive
-                    and verify_container_s > 0
-                    and row
-                    and row.get("status") == "archived"
-                    and row.get("container")
-                ):
+                if archive and row and row.get("status") == "archived" and row.get("container"):
                     return self._recheck_stop(khash, row, verify_container_s)
                 if not row or row.get("status") in ("archived", "released") or not row.get("thread_id"):
                     return {"remote_archive": "not_needed"}
@@ -3792,6 +3927,19 @@ class WorkerPool:
         budget = limit
         for khash, row in rows.items():
             status = row.get("status")
+            if status == "archived" and row.get("compute_owner") and not row.get("compute_released"):
+                if budget is not None:
+                    if budget <= 0:
+                        out["deferred"] = out.get("deferred", 0) + 1
+                        continue
+                    budget -= 1
+                try:
+                    state = self._recheck_stop(khash, row, 0)["container"]
+                except BridgeError:
+                    state = "unverified"
+                if state not in ("stopped", "not_provisioned"):
+                    out["containers_stopping"] = out.get("containers_stopping", 0) + 1
+                continue
             if status not in ("idle", "active", "archive_failed", "lost", "spare", "archiving") or not row.get(
                 "thread_id"
             ):
@@ -3818,6 +3966,22 @@ class WorkerPool:
                 continue
             # Adoption preserves the thread id. Recheck the entire snapshot and
             # claim the row under the same lock used by _adopt, before any RPC.
+            if managed:
+                # Capture the attachment before archive, even when the original
+                # process died before a turn. Use the same receipt as explicit close.
+                session = self._session_from_row("hash:" + khash, row, {})
+                session.key_hash = khash
+                try:
+                    outcome, container = self._retire(session, detached=row)
+                except BridgeError:
+                    out["kept"] += 1
+                    continue
+                if budget is not None:
+                    budget -= 1
+                if outcome == "confirmed" and container not in ("not_provisioned", "stopped"):
+                    out["containers_stopping"] = out.get("containers_stopping", 0) + 1
+                out["archived" if outcome == "confirmed" else "failed"] += 1
+                continue
             claim = self._claim_archive(khash, row)
             if not claim:
                 out["kept"] += 1
@@ -3825,14 +3989,7 @@ class WorkerPool:
             if budget is not None:
                 budget -= 1
             shared = row.get("isolation") == "shared"
-            if managed and isinstance(row.get("tailnet"), dict):
-                from .tailnet_worker import leave_before_archive
-
-                leave_before_archive(self, khash, None)
             outcome = "not_needed" if shared else self._archive_quietly(row["thread_id"])
-            if managed and outcome == "confirmed":
-                # Archiving stops the container within about 30 s; gc does not wait for it.
-                out["containers_stopping"] = out.get("containers_stopping", 0) + 1
             stamp = _iso(self.clock())
             final = "released" if shared else "archived" if outcome == "confirmed" else "archive_failed"
 
@@ -3843,8 +4000,6 @@ class WorkerPool:
                 current.update(status=final, owner=None, owner_pid=None)
                 if final == "archived":
                     current["archived_at"] = stamp
-                    if (current.get("environment") or {}).get("mode") == "managed":
-                        current["container"] = "stopping"
                 return current
 
             self.registry.update(khash, apply)
@@ -3903,6 +4058,8 @@ class WorkerPool:
         if local is not None:
             return self.release(local.key, verify_container_s=verify_container_s)
         row = self._row(khash)
+        if row and row.get("status") == "archived" and row.get("container"):
+            return self._recheck_stop(khash, row, verify_container_s)
         if not row or row.get("status") in ("archived", "released") or not row.get("thread_id"):
             return {"remote_archive": "not_needed"}
         session = self._session_from_row("hash:" + khash, row, {})

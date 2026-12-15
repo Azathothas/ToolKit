@@ -450,8 +450,8 @@ def update_codex_config(
     required: bool | None = None,
     allow_cross_profile: bool = False,
     allow_direct_refresh: bool = False,
-    tool_timeout_sec: int = DEFAULT_TOOL_TIMEOUT_SEC,
-    startup_timeout_sec: int = DEFAULT_STARTUP_TIMEOUT_SEC,
+    tool_timeout_sec: int | None = None,
+    startup_timeout_sec: int | None = None,
     uninstall: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
@@ -497,8 +497,8 @@ def update_codex_config(
             default_effort=default_effort,
             allow_cross_profile=allow_cross_profile,
             allow_direct_refresh=allow_direct_refresh,
-            tool_timeout_sec=tool_timeout_sec,
-            startup_timeout_sec=startup_timeout_sec,
+            tool_timeout_sec=tool_timeout_sec if tool_timeout_sec is not None else DEFAULT_TOOL_TIMEOUT_SEC,
+            startup_timeout_sec=startup_timeout_sec if startup_timeout_sec is not None else DEFAULT_STARTUP_TIMEOUT_SEC,
         )
         if (preserve_settings or bootstrap) and current is not None:
             desired = _merge_mcp_entry(current, desired)
@@ -509,6 +509,11 @@ def update_codex_config(
             # belongs to the user. Only carry it forward from a bridge entry.
             merged = _merge_mcp_entry(current, desired)
             desired = {**merged, **desired, "env_vars": merged["env_vars"]}
+        for key, override in (("tool_timeout_sec", tool_timeout_sec), ("startup_timeout_sec", startup_timeout_sec)):
+            if override is not None:
+                desired[key] = int(override)
+            elif isinstance(current, dict) and key in current:
+                desired[key] = current[key]
         changed = current != desired
 
     mcp_changed = changed

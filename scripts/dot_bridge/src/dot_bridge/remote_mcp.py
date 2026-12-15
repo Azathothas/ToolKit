@@ -7,6 +7,9 @@ import os
 import re
 import secrets
 import shlex
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import tomli_w
@@ -46,6 +49,155 @@ def _prepare(path: Path) -> bool:
         return True
 
 
+def _relay():
+    """Local TLS endpoint for the SSH reverse forward. The remote port never carries plaintext."""
+    import asyncio
+    import ssl
+    import sys
+    import time
+    from pathlib import Path
+
+    directory = Path(__file__).parent
+    target, port = sys.argv[1:]
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(directory / "server.pem", directory / "server.key")
+
+    async def copy(source, destination):
+        while data := await source.read(65536):
+            destination.write(data)
+            await destination.drain()
+
+    async def handle(reader, writer):
+        upstream = None
+        tasks = []
+        try:
+            reply, upstream = await asyncio.open_connection("127.0.0.1", int(port))
+            tasks = [asyncio.create_task(copy(reader, upstream)), asyncio.create_task(copy(reply, writer))]
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        except OSError:
+            pass
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            writer.close()
+            if upstream:
+                upstream.close()
+
+    async def run():
+        server = await asyncio.start_server(handle, "127.0.0.1", 0, ssl=tls, ssl_handshake_timeout=10)
+        local = server.sockets[0].getsockname()[1]
+        delay = 1
+        async with server:
+            while True:
+                start = time.monotonic()
+                proc = await asyncio.create_subprocess_exec(
+                    "ssh",
+                    "-N",
+                    "-R",
+                    f"127.0.0.1:{port}:127.0.0.1:{local}",
+                    "-o",
+                    "ServerAliveInterval=15",
+                    "-o",
+                    "ServerAliveCountMax=3",
+                    "-o",
+                    "ConnectTimeout=10",
+                    "-o",
+                    "ExitOnForwardFailure=yes",
+                    target,
+                )
+                try:
+                    await proc.wait()
+                finally:
+                    if proc.returncode is None:
+                        proc.terminate()
+                        await proc.wait()
+                if time.monotonic() - start > 60:
+                    delay = 1
+                print("Bridge unreachable, retrying in", delay, "seconds", file=sys.stderr)
+                await asyncio.sleep(delay)
+                delay = min(30, 2 * delay)
+
+    asyncio.run(run())
+
+
+def _prepare_tls(directory: Path):
+    """One private issuer per target. Transfer only the public trust anchor."""
+    _ensure_private_dir(directory)
+    with FileLock(directory / "prepare.lock", timeout=10):
+        names = ("server.key", "server.pem", "ca.pem")
+        if any((directory / name).is_symlink() for name in names):
+            raise ValidationError("Refusing linked TLS files.")
+        try:
+            if (
+                not all((directory / name).is_file() for name in names)
+                or subprocess.run(
+                    ["openssl", "x509", "-checkend", "86400", "-noout", "-in", str(directory / "server.pem")],
+                    capture_output=True,
+                    timeout=10,
+                ).returncode
+            ):
+                with tempfile.TemporaryDirectory(dir=directory) as tmp:
+
+                    def generate(*args):
+                        subprocess.run(["openssl", *args], cwd=tmp, check=True, capture_output=True, timeout=30)
+
+                    (Path(tmp) / "req.cnf").write_text("[req]\ndistinguished_name=dn\n[dn]\n")
+                    key = [
+                        "-config",
+                        "req.cnf",
+                        "-new",
+                        "-newkey",
+                        "ec",
+                        "-pkeyopt",
+                        "ec_paramgen_curve:prime256v1",
+                        "-nodes",
+                    ]
+                    generate(
+                        "req",
+                        *key,
+                        "-x509",
+                        "-days",
+                        "366",
+                        "-subj",
+                        "/CN=Dot Bridge Private CA",
+                        "-addext",
+                        "basicConstraints=critical,CA:TRUE",
+                        "-addext",
+                        "keyUsage=critical,keyCertSign,cRLSign",
+                        "-keyout",
+                        "ca.key",
+                        "-out",
+                        "ca.pem",
+                    )
+                    generate("req", *key, "-subj", "/CN=127.0.0.1", "-keyout", "server.key", "-out", "server.csr")
+                    (Path(tmp) / "extensions").write_text(
+                        "basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+                    )
+                    generate(
+                        "x509",
+                        "-req",
+                        "-in",
+                        "server.csr",
+                        "-CA",
+                        "ca.pem",
+                        "-CAkey",
+                        "ca.key",
+                        "-CAcreateserial",
+                        "-days",
+                        "365",
+                        "-extfile",
+                        "extensions",
+                        "-out",
+                        "server.pem",
+                    )
+                    for name in names:
+                        _atomic_write_text(directory / name, (Path(tmp) / name).read_text(), mode=0o600)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValidationError("TLS setup needs local OpenSSL with -addext support.") from exc
+        _atomic_write_text(directory / "relay.py", inspect.getsource(_relay) + "\n_relay()\n", mode=0o600)
+
+
 def _install_remote(
     home_name, stage_name, port, config, skill_hash, stamp, payload, bundle_hash, legacy, old_hint, *, model, effort
 ):
@@ -60,6 +212,7 @@ def _install_remote(
     import re
     import secrets
     import shlex
+    import ssl
     import stat
     import time
     import zlib
@@ -79,6 +232,8 @@ def _install_remote(
         committed,
         stage / "SKILL.md",
         stage / "token",
+        stage / "ca.pem",
+        home / "ca.pem",
         skill.parent.parent,
         skill.parent,
         skill,
@@ -118,7 +273,12 @@ def _install_remote(
                 raise SystemExit("Bridge unreachable. Check the SSH reconnect loop and repeat setup.") from None
             print("Bridge unreachable, retrying in", delay, "seconds", flush=True)
             time.sleep(delay)
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        ca = ((stage if staged else home) / "ca.pem").read_bytes()
+        tls = ssl.create_default_context(cadata=ca.decode("ascii"))
+    except (OSError, ValueError):
+        raise SystemExit("Missing or invalid tunnel certificate. Repeat the transfer.") from None
+    conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=30, context=tls)
     try:
         nonce = secrets.token_hex(32)
         conn.request("GET", "/healthz", headers={"X-Bridge-Challenge": nonce})
@@ -203,16 +363,6 @@ def _install_remote(
     # Read on every invocation so rotating the token needs no config change.
     script = (
         "#!/bin/sh\n"
-        "python3 - <<'BRIDGE_WAIT' || exit 1\n"
-        "import socket, sys, time\n"
-        "for delay in (0.25, 0.5, 1, 0):\n"
-        "    try:\n"
-        f"        with socket.create_connection(('127.0.0.1', {port}), timeout=0.4): break\n"
-        "    except OSError:\n"
-        "        if not delay: sys.exit('Bridge unreachable. Check the SSH tunnel and reconnect MCP.')\n"
-        "        print('Bridge unreachable, retrying', file=sys.stderr)\n"
-        "        time.sleep(delay)\n"
-        "BRIDGE_WAIT\n"
         f"token=$(cat {shlex.quote(str(token_path))}) || exit 1\n"
         "case $token in ''|*[!0-9a-f]*) exit 1 ;; esac\n"
         '[ "${#token}" -eq 64 ] || exit 1\n'
@@ -247,6 +397,7 @@ def _install_remote(
                 ):
                     config = re.sub(rf"(?m)^{key} = [0-9]+$", f"{key} = {value}", config)
         install(home / "catalog.json", catalog)
+        install(home / "ca.pem", ca)
         install(token_path, token)
         install(helper, script.encode(), mode=0o700)
         install(home / "config.toml", config.replace("$HOME", parent).encode())
@@ -255,7 +406,7 @@ def _install_remote(
             os.close(directory)
 
     def finish_cleanup():
-        for item in ("SKILL.md", "token"):
+        for item in ("SKILL.md", "token", "ca.pem"):
             try:
                 (committed / item).unlink()
             except FileNotFoundError:
@@ -299,7 +450,10 @@ def plan(home: Path, target: str, port: int | None, *, prepare: bool) -> dict:
         raise ValidationError("The checkout dot-bridge skill or its spec stamp is missing.")
     skill_hash = hashlib.sha256(SKILL_PATH.read_bytes()).hexdigest()
     created = prepare and _prepare(token)
-    base = f"http://127.0.0.1:{port}"
+    tls = token.with_suffix(".tls")
+    if prepare:
+        _prepare_tls(tls)
+    base = f"https://127.0.0.1:{port}"
     provider = build_model_provider_entry(base_url=base + "/v1")
     # Replace the local provider's env_key with command authentication, retaining usage_url.
     del provider["env_key"]
@@ -338,30 +492,13 @@ def plan(home: Path, target: str, port: int | None, *, prepare: bool) -> dict:
     transfer = (
         f"ssh {target} 'umask 077 && test ! -L {remote} && mkdir -p {remote} "
         f"&& chmod 700 {remote} && test ! -L {remote}/{stage} && mkdir -p {remote}/{stage} "
-        f"&& test ! -L {remote}/{stage}/token && test ! -L {remote}/{stage}/SKILL.md' &&\n"
+        f"&& test ! -L {remote}/{stage}/ca.pem && test ! -L {remote}/{stage}/token "
+        f"&& test ! -L {remote}/{stage}/SKILL.md' &&\n"
+        f"scp {_quote(str(tls / 'ca.pem'))} {target}:{remote}/{stage}/ca.pem &&\n"
         f"scp {_quote(str(token))} {target}:{remote}/{stage}/token &&\n"
         f"scp {_quote(str(SKILL_PATH))} {target}:{remote}/{stage}/SKILL.md"
     )
-    forward = (
-        f"ssh -N -R 127.0.0.1:{port}:127.0.0.1:{port} "
-        f"-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=10 -o ExitOnForwardFailure=yes {target}"
-    )
-    if os.name == "nt":
-        tunnel = (
-            "& { $delay=1; while ($true) { $started=Get-Date; "
-            + forward
-            + "; if (((Get-Date)-$started).TotalSeconds -gt 60) { $delay=1 }; "
-            + 'Write-Warning "Bridge unreachable, retrying in $delay seconds"; '
-            + "Start-Sleep -Seconds $delay; $delay=[Math]::Min(30,2*$delay) } }"
-        )
-    else:
-        tunnel = (
-            "(delay=1; while :; do started=$(date +%s); "
-            + forward
-            + " || :; if [ $(($(date +%s)-started)) -gt 60 ]; then delay=1; fi; "
-            + 'echo "Bridge unreachable, retrying in $delay seconds" >&2; sleep "$delay"; '
-            + 'delay=$((2*delay)); if [ "$delay" -gt 30 ]; then delay=30; fi; done)'
-        )
+    tunnel = f"{invoke}{_quote(sys.executable)} -I -B {_quote(str(tls / 'relay.py'))} {target} {port}"
     payload, bundle_hash, legacy, old_hint = documentation_payload()
     args = (remote, stage, port, config, skill_hash, stamp, payload, bundle_hash, legacy, old_hint)
     remote_setup = f"""set +x
@@ -370,7 +507,8 @@ python3 - <<'BRIDGE_SETUP' &&
 {inspect.getsource(_install_remote)}
 _install_remote({", ".join(map(repr, args))}, model={DEFAULT_MODEL!r}, effort={effort!r})
 BRIDGE_SETUP
-export CODEX_HOME="$HOME/{remote}"
+export CODEX_HOME="$HOME/{remote}" &&
+export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.pem"
 """
     return {
         "port": port,
@@ -387,12 +525,12 @@ export CODEX_HOME="$HOME/{remote}"
 def instructions(data: dict) -> str:
     first = "Local token: " + data["token_status"]
     if data["token_status"] == "preview":
-        first = "Prepare the dedicated local token once\n" + data["prepare"]
+        first = "Prepare the local token and TLS certificate with OpenSSL\n" + data["prepare"]
     return "\n\n".join(
         [
             first,
             "Local terminal 1\n" + data["serve"],
-            "Local terminal 2 (stage token and skill, then keep SSH open)\n"
+            "Local terminal 2 (stage the public CA, token and skill, then keep the TLS relay and SSH open)\n"
             + data["transfer"]
             + " &&\n"
             + data["tunnel"],

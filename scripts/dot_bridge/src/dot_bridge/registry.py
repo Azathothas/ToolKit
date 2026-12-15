@@ -216,7 +216,8 @@ ENVIRONMENT = {
     "REQUESTS_CA_BUNDLE": Environment("install.sh", "Worker CA fallback", False),
     "RUST_LOG": Environment("acceptance", "Inherit or warn", False),
     "SESSIONNAME": Environment("PS", "Clean mode session copy as SESSIONNAME", False),
-    "SSL_CERT_FILE": Environment("install.sh, rootbox", "Worker CA file", False),
+    "SSL_CERT_FILE": Environment("install.sh, rootbox, remote_mcp", "Worker or remote client CA file", False),
+    "CODEX_CA_CERTIFICATE": Environment("remote_mcp", "Remote client public relay CA file", False),
     "SYSTEMDRIVE": Environment("PS", "Clean mode session copy as SystemDrive", False),
     "SYSTEMROOT": Environment(
         "workspace_exec, gateway, PS", "Windows tools and child fallback / Clean mode session copy as SystemRoot", False
@@ -347,7 +348,9 @@ FILES = {
     ),
     "D/refresh-last.json": FileFamily("D/refresh-last.json", "Setup and client", "auth", "Refresh report"),
     "D/circuit-*.json": FileFamily("D/circuit-*.json", "Setup and client", "upstream", "Open circuit expiry"),
-    "D/replay/*": FileFamily("D/replay/*", "Setup and client", "replay", "Private Responses receipts and locks"),
+    "D/replay/*": FileFamily(
+        "D/replay/*", "Setup and client", "replay", "Private account-scoped worker turn receipts and locks"
+    ),
     "D/dot_worker_limit.json": FileFamily(
         "D/dot_worker_limit.json", "Setup and client", "dot_limits", "Structured worker retry hint"
     ),
@@ -446,14 +449,29 @@ FILES = {
     "--token-file or probe file": FileFamily(
         "--token-file or probe file", "Managed gateway, remote plan and logs", "cli", "Server or probe credential input"
     ),
+    "D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}": FileFamily(
+        "D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}",
+        "Managed gateway, remote plan and logs",
+        "remote_mcp",
+        "Per-target TLS relay and private server key",
+    ),
+    "D/remote-mcp-{port}-{target-hash}.tls/prepare.lock": FileFamily(
+        "D/remote-mcp-{port}-{target-hash}.tls/prepare.lock",
+        "Managed gateway, remote plan and logs",
+        "remote_mcp",
+        "Serialize relay preparation",
+    ),
+    "R/ca.pem": FileFamily(
+        "R/ca.pem", "Managed gateway, remote plan and logs", "remote_mcp", "Public trust anchor for the client shell"
+    ),
     "D/remote-mcp-{port}-{target-hash}.token[.lock]": FileFamily(
         "D/remote-mcp-{port}-{target-hash}.token[.lock]",
         "Managed gateway, remote plan and logs",
         "remote_mcp",
         "Prepared private local file and lock",
     ),
-    "R/.incoming-{nonce}[.installed]/{token,SKILL.md}": FileFamily(
-        "R/.incoming-{nonce}[.installed]/{token,SKILL.md}",
+    "R/.incoming-{nonce}[.installed]/{token,SKILL.md,ca.pem}": FileFamily(
+        "R/.incoming-{nonce}[.installed]/{token,SKILL.md,ca.pem}",
         "Managed gateway, remote plan and logs",
         "remote_mcp",
         "Remote staging and cleanup",
@@ -492,6 +510,9 @@ FILES = {
     "D/sessions.lock": FileFamily("D/sessions.lock", "Sessions and reporting", "sessions", "Registry lock"),
     "D/locks/{key}.lock": FileFamily(
         "D/locks/{key}.lock", "Sessions and reporting", "sessions", "Project serialization"
+    ),
+    "D/room-replies.json": FileFamily(
+        "D/room-replies.json", "Sessions and reporting", "delegate", "Private keyed post and ordered reply digests"
     ),
     "D/room-turn.lock": FileFamily("D/room-turn.lock", "Sessions and reporting", "delegate", "Room turn lock"),
     "D/room-abandoned.json": FileFamily(
@@ -555,6 +576,12 @@ FILES = {
         "workspace_exec",
         "Podman storage under ~/.local/share/dot-tasks by default",
     ),
+    "D/bindings/links/{sha256}.json": FileFamily(
+        "D/bindings/links/{sha256}.json",
+        "Workers and cloud",
+        "provider_bridge",
+        "Private response and paused tool lookup",
+    ),
     "D/bindings/{hash40}.json": FileFamily(
         "D/bindings/{hash40}.json", "Workers and cloud", "provider_bridge", "Conversation mapping"
     ),
@@ -580,7 +607,7 @@ FILES = {
     "D/pools/*/affinity.sqlite3*": FileFamily(
         "D/pools/*/affinity.sqlite3*", "Gateway", "affinity", "Private routing state and journals"
     ),
-    "D/pools/*/*.lock": FileFamily("D/pools/*/*.lock", "Gateway", "pool", "Conversation and probe locks"),
+    "D/pools/*/*.lock": FileFamily("D/pools/*/*.lock", "Gateway", "pool", "Conversation, retry and probe locks"),
     "D/workers/registry.json": FileFamily(
         "D/workers/registry.json", "Workers and cloud", "worker_plane", "Worker registry"
     ),
@@ -616,6 +643,27 @@ FILES = {
     "D/workers/managed.lock": FileFamily(
         "D/workers/managed.lock", "Workers and cloud", "worker_plane", "Managed allocation gate"
     ),
+    "~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]": FileFamily(
+        "~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]",
+        "Workers and cloud",
+        "container_lock",
+        "Per-account fork and per-configuration draft slots and mutexes",
+    ),
+    "~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json": FileFamily(
+        "~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json",
+        "Workers and cloud",
+        "container_lock",
+        "Per-account fork and per-configuration draft slots, mutexes and cooldowns",
+    ),
+    "~/.dot_bridge/compute/{account}/draft.lock": FileFamily(
+        "~/.dot_bridge/compute/{account}/draft.lock",
+        "Workers and cloud",
+        "container_lock",
+        "Owned draft selection lock",
+    ),
+    "~/.dot-bridge-proxy.sh": FileFamily(
+        "~/.dot-bridge-proxy.sh", "Workers and cloud", "env_access", "Guest shell proxy setup"
+    ),
     "D/managed-container.json[.mutex]": FileFamily(
         "D/managed-container.json[.mutex]", "Workers and cloud", "container_lock", "Slot and mutex"
     ),
@@ -632,6 +680,9 @@ FILES = {
         "D/cloud-config.lock", "Workers and cloud", "cloud_worker_env", "Publication lock"
     ),
     "D/env/audit.jsonl": FileFamily("D/env/audit.jsonl", "Workers and cloud", "env_access", "Direct access ledger"),
+    "D/env/env-{handle}.lock": FileFamily(
+        "D/env/env-{handle}.lock", "Workers and cloud", "env_access", "Standalone startup and cleanup mutex"
+    ),
     "D/env/leases.json": FileFamily(
         "D/env/leases.json", "Workers and cloud", "env_access", "Private handles, lifecycle and cleanup confirmations"
     ),

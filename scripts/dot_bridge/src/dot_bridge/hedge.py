@@ -15,11 +15,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .analytics import AnalyticsLedger, _digest, _ensure_private_dir
+from .analytics import AnalyticsLedger, _digest, _ensure_private_dir, client_family, current_client
 from .asb import TERMINAL_TURN_STATES
 from .errors import BridgeError
 from .fileio import atomic_write_text
 from .provider_bridge import Out
+from .responses import _image_reference
 
 log = logging.getLogger(__name__)
 WINDOW = dt.timedelta(minutes=20)
@@ -31,7 +32,7 @@ _JOURNAL = "hedge-cleanup"
 
 def degraded(ledger: AnalyticsLedger, account: str, seconds: float, *, now: dt.datetime | None = None) -> bool:
     """One recent slow first output or typed overload. Never infer health from prose or quota."""
-    if seconds <= 0 or not math.isfinite(seconds):
+    if not account or seconds <= 0 or not math.isfinite(seconds):
         return False
     now = now or dt.datetime.now(dt.UTC)
     lower = now - WINDOW
@@ -119,6 +120,8 @@ def _archive(ledger, account, ex):
 
 def retry_cleanup(ledger: AnalyticsLedger, worker_pool, *, account: str) -> int:
     """Retry only our member's abandoned generations. Never retry an unguarded release."""
+    if not account:
+        return 0
     done = 0
     for path in (ledger.state_dir / _JOURNAL).glob("*.json"):
         try:
@@ -156,6 +159,13 @@ class _Branch:
     resume: threading.Event = field(default_factory=threading.Event)
 
 
+def _meaningful(event: Out) -> bool:
+    if event.kind == "image_generation":
+        _image_reference(event.item or {})
+        return True
+    return event.kind in ("text", "reasoning", "summary") and bool(event.text)
+
+
 def _fields(branch, *, account, pool, winner):
     ex = branch.ex
     first = branch.first_ms
@@ -177,7 +187,7 @@ def _fields(branch, *, account, pool, winner):
 def attempt_fields(ex) -> dict:
     """Extra kwargs for the caller's single HTTP terminal write."""
     if isinstance(ex, _Race):
-        return _fields(ex.selected, account=ex.account, pool=ex.pool, winner=True)
+        return _fields(ex.selected, account=ex.account, pool=ex.pool, winner=True) | ex.origin
     return {}
 
 
@@ -199,9 +209,11 @@ def prepare(
     retry: bool = False,
     attempt_id: str = "primary",
     reason: str = "primary",
+    client: str | None = None,
+    client_home=None,
 ):
     """Wrap an admitted exchange. Disabled and healthy requests retain normal priming."""
-    member = account or profile
+    member = account if account and account != profile else ""
     enabled = False
     if not retry and reason == "primary" and 0 < seconds < math.inf and time.monotonic() + seconds < deadline:
         try:
@@ -211,7 +223,11 @@ def prepare(
     if retry and reason == "primary":
         reason = "retry"
     primary = _Branch(ex, started, reason, attempt_id)
-    return _Race(primary, ledger, profile, member, pool, seconds if enabled else 0, deadline, disconnected)
+    race = _Race(primary, ledger, profile, member, pool, seconds if enabled else 0, deadline, disconnected)
+    race.origin = dict(
+        client=client_family(client) if client is not None else current_client(), client_home=client_home
+    )
+    return race
 
 
 class _Race:
@@ -241,7 +257,7 @@ class _Race:
         return thread
 
     def _read(self, branch):
-        """Report only real text/summary, a terminal, or a typed failure before commitment."""
+        """Report validated output, a terminal, or a typed failure before commitment."""
         first = True
         try:
             for event in branch.ex.stream(_POLL):
@@ -250,9 +266,9 @@ class _Race:
                 if first:
                     if event.kind in ("keepalive", "progress"):
                         continue
-                    if event.kind in ("text", "reasoning", "summary"):
-                        if not event.text:
-                            continue
+                    if event.kind in ("text", "reasoning", "summary") and not event.text:
+                        continue
+                    if _meaningful(event):
                         branch.first_ms = max(0, int((time.monotonic() - branch.started) * 1000))
                     elif event.kind == "end":
                         if event.status != "completed":
@@ -333,6 +349,7 @@ class _Race:
                 profile=self.profile,
                 account=self.account,
                 pool=self.pool,
+                **self.origin,
                 surface=ex.req.wire,
                 plane=ex.route,
                 model=ex.req.model,
@@ -360,12 +377,23 @@ class _Race:
             return
         try:
             # The losing stream may have stopped before the final usage signal.
-            context = getattr(getattr(ex.handle, "_driver", None), "context_report", None)
-            report = context() if context else {}
-            usage = report.get("cumulative") or ex.response_usage or getattr(ex.handle, "usage", {})
+            incomplete = False
+            try:
+                context = getattr(getattr(ex.handle, "_driver", None), "context_report", None)
+                report = context() if context else {}
+            except Exception:
+                report = {}
+                incomplete = True
+            usage = report.get("cumulative") or getattr(ex, "response_usage", None) or getattr(ex.handle, "usage", {})
             if usage and report.get("usage_partial"):
                 usage = dict(usage, usage_partial=True)
-            fields = ex.log_fields()
+            try:
+                fields = ex.log_fields()
+            except Exception:
+                # A transferred primary can lack final diagnostics. Its measured
+                # counters still belong to this physical attempt.
+                fields = {}
+                incomplete = True
             status = ex.final_status or ex.handle.status
             self.ledger.record_turn(
                 profile=self.profile,
@@ -385,6 +413,8 @@ class _Race:
                 model_calls=report.get("requests") or ex.model_calls or None,
                 model_ms=ex.model_ms,
                 usage=usage,
+                metadata_incomplete=incomplete,
+                **self.origin,
                 diagnostics={"remote_archive": archive},
                 **_fields(branch, account=self.account, pool=self.pool, winner=False),
             )
@@ -442,7 +472,7 @@ class _Race:
                     return branch
                 ended.append(branch)
 
-        # No text or summary. Preserve a real empty success, then a specific
+        # No meaningful output. Preserve a real empty success, then a specific
         # error over a generic stream failure. Prefer primary on ties.
         def rank(b):
             return (
@@ -482,7 +512,7 @@ class _Race:
         branch = self.selected
         if not self.seconds:
             for event in branch.ex.stream(keepalive_s):
-                if branch.first_ms is None and event.kind in ("text", "reasoning", "summary") and event.text:
+                if branch.first_ms is None and _meaningful(event):
                     branch.first_ms = max(0, int((time.monotonic() - branch.started) * 1000))
                 yield event
             return

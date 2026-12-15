@@ -314,12 +314,8 @@ def test_managed_spawn_queues_while_another_is_starting_or_recently_closed(tmp_p
     waiting = call(a, "wait", names=["second"], timeout=0.6)["structuredContent"]["agents"][0]
     assert waiting["status"] == "queued" and 80 <= waiting["retry_after_s"] <= 181
     assert not dots.asb.forks
-    # Even a container verified stopped keeps the slot for the cool-down (measured 40 s fail, 75 s ok).
+    # Verified deletion frees the reservation without a shared cooldown floor.
     pool.registry.update("h" * 64, lambda old: {**old, "container": "stopped"})
-    # The window is the learned cool-down (default 180 s; QA round 3 measured refusals at 116-124 s).
-    assert 120 <= pool.managed_slot_busy()["retry_after_s"] <= 152
-    old_stamp = __import__("datetime").datetime.fromtimestamp(now - 200, __import__("datetime").timezone.utc)
-    pool.registry.update("h" * 64, lambda old: {**old, "archived_at": old_stamp.isoformat().replace("+00:00", "Z")})
     assert pool.managed_slot_busy() is None
     # The registry probe and this client's wait cap are both two seconds. Allow a second poll for completion.
     for _ in range(2):
@@ -728,28 +724,19 @@ def test_failed_config_lookup_cannot_authorize_a_fork(tmp_path, monkeypatch):
         pool.close()
 
 
-def test_missing_custom_config_falls_back_to_base_and_says_so(tmp_path, monkeypatch):
+def test_missing_required_config_refuses_before_fork(tmp_path, monkeypatch):
     def missing(asb, home):
         return cloud_worker_env.resolve(asb, home, environ={cloud_worker_env.ENV_OVERRIDE: "absent"}, use_cache=False)
 
     monkeypatch.setattr(cloud_worker_env.ConfigService, "find_named", lambda self, name: [])
     a, asb, pool = _managed_team(tmp_path, monkeypatch, missing)
-    call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")
-    ready = call(a, "wait", timeout=3)["structuredContent"]["ready"][0]
-    assert asb.forks[0]["environments"][0]["managed"]["environment_config_id"] == "asenvcfg_base"
-    cfg = ready["settings"]["confirmed"]["cloud"]["environment_config"]
-    assert cfg == {
-        "config": "asenvcfg_base",
-        "cwd": "/workspace",
-        "source": "fallback:base",
-        "detail": "no owned config named 'absent'",
-        "fallback": True,
-    }
-    assert "cw-session-start" not in asb.added[0]["developer_instructions"]
-    assert ready["environment_setup"] == {"state": "skipped", "reason": "base_config"}
-    call(a, "close", name="cloud")
-    pool.close()
-    a.close()
+    try:
+        refused = call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")
+        assert refused["structuredContent"]["error_code"] == "cloud_env_config_error"
+        assert not asb.forks
+    finally:
+        a.close()
+        pool.close()
 
 
 def test_resolution_names_the_config_it_found():

@@ -604,6 +604,83 @@ def verified_environment_id(asb: Any, backend: Any, thread_id: str) -> str | Non
         raise
 
 
+# Read only three variables, on each login. No proxy values enter the script,
+# command line, bridge logs or profile files. Never interpret data as shell code.
+PROXY_SHELL = r"""# dot_bridge guest proxy
+_dot_bridge_proxy() {
+    case $- in *x*) return 1 ;; esac
+    _db_values=$(/usr/bin/python3 -IB - 2>/dev/null <<'PY_PROXY'
+import ssl
+from pathlib import Path
+
+names = (b"HTTP_PROXY", b"HTTPS_PROXY", b"CODEX_PROXY_CERT")
+values = {}
+for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+    key, _, value = entry.partition(b"=")
+    if key in names:
+        if key in values or not value or any(c < 32 for c in value):
+            raise SystemExit(1)
+        values[key] = value.decode()
+bundle = Path(values[names[2]])
+if not bundle.is_absolute() or not bundle.is_file():
+    raise SystemExit(1)
+trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+trust.load_verify_locations(cafile=str(bundle))
+if not trust.get_ca_certs():
+    raise SystemExit(1)
+print(*(values[name] for name in names), sep="\n")
+PY_PROXY
+    ) || return 1
+    {
+        IFS= read -r HTTP_PROXY
+        IFS= read -r HTTPS_PROXY
+        IFS= read -r CODEX_PROXY_CERT
+    } <<DB_VALUES
+$_db_values
+DB_VALUES
+    unset _db_values
+    export HTTP_PROXY HTTPS_PROXY CODEX_PROXY_CERT UV_SYSTEM_CERTS=1
+    export SSL_CERT_FILE="$CODEX_PROXY_CERT" REQUESTS_CA_BUNDLE="$CODEX_PROXY_CERT"
+    export NODE_EXTRA_CA_CERTS="$CODEX_PROXY_CERT" PIP_CERT="$CODEX_PROXY_CERT"
+}
+_dot_bridge_proxy
+"""
+
+PROXY_INSTALL = r"""set -eu
+umask 077
+/usr/bin/python3 -IB - <<'PY'
+import os
+import tempfile
+from pathlib import Path
+
+home = Path.home()
+def publish(path, data):
+    with tempfile.NamedTemporaryFile(dir=home, delete=False) as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, path)
+
+publish(home / ".dot-bridge-proxy.sh", __PAYLOAD__)
+hook = b'. "$HOME/.dot-bridge-proxy.sh" || :\n'
+for name in (".bashrc", ".profile"):
+    path = home / name
+    if path.is_symlink():
+        raise SystemExit(1)
+    old = path.read_bytes() if path.exists() else b""
+    updated = hook + b"".join(line for line in old.splitlines(True) if line != hook)
+    if old != updated:
+        publish(path, updated)
+PY
+# shellcheck source=/dev/null
+. "$HOME/.dot-bridge-proxy.sh"
+""".replace("__PAYLOAD__", repr(PROXY_SHELL.encode()))
+
+
+def install_proxy(service, env_id):
+    result = service.execute(env_id, ["sh", "-c", PROXY_INSTALL], cwd="/tmp", timeout_ms=30000)
+    if result.get("exit_code") != 0:
+        raise TailnetJoinFailed("proxy", "Guest proxy or trusted CA unavailable.")
+
+
 class TailnetWorkers:
     """One profile's tailnet lifecycle. `api_factory` and `pc` are seams for offline tests."""
 
@@ -735,6 +812,7 @@ class TailnetWorkers:
 
     def _join_locked(self, khash: str, env_id: str | None) -> dict[str, Any]:
         env_id = env_id or self.env_for(khash)
+        install_proxy(self.env, env_id)
         current = (self._row(khash) or {}).get("tailnet") or {}
         if current.get("status") == "joined" and current.get("node_sha"):
             facts = self.remote_facts(env_id, attempts=STATUS_ATTEMPTS)
@@ -1175,6 +1253,14 @@ class TailnetWorkers:
                 binary = str(executable)
         if not binary:
             raise TailnetUnavailable("ssh_missing", "No OpenSSH client on this PC.")
+        # Git/MSYS and Cygwin translate quoted Windows option paths a second time.
+        client = (
+            str(binary if Path(binary).is_absolute() else (shutil.which(binary) or binary)).replace("\\", "/").lower()
+        )
+        if any(part in client for part in ("/git/usr/", "/msys", "/cygwin")) or (
+            os.name == "nt" and ("/usr/bin/" in client or (Path(client).parent / "msys-2.0.dll").is_file())
+        ):
+            raise ValidationError("Select native Windows OpenSSH for pinned host keys.")
         kh = self.home / ".dot_bridge" / "tailnet"
         _ensure_private_dir(kh)
         known_hosts = (kh / ("known_hosts_" + t["node_sha"])).as_posix()

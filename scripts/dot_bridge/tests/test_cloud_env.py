@@ -107,7 +107,7 @@ class EnvAsb(FakeAsb):
         if name == "ReadEnvironmentStatuses":
             self.status_polls += 1
             env = req["environment_ids"]["values"][0]
-            phase = "stopped" if env in self.stopped else "running"
+            phase = "deleted" if env in self.stopped else "running"
             status = "ENVIRONMENT_REGISTRY_STATUS_" + ("OFFLINE" if env in self.stopped else "CONNECTED")
             return {"data": {"values": [{"environmentId": env, "status": status, "observations": {"phase": phase}}]}}
         if env in self.stopped:
@@ -354,7 +354,7 @@ def test_wait_stopped_reports_still_running_and_unverified():
     ticks = iter(range(100))
     assert wait_stopped(svc, "e", timeout_s=3, sleep=lambda s: None, clock=lambda: next(ticks)) == "still_running"
     svc.status.side_effect = CloudEnvExpiredError("lease has expired")
-    assert wait_stopped(svc, "e", timeout_s=3, sleep=lambda s: None) == "stopped"
+    assert wait_stopped(svc, "e", timeout_s=0) == "unverified"
 
 
 def test_gc_archives_idle_managed_workers(env_pool):

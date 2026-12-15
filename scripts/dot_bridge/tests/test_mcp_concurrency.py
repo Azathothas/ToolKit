@@ -117,8 +117,11 @@ def http_client(dispatcher, limit, *, rate=600):
 
 def active(team, name, *, orphan=False):
     team.root.mkdir(parents=True, exist_ok=True)
+    transport, principal = team._custody()
     row = dict(
         v=1,
+        owner_transport=transport,
+        owner_principal=principal,
         name=name,
         id=name,
         owner="0" * 32 if orphan else team.session,
@@ -144,8 +147,8 @@ def test_wait_during_slow_backend(transport):
     active(team, "lost", orphan=True)
     started = threading.Event()
 
-    def recover(*args, images):
-        assert images is not None
+    def recover(*args, images, propagate_error, verify_history):
+        assert images is not None and propagate_error and verify_history
         started.set()
         time.sleep(1.5)
         return None

@@ -94,12 +94,13 @@ def test_interrupt_command(monkeypatch, tmp_path, cancelled):
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(subprocess, "run", stop)
     client = Mock()
-    client.run_turn.return_value = SimpleNamespace(
-        thread_id="thread",
-        status="completed",
-        usage={},
-        text='{"tool":"workspace_exec","args":{"command":"sleep 30"}}',
-    )
+
+    def execute(prompt, *, on_thread_ready, tool_handler, **kwargs):
+        on_thread_ready("thread")
+        tool_handler("workspace_exec", {"command": "sleep 30"})
+        pytest.fail("workspace_exec was not interrupted")
+
+    client.run_turn.side_effect = execute
     with pytest.raises(CancelledError if cancelled else TimeoutError):
         workspace_turn.run_workspace_turn(
             client,

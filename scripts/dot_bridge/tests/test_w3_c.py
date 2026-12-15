@@ -236,6 +236,7 @@ def test_capture_paging_export_and_restore(tmp_path, managed):
 
 def test_batch_captures_before_release(tmp_path, managed):
     d = server(tmp_path, managed, result_root=tmp_path)
+    d.team.max_wait = 20  # Match the requested wait through both releases, overriding the fixture's 2s cap.
     try:
         receipt = tool(
             d,
@@ -248,7 +249,8 @@ def test_batch_captures_before_release(tmp_path, managed):
             outputs=["state"],
         )
         assert not receipt["isError"], receipt
-        page = wait_ready(d, ["batch"], all=True)[0]
+        # A one-second wait can legitimately return the first partial result.
+        page = tool(d, "wait", names=["batch"], timeout=20, all=True)["structuredContent"]["ready"][0]
         assert page["status"] == "completed", page
         assert len(managed.asb.stopped) == 2
         assert len(page["artifacts"]) == 2
@@ -338,15 +340,17 @@ def test_direct_cli_cross_process(tmp_path, draft):
 
     worker = cli("start", *(["--draft"] if draft else []))["worker"]
     assert bool(upstream.forks) != draft
-    assert "host_hash" not in ContainerLock(tmp_path).holder()
+    manager = env.Environments(tmp_path, backend, upstream)
+    slot = manager._reservation(manager.records()[worker])
+    assert "host_hash" not in slot.holder()
     with pytest.raises(CloudEnvBusyError):
-        ContainerLock(tmp_path).acquire(client="test", session="other", worker="other")
+        slot.acquire(client="test", session="other", worker="other")
     access = env.open_target(tmp_path, backend, upstream, worker=worker)
     assert access.status()["lifecycle"]["state"] == "running"
     access.write("/workspace/test", b"text")
     assert access.read("/workspace/test")["text"] == "text"
-    assert cli("stop", "--worker", worker)["phase"] == "stopped"
-    assert not ContainerLock(tmp_path).holder()
+    assert cli("stop", "--worker", worker)["phase"] == "deleted"
+    assert not slot.holder()
     assert (upstream.discards if draft else upstream.archived) == (["owned"] if draft else ["fork-1"])
     assert not upstream.added
     with pytest.raises(BridgeError):
@@ -364,14 +368,15 @@ def test_cleanup_in_finally(tmp_path, draft, monkeypatch):
 
 
 @pytest.mark.parametrize("doctor", [False, True])
-def test_gc_all_drafts_and_retry_missing_revision(tmp_path, doctor):
+def test_gc_pending_drafts_and_retry_missing_revision(tmp_path, doctor):
     upstream = Compute()
     backend = FakeBackend()
     leases = env.Environments(tmp_path, backend, upstream)
     worker = leases.start(draft=True)["worker"]
     rows = leases.records()
     other = "env-" + "f" * 32
-    rows[other] = dict(rows[worker], draft_id="other")
+    rows[worker]["state"] = "cleanup_pending"
+    rows[other] = dict(rows[worker], draft_id="other")  # unmatched owner must never be discarded
     leases._save(rows)
     upstream.revision = None
     assert set(leases.gc()["pending"]) == {worker, other}
@@ -382,9 +387,9 @@ def test_gc_all_drafts_and_retry_missing_revision(tmp_path, doctor):
         if doctor
         else env.env_command(parser().parse_args(["gc"]), tmp_path, backend, upstream)
     )
-    assert set(result["released"]) == {worker, other}
-    assert sorted(upstream.discards) == ["other", "owned"]
-    assert not leases.records() and not leases.slot.holder()
+    assert result["released"] == [worker] and result["pending"] == [other]
+    assert upstream.discards == ["owned"]
+    assert list(leases.records()) == [other]
 
 
 def test_unconfirmed_close_pins_slot(tmp_path, monkeypatch):
@@ -499,7 +504,7 @@ def test_doctor_without_leases_is_local(tmp_path):
     assert env.doctor_cleanup(tmp_path, None) == dict(released=[], pending=[], active=[])
 
 
-def test_doctor_discards_recorded_draft(tmp_path, monkeypatch):
+def test_doctor_protects_running_draft(tmp_path, monkeypatch):
     from contextlib import nullcontext
 
     upstream = Compute()
@@ -510,7 +515,7 @@ def test_doctor_discards_recorded_draft(tmp_path, monkeypatch):
     monkeypatch.setattr("dot_bridge.asb.AsbClient", Mock(return_value=nullcontext(upstream)))
     monkeypatch.setattr("dot_bridge.backend.DotsBackendClient", Mock(return_value=nullcontext(backend)))
     result = env.doctor_cleanup(tmp_path, SimpleNamespace(allow_direct_refresh=False, base_url=None, asb_url=None))
-    assert result["released"] == [worker] and upstream.discards == ["owned"]
+    assert result["active"] == [worker] and not upstream.discards
 
 
 def test_generated_image_no_text_scoped_to_team(tmp_path):

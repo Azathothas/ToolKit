@@ -74,8 +74,8 @@ def test_remote_plan_isolated_stable_and_loopback(tmp_path, monkeypatch, capsys)
     assert not (tmp_path / ".dot_bridge").exists()
     assert "serve --host 127.0.0.1 --port 18444" in plan["serve"]
     assert "--mcp-tool-set agents" in plan["serve"] and "--token-file" in plan["serve"]
-    assert "ssh -N -R 127.0.0.1:18444:127.0.0.1:18444" in plan["tunnel"]
-    assert "ExitOnForwardFailure=yes user@host" in plan["tunnel"]
+    assert "relay.py" in plan["tunnel"]
+    assert "user@host 18444" in plan["tunnel"]
     shell = plan["remote_setup"]
     source = shell.split("<<'BRIDGE_SETUP' &&\n")[1].split("\nBRIDGE_SETUP")[0]
     install = ast.parse(source).body[-1].value
@@ -90,9 +90,9 @@ def test_remote_plan_isolated_stable_and_loopback(tmp_path, monkeypatch, capsys)
     assert provider["auth"]["command"] == "cat" and "env_key" not in provider
     assert provider["auth"]["args"] == [f"/home/user/{remote}/token"]
     assert cfg["model_catalog_json"] == f"/home/user/{remote}/catalog.json"
-    assert provider["base_url"] == "http://127.0.0.1:18444/v1"
+    assert provider["base_url"] == "https://127.0.0.1:18444/v1"
     mcp = cfg["mcp_servers"]["dot_bridge"]
-    assert mcp["required"] and mcp["url"] == "http://127.0.0.1:18444/mcp"
+    assert mcp["required"] and mcp["url"] == "https://127.0.0.1:18444/mcp"
     assert mcp["http_headers_helper"] == f"/home/user/{remote}/mcp-headers.sh"
     assert "bearer_token_env_var" not in mcp and "DOT_BRIDGE_HTTP_TOKEN" not in shell
     for status in ("created", "no change"):

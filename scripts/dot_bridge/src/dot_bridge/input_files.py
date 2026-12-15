@@ -157,15 +157,15 @@ def _read_local(base: Path, parts: list[str], identity: os.stat_result) -> bytes
             expected = node.lstat()
             if _is_link(expected):
                 raise InputFileError(f"Links are refused: {name!r}.")
-            if not stat.S_ISREG(expected.st_mode):
-                raise InputFileError(f"{name!r} is not a regular file.")
+            if not stat.S_ISREG(expected.st_mode) or getattr(expected, "st_nlink", None) != 1:
+                raise InputFileError(f"{name!r} must be a single-link regular file.")
             if node.resolve(strict=True) != node:
                 raise InputFileError(f"Unexpected path resolution for {name!r}.")
             fd = parent.open_file(leaf)
             with os.fdopen(fd, "rb") as stream:
-                parent.verify_file(leaf, fd, expected)
+                parent.verify_file(leaf, fd, expected, single_link=True)
                 data = stream.read(spec.MAX_INPUT_FILE_BYTES + 1)
-                parent.verify_file(leaf, fd, expected)
+                parent.verify_file(leaf, fd, expected, single_link=True)
                 return data
     except InputFileError:
         raise

@@ -10,11 +10,11 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-15T10:41:14Z (Windows probe)
+session started 2026-12-15T12:28:07Z (Windows probe)
 baseline        integrated bridge and profile references, all 25 checks passed
 head            working tree on main
-entries         total 333  open 23  blocked 0  done 310
-this session    Checked the recovery, media and cloud record against tests and trial reports
+entries         total 333  open 22  blocked 0  done 311
+this session    Reconciled the round 17 review fixes for release dot-bridge-v0.1.0
 ```
 
 ## Baseline
@@ -56,15 +56,17 @@ The inventory below comes from prior checks. The record pass did not change live
 
 ## This session
 
-- Matched the recovery, conversation, media and cloud changes to their tests and live trials.
-- Ran the focused suites. Corrected the fleet and lifecycle test paths in the record.
-- Recorded the second blind trial fixes and separated the independent retest from release verification.
+- Reconciled the six round 17 reviews and the seven fix packages for release `dot-bridge-v0.1.0`.
+  The four critical findings (`G1`, `R1`, `A01`, `T1`) and the stranded-submission 409 have red-first tests.
+- Corrected the bridge manual for the HTTPS relay over SSH and the Messages route. Added the third release train to `docs/AGENTS.md`.
+- Closed `TOOL-83`. Ran the full suite, lint, Pester, generated documentation, ShellCheck and the gate.
 
 ## In progress
 
-- The dual review and third blind trial remain open. The public tag has no clean installation proof.
-- SSH needed a manual proxy change. The named cloud configuration failed verification.
-  The recovery trial used the base image. The keeper remains a prototype.
+- The public tag has no clean installation proof (`TOOL-81`). The orchestrator closes it after that check.
+- Proxy helpers and configuration reporting are fixed offline. Live SSH and named configuration checks remain (`TOOL-84`, `TOOL-85`).
+  Existing remote MCP installations must prepare, transfer and set up again for the HTTPS relay.
+- The keeper remains a prototype (`TOOL-86`). The third blind trial needs the reviewed build (`TOOL-87`).
 - Worker refusals and daily notices do not establish a Dot balance, a worker cap or an exact reset.
 - Live checks still need two observers, ownership transfer, all three clients and visible Desktop controls.
   Keep experimental passthrough off. The earlier slot timing failure has no confirmed cause.
@@ -74,7 +76,7 @@ The inventory below comes from prior checks. The record pass did not change live
 1. **Recovery and worker interaction.** **Closed:** `TOOL-67`, `TOOL-68` and `TOOL-82`.
 2. **Media and clients.** **Closed:** `TOOL-69`, `TOOL-70`, `TOOL-71`, `TOOL-72` and `TOOL-73`.
 3. **Routing, integration and cloud.** **Closed:** `TOOL-74`, `TOOL-75`, `TOOL-76`, `TOOL-77`, `TOOL-78`, `TOOL-79` and `TOOL-80`.
-4. **Independent review.** Run `TOOL-83` on one committed revision. Reconcile findings before release.
+4. **Independent review.** **Closed:** `TOOL-83`. Six reviews, 60 dispositions and seven fix packages in round 17.
 5. **Cloud access.** Fix SSH settings in `TOOL-84`. Verify the named configuration under `TOOL-85` at rollout.
 6. **Release and rollout.** Verify the public tag and clean installation in `TOOL-81`. Refresh gateways and skills.
 7. **Blind trial.** Run `TOOL-87` with the built-in provider. Restore guidance and check the installed copies.

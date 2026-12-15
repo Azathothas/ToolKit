@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from dot_bridge.workspace import workspace_tools
 from dot_bridge.workspace_turn import _merge_usage, run_workspace_turn
 
 
@@ -61,21 +62,19 @@ def test_latest_context_and_metadata_replace_prior_values():
     }
 
 
-def test_workspace_turn_completes_after_usage_shape_change():
-    def turn(text, usage):
-        return SimpleNamespace(thread_id="thread", status="completed", text=text, usage=usage)
+def test_workspace_turn_completes_after_usage_shape_change(tmp_path):
+    specs, handler = workspace_tools(tmp_path, False)
+
+    def run(prompt, *, tool_handler, **kw):
+        total = {"details": "pending", "tokens": 4}
+        assert tool_handler("workspace_list", {}) == {"entries": []}
+        _merge_usage(total, {"details": {"input_tokens": 2}, "tokens": 3})
+        return SimpleNamespace(thread_id="thread", status="completed", text="done", usage=total)
 
     client = Mock()
-    client.run_turn.side_effect = [
-        turn('{"tool":"workspace_list","args":{}}', {"details": "pending", "tokens": 4}),
-        turn('{"final":"done"}', {"details": {"input_tokens": 2}, "tokens": 3}),
-    ]
-    result = run_workspace_turn(
-        client,
-        "List files",
-        dynamic_tools=[{"name": "workspace_list"}],
-        tool_handler=lambda name, args: [],
-    )
+    client.run_turn.side_effect = run
+    result = run_workspace_turn(client, "List files", dynamic_tools=specs, tool_handler=handler)
+    client.run_turn.assert_called_once()
     assert result.status == "completed"
     assert result.text == "done"
     assert result.usage == {"details": {"input_tokens": 2}, "tokens": 7}

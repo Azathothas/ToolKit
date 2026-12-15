@@ -8,6 +8,7 @@ import json
 import math
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from . import replay
 from .errors import BridgeError
 
 
@@ -43,6 +45,8 @@ class Intent:
     receipt_key: str
     fresh: bool
     failover: bool
+    keyed: bool = False
+    resume_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,7 +73,14 @@ class Conversation:
     prefix: str
 
     def save(
-        self, route: Route, *, response: str | None = None, prefix: str | None = None, detach: bool = False
+        self,
+        route: Route,
+        *,
+        response: str | None = None,
+        prefix: str | None = None,
+        detach: bool = False,
+        completed: Intent | None = None,
+        resume_only: bool = False,
     ) -> None:
         """Compare-and-swap the owner and both indexes together, including across restarts."""
         response = self.response if response is None else response
@@ -88,6 +99,16 @@ class Conversation:
                 )
                 if not updated.rowcount:
                     raise PoolError("pool_uncertain")
+            if completed is not None:
+                # Commit the historical receipt pointer in the same transaction as
+                # the live alias. Neither depends on the other's lifetime.
+                if completed != self.route.intent or not completed.keyed:
+                    raise PoolError("pool_uncertain")
+                historical = replace(completed, resume_only=resume_only)
+                db.execute(
+                    "INSERT INTO completed VALUES (?,?,?,?)",
+                    (self.scope, completed.fingerprint, json.dumps(asdict(historical)), time.time() + replay.TTL),
+                )
             if detach:
                 # A bare one-shot request has no stable conversation id. Its fingerprint
                 # coordinates ambiguous attempts only. Keep the completed response
@@ -119,6 +140,9 @@ class Affinity:
     def __init__(self, root: Path):
         self.root = root
         self.path = root / "affinity.sqlite3"
+        # BEGIN IMMEDIATE admits one writer. Queue local threads before they
+        # open competing connections, leaving SQLite to coordinate processes.
+        self._writer = threading.Lock()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if root.resolve() != root or self.path.resolve() != self.path:
             raise PoolError()
@@ -136,11 +160,17 @@ class Affinity:
                 CREATE INDEX IF NOT EXISTS previous ON routes(scope, response);
                 CREATE INDEX IF NOT EXISTS history ON routes(scope, prefix);
                 CREATE INDEX IF NOT EXISTS expiry ON routes(expires);
+                CREATE TABLE IF NOT EXISTS completed(
+                    scope TEXT, fingerprint TEXT, intent TEXT, expires REAL,
+                    PRIMARY KEY(scope,fingerprint));
+                CREATE INDEX IF NOT EXISTS completed_expiry ON completed(expires);
                 CREATE TABLE IF NOT EXISTS health(account TEXT PRIMARY KEY, data TEXT);
             """)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
+        if not self._writer.acquire(timeout=2):
+            raise PoolError()
         try:
             with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
                 db.execute("PRAGMA foreign_keys=ON")
@@ -148,6 +178,8 @@ class Affinity:
                 yield db
         except sqlite3.Error:
             raise PoolError() from None
+        finally:
+            self._writer.release()
 
     def health(self, account: str) -> Health:
         with self.transaction() as db:
@@ -189,7 +221,10 @@ class Affinity:
         self, scope: str, explicit: str, previous: str, prefixes: list[str], fallback: str, outputs: list[str]
     ) -> str:
         with self.transaction() as db:
-            db.execute("DELETE FROM routes WHERE expires <= ?", (time.time(),))
+            # Unfinished intents are recovery records even after the worker's idle TTL.
+            db.execute(
+                "DELETE FROM routes WHERE expires <= ? AND json_extract(data,'$.intent') IS NULL", (time.time(),)
+            )
             db.commit()
             # A changed or abbreviated transcript cannot make a live tool pause portable.
             for start in range(0, len(outputs), 500):
@@ -229,6 +264,39 @@ class Affinity:
 
     @contextmanager
     def lock(
+        self, *, scope: str, deadline: float | None, fingerprint: str | None = None, **aliases
+    ) -> Iterator[Conversation | Intent]:
+        # The request lock precedes the conversation lock. A retry may have no
+        # current conversation at all (detached, expired, or since migrated).
+        if not fingerprint:
+            with self._conversation(scope=scope, deadline=deadline, **aliases) as conv:
+                yield conv
+            return
+        timeout = 30 if deadline is None else max(0, min(30, deadline - time.monotonic()))
+        mutex = FileLock(self.root / (fingerprint[:3] + ".retry.lock"), mode=0o600)
+        try:
+            mutex.acquire(timeout=timeout)
+        except Timeout:
+            raise PoolError() from None
+        try:
+            with self.transaction() as db:
+                db.execute("DELETE FROM completed WHERE expires <= ?", (time.time(),))
+                row = db.execute(
+                    "SELECT intent FROM completed WHERE scope=? AND fingerprint=?", (scope, fingerprint)
+                ).fetchone()
+            if row:
+                intent = Intent(**json.loads(row[0]))
+                if not intent.keyed or intent.fingerprint != fingerprint:
+                    raise PoolError("pool_uncertain")
+                yield intent
+            else:
+                with self._conversation(scope=scope, deadline=deadline, **aliases) as conv:
+                    yield conv
+        finally:
+            mutex.release()
+
+    @contextmanager
+    def _conversation(
         self,
         *,
         scope: str,

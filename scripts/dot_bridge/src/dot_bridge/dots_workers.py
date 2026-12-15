@@ -780,8 +780,18 @@ def run_dot_workers(
                 uploads[name] = result
                 progress("inputs ready", None, inputs_ready=True)
                 return
-        except Exception:
-            pass
+        except CloudEnvBusyError as exc:
+            startups[name].cause = exc
+            uploads[name] = {"delivery": "managed_upload", "error_code": "cloud_env_busy"}
+            return
+        except Exception as exc:
+            if env.allow_writes and (getattr(exc, "details", None) or {}).get("write_access_lost") is True:
+                uploads[name] = {
+                    "delivery": "managed_upload",
+                    "error_code": "input_upload_failed",
+                    "write_access_lost": True,
+                }
+                return
         uploads[name] = {"delivery": "managed_upload", "error_code": "input_upload_failed"}
 
     def drive(name: str, cancel_upload: threading.Event, uploaders: list[threading.Thread]) -> None:
@@ -792,7 +802,7 @@ def run_dot_workers(
             # The container exists after the first turn: the files land before the turn starts.
             upload(name, stop)
             if uploads[name].get("error_code"):
-                outcomes[name] = {"status": "failed", "error_code": "input_upload_failed", "text": ""}
+                outcomes[name] = {"status": "failed", "error_code": uploads[name]["error_code"], "text": ""}
                 return
         prior = session.confirmed
         try:
@@ -854,6 +864,14 @@ def run_dot_workers(
                     phase = "worker active"
                 else:
                     status = connection_status(session.container_status() or {})
+                    if status.get("error") == "cloud_env_busy":
+                        handle.interrupt()
+                        handle.wait(15)
+                        startup.cause = CloudEnvBusyError(
+                            "Managed capacity refused.", retry_after=status.get("retry_after_s")
+                        )
+                        outcomes[name] = {"status": "failed", "error_code": "cloud_env_busy", "text": ""}
+                        return
                     phase = f"container {status.get('phase') or 'unknown'} ({status.get('status') or 'unknown'})"
                     retry_after_s = status.get("retry_after_s")
                     if retry_after_s:
@@ -875,7 +893,7 @@ def run_dot_workers(
                 _publish_activity(activity, name, ev)
         elapsed = getattr(handle, "run_ms", None)
         startup.timings["run_ms"] = elapsed if isinstance(elapsed, int) else _elapsed_ms(started)
-        startup.cause = getattr(handle, "upstream_error", None)
+        startup.cause = getattr(handle, "upstream_error", None) or startup.cause
         if isinstance(getattr(handle, "first_event_ms", None), int):
             startup.timings["first_event_ms"] = handle.first_event_ms
         if session.confirmed is not prior:
@@ -942,7 +960,7 @@ def run_dot_workers(
             info["inputs"] = uploads[name]
         elif files and env_mode != "managed" and name in fresh:
             info["inputs"] = {"delivery": "inline", "count": len(files), "bytes": sum(len(f.data) for f in files)}
-        if env.allow_writes and "WRITE_ACCESS_LOST" in (outcome["text"] or ""):
+        if env.allow_writes and uploads.get(name, {}).get("write_access_lost") is True:
             info["write_access_lost"] = True
         return info
 
@@ -962,7 +980,11 @@ def run_dot_workers(
                 cancel_upload.set()
                 uploader.join()
                 if not uploads.get(name) or uploads[name].get("error_code"):
-                    outcomes[name] = {"status": "failed", "error_code": "input_upload_failed", "text": ""}
+                    outcomes[name] = {
+                        "status": "failed",
+                        "error_code": uploads.get(name, {}).get("error_code") or "input_upload_failed",
+                        "text": "",
+                    }
             if name in outcomes:
                 if outcomes[name].get("error_code") == "cloud_env_offline":
                     outcomes[name]["error_code"] = "cloud_env_connecting"
@@ -1049,9 +1071,11 @@ def run_dot_workers(
                 retry_after=delay or CONTAINER_RETRY_S,
             )
             # Marks a refusal by the platform itself (it teaches the learned cool-down), not a local gate.
-            refused.platform_refusal = True
+            refused.platform_refusal = not getattr(startups[helpers[0]].cause, "capacity_recorded", False)
             raise refused
-        raise BridgeError("Every Dot worker turn failed.", code=first["error_code"] or "worker_failed")
+        failure = BridgeError("Every Dot worker turn failed.", code=first["error_code"] or "worker_failed")
+        failure.settings = settings
+        raise failure
     parts = {name: outcomes[name]["text"] or "" for name in helpers}
     single = len(helpers) == 1 and row.get("helpers") == [row["name"]]
     if single:

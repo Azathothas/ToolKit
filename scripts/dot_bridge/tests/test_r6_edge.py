@@ -505,6 +505,14 @@ def test_probe_proof(monkeypatch, case):
 def test_remote_retry(tmp_path, monkeypatch, rows):
     key = "a" * 64
     h = Harness(tmp_path, principals=http_server.parse_token_specs([key]))
+    import ssl
+
+    tls_dir = tmp_path / "tls"
+    remote_mcp._prepare_tls(tls_dir)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tls_dir / "server.pem", tls_dir / "server.key")
+    h.server.socket = context.wrap_socket(h.server.socket, server_side=True)
+
     monkeypatch.setattr("os.umask", lambda _: 0)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     home = tmp_path / "client"
@@ -512,6 +520,7 @@ def test_remote_retry(tmp_path, monkeypatch, rows):
     stage.mkdir(parents=True)
     source = remote_mcp.SKILL_PATH.read_bytes()
     (stage / "SKILL.md").write_bytes(source)
+    (stage / "ca.pem").write_bytes((tls_dir / "ca.pem").read_bytes())
     (stage / "token").write_text(key)
     catalog = home / "catalog.json"
     catalog.write_bytes(b"prior")

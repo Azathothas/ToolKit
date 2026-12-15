@@ -59,6 +59,7 @@ class Harness:
         self.log_path = tmp_path / "access.jsonl"
         self.pools: list[Any] = []
         bundle = MagicMock()
+        bundle.backend.auth.read.return_value.account_id = "harness-account"
         bundle.backend.get_wham_models.return_value = {"models": CATALOG}
         bundle.delegates.delegate.return_value = {"status": "completed", "dot": "Dot", "text": "ROOM_REPLY"}
         self.bundle = bundle

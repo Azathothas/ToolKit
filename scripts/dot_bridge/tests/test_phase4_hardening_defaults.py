@@ -376,6 +376,8 @@ def test_http_gateway_error_envelopes_status_mapping_request_id_and_sse_keepaliv
         def __init__(self) -> None:
             self.asb = self
             self.backend = self
+            self.auth = Mock()
+            self.auth.read.return_value.account_id = "phase4-fixture"
             self.ledger = AnalyticsLedger(home)
 
         def list_models(self) -> dict[str, Any]:

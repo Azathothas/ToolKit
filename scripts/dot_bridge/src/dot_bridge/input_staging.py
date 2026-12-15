@@ -192,6 +192,8 @@ class _UploadSession:
                 target = self.target or pool._managed_target(self.session)
                 if target:
                     status = service.status(target, timeout=min(10, self.check_deadline()))
+                    if status.get("failure") == "caas_session_limit_reached":
+                        self.session.check_capacity(status)
                     if status.get("status") == "connected" and status.get("phase") == "running":
                         _, since, limit = self.step
                         self.step = ("workspace transport", since, limit)

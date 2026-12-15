@@ -14,15 +14,16 @@ SPDX-License-Identifier: 0BSD
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import wire
 from .artifacts import FileScope
 from .errors import BridgeError
-from .media import MAX_PARTS, MediaBudget, MediaError, binary_part, decode_base64
+from .media import MAX_PARTS, MediaBudget, MediaError, MediaPart, binary_part, decode_base64
 
 _MESSAGES = ("agentMessage", "assistantMessage")
 _ITEMS = ("itemCompleted", "item/completed")
@@ -39,6 +40,42 @@ class GenerationError(BridgeError):
         )
 
 
+class MessageLog:
+    """Completed messages on Attach. Only unkeyed drafts can replace each other."""
+
+    def __init__(self):
+        self.seen: set[str] = set()
+        self.prefix = ""
+        self.draft = ""
+
+    @property
+    def text(self) -> str:
+        return self.prefix + self.draft
+
+    def boundary(self):
+        self.prefix = self.text
+        self.draft = ""
+
+    def accept(self, ident: str | None, text: str) -> bool:
+        if ident:
+            if ident in self.seen:
+                return False
+            self.seen.add(ident)
+            self.prefix = self.text + text
+            self.draft = ""
+        elif self.draft == text:
+            return False
+        else:
+            self.draft = text
+        return True
+
+
+class VisibleItem(NamedTuple):
+    ident: str | None
+    text: str = ""
+    image: tuple[str, str] | None = None
+
+
 class GeneratedImages:
     """Per-turn collector shared by Attach, ListTurns, ListItems and offline replay.
 
@@ -50,10 +87,12 @@ class GeneratedImages:
         self.files = files
         self.emit = emit
         self.images: list[dict] = []
-        self._seen: set[tuple[str, str]] = set()
+        self._digests: dict[tuple[str, str], str] = {}
+        self._staged: dict[tuple[str, str], MediaPart] = {}
         self.pending: set[tuple[str, str]] = set()
         self._budget = MediaBudget()
-        self.snapshot_has_items = False
+        self.history: list[VisibleItem] = []
+        self.incomplete = False
         self._previous: dict[str, str] = {}
         fields = wire.table("asb.media_fields")
         self._names = (fields["generation"], fields["generation_call"], "image_generation_call")
@@ -65,38 +104,58 @@ class GeneratedImages:
         self._previous = previous._previous.copy()
         self._previous.update({row["id"]: row["artifact"]["id"] for row in previous.images})
 
-    def item(self, item: object, turn_id: str | None, thread_id: str | None) -> None:
+    def item(
+        self, item: object, turn_id: str | None, thread_id: str | None, *, defer=False, envelope: dict | None = None
+    ) -> tuple[str, str] | None:
         if not isinstance(item, dict):
             return
+        for name in _MESSAGES:
+            if isinstance(item.get(name), dict):
+                _check_scope(item[name], turn_id, thread_id)
+        if any(name in item for name in _MESSAGES) or item.get("type") in _MESSAGES or item.get("role") == "assistant":
+            _check_scope(item, turn_id, thread_id)
+        variants = [item[name] for name in self._names if name in item]
         if item.get("type") in self._names:
-            value = item
-        else:
-            name = next((k for k in self._names if k in item), None)
-            if name is None:
-                return
-            value = item[name]
+            variants.append(item)
+        if not variants:
+            return None
+        if len(variants) != 1:
+            raise GenerationError()
+        value = variants[0]
         if not isinstance(value, dict) or not turn_id:
             raise GenerationError()
         for source in (item, value):
-            _check_scope(source, turn_id, thread_id)
+            _check_scope(source, turn_id, thread_id, generation=True)
         ident = value.get("id")
         if not isinstance(ident, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", ident):
             raise GenerationError()
         key = (turn_id, ident)
-        if key in self._seen:
-            return
-        if value.get("failure") is not None or value.get("status") not in ("completed", "in_progress", "generating"):
+        status = value.get("status")
+        if status not in ("completed", "in_progress", "generating") or any(
+            source.get("failure") is not None
+            or source.get("error") is not None
+            or source.get("status") not in (None, status)
+            for source in (envelope or {}, item, value)
+        ):
             raise GenerationError()
-        self.pending.add(key)
-        if len(self.pending) + len(self._seen) > MAX_PARTS:
+        if key not in self._digests:
+            self.pending.add(key)
+        if len(self.pending) + len(self._digests) > MAX_PARTS:
             raise GenerationError()
-        if value.get("status") != "completed" or not value.get("result"):
-            # A partial history may have a metadata-only item before the complete copy.
-            return
+        if status != "completed" or value.get("result") in (None, ""):
+            # Progress and metadata-only copies can precede or replay a complete item.
+            return key
         if self.files is None:
             raise GenerationError()
         try:
-            part = binary_part(decode_base64(value["result"]))
+            data = decode_base64(value["result"])
+            if key in self._digests:
+                # Only validated image bytes enter this map. Recheck every wire
+                # copy but avoid another media inspection for an exact replay.
+                if hashlib.sha256(data).hexdigest() != self._digests[key]:
+                    raise GenerationError()
+                return key
+            part = binary_part(data)
             if part.kind != "image":
                 raise GenerationError()
             self._budget.output.add(part)
@@ -104,43 +163,81 @@ class GeneratedImages:
                 artifact = self.files.get(self._previous[ident], purpose="generated")
                 if artifact.sha256 != part.sha256:
                     raise GenerationError()
+        except MediaError:
+            raise GenerationError() from None
+        self.pending.remove(key)
+        self._digests[key] = part.sha256
+        self._staged[key] = part
+        if self.emit and not defer:
+            self._publish(key)
+        return key
+
+    def _publish(self, key: tuple[str, str]) -> None:
+        part = self._staged.pop(key, None)
+        if part is None:
+            return
+        assert self.files is not None
+        ident = key[1]
+        try:
+            if ident in self._previous:
+                artifact = self.files.get(self._previous[ident], purpose="generated")
             else:
                 artifact = self.files.put(part.data, part.mime, purpose="generated")
         except MediaError:
             raise GenerationError() from None
-        self.pending.remove(key)
-        self._seen.add(key)
         data = {"id": ident, "status": "completed", "artifact": artifact.metadata()}
         self.images.append(data)
         if self.emit:
             self.emit(data)
 
     def snapshot(self, turn: dict, turn_id: str | None, thread_id: str | None) -> None:
+        """Validate the entire history before any recovered item is delivered."""
+        _check_scope(turn, turn_id, thread_id)
         items = turn.get("items")
         if isinstance(items, dict):
-            items = items.get("values")
-        self.snapshot_has_items = bool(items) and isinstance(items, list)
-        if not self.snapshot_has_items:
-            return
-        for entry in items:
-            if isinstance(entry, dict):
-                _check_scope(entry, turn_id, thread_id)
-                self.item(entry.get("item", entry), turn_id, thread_id)
+            _check_scope(items, turn_id, thread_id)
+        history = _visible_items(turn, self, turn_id, thread_id)
+        # A complete page must corroborate the earlier partial sequence in order.
+        remaining = iter(history)
+        if self.incomplete and any(row not in remaining for row in self.history):
+            raise BridgeError("Incomplete item history.", code="stream_lost")
+        self.incomplete = isinstance(items, dict) and bool(items.get("nextCursor") or items.get("next_cursor"))
+        # A second lookup can supply just the bytes for a metadata-only image.
+        if history and (not self.history or any(row.text for row in history)):
+            self.history = history
 
-    def finish(self):
+    @property
+    def text(self) -> str:
+        return "".join(row.text for row in self.history)
+
+    def publish(self, emit_text: Callable[[str, str | None], None] | None = None):
+        for row in self.history:
+            if row.image:
+                self._publish(row.image)
+            elif emit_text:
+                emit_text(row.text, row.ident)
+        for key in list(self._staged):
+            self._publish(key)
+
+    def finish(self, emit_text: Callable[[str, str | None], None] | None = None):
+        if self.incomplete:
+            raise BridgeError("Incomplete item history.", code="stream_lost")
         if self.pending:
             raise GenerationError()
+        self.publish(emit_text)
 
 
-def _check_scope(source: dict, turn_id: str | None, thread_id: str | None):
+def _check_scope(source: dict, turn_id: str | None, thread_id: str | None, *, generation=False):
     for name, expected in (
         ("turnId", turn_id),
         ("turn_id", turn_id),
         ("threadId", thread_id),
         ("thread_id", thread_id),
     ):
-        if source.get(name) and source[name] != expected:
-            raise GenerationError()
+        if source.get(name) not in (None, "", expected):
+            if generation:
+                raise GenerationError()
+            raise BridgeError("Unverified item scope.", code="stream_lost")
 
 
 def _message_text(item: object, *, direct: bool = False) -> str:
@@ -153,9 +250,15 @@ def _message_text(item: object, *, direct: bool = False) -> str:
         and not (kind in ("message", *_ITEMS) and item.get("role") == "assistant")
     ):
         return ""
-    if "agentMessage" in item:
-        return _message_text(item["agentMessage"], direct=True)
+    for name in _MESSAGES:
+        if name in item:
+            return _message_text(item[name], direct=True)
     if not (direct or kind in _MESSAGES or item.get("role") == "assistant"):
+        return ""
+    phase = item.get("phase")
+    if isinstance(phase, dict):
+        phase = phase.get("string")
+    if phase in ("commentary", "MESSAGE_PHASE_STRING_COMMENTARY"):
         return ""
     text = item.get("text")
     if isinstance(text, str) and text.strip():
@@ -172,19 +275,55 @@ def _message_text(item: object, *, direct: bool = False) -> str:
     )
 
 
-def _extract_text_from_turn_items(turn: dict) -> str:
+def _message_id(item: dict, envelope: dict) -> str | None:
+    for source in (item.get("agentMessage"), item.get("assistantMessage"), item, envelope):
+        if isinstance(source, dict):
+            ident = source.get("id") or source.get("itemId") or source.get("item_id")
+            if isinstance(ident, str) and ident:
+                return ident
+    return None
+
+
+def _visible_items(turn: dict, images=None, turn_id=None, thread_id=None) -> list[VisibleItem]:
     items = turn.get("items")
     if isinstance(items, dict):
         items = items.get("values")
-    if isinstance(items, list):
-        for item in reversed(items):
-            # ListItems wraps each ThreadItem as {"item": {...}} (measured 2026-12-14); turn payloads do not.
-            if isinstance(item, dict) and isinstance(item.get("item"), dict):
-                item = item["item"]
-            text = _message_text(item)
-            if text.strip():
-                return text
-    return ""
+    if not isinstance(items, list):
+        return []
+    visible: list[VisibleItem] = []
+    seen: set[str] = set()
+    seen_images = set()
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        item = entry.get("item", entry)
+        if not isinstance(item, dict):
+            continue
+        if images is not None:
+            _check_scope(entry, turn_id, thread_id)
+            key = images.item(item, turn_id, thread_id, defer=True, envelope=entry)
+            if key:
+                if key not in seen_images:
+                    visible.append(VisibleItem(key[1], image=key))
+                    seen_images.add(key)
+                continue
+        text = _message_text(item)
+        if not text.strip():
+            continue
+        ident = _message_id(item, entry)
+        if ident:
+            if ident in seen:
+                continue
+            seen.add(ident)
+        elif visible and not visible[-1].ident and item.get("role") == "assistant" and not item.get("type"):
+            # A legacy role-only snapshot replaces an anonymous provisional message.
+            visible.pop()
+        visible.append(VisibleItem(ident, text))
+    return visible
+
+
+def _extract_text_from_turn_items(turn: dict) -> str:
+    return "".join(row.text for row in _visible_items(turn))
 
 
 def recover_result(
@@ -207,6 +346,7 @@ def recover_result(
 
     fragments: list[str] = []
     answer = ""
+    messages = MessageLog()
     status = "incomplete"
     for line in lines:
         try:
@@ -231,17 +371,22 @@ def recover_result(
             return result("failed")
         try:
             if kind in (*_ITEMS, "rawResponseItemCompleted"):
-                images.item(body.get("item", body), turn_id, thread_id)
+                if images.item(body.get("item", body), turn_id, thread_id, envelope=body):
+                    messages.boundary()
             elif kind in _TURNS:
                 meta = body.get("turn", body)
                 if isinstance(meta, dict):
                     images.snapshot(meta, turn_id, thread_id)
-                    if turn_status_class(meta.get("status")) == "completed":
+                    if turn_status_class(meta.get("status")) == "completed" and not (
+                        meta.get("error") or body.get("error") or event.get("error")
+                    ):
                         images.finish()
-        except GenerationError as exc:
-            return {**result("failed"), "code": exc.code}
+        except BridgeError as exc:
+            return {"status": "failed", "text": "", "code": exc.code}
         if kind in _DELTAS:
             # Generic text events can carry a non-visible content type.
+            if _message_id(body, body) in messages.seen:
+                continue
             if body.get("type") not in (None, *_DELTAS, *_MESSAGES, "text", "output_text"):
                 continue
             delta = body.get("delta", body.get("text"))
@@ -250,8 +395,9 @@ def recover_result(
         elif kind in (*_MESSAGES, *_ITEMS):
             text = _message_text(body.get("item", body), direct=kind in _MESSAGES)
             if text.strip():
-                # A completed message replaces its deltas and earlier messages.
-                answer = text
+                ident = _message_id(body.get("item", body), body)
+                messages.accept(ident, text)
+                answer = messages.text
                 fragments.clear()
         elif kind in _TURNS:
             meta = body.get("turn", body)
@@ -264,7 +410,7 @@ def recover_result(
                 return result("failed")
             # A terminal envelope can carry the latest visible snapshot even
             # when its outcome is unknown. Keep it pending explicit confirmation.
-            text = _extract_text_from_turn_items(meta)
+            text = images.text
             if text:
                 answer = text
                 fragments.clear()
@@ -274,5 +420,10 @@ def recover_result(
             break
     pending = "".join(fragments)
     if pending.strip() and (status == "completed" or not answer):
-        answer = pending
+        answer = messages.prefix + pending
+    if status == "incomplete":
+        try:
+            images.publish()
+        except GenerationError as exc:
+            return {"status": "failed", "text": "", "code": exc.code}
     return result(status, answer)

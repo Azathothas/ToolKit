@@ -85,10 +85,8 @@ OVERHEAD = {
 
 # --- managed containers ---
 
-# Seconds after a close before the platform admits a new container. QA round 3: refused at 116-124 s,
-# worked at 276 s; the bridge learns from each refusal and success (worker_plane cool-down record).
-MANAGED_COOL_DOWN_DEFAULT_S = 180
-MANAGED_COOL_DOWN_S = "120 to 300"
+# Per-slot backoff after a capacity refusal, in seconds (container_lock).
+MANAGED_COOL_DOWN_S = "5 to 600"
 MANAGED_FIRST_TURN_S = "50 to 201"
 OFFLINE_CONFIG_NAME = "dot-bridge cloud worker (offline)"
 # Server-side (the cloud harness's default tool-output limit; the bridge does not set it), measured in QA round 3.
@@ -230,10 +228,7 @@ def spawn_description() -> str:
     return "Start on Dot credits. Reuse request_key for retries. Collect with agent_wait."
 
 
-QUESTION_RULE = (
-    " If you need a decision from the parent, end the turn with exactly one line "
-    "'[[NEEDS_INPUT]] <your question>' (at most 512 characters). Wait for the answer."
-)
+QUESTION_RULE = " Return your answer as ordinary text. The caller controls whether a follow-up is expected."
 
 SEND_DESCRIPTION = "Answer needs_input. steer guides, interrupt replaces. Retry with request_key."
 LIST_DESCRIPTION = "Roster and unread turns. compact=true omits previews."
@@ -367,7 +362,8 @@ def _backends_block() -> str:
             "Changes or unverifiable old keys return `request_key_conflict`. Keys survive adoption and expire "
             "when close removes the worker. Reusing its name then starts a new `generation_id`.",
             "",
-            "A worker can pause with a single line `[[NEEDS_INPUT]] Which format?`. "
+            "Set `expect_input=true` on agent_spawn or an assignment to request a first-turn question. "
+            "Ordinary answers remain literal. "
             "Check `ready` for `status=needs_input` and `question`, including each assignment. "
             "Answer with `agent_send` to the named worker to keep its context.",
             "",
@@ -444,10 +440,10 @@ def _limits_block() -> str:
             f"{o['fork_cached_first_turn']} of them are cached on a first turn and {o['fork_cached_follow_up']} on a "
             f"follow-up. {o['managed_input_tokens']} on a managed one. Batch small questions into one prompt, and "
             "prefer follow-ups on one worker to many fresh workers. |",
-            f"| Managed container | One per account, held through a lock file in the profile "
-            "(`$CODEX_HOME/.dot_bridge/managed-container.json`) across every MCP server process. First turn "
-            f"{MANAGED_FIRST_TURN_S} s while it provisions; the platform frees the slot {MANAGED_COOL_DOWN_S} s "
-            "after a close. Managed assignments queue in order. The server waits for the slot and retries. |",
+            "| Managed container | One fork per account and one draft per owned configuration. "
+            "Account reservations in `managed-container.json` span profiles. Allow about "
+            f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "
+            f"{MANAGED_COOL_DOWN_S} s. Managed assignments queue in order. |",
             "| Host timeout | Codex installs `tool_timeout_sec = 300`; Claude Code uses its own MCP tool timeout. "
             "Every tool returns well inside both. |",
         ]

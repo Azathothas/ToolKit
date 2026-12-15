@@ -21,6 +21,8 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +54,7 @@ MAX_LEDGER_TEXT_LEN = 160
 MAX_LEDGER_READ_BYTES = 16 * 1024 * 1024  # 16 MiB tail window
 MAX_LEDGER_RECORDS = 50_000
 
-ATTEMPT_GROUPS = ("account", "pool", "surface")
+ATTEMPT_GROUPS = ("account", "pool", "surface", "client")
 ALLOWED_GROUP_BY = frozenset({"model", "project", "profile", "plane", "effort", "day", "host", *ATTEMPT_GROUPS})
 SURFACES = frozenset({"responses", "chat", "messages", "mcp", "cli", "room", "probe"})
 ATTEMPT_REASONS = frozenset({"primary", "hedge", "failover", "retry", "probe"})
@@ -81,6 +83,8 @@ ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
     {
         "ts",
         *ATTEMPT_GROUPS,
+        "metadata_incomplete",
+        "client_scope",
         "logical_request_digest",
         "attempt_digest",
         "reason",
@@ -622,6 +626,41 @@ def _digest(kind: str, value: str) -> str:
     return hashlib.sha256(f"dot_bridge.{kind}.v1\0{value}".encode()).hexdigest() if value else ""
 
 
+def client_scope(home: Path) -> str:
+    """Join across ledgers without writing the client's home path."""
+    return _digest("client-home", os.path.normcase(str(Path(home).expanduser().resolve())))
+
+
+def client_family(name: object) -> str:
+    """Only exact product names select a family. Never persist a raw client label."""
+    if not isinstance(name, str):
+        return "unknown"
+    name = name.strip().casefold()
+    if name in {"codex", "codex_cli_rs", "codex-cli", "codex_cli", "codex desktop", "codex_desktop", "codex_vscode"}:
+        return "codex"
+    if name in {"claude", "claude-code", "claude code", "claude-cli", "claude_code", "claude desktop"}:
+        return "claude"
+    if name in {"dot_bridge", "dot-bridge"}:
+        return "dot_bridge"
+    return "unknown"
+
+
+_client = ContextVar("dot_bridge_client", default=None)
+
+
+def current_client() -> str:
+    return _client.get() or "unknown"
+
+
+@contextmanager
+def client_context(name: object):
+    token = _client.set(client_family(name))
+    try:
+        yield
+    finally:
+        _client.reset(token)
+
+
 def _ledger_identity(row):
     # Old rows without an attempt are the implicit primary. Include the home-local
     # profile and account so that member leases can reuse e.g. "primary".
@@ -633,6 +672,7 @@ def _ledger_identity(row):
             profile,
             str(row.get("account") or ""),
             str(row.get("pool") or ""),
+            str(row.get("client_scope") or ""),
             bool(row.get("probe")),
             logical,
             attempt,
@@ -641,7 +681,7 @@ def _ledger_identity(row):
         digest = row.get(kind)
         if isinstance(digest, str) and digest.strip():
             logical = digest if kind == "response_digest" else _digest("submission", digest)
-            return profile, _digest("account", profile), "", False, logical, _digest("attempt", "primary")
+            return profile, "", "", "", False, logical, _digest("attempt", "primary")
     return None
 
 
@@ -686,11 +726,14 @@ class AnalyticsLedger:
         account: str | None = None,
         pool: str | None = None,
         surface: str | None = None,
+        client: str | None = None,
+        client_home: Path | None = None,
         logical_request_id: str | None = None,
         attempt_id: str | None = None,
         reason: str = "primary",
         winner: bool = True,
         probe: bool = False,
+        metadata_incomplete: bool = False,
         first_output_ms: int | None = None,
         first_event_ms: int | None = None,
     ) -> dict[str, Any]:
@@ -738,7 +781,9 @@ class AnalyticsLedger:
             # Preserve distinct unkeyed legacy writes.
             logical = _digest("request", attempt_id or secrets.token_hex(16))
         raw_entry: dict[str, Any] = {
-            "account": _digest("account", account or profile or "default"),
+            "account": _digest("account", account) if account and account != profile else "",
+            "client_scope": client_scope(client_home) if client_home else "",
+            "client": client_family(client if client is not None else _client.get() or self.host),
             "pool": _digest("pool", pool or ""),
             "surface": "probe" if probe else surface if surface in SURFACES else "unknown",
             "logical_request_digest": logical,
@@ -747,8 +792,11 @@ class AnalyticsLedger:
             "winner": bool(winner and not probe),
             "probe": probe,
             "ts": ts or _utc_now_iso(),
-            "host": _clean_bounded_text(self.host),
-            "host_version": _clean_bounded_text(self.host_version),
+            "host": client_family(self.host) if self.host else None,
+            "host_version": self.host_version
+            if isinstance(self.host_version, str)
+            and re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){1,3}", self.host_version)
+            else None,
             "profile": redact_text(str(profile or "default")),
             "plane": str(plane or "unknown"),
             # A worker's environment mode (none, managed, pc_readonly); never an environment id.
@@ -789,6 +837,8 @@ class AnalyticsLedger:
             raw_entry["measured_input_tokens"] = 0
             for key in ("input_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "total_tokens"):
                 raw_entry[key] = None
+        if metadata_incomplete:
+            raw_entry["metadata_incomplete"] = True
         if diagnostics:
             helpers = diagnostics.get("helper_diagnostics")
             if helpers:
@@ -849,6 +899,8 @@ class AnalyticsLedger:
         since: str | None = None,
         project: str | None = None,
         limit: int | None = None,
+        client: str | None = None,
+        surface: str | None = None,
         max_bytes: int = MAX_LEDGER_READ_BYTES,
         max_records: int = MAX_LEDGER_RECORDS,
         scope: dict[str, Any] | None = None,
@@ -917,6 +969,10 @@ class AnalyticsLedger:
                         obj["status"] = "refused"
                     if obj.get("status") == "refused":
                         obj.pop("effort", None)
+                    # Legacy gateways substituted profile names for verified accounts.
+                    if obj.get("account") == _digest("account", obj.get("profile") or "default"):
+                        obj["account"] = ""
+                    obj["client"] = client_family(obj.get("client"))
                     ring.append(obj)
         except OSError:
             scope["read_error"] = True
@@ -968,6 +1024,10 @@ class AnalyticsLedger:
                 row["winner"] = False
                 if row.get("status") != "started":
                     scope["conflicting_winners"] += 1
+        if client is not None:
+            rows = [r for r in rows if r["client"] == client_family(client)]
+        if surface is not None:
+            rows = [r for r in rows if r.get("surface") == surface]
         timestamps = [r["ts"] for r in rows if isinstance(r.get("ts"), str)]
         scope.update(first=min(timestamps, default=None), last=max(timestamps, default=None))
         return rows[-limit:] if limit and limit > 0 else rows
@@ -978,11 +1038,13 @@ class AnalyticsLedger:
         since: str | None = None,
         project: str | None = None,
         group_by: str | None = None,
+        client: str | None = None,
+        surface: str | None = None,
     ) -> dict[str, Any]:
         if group_by is not None and group_by not in ALLOWED_GROUP_BY:
             raise ValidationError(f"Unsupported group_by {group_by!r}; expected one of {sorted(ALLOWED_GROUP_BY)}.")
         scope = {}
-        records = self.read_records(since=since, project=project, scope=scope)
+        records = self.read_records(since=since, project=project, scope=scope, client=client, surface=surface)
         summary: dict[str, Any] = {
             "ledger_path": str(self.ledger_path),
             "scope": scope,
@@ -991,6 +1053,10 @@ class AnalyticsLedger:
             "probes": _aggregate_bucket(records, probes=True),
             "failures": failure_summary(records),
         }
+        if client is not None:
+            summary["filters"]["client"] = client_family(client)
+        if surface is not None:
+            summary["filters"]["surface"] = surface
         if group_by:
             buckets: dict[str, list[dict[str, Any]]] = {}
             for rec in records:

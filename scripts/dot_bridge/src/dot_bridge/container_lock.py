@@ -1,28 +1,16 @@
 # SPDX-License-Identifier: 0BSD
-"""The account's one managed container: a lock every MCP server process of a profile honours, and the
-measured cool-down after a close.
+"""Profile queue gate and durable, account-scoped compute reservations.
 
-The platform admits one container session per account. Every process of a profile (each host's MCP server,
-the gateway, scripts) shares `$CODEX_HOME/.dot_bridge`, so the lock lives there:
-
-* `managed-container.json` names the holder (client name, session prefix, pid, worker name) and when it took
-  the slot. `acquire` creates it under a file mutex; a held lock refuses at once with `cloud_env_busy`,
-  `holder` and `retry_after_s`. `release` deletes it once the container is confirmed stopped (or marks it
-  `stopping` when the stop could not be verified).
-* A lock is stale, and taken over, when its holder's session lease is free (the process exited), when its
-  pid is gone on this machine, or when it has been `stopping` longer than STALE_STOPPING_S.
-* `cloud-cooldown.json` keeps the last close time and an estimate of how long the platform keeps the slot
-  after a close. A platform refusal raises the estimate to past the refusal; a container that provisions
-  lowers it toward what worked. `retry_after_s` comes from it (QA round 3: refused at 116-124 s, fine at
-  276 s, while 90 s was documented).
-
-Nothing here holds an id: holder names are the MCP client's own name and an 8-character session prefix.
+A fork and owned drafts have independent slots. A process exit or an elapsed
+timer never releases a compute reservation. Backoff begins on capacity refusal.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import math
 import os
 import socket
 import sys
@@ -32,16 +20,13 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from . import agent_spec as spec
-from .errors import CloudEnvBusyError
+from .analytics import _ensure_private_dir
+from .errors import BridgeError, CloudEnvBusyError
 
 LOCK_FILE = "managed-container.json"
 COOLDOWN_FILE = "cloud-cooldown.json"
-STALE_STOPPING_S = 900.0
-# Bounds of the learned cool-down estimate, and the margin added past a refusal.
-COOLDOWN_MIN_S = 60.0
+COOLDOWN_MIN_S = 5.0
 COOLDOWN_MAX_S = 600.0
-REFUSAL_MARGIN_S = 60.0
 # A held (live) container has no known end; the caller should close it or check back.
 HELD_RETRY_S = 120
 
@@ -78,11 +63,33 @@ def _pid_alive(pid: Any) -> bool:
     return True
 
 
+def compute_root(home: Path, asb: Any) -> Path:
+    """Real ASB clients always supply their account-pinning auth manager."""
+    if not hasattr(asb, "auth"):
+        # Injected offline clients have no external account or shared user state.
+        return Path(home) / ".dot_bridge" / "compute" / "offline"
+    identity = asb.auth.read(refresh_if_expired=False).account_id
+    if not isinstance(identity, str) or not identity.strip():
+        raise BridgeError("Cannot verify compute account.", code="environment_unverified")
+    return Path.home() / ".dot_bridge" / "compute" / hashlib.sha256(identity.encode()).hexdigest()
+
+
+def draft_mutex(root):
+    _ensure_private_dir(root)
+    return FileLock(str(root / "draft.lock"), timeout=15)
+
+
 class ContainerLock:
     """The profile's managed-container lock and cool-down record."""
 
-    def __init__(self, home: Path, *, clock=_now) -> None:
-        self.dir = Path(home) / ".dot_bridge"
+    @classmethod
+    def compute(cls, root, config_id=None):
+        name = "fork" if config_id is None else "draft-" + hashlib.sha256(config_id.encode()).hexdigest()
+        return cls(root / name, durable=True)
+
+    def __init__(self, home: Path, *, clock=_now, durable=False) -> None:
+        self.durable = durable
+        self.dir = Path(home) if durable else Path(home) / ".dot_bridge"
         self.path = self.dir / LOCK_FILE
         self.cooldown_path = self.dir / COOLDOWN_FILE
         self.clock = clock
@@ -94,9 +101,13 @@ class ContainerLock:
     def _read(self, path: Path) -> dict[str, Any] | None:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return None
-        return data if isinstance(data, dict) else None
+        except (OSError, ValueError) as exc:
+            raise BridgeError("Unreadable compute reservation.", code="invalid_registry") from exc
+        if not isinstance(data, dict):
+            raise BridgeError("Invalid compute reservation.", code="invalid_registry")
+        return data
 
     def _write(self, path: Path, data: dict[str, Any]) -> None:
         from .sessions import _atomic_write_json
@@ -106,8 +117,8 @@ class ContainerLock:
     # --- lock ---
 
     def _stale(self, rec: dict[str, Any]) -> str | None:
-        if rec.get("state") == "stopping" and self.clock() - float(rec.get("since") or 0) > STALE_STOPPING_S:
-            return "stopping_too_long"
+        if self.durable or rec.get("state") == "stopping":
+            return None
         session = rec.get("session")
         if isinstance(session, str) and len(session) == 32 and all(c in "0123456789abcdef" for c in session):
             lease = self.dir / "agents" / (session + ".owner")
@@ -133,21 +144,18 @@ class ContainerLock:
         """Take the slot for `worker` or refuse at once with cloud_env_busy (holder, retry_after_s). The
         same session and worker re-acquire idempotently."""
         try:
+            if self.durable:
+                _ensure_private_dir(self.dir)
             with self.mutex.acquire(timeout=timeout):
                 rec = self._read(self.path)
                 if rec is not None:
                     stale = self._stale(rec)
                     same = rec.get("session") == session and rec.get("worker") == worker
-                    if not stale and not same:
+                    if not stale and (not same or self.durable or rec.get("state") == "stopping"):
                         raise self._busy(rec)
                 wait = self.cooldown_left()
                 if wait > 0:
-                    raise CloudEnvBusyError(
-                        f"A cloud container was closed {int(self._since_close() or 0)} s ago; the platform keeps "
-                        f"the account's one slot for about {int(self.cooldown_estimate())} s after a close. Retry "
-                        f"in {int(wait)} s.",
-                        retry_after=int(wait) + 1,
-                    )
+                    raise CloudEnvBusyError("Cloud capacity temporarily unavailable.", retry_after=math.ceil(wait))
                 new = {
                     "v": 1,
                     "holder": f"{client or 'unknown'} session {session[:8]}",
@@ -159,6 +167,9 @@ class ContainerLock:
                     "state": "held",
                     "since": self.clock(),
                 }
+                if self.durable:
+                    new.pop("host_hash")
+                    new.pop("pid")
                 self._write(self.path, new)
                 return new
         except Timeout as exc:
@@ -169,29 +180,45 @@ class ContainerLock:
     def _busy(self, rec: dict[str, Any]) -> CloudEnvBusyError:
         held = max(0, int(self.clock() - float(rec.get("since") or self.clock())))
         stopping = rec.get("state") == "stopping"
-        retry = int(self.cooldown_estimate()) if stopping else HELD_RETRY_S
+        retry = HELD_RETRY_S
         what = "is stopping (stop not yet verified)" if stopping else f"has held it for {held} s"
+        if self.durable:
+            return CloudEnvBusyError("Compute reservation in use.", retry_after=retry)
         err = CloudEnvBusyError(
-            f"The account's one cloud container is held by {rec.get('holder')} (worker {rec.get('worker')!r}), "
+            f"The managed fork slot is held by {rec.get('holder')} (worker {rec.get('worker')!r}), "
             f"which {what}. Close that worker with agent_close, or retry in about {retry} s.",
             retry_after=retry,
         )
         err.details = {**err.details, "holder": rec.get("holder"), "worker": rec.get("worker")}
         return err
 
+    def released(self, session, worker):
+        """Reconcile a successful unlink followed by a failed registry commit."""
+        if not self.durable:
+            return False
+        with self.mutex:
+            rec = self._read(self.path)
+            if rec and rec.get("session") == session and rec.get("worker") == worker:
+                return False
+            return self._cooldown().get("last_release") == [session, worker]
+
     def release(self, *, session: str, worker: str, stopped: bool, provisioned: bool = True) -> str:
         """Release this worker's lock: deleted when the container is confirmed stopped, else marked
-        `stopping` (stale after STALE_STOPPING_S). Records the close for the cool-down either way.
+        `stopping` until verified cleanup.
         Returns released, stopping or not_held."""
         try:
             with self.mutex:
                 rec = self._read(self.path)
                 if rec is None or rec.get("session") != session or rec.get("worker") != worker:
                     return "not_held"
-                if provisioned and rec.get("state") != "stopping":
+                if self.durable and (stopped or not provisioned):
+                    receipt = self._cooldown()
+                    receipt["last_release"] = [session, worker]
+                    self._write(self.cooldown_path, receipt)
+                elif provisioned and rec.get("state") != "stopping":
                     self.note_close()
                 if stopped or not provisioned:
-                    self.path.unlink(missing_ok=True)
+                    self.path.unlink()
                     return "released"
                 if rec.get("state") == "stopping":
                     return "stopping"
@@ -210,51 +237,34 @@ class ContainerLock:
         est = self._cooldown().get("estimate_s")
         if isinstance(est, (int, float)) and est > 0:
             return float(min(COOLDOWN_MAX_S, max(COOLDOWN_MIN_S, est)))
-        return float(spec.MANAGED_COOL_DOWN_DEFAULT_S)
-
-    def _since_close(self) -> float | None:
-        closed = self._cooldown().get("last_close_at")
-        return self.clock() - float(closed) if isinstance(closed, (int, float)) else None
+        return 0.0
 
     def cooldown_left(self) -> float:
-        since = self._since_close()
-        if since is None or since < 0:
-            return 0.0
-        return max(0.0, self.cooldown_estimate() - since)
+        until = self._cooldown().get("retry_at", 0)
+        return min(COOLDOWN_MAX_S, max(0.0, until - self.clock()))
 
     def note_close(self) -> None:
         rec = self._cooldown()
         rec["last_close_at"] = self.clock()
         self._write(self.cooldown_path, rec)
 
-    def note_refused(self) -> int:
-        """The platform refused a container (session limit). Raises the estimate past this point; returns
-        the seconds to wait."""
-        rec = self._cooldown()
-        since = self._since_close()
-        est = self.cooldown_estimate()
-        if since is not None and since >= 0:
-            est = min(COOLDOWN_MAX_S, max(est, since + REFUSAL_MARGIN_S))
-            rec["last_refused_after_s"] = round(since, 1)
-        rec["estimate_s"] = est
-        self._write(self.cooldown_path, rec)
-        return int(max(30.0, est - (since or 0.0)))
+    def note_refused(self, retry_after=None) -> int:
+        """Back off on repeated capacity signals only. Never delay unrelated slots."""
+        with self.mutex:
+            rec = self._cooldown()
+            previous = self.cooldown_estimate() if self.clock() - rec.get("refused_at", 0) < COOLDOWN_MAX_S else 0
+            delay = min(COOLDOWN_MAX_S, max(COOLDOWN_MIN_S, 2 * previous, retry_after or 0))
+            rec.update(estimate_s=delay, refused_at=self.clock(), retry_at=self.clock() + delay)
+            self._write(self.cooldown_path, rec)
+            return math.ceil(delay)
 
     def note_provisioned(self, started_at: float) -> None:
-        """A container came up for a spawn made at `started_at`: the cool-down was at most that long."""
-        rec = self._cooldown()
-        closed = rec.get("last_close_at")
-        if not isinstance(closed, (int, float)):
-            return
-        worked = started_at - float(closed)
-        if worked <= 0:
-            return
-        rec["last_ok_after_s"] = round(worked, 1)
-        est = self.cooldown_estimate()
-        if worked < est:
-            # Lower slowly: one success right after a long wait says little about the platform's minimum.
-            rec["estimate_s"] = max(COOLDOWN_MIN_S, worked, est - (est - worked) / 2)
-        self._write(self.cooldown_path, rec)
+        with self.mutex:
+            rec = self._cooldown()
+            if "refused_at" in rec and rec["refused_at"] <= started_at:
+                for name in ("refused_at", "retry_at", "estimate_s"):
+                    rec.pop(name, None)
+                self._write(self.cooldown_path, {**rec, "last_ok_at": started_at})
 
     def status(self) -> dict[str, Any]:
         rec = self.holder()

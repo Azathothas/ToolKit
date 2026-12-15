@@ -37,10 +37,10 @@ from typing import Any
 import httpx
 from websockets.exceptions import WebSocketException
 
-from . import wire
+from . import upstream, wire
 from .agent_spec import CONTEXT_WINDOW_FALLBACK
 from .artifacts import FileScope
-from .auth import AuthManager
+from .auth import AccountPin, AuthManager
 from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
     AsbRpcError,
@@ -59,7 +59,15 @@ from .errors import (
 )
 from .media import MediaError, MediaPart, normalize_parts, validate_parts
 from .registry import process as bridge_env
-from .result_recovery import GeneratedImages, GenerationError, _extract_text_from_turn_items, _message_text
+from .result_recovery import (
+    GeneratedImages,
+    GenerationError,
+    MessageLog,
+    _check_scope,
+    _extract_text_from_turn_items,
+    _message_id,
+    _message_text,
+)
 from .runtime_env import codex_desktop_user_agent, make_httpx_client
 from .upstream import RetryBudget, backoff, check_status, current_deadline, guarded, record_failure, request_deadline
 from .upstream import retry_owner as _retry_owner
@@ -242,8 +250,7 @@ def retry_rpc(call, *, mutation=False, admission=False):
     startup = worker_startup.get()
     if _retry_owner.get():
         return call()
-    token = _retry_owner.set(True)
-    try:
+    with upstream.retry_operation():
         for attempt in range(1, 4):
             if startup:
                 startup.remaining(90)
@@ -267,8 +274,6 @@ def retry_rpc(call, *, mutation=False, admission=False):
                         raise CancelledError from exc
                 else:
                     time.sleep(delay)
-    finally:
-        _retry_owner.reset(token)
 
 
 def is_idempotent_method(method: str) -> bool:
@@ -569,6 +574,14 @@ def _parse_asb_retry_after(header_val: str | None, server_date: str | None = Non
     return _parse_retry_after(header_val, server_date)
 
 
+def _diagnostic_text(response: httpx.Response) -> str:
+    data = upstream.diagnostic_bytes(response)
+    # A valid JSON prefix followed by unread bytes is not an RPC diagnosis.
+    if len(data) > upstream.MAX_DIAGNOSIS_BYTES:
+        return ""
+    return data.decode("utf-8", errors="replace")
+
+
 def _unwrap_asb_error(
     method: str,
     status_code: int | None,
@@ -837,23 +850,45 @@ def _recover_items(client, thread_id: str, turn_id: str, images: GeneratedImages
     items = data.get("values") if isinstance(data, dict) else page.get("items")
     if (
         not isinstance(items, list)
-        or not all(isinstance(item, dict) for item in items)
-        or page.get("nextCursor")
-        or page.get("next_cursor")
+        or not all(isinstance(item, dict) and isinstance(item.get("item", item), dict) for item in items)
+        or any(
+            envelope.get("nextCursor")
+            or envelope.get("next_cursor")
+            or _scope_id("thread", envelope) not in (None, thread_id)
+            or _scope_id("turn", envelope) not in (None, turn_id)
+            for envelope in (page, data)
+            if isinstance(envelope, dict)
+        )
     ):
         raise AsbRpcError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
     snapshot = {"items": items}
     images.snapshot(snapshot, turn_id, thread_id)
-    return _extract_text_from_turn_items(snapshot)
+    return images.text
 
 
-def _finish_images(client, thread_id: str, turn_id: str | None, images: GeneratedImages) -> None:
+def _finish_images(client, thread_id: str, turn_id: str | None, images: GeneratedImages, emit_text=None) -> None:
+    if images.incomplete and turn_id:
+        _verified_history(client, thread_id, turn_id, images, emit_text)
+        return
     if images.pending and turn_id and images.files is not None:
         try:
             _recover_items(client, thread_id, turn_id, images)
         except (BridgeError, OSError):
             raise GenerationError() from None
-    images.finish()
+    images.finish(emit_text)
+
+
+def _verified_history(client, thread_id: str, turn_id: str, images: GeneratedImages, emit_text=None) -> str:
+    """ListTurns may be a stub. Only a complete ListItems page proves an empty answer."""
+    if images.incomplete or images.pending or not images.history:
+        try:
+            _recover_items(client, thread_id, turn_id, images)
+        except GenerationError:
+            raise
+        except Exception as exc:
+            raise BridgeError("Completed turn answer unverified.", code="stream_lost") from exc
+    images.finish(emit_text)
+    return images.text
 
 
 def check_generation_tool(tool: dict) -> None:
@@ -942,6 +977,7 @@ class AsbClient:
         turn_timeout_s: float | None = None,
     ) -> None:
         self.auth = auth
+        self._pin = AccountPin()
         env_url = bridge_env.get("DOT_BRIDGE_ASB_URL")
         self.asb_url = (asb_url or env_url or str(wire.value("asb.base_url"))).rstrip("/")
         self.user_agent = user_agent or codex_desktop_user_agent()
@@ -964,7 +1000,8 @@ class AsbClient:
         self.close()
 
     def _headers(self, *, accept: str = "application/json") -> tuple[dict[str, str], str]:
-        creds = self.auth.read(refresh_if_expired=True)
+        self._pin.check(self.auth.read(refresh_if_expired=False))
+        creds = self._pin.check(self.auth.read(refresh_if_expired=True))
         names = wire.table("asb.headers")
         headers: dict[str, str] = {
             "Authorization": f"Bearer {creds.access_token}",
@@ -974,6 +1011,7 @@ class AsbClient:
             "User-Agent": self.user_agent,
             "Content-Type": "application/json",
             "Accept": accept,
+            "Accept-Encoding": "identity",
         }
         if creds.claims.chatgpt_account_is_fedramp:
             headers[names["fedramp"]] = "true"
@@ -1012,12 +1050,15 @@ class AsbClient:
             try:
                 if startup:
                     startup.remaining(self.timeout)
-                resp = self._client.post(
-                    self.asb_url,
-                    json=payload,
-                    headers=headers,
-                    timeout=budget.remaining(),
-                )
+                with self._client.stream(
+                    "POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()
+                ) as resp:
+                    upstream.require_identity(resp)
+                    check_status(self.auth, resp)
+                    if resp.status_code >= 400:
+                        diagnostic = _diagnostic_text(resp)
+                    else:
+                        resp.read()
             except httpx.TimeoutException as exc:
                 record_failure(self.auth, "timeout")
                 if safe and budget.first:
@@ -1045,7 +1086,6 @@ class AsbClient:
                     continue
                 raise AsbRpcError(f"ASB {full_method} transport error: {exc}", method=full_method) from exc
 
-            check_status(self.auth, resp)
             if resp.status_code == 401 and not refreshed:
                 refreshed = True
                 with request_deadline(budget.deadline):
@@ -1060,7 +1100,7 @@ class AsbClient:
                 and attempt < max_retries
                 and (retry_after is None or retry_after <= 10.0)
             ):
-                error = _unwrap_asb_error(full_method, resp.status_code, resp.text, retry_after=retry_after)
+                error = _unwrap_asb_error(full_method, resp.status_code, diagnostic, retry_after=retry_after)
                 if isinstance(error, UsageLimitExceededError) and not isinstance(error, Throttled):
                     raise error
                 if not safe and not rejected_before_commit(error):
@@ -1074,7 +1114,7 @@ class AsbClient:
             if resp.status_code >= 400:
                 if safe and resp.status_code in (408, 504) and budget.first:
                     raise budget.first
-                raise _unwrap_asb_error(full_method, resp.status_code, resp.text, retry_after=retry_after)
+                raise _unwrap_asb_error(full_method, resp.status_code, diagnostic, retry_after=retry_after)
 
             try:
                 data = resp.json()
@@ -1430,6 +1470,7 @@ class AsbClient:
             if cancel_event is not None and cancel_event.is_set():
                 return
             with client.stream("POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()) as resp:
+                upstream.require_identity(resp)
                 check_status(self.auth, resp)
                 if resp.status_code == 401 and not refreshed:
                     refreshed = True
@@ -1440,7 +1481,7 @@ class AsbClient:
                 if resp.status_code == 401:
                     raise AuthError("ChatGPT login expired or rejected on ThreadService/Attach (HTTP 401).")
                 if resp.status_code >= 400:
-                    body_text = resp.read().decode("utf-8", errors="replace")
+                    body_text = _diagnostic_text(resp)
                     retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"), resp.headers.get("Date"))
                     raise _unwrap_asb_error(full_method, resp.status_code, body_text, retry_after=retry_after)
                 ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
@@ -1455,7 +1496,7 @@ class AsbClient:
                     on_response(_StreamCloser(resp, own))
                 if on_connected is not None:
                     on_connected()
-                for line in resp.iter_lines():
+                for line in upstream.ndjson_lines(resp):
                     if cancel_event is not None and cancel_event.is_set():
                         return
                     stripped = line.strip()
@@ -1478,6 +1519,7 @@ class AsbClient:
         *,
         propagate_error: bool = False,
         images: GeneratedImages | None = None,
+        verify_history: bool = False,
     ) -> tuple[str, str, int | None, dict[str, Any] | None] | None:
         """Best-effort ListTurns recovery if Attach drops mid-turn or right as the turn ends."""
         if not expected_turn_id:
@@ -1499,13 +1541,22 @@ class AsbClient:
                 continue
             if turn.get("id") != expected_turn_id:
                 continue
+            for envelope in (turns_res, data, turn):
+                if isinstance(envelope, dict):
+                    _check_scope(envelope, expected_turn_id, thread_id)
             status_class = turn_status_class(turn.get("status"))
             dur = turn.get("durationMs")
             dur_int = int(dur) if isinstance(dur, (int, float)) else None
-            text = _extract_text_from_turn_items(turn)
+            if images is None and verify_history:
+                images = GeneratedImages(None)
             if images is not None and status_class in ("completed", "failed"):
                 images.snapshot(turn, expected_turn_id, thread_id)
+                text = images.text
+            else:
+                text = _extract_text_from_turn_items(turn)
             if status_class == "completed":
+                if verify_history:
+                    text = _verified_history(self, thread_id, expected_turn_id, images)
                 return ("completed", text, dur_int, None)
             if status_class == "interrupted":
                 return ("cancelled", text, dur_int, None)
@@ -1657,14 +1708,18 @@ class AsbClient:
         chunks: list[str] = []
 
         snapshot_end = 0
+        messages = MessageLog()
 
-        def recover():
+        def recover(*, terminal_received=False):
             found = self._try_recover_completed_turn(active_thread_id, expected_turn_id, images=images)
             if found and found[0] == "completed" and expected_turn_id:
                 status, text, duration, err = found
-                if images.pending or (files and not images.snapshot_has_items):
-                    text = _recover_items(self, active_thread_id, expected_turn_id, images) or text
-                images.finish()
+                # A full Attach carrying a terminal without a status only needs
+                # outcome confirmation. An EOF still requires verified history.
+                if terminal_received and not files and not images.pending and not images.incomplete:
+                    images.finish()
+                else:
+                    text = _verified_history(self, active_thread_id, expected_turn_id, images)
                 return status, text, duration, err
             return found
 
@@ -1675,7 +1730,7 @@ class AsbClient:
                     # Match recover_result when a later message has only deltas.
                     pending = "".join(chunks[snapshot_end:])
                     if pending.strip():
-                        del chunks[:snapshot_end]
+                        chunks[:snapshot_end] = [messages.prefix]
                     else:
                         del chunks[snapshot_end:]
                 return
@@ -1849,8 +1904,10 @@ class AsbClient:
                         on_turn_ready(expected_turn_id)
 
                 events_count += 1
-                if ev_type in ("itemCompleted", "item/completed", "rawResponseItemCompleted"):
-                    images.item(ev_body.get("item", ev_body), ev_turn_id, active_thread_id)
+                if ev_type in ("itemCompleted", "item/completed", "rawResponseItemCompleted") and images.item(
+                    ev_body.get("item", ev_body), ev_turn_id, active_thread_id, envelope=ev_body
+                ):
+                    messages.boundary()
 
                 if ev_type in (
                     "itemAgentMessageDelta",
@@ -1859,6 +1916,8 @@ class AsbClient:
                     "textDelta",
                     "output_text_delta",
                 ):
+                    if _message_id(ev_body, ev_body) in messages.seen:
+                        continue
                     delta = str(ev_body.get("delta") or ev_body.get("text") or "")
                     if delta:
                         if prior_text_before_reattach:
@@ -1879,12 +1938,10 @@ class AsbClient:
                             if on_delta:
                                 on_delta(delta)
                 elif ev_type in ("itemCompleted", "agentMessage", "item/completed", "assistantMessage"):
-                    accept_snapshot(
-                        _message_text(
-                            ev_body.get("item", ev_body),
-                            direct=ev_type in ("agentMessage", "assistantMessage"),
-                        )
-                    )
+                    item = ev_body.get("item", ev_body)
+                    content = _message_text(item, direct=ev_type in ("agentMessage", "assistantMessage"))
+                    if content.strip() and messages.accept(_message_id(item, ev_body), content):
+                        accept_snapshot(messages.text)
                 elif ev_type in ("threadTokenUsageUpdated", "tokenUsage", "thread/tokenUsage/updated"):
                     meter.update(ev_body)
                 elif ev_type in ("itemToolCall", "serverRequest", "dynamicToolCall") or "dynamicToolCall" in ev_body:
@@ -1943,7 +2000,7 @@ class AsbClient:
                         # A completion without a known status is not a success: ask ListTurns.
                         home = getattr(getattr(self, "auth", None), "codex_home", None)
                         note_drift("turnStatus", [], home=home)
-                        recovered = recover()
+                        recovered = recover(terminal_received=True)
                         if recovered is None:
                             raise AsbRpcError(
                                 "ASB turnCompleted carried an unknown status and ListTurns "
@@ -1965,7 +2022,7 @@ class AsbClient:
                     if status == "completed":
                         images.snapshot(turn_meta, expected_turn_id, active_thread_id)
                         _finish_images(self, active_thread_id, expected_turn_id, images)
-                        accept_snapshot(_extract_text_from_turn_items(turn_meta), terminal=True)
+                        accept_snapshot(images.text, terminal=True)
                     if not meter.calls and isinstance(ev_body.get("usage"), dict):
                         meter.update(ev_body["usage"])
                     break
@@ -2617,6 +2674,7 @@ class AsbTurnDriver:
         self._reattach_deferred = False
         self._replaying = False
         self._replay_accum = ""
+        self._messages = MessageLog()
         self._emitted_text = ""
         self._stream_text = ""
         self._final_text = ""
@@ -2687,6 +2745,7 @@ class AsbTurnDriver:
         self._cancel_event = cancel_event
         self.started_at = self._clock()
         self._busy_tick = self.started_at
+        before_dispatch = True
         try:
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError
@@ -2715,6 +2774,7 @@ class AsbTurnDriver:
             if startup:
                 startup.remaining(self.connect_timeout_s)
                 startup.turn_created = None  # The response can be lost after commit.
+            before_dispatch = False
             added = self.asb.add_user_message(
                 self.thread_id,
                 text,
@@ -2738,6 +2798,8 @@ class AsbTurnDriver:
             if startup:
                 startup.turn_created = True
         except BaseException as exc:
+            if before_dispatch:
+                exc.before_dispatch = True
             startup = worker_startup.get()
             if startup and startup.turn_created is None and rejected_before_commit(exc):
                 startup.turn_created = False
@@ -2844,6 +2906,10 @@ class AsbTurnDriver:
                 self._status = TURN_RUNNING
             self._last_event_at = self._clock()
             self._cond.notify_all()
+
+    def detach(self) -> None:
+        """Retire a stale local reader without cancelling the saved remote turn."""
+        self._finish(TURN_FAILED, code="stream_lost", message="Detached from the remote turn.")
 
     def interrupt(self, reason: str = "interrupted") -> None:
         with self._lock:
@@ -2963,7 +3029,7 @@ class AsbTurnDriver:
             self.finished_at = self._clock()
             if status == TURN_COMPLETED:
                 # Trailing deltas without a completed item win, as in result_recovery.recover_result.
-                self.text = self._stream_text if self._stream_text.strip() else self._final_text
+                self.text = self._messages.prefix + self._stream_text if self._stream_text.strip() else self._final_text
         self._reader_cancel.set()
         self._close_streams()
         # The hook runs before the terminal event is visible, so a consumer that saw the event also
@@ -2994,6 +3060,8 @@ class AsbTurnDriver:
             self._finish(TURN_FAILED, code=code, message=message)
 
     def _safe_interrupt_remote(self) -> None:
+        if self.status in TERMINAL_TURN_STATES:
+            return
         try:
             self.asb.interrupt_turn(self.thread_id, turn_id=self.turn_id)
         except Exception as exc:
@@ -3034,6 +3102,8 @@ class AsbTurnDriver:
                 kind, payload = self._raw.get(timeout=0.1)
             except queue.Empty:
                 continue
+            if self._reader_cancel.is_set():
+                return
             if kind == "event":
                 if isinstance(payload, dict):
                     self._handle(payload)
@@ -3124,6 +3194,8 @@ class AsbTurnDriver:
         self._pump.start()
 
     def _reattach(self) -> None:
+        if self._reader_cancel.is_set():
+            return
         # A retried lookup is no longer the terminal cause.
         self.upstream_error = None
         self.signals["reattached"] = self.signals.get("reattached", 0) + 1
@@ -3145,6 +3217,9 @@ class AsbTurnDriver:
             self._finish(TURN_FAILED, code=exc.code, message=str(exc))
             return True
         except Exception as exc:
+            if isinstance(exc, BridgeError) and exc.code == "stream_lost":
+                self._finish(TURN_FAILED, code=exc.code, message=str(exc))
+                return True
             # A status-less completion can fail on the first confirmation request.
             self.upstream_error = exc
             return False
@@ -3157,22 +3232,17 @@ class AsbTurnDriver:
         if status == "completed":
             self.signals["remote_status"] = status
             try:
-                if (
-                    self.generated.pending
-                    or (self.generated.files is not None and not self.generated.snapshot_has_items)
-                    or (not text.strip() and not self.generated.images)
-                ):
-                    text = _recover_items(self.asb, self.thread_id, self.turn_id, self.generated) or text
-                self.generated.finish()
+                text = _verified_history(self.asb, self.thread_id, self.turn_id, self.generated, self._history_writer())
             except GenerationError as exc:
                 self._finish(TURN_FAILED, code=exc.code, message=str(exc))
                 return True
             except Exception as exc:
-                self.upstream_error = exc
+                self.upstream_error = exc.__cause__ or exc
                 self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified.")
                 return True
             # A verified empty answer supersedes any earlier streamed draft.
-            self._set_snapshot(text)
+            self._final_text = text
+            self._stream_text = ""
             self._finish(TURN_COMPLETED)
         elif status == "failed":
             self.upstream_error = _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, error or {})
@@ -3182,9 +3252,27 @@ class AsbTurnDriver:
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
         return True
 
-    def _set_snapshot(self, text: str) -> None:
+    def _history_writer(self):
+        # Anonymous entries in a complete history have distinct positions. Match
+        # only the prefix actually delivered before this batch began.
+        delivered = self._messages.text
+
+        def write(text: str, ident: str | None):
+            nonlocal delivered
+            if delivered.startswith(text):
+                delivered = delivered[len(text) :]
+                if ident is None:
+                    return
+            else:
+                delivered = ""
+            self._messages.boundary()
+            self._set_snapshot(text, ident)
+
+        return write
+
+    def _set_snapshot(self, text: str, ident: str | None = None) -> None:
         """Accept a completed agent message; stream any part the deltas did not carry."""
-        if not self._stream_text and text == self._final_text:
+        if not self._messages.accept(ident, text):
             return
         if not self._stream_text:
             rest = text
@@ -3194,8 +3282,8 @@ class AsbTurnDriver:
             rest = ""
         if rest:
             self._emitted_text += rest
-            self._emit(TurnEvent(type="text_delta", text=rest))
-        self._final_text = text
+            self._emit(TurnEvent(type="text_delta", text=rest, data={"item_id": ident}))
+        self._final_text = self._messages.text
         self._stream_text = ""
 
     def _handle(self, event: dict[str, Any]) -> None:
@@ -3242,11 +3330,15 @@ class AsbTurnDriver:
             if key not in IGNORED_NOTIFICATIONS:
                 note_drift("notification", [key], home=self.drift_home)
             return
-        if handler in ("item_completed", "raw_item"):
-            self.generated.item(body.get("item", body), turn_id, self.thread_id)
+        if handler in ("item_completed", "raw_item") and self.generated.item(
+            body.get("item", body), turn_id, self.thread_id, envelope=body
+        ):
+            self._messages.boundary()
         getattr(self, "_on_" + handler)(body)
 
     def _on_text_delta(self, body: dict[str, Any]) -> None:
+        if _message_id(body, body) in self._messages.seen:
+            return
         delta = body.get("delta")
         if not isinstance(delta, str) or not delta:
             return
@@ -3305,11 +3397,12 @@ class AsbTurnDriver:
         text = _message_text(body.get("item", body))
         if not text.strip():
             return
-        if self._replaying and self._emitted_text.endswith(text):
+        ident = _message_id(item, body)
+        if not ident and self._replaying and self._emitted_text.endswith(text):
             self._final_text = text
             self._stream_text = ""
             return
-        self._set_snapshot(text)
+        self._set_snapshot(text, ident)
 
     def _on_compacted(self) -> None:
         self._compactions += 1
@@ -3409,10 +3502,10 @@ class AsbTurnDriver:
         if status_class in ("completed", "failed"):
             self.generated.snapshot(turn, self.turn_id, self.thread_id)
         if status_class == "completed":
-            _finish_images(self.asb, self.thread_id, self.turn_id, self.generated)
-            text = _extract_text_from_turn_items(turn)
-            if text.strip():
-                self._set_snapshot(text)
+            _finish_images(self.asb, self.thread_id, self.turn_id, self.generated, self._history_writer())
+            if self.generated.text:
+                self._final_text = self.generated.text
+                self._stream_text = ""
             self._finish(TURN_COMPLETED)
         elif status_class == "interrupted":
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")

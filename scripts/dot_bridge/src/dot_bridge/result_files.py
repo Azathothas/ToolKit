@@ -277,11 +277,17 @@ class _PinnedParent:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL if create else os.O_RDONLY | os.O_NONBLOCK
         return os.open(leaf, flags | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
 
-    def verify_file(self, leaf: str, fd: int, expected: os.stat_result) -> None:
+    def verify_file(self, leaf: str, fd: int, expected: os.stat_result, *, single_link=False) -> None:
         opened = os.fstat(fd)
+        current = self.inspect(leaf)
+        if single_link and any(
+            not stat.S_ISREG(info.st_mode) or getattr(info, "st_nlink", None) != 1
+            for info in (expected, opened, current)
+        ):
+            raise ResultFileError("Expected a single-link regular file.")
         if not stat.S_ISREG(opened.st_mode) or not _same_object(expected, opened):
             raise ResultFileError("The opened file differs from the checked regular file.")
-        if not _same_object(opened, self.inspect(leaf)):
+        if not _same_object(opened, current):
             raise ResultFileError("A file changed during access.")
         self.verify()
 

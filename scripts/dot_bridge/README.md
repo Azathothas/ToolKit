@@ -422,22 +422,26 @@ Look for `completed`, `verified=true`, `marker=true`, a fork strategy and `billi
 ### Remote MCP over SSH
 
 The helper prints a plan. It does not run SSH or change the remote machine.
-Use a local shell with `dot_bridge`, SSH and SCP. The remote host needs a POSIX shell, Python 3.8+ and Codex.
+Use a local shell with `dot_bridge`, SSH, SCP and OpenSSL 1.1.1 or later. The remote host needs a POSIX shell, Python 3.8+ and Codex.
 
 ```powershell
 dot_bridge remote-mcp TARGET --profile NAME
 ```
 
 1. Preview the plan. The helper selects a free local loopback port from 18441. Use `--port PORT` to pin it.
-2. Run the printed `--prepare` command. It creates or reuses a private token for this home, destination and port.
+2. Run the printed `--prepare` command. It creates or reuses a private token for this home, destination and port. It also creates a private certificate authority and server certificate for this target. Prepare renews the one-year certificate before it expires.
 3. Use only the new plan. Each plan has its own transfer directory.
 4. Start its agents-only `serve` command in the first local terminal. Keep that terminal open.
-5. In the second terminal, run the transfer and reverse tunnel commands. Leave the reconnect loop running.
+5. In the second terminal, run the transfer and the TLS relay command. The transfer stages only the public `ca.pem`, the token and the skill. Leave the relay and its SSH reverse forward running.
 6. Run the remote block in the remote shell. Then run `codex exec` there.
 
 SSH checks every 15 seconds and exits after three missed checks or a forwarding failure. Retries back off to 30 seconds. A tailnet SSH name also works with the same loopback forward. Remote setup and the MCP header helper retry briefly. Reconnect MCP after a longer outage.
 
-The tunnel binds loopback at both ends. The remote block verifies the skill digest, gateway challenge, catalog, model and effort.
+The remote port carries only HTTPS. The local relay ends TLS and forwards to the loopback gateway. The forward binds loopback at both ends. Both remote clients use `https://127.0.0.1:PORT` and trust only the public CA of this target. The remote block exports `CODEX_CA_CERTIFICATE` and `SSL_CERT_FILE` for that shell. There is no plaintext or insecure fallback.
+
+Installations from before this change used a plaintext forward. Stop the older forward, then run prepare, transfer and setup again from one new plan.
+
+The remote block verifies TLS, the skill digest, gateway challenge, catalog, model and effort.
 It sets `CODEX_HOME` to a dedicated `$HOME/.dot-bridge-remote-PORT-ID` and installs the skill there.
 It selects `gpt-6.3-astra` at `high` for Codex. The server defaults omitted worker effort to `xhigh`.
 
@@ -1236,8 +1240,8 @@ See `TOOL-57` in [the tooling record](../../TODO/tooling.md) for Windows timings
 - Each spawn accepts up to four assignments. Each MCP session can run up to eight workers.
 - Check `tailbridge_pin` for fallback to the older build and its compatibility helpers.
 - Explicit settings win over translated gateway variables. The child gets selected overrides, profile home and managed instance. Other bridge variables are stripped.
-- `/v1/messages` and a deep health check are not offered.
-- For an SSH client, use the [loopback tunnel](#remote-mcp-over-ssh). For HTTPS, use a TLS proxy before `serve` and allow the forwarded `Host` if necessary.
+- `/v1/messages` and `/v1/messages/count_tokens` are offered. A deep health check is not. `/healthz` is liveness only and `/readyz` makes no network probe.
+- For an SSH client, use the [HTTPS relay over SSH](#remote-mcp-over-ssh). It needs local OpenSSL. For other HTTPS clients, use a TLS proxy before `serve` and allow the forwarded `Host` if necessary.
 
 ---
 
@@ -1700,7 +1704,7 @@ dot_bridge usage
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--by` | `by Store arity 1, default None, choices model, day, month, session, source, route, profile, account, pool, surface` | `Group rows by this key (default: model).` |
+| `--by` | `by Store arity 1, default None, choices model, day, month, session, source, route, profile, account, pool, surface, client` | `Group rows by this key (default: model).` |
 | `--since` | `since Store arity 1, default None` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until` | `until Store arity 1, default None` | `Window end (exclusive; a date includes that whole local day).` |
 | `--source` | `source Store arity 1, default None, choices codex, bridge, claude, all` | `Sources (default: codex rollouts + bridge ledger).` |
@@ -1755,7 +1759,9 @@ dot_bridge analytics
 | --- | --- | --- |
 | `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
 | `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
-| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface` | `group by` |
+| `--client` | `client Store arity 1, default None, choices codex, claude, dot_bridge, unknown` | `Filter by advisory client family.` |
+| `--surface` | `surface Store arity 1, default None` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
+| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface, client` | `group by` |
 | `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
 | `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
 | `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
@@ -1773,7 +1779,9 @@ dot_bridge stats
 | --- | --- | --- |
 | `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
 | `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
-| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface` | `group by` |
+| `--client` | `client Store arity 1, default None, choices codex, claude, dot_bridge, unknown` | `Filter by advisory client family.` |
+| `--surface` | `surface Store arity 1, default None` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
+| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface, client` | `group by` |
 | `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
 | `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
 | `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
@@ -1989,7 +1997,21 @@ dot_bridge env start
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--draft` | `draft StoreTrue arity 0, default False` | `Threadless owned-config draft. Doctor and env gc discard it.` |
+| `--draft` | `draft StoreTrue arity 0, default False` | `Threadless owned-config draft. Stop explicitly with env stop.` |
+| `--proxy` | `proxy StoreTrue arity 0, default False` | `Install guest shell proxy and trusted CA settings.` |
+
+### env preflight
+
+`Check executor readiness without executing.`
+
+```sh
+dot_bridge env preflight --target pc
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None, group 1 optional` | `worker` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc, group 1 optional` | `target` |
 
 ### env stop
 
@@ -2005,7 +2027,7 @@ dot_bridge env stop --worker HANDLE
 
 ### env gc
 
-`Discard all local drafts and retry unfinished cleanup.`
+`Retry unfinished cleanup, preserving running leases.`
 
 ```sh
 dot_bridge env gc
@@ -2261,6 +2283,26 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 ```sh
 dot_bridge cloudenv --help
 ```
+
+### cloudenv pool
+
+`Create permanent owned configurations. No upstream delete operation is known.`
+
+```sh
+dot_bridge cloudenv pool --help
+```
+
+### cloudenv pool add
+
+`Create permanent owned configurations. No upstream delete operation is known.`
+
+```sh
+dot_bridge cloudenv pool add 1
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `selection` | `selection Store/int arity 1, default None, required` | `Number of permanent configurations to add.` |
 
 ### cloudenv show
 
@@ -2876,61 +2918,61 @@ Required inputs are `name`.
 Available with `http/agents +credits +root, http/full +credits +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents +credits, http/full +credits`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents +credits +root +files, http/full +credits +root +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents +credits +files, http/full +credits +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents +root, http/full +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents, http/full`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Inline UTF-8 or binary objects only. Use relative paths.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents +root +files, http/full +root +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","description":"Codex only. Read within --allowed-file-root.","enum":["off","read"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `stdio/agents, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"default":"off","enum":["off","read","write"],"type":"string"},"workspace_root":{"minLength":1,"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 Available with `http/agents +files, http/full +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"description":"Writable /workspace.","type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"prompt":{"minLength":1,"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"minItems":1,"type":"array"},"backend":{"default":"dots","description":"codex requires explicit credit opt-in.","enum":["dots","codex"],"type":"string"},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"minLength":1,"type":"string"},"environment":{"default":"none","enum":["none","managed"],"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"description":"Root paths, UTF-8, base64 or embedded MCP media.","items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"model":{"minLength":1,"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"network":{"description":"Default: proxied. false: disabled (proxy refuses data).","type":"boolean"},"outputs":{"description":"Managed /workspace checkpoints.","items":{"minLength":1,"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"prompt":{"minLength":1,"type":"string"},"request_key":{"minLength":1,"type":"string"},"root_index":{"minimum":0,"type":"integer"},"service_tier":{"minLength":1,"type":"string"},"tailnet":{"description":"Join the operator's tailnet after turn 1.","type":"boolean"},"timeout_s":{"description":"Inherited seconds. Default 240, managed 900.","maximum":1800,"minimum":1,"type":"number"},"workspace":{"description":"Server workspace disabled.","enum":["off"],"type":"string"}},"required":["name"],"type":"object"},"name":"agent_spawn"}
 ```
 
 ### agent_wait
@@ -3576,7 +3618,7 @@ Required inputs are `none`.
 Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start managed compute without a model turn. Use worker on direct calls and env_stop.","inputSchema":{"additionalProperties":false,"properties":{"draft":{"description":"Use a threadless draft. Doctor and env gc discard it.","type":"boolean"}},"required":[],"type":"object"},"name":"env_start"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start managed compute without a model turn. Use worker on direct calls and env_stop.","inputSchema":{"additionalProperties":false,"properties":{"draft":{"description":"Use a threadless draft. Stop it explicitly with env_stop.","type":"boolean"}},"required":[],"type":"object"},"name":"env_start"}
 ```
 
 ### env_status
@@ -3796,7 +3838,27 @@ Replay verifies then drops them. Stop reasons include end_turn, tool_use, max_to
 
 Up to 32 stops of 1024 characters apply across chunks. The cap charges one unit per UTF-8 byte and can stop early.
 
-Tool batches remain whole.
+Tool batches remain whole. Use origin-form paths without fragments. Token counts never start workers.
+
+An attached document stays an attachment after text conversion, including inside tool results. It cannot enter a
+persistent room through worker fallback. Choose the target and files explicitly with room_attachments.
+
+## Retry identity and local titles
+
+Use Idempotency-Key for a retry. Next in priority are a turn ID and a request ID distinct from the conversation.
+The gateway checks the signed-in account before lookup. Changing accounts requires fresh clients.
+
+Keep the same session, input, tools, output limits, stops, thinking and wire format. Independent unkeyed turns stay
+independent. Receipts contain private responses and recovery metadata. Generated image bytes stay out of receipts.
+
+For upstream_unavailable, observe Retry-After. Retry on the same owner. Only after independent confirmation that
+the original turn was never admitted, use the reference from the error with
+`python -m dot_bridge.replay resolve REF --codex-home HOME --confirm-not-admitted`.
+
+For explicit tool-free title requests, the gateway can return a local title from the first user text in JSON or SSE.
+Structured output honors the title and optional description bounds. The access log separates title_generation,
+title_fallback and title_rename. Rename stays unknown when the client owns persistence. A visible title or a
+transport upgrade gives no evidence of free generation.
 
 ## Pool consent and cost
 
@@ -3820,11 +3882,17 @@ Honor Retry-After on 429 or 503. Retry uncertainty on the same member. For pool_
 history within 64 MiB.
 
 Private SQLite affinity stores hashes, bindings, generations, pending intent and health. Membership changes invalidate
-aliases.
+aliases. Completed retry ownership is separate from the current conversation. Replay leaves that pointer unchanged.
+
+A retry lock precedes the conversation lock and the member receipt. The index excludes prompts and generated bytes.
+For generated images, retry can recover only the same active turn on its verified member.
+If the turn cannot be verified, check the original result before retrying pool_uncertain.
 
 Idle routes expire after 24 hours or 30 minutes for environments. Authentication failures quarantine the member.
 
-Optional probe=true spends Dot usage on a sticky low-effort canary. Acceptance lasts 420 seconds.
+After sign-in, an authenticated same-account read can clear quarantine. Restart alone cannot.
+Optional probe=true requires environment-free workers and spends Dot usage on a sticky low-effort canary.
+Acceptance lasts 420 seconds. Shutdown cancels probes.
 
 Failures back off from 15 seconds or 420 after repeated quota, up to 3600 plus 20 percent jitter or longer server
 delays.
@@ -3837,12 +3905,19 @@ A slow first output or overload in the previous 20 minutes can enable one race a
 
 Only fresh isolated tool-free Dot turns without environment, retry or fallback qualify.
 
-An immediately ready same-account spare shares the deadline. First text or summary wins.
+An immediately ready same-account spare shares the deadline. First text, summary or validated generated image wins.
 
 Headers wait for selection. x-dot-bridge-hedged set to 1 marks a race. Disconnect cancels both. Startup retries
 guarded archive receipts.
 
 Use `dot_bridge analytics --group-by surface` or `dot_bridge usage --offline --source bridge --by account`.
+
+Use `dot_bridge stats --group-by client --surface responses` to compare client families on one surface.
+Filter with --client. HTTP analytics accepts client and surface. Client family is advisory and limited to codex,
+claude, dot_bridge or unknown.
+
+Missing account evidence is unknown. A hashed client home joins unique winners
+to local records. Ambiguous overlaps remain separate. Missing loser diagnostics set metadata_incomplete.
 
 The member ledger hashes account, pool, logical request and physical call IDs.
 It records reason, winner and first-event and first-output times.
@@ -3873,7 +3948,10 @@ Replies allow a single fence or label, 256 KiB and depth 40. Local references an
 Remote references and regex assertions fail closed. One correlated punctuation correction may cost another persistent
 message under the same deadline.
 
-It preserves intent and nonce with a separate correction ID and no repeat attachments.
+It preserves intent and nonce with a separate correction ID and no repeat attachments. Keyed requests bind the
+principal, account, target, project, validated uploads and payload. Batch position distinguishes identical calls.
+The private room-replies.json keeps up to 1024 post and ordered reply digests. If proof is missing or mismatched,
+check the room before using a new key after room_send_uncertain. Downloads require identity encoding.
 
 ## Offline wire checks and credential care
 
@@ -3923,9 +4001,25 @@ The full destructive MCP set offers env_start and env_stop. Dispatcher shutdown 
 
 CLI handles survive exit. The --draft option starts a threadless owned configuration without approval or snapshot.
 
-Doctor and `dot_bridge env gc` discard all recorded drafts, including active drafts, and retry pending cleanup.
+Doctor and `dot_bridge env gc` retry pending cleanup and preserve running forks and drafts.
+Stop MCP handles in the same session. Unrecorded upstream drafts cannot be enumerated.
+Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
-They preserve active forks. Unrecorded upstream drafts cannot be enumerated.
+One fork per account and one draft per owned configuration can run across homes. Each slot has its own cooldown.
+Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
+
+The --proxy option on env start and tailnet join setup install a guest shell helper.
+Run `dot_bridge cloudenv pool add 1` only when deliberately adding a permanent configuration.
+No upstream delete operation is known. Contention never adds configurations automatically.
+Draft configurations are named dot-bridge vm-pool N. Provisioning reports tool availability for pip, pytest,
+cmake, node and uv as booleans.
+
+Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.
+Ordinary text never triggers a control action. Workspace execution requires a dynamic tool call.
+
+Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait.
+For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
+teardown_error when cleanup fails.
 
 Request named outputs before release.
 
@@ -4252,6 +4346,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
 | `CLAUDE_CONFIG_DIR` | `hosts, usage_sources` | `Config, skills and usage` | `False` |
 | `CLIENTNAME` | `PS` | `Clean mode session copy as CLIENTNAME` | `False` |
+| `CODEX_CA_CERTIFICATE` | `remote_mcp` | `Remote client public relay CA file` | `False` |
 | `CODEX_ELECTRON_RESOURCES_PATH` | `runtime_env` | `Codex resources discovery` | `False` |
 | `CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE` | `exec_wrapper` | `Wrapper lifetime` | `False` |
 | `CODEX_HOME` | `profiles, wire, cloud_env` | `Profile resolution and home guard` | `False` |
@@ -4376,7 +4471,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `REQUESTS_CA_BUNDLE` | `install.sh` | `Worker CA fallback` | `False` |
 | `RUST_LOG` | `acceptance` | `Inherit or warn` | `False` |
 | `SESSIONNAME` | `PS` | `Clean mode session copy as SESSIONNAME` | `False` |
-| `SSL_CERT_FILE` | `install.sh, rootbox` | `Worker CA file` | `False` |
+| `SSL_CERT_FILE` | `install.sh, rootbox, remote_mcp` | `Worker or remote client CA file` | `False` |
 | `SYSTEMDRIVE` | `PS` | `Clean mode session copy as SystemDrive` | `False` |
 | `SYSTEMROOT` | `workspace_exec, gateway, PS` | `Windows tools and child fallback / Clean mode session copy as SystemRoot` | `False` |
 | `TEMP` | `PS, gateway` | `Temporary path protection and fallback` | `False` |
@@ -4434,6 +4529,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
 | `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
+| `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
 | `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
 | `D/circuit-*.json` | `Setup and client` | `upstream` | `Open circuit expiry` |
@@ -4449,6 +4545,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Structured worker retry hint` |
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
+| `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
@@ -4468,15 +4565,18 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
 | `D/model-aliases.json` | `Setup and client` | `model_aliases` | `Optional alias definitions` |
 | `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Private Dot daily notice` |
-| `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation and probe locks` |
+| `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation, retry and probe locks` |
 | `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals` |
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
 | `D/pricing.json` | `Sessions and reporting` | `pricing` | `Pricing override` |
 | `D/quota-preflight.json` | `Sessions and reporting` | `quota_cache` | `Quota cache` |
 | `D/refresh-last.json` | `Setup and client` | `auth` | `Refresh report` |
+| `D/remote-mcp-{port}-{target-hash}.tls/prepare.lock` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Serialize relay preparation` |
+| `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
-| `D/replay/*` | `Setup and client` | `replay` | `Private Responses receipts and locks` |
+| `D/replay/*` | `Setup and client` | `replay` | `Private account-scoped worker turn receipts and locks` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
+| `D/room-replies.json` | `Sessions and reporting` | `delegate` | `Private keyed post and ordered reply digests` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
 | `D/sessions.lock` | `Sessions and reporting` | `sessions` | `Registry lock` |
@@ -4541,8 +4641,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `P/icons/chatgpt.ico` | `Profile` | `PS` | `Stable shortcut icon` |
 | `P/launch.log` | `Profile` | `PS` | `Over 1 MiB retains last 2000 lines` |
 | `P/state.json` | `Profile` | `PS` | `Last launch data` |
-| `R/.incoming-{nonce}[.installed]/{token,SKILL.md}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote staging and cleanup` |
+| `R/.incoming-{nonce}[.installed]/{token,SKILL.md,ca.pem}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote staging and cleanup` |
 | `R/.install-* and temporary sibling of SKILL.md` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Atomic staging` |
+| `R/ca.pem` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Public trust anchor for the client shell` |
 | `R/catalog.json` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote picker` |
 | `R/config.toml` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote provider and required MCP` |
 | `R/mcp-headers.sh` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Header helper` |
@@ -4597,6 +4698,10 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.cg_profiles.json` | `Profile` | `PS profiles` | `Registry. ConfigPath / --config or CG_PROFILES_CONFIG override` |
 | `~/.claude.json or {explicit config dir}/.claude.json` | `Setup and client` | `hosts` | `Claude Code config. Also probe ~/claude-profiles/*/.claude (hosts:294)` |
 | `~/.config/dot_bridge/control-relay` | `Tailnet` | `tailnet_worker` | `Relay fallback` |
+| `~/.dot-bridge-proxy.sh` | `Workers and cloud` | `env_access` | `Guest shell proxy setup` |
+| `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
+| `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
+| `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 
 ## Failure reference

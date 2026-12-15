@@ -28,10 +28,8 @@ def recover(team, ctx):
     with team.lock:
         candidates = [
             row["name"]
-            for path in team.root.glob("*.json")
-            if len(path.stem) == 64
-            and (row := team._load(path)).get("owner_recovery") == team.recovery_identity
-            and team._absent(row)
+            for row in team._rows()
+            if row.get("owner_recovery") == team.recovery_identity and team._absent(row)
         ]
     for name in candidates:
         try:

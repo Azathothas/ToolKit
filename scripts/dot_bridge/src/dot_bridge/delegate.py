@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
+import hashlib
 import json
 import logging
 import re
@@ -27,7 +28,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -363,6 +364,75 @@ class CorrectionCost:
         return {"input_tokens": sent, "output_tokens": received, "total_tokens": sent + received}
 
 
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+class _ReplyJournal:
+    """Private proof of keyed reply ranges. Access only under the profile's room lock."""
+
+    def __init__(self, folder: Path | None, room_id: str, token: str, parent: RoomTurnResult | None):
+        self.path = folder / "room-replies.json" if folder else None
+        self.key = _digest([room_id, token])
+        self.parent = _digest([parent.request_id, parent.message_id, parent.messages]) if parent else None
+        self.rows = {}
+        if self.path is not None:
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                if data["version"] != 1 or not isinstance(data["rows"], dict):
+                    raise ValueError
+                self.rows = data["rows"]
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                raise RoomSendUncertainError("Cannot verify prior room receipts.") from None
+        self.replaying = self.key in self.rows
+        if parent and self.replaying != parent.replayed:
+            raise RoomSendUncertainError("Unconfirmed room correction lineage.")
+
+    def check(self, message_id: str | None) -> None:
+        # A missing post on the newest REST page is not proof that it was never sent.
+        if message_id is None and not self.replaying:
+            return
+        row = self.rows.get(self.key)
+        if (
+            not message_id
+            or not isinstance(row, dict)
+            or row.get("post") != _digest(message_id)
+            or row.get("parent") != self.parent
+            or type(row.get("count")) is not int
+            or row["count"] <= 0
+        ):
+            raise RoomSendUncertainError("Cannot verify the original room post and its reply.")
+
+    @property
+    def replay_count(self) -> int | None:
+        return self.rows[self.key]["count"] if self.replaying else None
+
+    def save(self, message_id: str, messages: list[dict] | None = None) -> None:
+        from .sessions import _atomic_write_json
+
+        if self.path is None:
+            return
+        row = {
+            "post": _digest(message_id),
+            "parent": self.parent,
+            "count": len(messages or []),
+            "replies": _digest(messages),
+        }
+        if self.replaying:
+            if row != self.rows[self.key]:
+                raise RoomSendUncertainError("The original room reply is incomplete or changed.")
+            return
+        self.rows[self.key] = row
+        while len(self.rows) > 1024:
+            self.rows.pop(next(iter(self.rows)))
+        try:
+            _atomic_write_json(self.path, {"version": 1, "rows": self.rows})
+        except OSError:
+            raise RoomSendUncertainError("Could not save the room reply receipt.") from None
+
+
 def send_room_message(
     backend: DotsBackendClient,
     *,
@@ -374,6 +444,7 @@ def send_room_message(
     room_uploads: RoomUploads | None = None,
     project_id: str | None = None,
     pin_room: bool = False,
+    journal: _ReplyJournal | None = None,
     deadline: float | None = None,
     cancel_event: threading.Event | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -413,8 +484,12 @@ def send_room_message(
         mid = found.get("id") if isinstance(found, dict) else None
         return mid if isinstance(mid, str) and mid.strip() else None
 
-    if keyed and (existing := lookup()):
-        return existing, request_id, True
+    if keyed:
+        existing = lookup()
+        if journal:
+            journal.check(existing)
+        if existing:
+            return existing, request_id, True
 
     # Resolve the whole manifest after admission, before the first transfer.
     # A reconciled retry skips uploading. An uncertain post reuses the exact same IDs.
@@ -545,6 +620,7 @@ def run_room_turn(
                     ),
                 )
 
+            journal = _ReplyJournal(abandoned.folder, room_id, post_token, correcting) if idempotency_key else None
             message_id = None
             try:
                 message_id, request_id, reconciled = send_room_message(
@@ -557,10 +633,13 @@ def run_room_turn(
                     project_id=project_id,
                     room_uploads=room_uploads if correcting is None else None,
                     pin_room=protocol is not None,
+                    journal=journal,
                     deadline=deadline,
                     cancel_event=cancel_event,
                 )
-                if pending is not None:
+                if journal and not journal.replaying:
+                    journal.save(message_id)
+                if pending is not None and not (journal and journal.replaying):
                     abandoned.clear(room_id)
                 if on_sent is not None:
                     on_sent(message_id)
@@ -574,18 +653,24 @@ def run_room_turn(
                     pre_turns=pre_turns,
                     pre_known=pre_known,
                     ignore_turn_hashes=ignore,
+                    replay_count=journal.replay_count if journal else None,
                     deadline=deadline,
                     cancel_event=cancel_event,
                     timing=t,
                     on_progress=on_progress,
                 )
+                if journal and result.complete and result.status == "completed":
+                    journal.save(message_id, result.messages)
+                    result.replayed = journal.replaying
             except RoomSendUncertainError:
-                record_unresolved(message_id or post_token)
+                if not journal or not journal.replaying:
+                    record_unresolved(message_id or post_token)
                 raise
             except Exception as exc:
                 if message_id is None:
                     raise
-                record_unresolved(message_id)
+                if not journal or not journal.replaying:
+                    record_unresolved(message_id)
                 if getattr(exc, "status_code", None) == 504 or isinstance(exc, TimeoutError):
                     return RoomTurnResult(
                         status="timeout",
@@ -598,7 +683,7 @@ def run_room_turn(
                 raise
             result.request_id = request_id
             result.reconciled = reconciled
-            if result.status in ("cancelled", "timeout"):
+            if result.status in ("cancelled", "timeout") and not (journal and journal.replaying):
                 record_unresolved(message_id, result.turn_hash)
             return result
 
@@ -608,22 +693,6 @@ def run_room_turn(
                 return first
             # A stable transport ID for keyed retries. Keep the protocol nonce unchanged.
             correction_id = str(uuid.uuid5(uuid.UUID(token), "room-json-correction"))
-            if first.reconciled and protocol.tools and len(first.messages) > 1:
-                # The REST cursor after a reconciled send includes *both* replies.
-                # Split only at a proven correction post, never by scanning for JSON.
-                prior = backend.find_message_by_request_id(room_id, correction_id)
-                if prior and prior.get("id"):
-                    before = set()
-                    for row in backend.read_all_after(room_id, first.message_id, deadline=deadline):
-                        if row.get("id") == prior["id"]:
-                            break
-                        if row.get("id"):
-                            before.add(row["id"])
-                    else:
-                        raise BridgeError("Unconfirmed room correction.", code="invalid_tool_call")
-                    first = replace(first, messages=[m for m in first.messages if m.get("id") in before])
-                    if not first.messages:
-                        raise BridgeError("Missing initial room reply.", code="invalid_tool_call")
             calls = correction_candidate(first.text, protocol)
             if calls is None:
                 return first

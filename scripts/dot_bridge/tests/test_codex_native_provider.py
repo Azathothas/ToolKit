@@ -39,6 +39,7 @@ def _make_fake_dispatcher(codex_home: Path, *, wham_models: list[dict[str, Any]]
     )
     bundle = MagicMock()
     bundle.backend = MagicMock()
+    bundle.backend.auth.read.return_value.account_id = "native-provider-fixture"
     if wham_models is None:
         wham_models = [
             {

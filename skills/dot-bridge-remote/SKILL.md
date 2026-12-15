@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=effdf2ceae1c52204eaa6ea88667cf1321b66a1f436835cafa6698993b6f1ed4 -->
+<!-- bridge-sha256: PinnedSha256=0f2e038a4bc2968916b781c900e76d5348f7801ee4d08b70183802311ddd8f54 -->
 
 # dot-bridge-remote
 
@@ -34,6 +34,10 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+
+Use a trusted host with Python and OpenSSL 1.1.1 or later. Rebuild older forwards for HTTPS.
+Set CODEX_CA_CERTIFICATE and SSL_CERT_FILE in the remote client shell to the staged public CA.
+Keep private keys on the operator PC. Renew before the one-year certificate expires.
 
 Run the setup block on the remote host. Compare the printed bundle digest and probe the authenticated endpoint.
 The server stamp covers the protocol. Repeat the transfer to check current remote bytes.

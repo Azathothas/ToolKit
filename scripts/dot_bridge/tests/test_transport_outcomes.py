@@ -134,6 +134,9 @@ def test_http_terminal_status(monkeypatch, route, stream, source, status, code):
     config = http.HttpGatewayConfig(allow_unauthenticated_loopback=True, sse_keepalive_seconds=0)
     handler = http.create_http_server(dispatcher, config)
     h = object.__new__(handler)
+    h.server = Mock()
+    h._artifact_account = None
+    bundle.backend.auth.read.return_value.account_id = "transport-fixture"
     h.headers, h._req_id_cached, h._last_body_bytes = {}, None, 0
     body = {"messages": [{"role": "user", "content": "hello"}], "input": "hello", "stream": stream}
     if source == "project":

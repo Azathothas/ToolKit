@@ -416,8 +416,9 @@ def test_http_workspace_requires_separate_root_and_rechecks_adoption(tmp_path):
             row = d.team._load(d.team._path("local"))
             row.update(workspace="read", workspace_root=str(tmp_path), owner="0" * 32)
             d.team._save(row)
-        rpc(d, profile, "outside", "agent_adopt", name="local")
-        assert rpc(d, profile, "outside", "agent_send", name="local", message="more")["code"] == "validation_error"
+        # Transport ownership must be checked before looking at private workspace settings.
+        assert rpc(d, profile, "outside", "agent_adopt", name="local")["code"] == "not_owner"
+        assert rpc(d, profile, "outside", "agent_send", name="local", message="more")["code"] == "not_owner"
     finally:
         d.close()
 

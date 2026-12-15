@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=78b25deb70837cf151ccedecd729cba88d95cf0a329c70aa074aaa908fd9b273 -->
+<!-- bridge-sha256: PinnedSha256=251cf405732aa5e66612cd6401662c7748a75231ed5a5c5e995d857a8a5fc671 -->
 
 # dot-bridge-cloud
 
@@ -20,7 +20,8 @@ Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route and wait for the first turn. Check `inputs_ready` before direct file access.
 
-One managed slot serves each account. A single worker can keep its container for follow-ups.
+Each account can run one managed fork and one draft per owned configuration.
+A worker can keep its container for follow-ups.
 A completed batch assignment releases its container. An idle worker can yield to queued work.
 
 Keep-alive traffic cannot reserve a slot. Session expiry, stream heartbeats and container cleanup are separate.
@@ -56,13 +57,15 @@ If leave is unverified, check the node separately before retrying. Review the re
 
 ## Compute without model calls
 
+Use `dot_bridge env preflight --target pc` to check readiness without executing anything.
 Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket from Dot models.
+
 Substitute the returned worker for HANDLE. Verify running state before exec.
 For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
 Always finish with `dot_bridge env stop --worker HANDLE` and check for deletion.
 
 Only the full destructive set exposes env_start and env_stop.
-Doctor and env gc retire every recorded draft, even an active draft.
+Doctor and env gc retry pending cleanup and preserve running forks and drafts.
 Export named outputs before release and check the SHA-256 digest. Restore via files.
 
 ## Command reference
@@ -115,7 +118,21 @@ dot_bridge env start
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--draft` | `draft StoreTrue arity 0, default False` | `Threadless owned-config draft. Doctor and env gc discard it.` |
+| `--draft` | `draft StoreTrue arity 0, default False` | `Threadless owned-config draft. Stop explicitly with env stop.` |
+| `--proxy` | `proxy StoreTrue arity 0, default False` | `Install guest shell proxy and trusted CA settings.` |
+
+### env preflight
+
+`Check executor readiness without executing.`
+
+```sh
+dot_bridge env preflight --target pc
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--worker` | `worker Store arity 1, default None, group 1 optional` | `worker` |
+| `--target` | `target Store arity 1, default None, choices dot-workspace, pc, group 1 optional` | `target` |
 
 ### env stop
 
@@ -131,7 +148,7 @@ dot_bridge env stop --worker HANDLE
 
 ### env gc
 
-`Discard all local drafts and retry unfinished cleanup.`
+`Retry unfinished cleanup, preserving running leases.`
 
 ```sh
 dot_bridge env gc
@@ -387,6 +404,26 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 ```sh
 dot_bridge cloudenv --help
 ```
+
+### cloudenv pool
+
+`Create permanent owned configurations. No upstream delete operation is known.`
+
+```sh
+dot_bridge cloudenv pool --help
+```
+
+### cloudenv pool add
+
+`Create permanent owned configurations. No upstream delete operation is known.`
+
+```sh
+dot_bridge cloudenv pool add 1
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `selection` | `selection Store/int arity 1, default None, required` | `Number of permanent configurations to add.` |
 
 ### cloudenv show
 

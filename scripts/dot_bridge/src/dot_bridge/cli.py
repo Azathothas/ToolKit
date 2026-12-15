@@ -22,7 +22,7 @@ from typing import Any
 
 from . import __version__, wire
 from .acp import AcpAdapter, run_acp_stdio
-from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models
+from .analytics import AnalyticsLedger, QuotaInspector, client_context, discover_unified_models
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
 from .auth import AuthManager, load_auth_file
 from .backend import DotsBackendClient, dot_display_label
@@ -279,8 +279,24 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_an.add_argument("--since", help="Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.")
     p_an.add_argument("--project", help="Filter telemetry to one project_id.")
     p_an.add_argument(
+        "--client", choices=("codex", "claude", "dot_bridge", "unknown"), help="Filter by advisory client family."
+    )
+    p_an.add_argument("--surface", help="Filter by ledger surface, such as responses, messages, mcp or cli.")
+    p_an.add_argument(
         "--group-by",
-        choices=["model", "project", "profile", "plane", "effort", "day", "host", "account", "pool", "surface"],
+        choices=[
+            "model",
+            "project",
+            "profile",
+            "plane",
+            "effort",
+            "day",
+            "host",
+            "account",
+            "pool",
+            "surface",
+            "client",
+        ],
     )
     p_an.add_argument("--history", action="store_true", help="Attach server plan_limit_history.")
     p_an.add_argument("--breakdown", action="store_true", help="Attach server daily token breakdown.")
@@ -538,6 +554,12 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.",
     )
     cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
+    pool_warning = "Create permanent owned configurations. No upstream delete operation is known."
+    ce_pool = cesub.add_parser("pool", parents=[sub_globals], help=pool_warning, description=pool_warning)
+    ce_add = ce_pool.add_subparsers(required=True).add_parser(
+        "add", parents=[sub_globals], help=pool_warning, description=pool_warning
+    )
+    ce_add.add_argument("selection", type=int, metavar="N", help="Number of permanent configurations to add.")
     ce_wait = argparse.ArgumentParser(add_help=False)
     ce_wait.add_argument("--no-wait", action="store_true", help="Return before the new version is ready.")
     ce_wait.add_argument("--timeout", type=float, default=1800.0, help="Seconds to wait for a ready version.")
@@ -1355,10 +1377,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: Any) -> int:
     from .env_access import env_command, open_target
 
-    if args.env_verb in ("start", "stop", "gc"):
+    if args.env_verb in ("start", "stop", "gc", "preflight"):
         result = env_command(args, pctx.codex_home, backend, asb)
         _emit(result, as_json=args.as_json)
-        return int(bool(result.get("pending")))
+        return int(bool(result.get("pending")) or result.get("ready") is False)
 
     access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
     verb = args.env_verb
@@ -1450,6 +1472,7 @@ def _parse_listen_host_port(spec: str) -> tuple[str, int]:
     return host.strip("[]") or "127.0.0.1", int(port_s)
 
 
+@client_context("dot_bridge")
 def main(argv: list[str] | None = None) -> int:
     # Direct argv[0] dispatch when invoked via a `dot_executor` / `dot-executor` symlink or shim.
     if argv is None and Path(sys.argv[0]).stem.lower() in ("dot_executor", "dot-executor"):
@@ -2031,7 +2054,16 @@ def main(argv: list[str] | None = None) -> int:
             if args.table or (not args.as_json and sys.stdout.isatty()):
                 return run_analytics_table(args, pctx.codex_home)
             ledger = AnalyticsLedger(pctx.codex_home)
-            _emit(ledger.summarize(since=args.since, project=args.project, group_by=args.group_by), as_json=True)
+            _emit(
+                ledger.summarize(
+                    since=args.since,
+                    project=args.project,
+                    group_by=args.group_by,
+                    client=args.client,
+                    surface=args.surface,
+                ),
+                as_json=True,
+            )
             return 0
 
         # Standard CLI commands
@@ -2267,6 +2299,8 @@ def main(argv: list[str] | None = None) -> int:
                     since=args.since,
                     project=args.project,
                     group_by=args.group_by,
+                    client=args.client,
+                    surface=args.surface,
                 )
                 from .dot_limits import snapshot as dot_snapshot
 

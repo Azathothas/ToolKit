@@ -20,7 +20,7 @@ repository that needs it. It is worked on by one operator across many hosts and
 shells, so a tool states which hosts it runs on and fails with a message on the
 ones it does not.
 
-⭐ **Two things are published from here, and only two.** The `wsl-toolkit` tool is
+⭐ **Three things are published from here, and only three.** The `wsl-toolkit` tool is
 cut as a GitHub release on a `wsl-toolkit-v*` tag. It carries the native
 executable for two Windows architectures, `text-tool` for four targets, herdr's
 newest stable release built for four targets, `SHA256SUMS`, and one
@@ -29,8 +29,14 @@ development branch is published as a nightly prerelease on a `herdr-nightly-*`
 tag by [`../.github/workflows/herdr-nightly.yml`](../.github/workflows/herdr-nightly.yml).
 [`../tools/windows/wsl-toolkit/README.md`](../tools/windows/wsl-toolkit/README.md)
 is how the compiled half is built.
+The `dot_bridge` Python package (`dot-bridge`, which also ships `cg_profile`) is
+tagged `dot-bridge-v*`, starting with `dot-bridge-v0.1.0`, and installed with
+`uv tool install` from Git at that tag. Its GitHub release is never marked
+Latest, and the tag starts no release workflow.
+[`../scripts/dot_bridge/README.md`](../scripts/dot_bridge/README.md) is how it
+is installed.
 
-⛔ **Nothing else is.** No image, no package, no third release train. BSD container
+⛔ **Nothing else is.** No image, no other package, no fourth release train. BSD container
 images are built by `pkgforge-dev/docker-bsd`.
 
 ⭐ **What makes this different from an ordinary project is one thing.** A file

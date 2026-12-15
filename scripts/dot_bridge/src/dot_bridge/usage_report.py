@@ -16,6 +16,7 @@ import datetime as dt
 import json
 import re
 import sys
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -27,6 +28,7 @@ from .analytics import (
     _aggregate_bucket,
     _parse_since_ts,
     _parse_window_entry,
+    client_scope,
     failure_summary,
     quota_fields,
 )
@@ -260,6 +262,7 @@ class _AttemptUsage(UsageRecord):
     account: str = ""
     pool: str = ""
     surface: str = ""
+    client: str = ""
 
     def to_dict(self):
         return {key: getattr(self, key) for key in (*UsageRecord.__slots__, *ATTEMPT_GROUPS)}
@@ -278,7 +281,7 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]]):
             continue
         if row.get("winner") is False:
             rec = replace(rec, requests=0, response_key="")
-        yield _AttemptUsage(**rec.to_dict(), **{key: row.get(key) or "" for key in ATTEMPT_GROUPS})
+        yield _AttemptUsage(**rec.to_dict(), **{key: row.get(key) or "" for key in ATTEMPT_GROUPS}), row
 
 
 def group_key(rec: UsageRecord, by: str, tz: dt.tzinfo) -> tuple[str, str]:
@@ -641,7 +644,9 @@ def collect(
             seen.add(key)
             homes.append(CodexHome(prof.name, prof.codex_home))
 
-    rollouts: dict[tuple[str, str], int] = {}
+    rollouts: dict[tuple[str, str], list[int]] = {}
+    origins = {home.profile: client_scope(home.codex_home) for home in homes}
+    profile_counts = Counter(home.profile for home in homes)
     rollout_profiles = set()
     if "codex" in sources:
         index = UsageIndex(
@@ -657,44 +662,61 @@ def collect(
         for index_in_report, record in enumerate(records):
             if _in_window(record.ts, since, until):
                 rollout_profiles.add(record.profile)
-            if record.response_key:
-                rollouts[record.profile, record.response_key] = index_in_report
+            if record.response_key and profile_counts[record.profile] == 1:
+                rollouts.setdefault((origins[record.profile], record.response_key), []).append(index_in_report)
 
     if "bridge" in sources:
         dropped = ambiguous = estimated = rows = 0
         scopes = []
         ledger_rows = []
+        attempts = []
+        claims = Counter()
         for home in homes:
             recs, bstats = read_bridge(home.codex_home, home.profile)
             scopes.append({"home": str(home.codex_home), **bstats.scope})
             ledger_rows.extend(row for row in bstats.ledger_rows if _in_window(row.get("ts"), since, until))
-            for rec in _attempt_usage(recs, bstats.ledger_rows):
-                match = rollouts.pop((rec.profile, rec.response_key), None) if rec.profile == home.profile else None
-                if match is not None:
-                    # Price the ledger counters as a unit, retaining rollout attribution.
-                    original = records[match]
-                    records[match] = replace(
-                        rec,
-                        source=original.source,
-                        session_key=original.session_key,
-                        turn_key=original.turn_key,
-                        model=original.model if rec.model == UNKNOWN_MODEL else rec.model,
-                        effort=rec.effort or original.effort,
-                        ctx_tier=original.ctx_tier if rec.ctx_tier is None else rec.ctx_tier,
-                    )
-                    dropped += int(_in_window(rec.ts, since, until))
-                    continue
-                if not _in_window(rec.ts, since, until):
-                    continue
-                if rec.legacy and home.profile in rollout_profiles:
-                    ambiguous += 1
-                records.append(rec)
-                rows += 1
-                estimated += int(rec.estimated)
-        conflicts = sum(scope["conflicting_terminals"] for scope in scopes)
+            for rec, row in _attempt_usage(recs, bstats.ledger_rows):
+                # Legacy unscoped rows can only match their own profile. Never
+                # infer a cross-home owner from the response id alone.
+                scope = row.get("client_scope") or origins[home.profile]
+                key = (scope, rec.response_key)
+                if rec.profile != home.profile or (scope != origins[home.profile] and row.get("winner") is not True):
+                    key = None
+                if key in rollouts:
+                    claims[key] += 1
+                attempts.append((home, rec, key))
+
+        # A second home can also claim a winner. Resolve after seeing all claims.
+        conflicts = {key for key, n in claims.items() if n != 1 or len(rollouts[key]) != 1}
+        for home, rec, key in attempts:
+            if key in rollouts and key not in conflicts:
+                match = rollouts[key][0]
+                # Price the ledger counters as a unit, retaining rollout attribution.
+                original = records[match]
+                records[match] = replace(
+                    rec,
+                    source=original.source,
+                    session_key=original.session_key,
+                    turn_key=original.turn_key,
+                    model=original.model if rec.model == UNKNOWN_MODEL else rec.model,
+                    effort=rec.effort or original.effort,
+                    ctx_tier=original.ctx_tier if rec.ctx_tier is None else rec.ctx_tier,
+                )
+                dropped += int(_in_window(rec.ts, since, until))
+                continue
+            if not _in_window(rec.ts, since, until):
+                continue
+            if rec.legacy and home.profile in rollout_profiles:
+                ambiguous += 1
+            records.append(rec)
+            rows += 1
+            estimated += int(rec.estimated)
         if conflicts:
+            warnings.append(f"Kept {len(conflicts)} ambiguous rollout matches separate.")
+        terminal_conflicts = sum(scope["conflicting_terminals"] for scope in scopes)
+        if terminal_conflicts:
             warnings.append(
-                f"Ledger conflicts: kept the first terminal for each identity, ignored {conflicts} conflicting rows."
+                f"Ledger conflicts: kept first terminal per identity, ignored {terminal_conflicts} conflicting rows."
             )
         winners = sum(scope.get("conflicting_winners", 0) for scope in scopes)
         if winners:
@@ -704,7 +726,7 @@ def collect(
         out_sources["bridge"] = {
             "rows": rows,
             "duplicates_dropped": dropped,
-            "ambiguous_overlap": ambiguous,
+            "ambiguous_overlap": ambiguous + len(conflicts),
             "estimated_rows": estimated,
             "scope": scopes,
             "activity": {k: v for k, v in _aggregate_bucket(ledger_rows).items() if k != "server_notices"},
@@ -1107,7 +1129,13 @@ def run_analytics_table(args: argparse.Namespace, codex_home: Path, *, out: Text
     stream = out or sys.stdout
     ledger = AnalyticsLedger(codex_home)
     scope = {}
-    records = ledger.read_records(since=args.since, project=args.project, scope=scope)
+    records = ledger.read_records(
+        since=args.since,
+        project=args.project,
+        scope=scope,
+        client=getattr(args, "client", None),
+        surface=getattr(args, "surface", None),
+    )
     stream.write(_scope_header(ledger.codex_home, scope) + f" | since {args.since or 'all time'}\n")
     style = Style.for_stream(stream, no_color=bool(getattr(args, "no_color", False)))
     stream.write(render_analytics(records, args.group_by, style) + "\n")

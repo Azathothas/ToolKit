@@ -603,11 +603,13 @@ def test_retry_date_uses_server_clock_and_budget():
     client.asb_url = "https://example.invalid"
     client.timeout = 2
     headers = {"Date": "Sun, 06 Nov 1994 08:49:37 GMT", "Retry-After": "Sun, 06 Nov 1994 08:49:57 GMT"}
-    client._client = Mock()
-    client._client.post.return_value = httpx.Response(503, headers=headers)
-    with pytest.raises(AsbRpcError) as exc:
-        client.unary("ThreadService/ListTurns")
-    assert client._client.post.call_count == 1 and exc.value.retry_after == 20
+    response = httpx.Response(503, headers=headers)
+    send = Mock(return_value=response)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client._client = transport
+        with pytest.raises(AsbRpcError) as exc:
+            client.unary("ThreadService/ListTurns")
+    assert send.call_count == 1 and exc.value.retry_after == 20
     assert _parse_asb_retry_after("Sun, 06 Nov 2095 08:49:57 GMT") == 86400
 
 
@@ -695,11 +697,13 @@ def test_transport_429_with_deadline_never_reposts():
     client.auth = Mock()
     client.asb_url = "https://example.invalid"
     client.timeout = 5
-    client._client = Mock()
-    client._client.post.return_value = httpx.Response(429, json={"code": 4, "message": "session limit reached"})
-    with pytest.raises(AsbRpcError):
-        client.unary("ThreadService/AddUserMessage")
-    assert client._client.post.call_count == 1
+    response = httpx.Response(429, json={"code": 4, "message": "session limit reached"})
+    send = Mock(return_value=response)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client._client = transport
+        with pytest.raises(AsbRpcError):
+            client.unary("ThreadService/AddUserMessage")
+    assert send.call_count == 1
 
 
 def test_quoted_limit_cannot_trigger_managed_retirement(client, managed):
@@ -766,13 +770,13 @@ def test_rpc_refusal_preserves_retry_after_on_http_success(wrapped):
     client.auth = Mock()
     client.asb_url = "https://example.invalid"
     client.timeout = 2
-    client._client = Mock()
     body = {"code": 8, "message": "session limit reached"}
-    client._client.post.return_value = httpx.Response(
-        200, json={"error": body} if wrapped else body, headers={"Retry-After": "600"}
-    )
-    with pytest.raises(CloudEnvBusyError) as exc:
-        client.unary("ThreadService/AddUserMessage")
+    response = httpx.Response(200, json={"error": body} if wrapped else body, headers={"Retry-After": "600"})
+    send = Mock(return_value=response)
+    with httpx.Client(transport=httpx.MockTransport(send)) as transport:
+        client._client = transport
+        with pytest.raises(CloudEnvBusyError) as exc:
+            client.unary("ThreadService/AddUserMessage")
     assert exc.value.retry_after == 600
 
 

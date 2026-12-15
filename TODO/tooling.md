@@ -6625,7 +6625,7 @@ A cold offline upload matched all 705 bytes and the digest. The workers closed a
 ## TOOL-83. Review the integrated bridge twice per scope
 
 **Source** the operator and the integration review plan, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
@@ -6658,6 +6658,24 @@ pwsh -NoProfile -File scripts/common/check-gate.ps1
 Require exit zero and six independent reports. Match each finding to evidence and a disposition.
 Rerun the affected suites and the full gate after repairs. A green gate alone cannot close the review.
 
+---
+
+## Closing
+
+**Closed 2026-12-15T12:32:30Z.** Six independent reviews (two per scope) reported 68 findings, merged into 49 review items.
+With 11 queued additions, triage recorded 60 dispositions: 57 confirmed, two plausible and one rejected.
+Seven packages fixed them, each with a failing test first (`tests/test_r17_p1.py` to `tests/test_r17_p7.py`).
+
+The critical items are fixed. Count and origin-form checks admit no worker without authentication (`G1`).
+Remote MCP uses HTTPS through SSH with a private per-target CA (`R1`). Principal digests scope worker custody (`A01`).
+The first selection pins the account for every send, refresh and WebSocket path (`T1`). An unconfirmed submission
+now reattaches, replays or clears from the turn listing. Ambiguity returns 503 with `Retry-After` and a versioned
+resolve command, never a permanent 409. A scratch gateway completed 25 tool requests across a restart.
+
+```text
+3030 passed, 16 skipped (two full runs, six parallel shards each)
+```
+
 ## TOOL-84. Restore proxy and certificate settings in managed SSH sessions
 
 **Source** the blind VM trial and the SSH proxy finding, 2026-12-15.
@@ -6673,6 +6691,8 @@ An online worker appears offline over SSH. Some clients reject the proxy certifi
 
 The live shell lacked the proxy settings of the initial process. A manual shell change restored HTTPS
 and a remote Git query. Clients with private trust stores still needed the system certificate bundle.
+Round 17 (`M8`) added a private, idempotent proxy helper that join, rejoin and `env start --proxy` install.
+Offline tests cover literal values, a missing CA and startup files. The live SSH proof below remains.
 
 ## Approach
 
@@ -6708,6 +6728,8 @@ The named online environment fails verification. The base image lacks tools that
 
 The keeper trial selected the base image after the named configuration failed. The trial found no
 `pip`, `pytest`, `cmake` or `node`. The content check at `cloud_worker_env.py:908` rejects stale sources.
+Round 17 (`M9`) refuses the base image for an unavailable explicit selection. It reports the source, the
+fallback and the tools present after provisioning, including `uv`. Live update and verification remain.
 
 ## Approach
 

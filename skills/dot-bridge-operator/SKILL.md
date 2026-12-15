@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b10bf3380643d8ae4fa32bdbee45222d45e6bd0ff1cadaf29ade39475250c89f -->
+<!-- bridge-sha256: PinnedSha256=232e98fce7ca299cd072f900b6b4c9c5d09b2e7e7d68822ea1aee8599b4c4d89 -->
 
 # dot-bridge-operator
 
@@ -59,7 +59,7 @@ Pin exact unbound principals. Check x-dot-bridge-profile-failover and Retry-Afte
 Keep the dot_bridge provider. Resend complete history only when requested for migration.
 
 --hedge-first-output can double Dot usage during degradation.
-Check x-dot-bridge-hedged and analytics grouped by account, pool or surface.
+Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
 
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
@@ -437,7 +437,7 @@ dot_bridge usage
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--by` | `by Store arity 1, default None, choices model, day, month, session, source, route, profile, account, pool, surface` | `Group rows by this key (default: model).` |
+| `--by` | `by Store arity 1, default None, choices model, day, month, session, source, route, profile, account, pool, surface, client` | `Group rows by this key (default: model).` |
 | `--since` | `since Store arity 1, default None` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until` | `until Store arity 1, default None` | `Window end (exclusive; a date includes that whole local day).` |
 | `--source` | `source Store arity 1, default None, choices codex, bridge, claude, all` | `Sources (default: codex rollouts + bridge ledger).` |
@@ -492,7 +492,9 @@ dot_bridge analytics
 | --- | --- | --- |
 | `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
 | `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
-| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface` | `group by` |
+| `--client` | `client Store arity 1, default None, choices codex, claude, dot_bridge, unknown` | `Filter by advisory client family.` |
+| `--surface` | `surface Store arity 1, default None` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
+| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface, client` | `group by` |
 | `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
 | `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
 | `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
@@ -510,7 +512,9 @@ dot_bridge stats
 | --- | --- | --- |
 | `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
 | `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
-| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface` | `group by` |
+| `--client` | `client Store arity 1, default None, choices codex, claude, dot_bridge, unknown` | `Filter by advisory client family.` |
+| `--surface` | `surface Store arity 1, default None` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
+| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface, client` | `group by` |
 | `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
 | `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
 | `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
@@ -1608,6 +1612,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
 | `CLAUDE_CONFIG_DIR` | `hosts, usage_sources` | `Config, skills and usage` | `False` |
 | `CLIENTNAME` | `PS` | `Clean mode session copy as CLIENTNAME` | `False` |
+| `CODEX_CA_CERTIFICATE` | `remote_mcp` | `Remote client public relay CA file` | `False` |
 | `CODEX_ELECTRON_RESOURCES_PATH` | `runtime_env` | `Codex resources discovery` | `False` |
 | `CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE` | `exec_wrapper` | `Wrapper lifetime` | `False` |
 | `CODEX_HOME` | `profiles, wire, cloud_env` | `Profile resolution and home guard` | `False` |
@@ -1732,7 +1737,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `REQUESTS_CA_BUNDLE` | `install.sh` | `Worker CA fallback` | `False` |
 | `RUST_LOG` | `acceptance` | `Inherit or warn` | `False` |
 | `SESSIONNAME` | `PS` | `Clean mode session copy as SESSIONNAME` | `False` |
-| `SSL_CERT_FILE` | `install.sh, rootbox` | `Worker CA file` | `False` |
+| `SSL_CERT_FILE` | `install.sh, rootbox, remote_mcp` | `Worker or remote client CA file` | `False` |
 | `SYSTEMDRIVE` | `PS` | `Clean mode session copy as SystemDrive` | `False` |
 | `SYSTEMROOT` | `workspace_exec, gateway, PS` | `Windows tools and child fallback / Clean mode session copy as SystemRoot` | `False` |
 | `TEMP` | `PS, gateway` | `Temporary path protection and fallback` | `False` |
@@ -1790,6 +1795,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
 | `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
+| `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
 | `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
 | `D/circuit-*.json` | `Setup and client` | `upstream` | `Open circuit expiry` |
@@ -1805,6 +1811,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Structured worker retry hint` |
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
+| `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
@@ -1824,15 +1831,18 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
 | `D/model-aliases.json` | `Setup and client` | `model_aliases` | `Optional alias definitions` |
 | `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Private Dot daily notice` |
-| `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation and probe locks` |
+| `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation, retry and probe locks` |
 | `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals` |
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
 | `D/pricing.json` | `Sessions and reporting` | `pricing` | `Pricing override` |
 | `D/quota-preflight.json` | `Sessions and reporting` | `quota_cache` | `Quota cache` |
 | `D/refresh-last.json` | `Setup and client` | `auth` | `Refresh report` |
+| `D/remote-mcp-{port}-{target-hash}.tls/prepare.lock` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Serialize relay preparation` |
+| `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
-| `D/replay/*` | `Setup and client` | `replay` | `Private Responses receipts and locks` |
+| `D/replay/*` | `Setup and client` | `replay` | `Private account-scoped worker turn receipts and locks` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
+| `D/room-replies.json` | `Sessions and reporting` | `delegate` | `Private keyed post and ordered reply digests` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
 | `D/sessions.lock` | `Sessions and reporting` | `sessions` | `Registry lock` |
@@ -1897,8 +1907,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `P/icons/chatgpt.ico` | `Profile` | `PS` | `Stable shortcut icon` |
 | `P/launch.log` | `Profile` | `PS` | `Over 1 MiB retains last 2000 lines` |
 | `P/state.json` | `Profile` | `PS` | `Last launch data` |
-| `R/.incoming-{nonce}[.installed]/{token,SKILL.md}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote staging and cleanup` |
+| `R/.incoming-{nonce}[.installed]/{token,SKILL.md,ca.pem}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote staging and cleanup` |
 | `R/.install-* and temporary sibling of SKILL.md` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Atomic staging` |
+| `R/ca.pem` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Public trust anchor for the client shell` |
 | `R/catalog.json` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote picker` |
 | `R/config.toml` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Remote provider and required MCP` |
 | `R/mcp-headers.sh` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Header helper` |
@@ -1953,6 +1964,10 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.cg_profiles.json` | `Profile` | `PS profiles` | `Registry. ConfigPath / --config or CG_PROFILES_CONFIG override` |
 | `~/.claude.json or {explicit config dir}/.claude.json` | `Setup and client` | `hosts` | `Claude Code config. Also probe ~/claude-profiles/*/.claude (hosts:294)` |
 | `~/.config/dot_bridge/control-relay` | `Tailnet` | `tailnet_worker` | `Relay fallback` |
+| `~/.dot-bridge-proxy.sh` | `Workers and cloud` | `env_access` | `Guest shell proxy setup` |
+| `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
+| `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
+| `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 
 ## Failure reference

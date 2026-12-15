@@ -7,8 +7,8 @@ import hashlib
 import json
 import math
 import re
-import secrets
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 from .errors import BridgeError, ValidationError
@@ -48,9 +48,24 @@ def _unique(pairs):
 
 def _finite(raw: str) -> float:
     value = float(raw)
-    if not math.isfinite(value):
-        raise _invalid()
+    # json.dumps emits the shortest round-tripping spelling. Reject values
+    # whose decimal meaning would change on that wire, including underflow.
+    try:
+        if not math.isfinite(value) or Decimal(raw) != Decimal(str(value)):
+            raise _invalid()
+    except InvalidOperation:
+        raise _invalid() from None
     return value
+
+
+def _number(value):
+    # Even a round-tripping float like 1e23 compares unequal to its exact
+    # decimal integer in Python. Use the wire value for mixed comparisons.
+    if type(value) is int:
+        return value
+    if type(value) is float and math.isfinite(value):
+        return Decimal(str(value))
+    raise _invalid()
 
 
 def _decode(raw: str) -> Any:
@@ -137,7 +152,7 @@ _TYPES = {
 
 def _equal(a, b):
     if type(a) is not type(b):
-        return type(a) in (int, float) and type(b) in (int, float) and a == b
+        return type(a) in (int, float) and type(b) in (int, float) and _number(a) == _number(b)
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(_equal(a[k], b[k]) for k in a)
     if isinstance(a, list):
@@ -197,9 +212,13 @@ def _matches(arguments: dict, root: dict) -> bool:
         if "not" in schema and child(value, schema["not"]):
             return False
         if type(value) in (float, int):
-            return schema.get("minimum", -math.inf) <= value <= schema.get("maximum", math.inf) and schema.get(
-                "exclusiveMinimum", -math.inf
-            ) < value < schema.get("exclusiveMaximum", math.inf)
+            number = _number(value)
+            return (
+                ("minimum" not in schema or number >= _number(schema["minimum"]))
+                and ("maximum" not in schema or number <= _number(schema["maximum"]))
+                and ("exclusiveMinimum" not in schema or number > _number(schema["exclusiveMinimum"]))
+                and ("exclusiveMaximum" not in schema or number < _number(schema["exclusiveMaximum"]))
+            )
         if isinstance(value, (str, list, dict)):
             unit = {str: "Length", list: "Items", dict: "Properties"}[type(value)]
             if not schema.get("min" + unit, 0) <= len(value) <= schema.get("max" + unit, math.inf):
@@ -251,15 +270,16 @@ def _validate(obj, request, tools, parallel):
     return calls
 
 
-def _item(call, tools):
+def _item(call, tools, batch: bytes, position: int):
     tool = tools[call["tool"]]
     custom = tool["type"] == "custom"
+    identity = hashlib.sha256(batch + bytes([position])).hexdigest()
     item = {
         "type": "custom_tool_call" if custom else "function_call",
         "name": tool["name"],
         "status": "completed",
-        "id": ("ctc_" if custom else "fc_") + secrets.token_hex(10),
-        "call_id": "call_" + secrets.token_hex(12),
+        "id": ("ctc_" if custom else "fc_") + identity[:20],
+        "call_id": "call_" + identity[20:44],
     }
     if tool.get("namespace"):
         item["namespace"] = tool["namespace"]
@@ -285,7 +305,10 @@ def parse_calls(text: str, *, request: str, tools: dict, required: bool, paralle
             raise _invalid()
         obj = _decode(_unwrap(text))
         calls = _validate(obj, request, tools, parallel)
-        return [_item(call, tools) for call in calls]
+        # The request nonce is scoped by the gateway and fresh for unkeyed turns.
+        payload = [request, [(tools[c["tool"]]["type"], c) for c in calls]]
+        batch = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).digest()
+        return [_item(call, tools, batch, index) for index, call in enumerate(calls)]
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
         raise _invalid() from None
 

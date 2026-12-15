@@ -12,6 +12,7 @@ SPDX-License-Identifier: 0BSD
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -419,6 +420,20 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
     return {"tools": tools}
 
 
+@dataclass
+class _EnvironmentLease:
+    worker: str
+    manager: Any
+    owner: str
+
+    def close(self):
+        try:
+            self.manager.stop(self.worker, owner=self.owner)
+        except (BridgeError, OSError):
+            # Environments journals unresolved cleanup for doctor / env gc.
+            pass
+
+
 class McpDispatcher:
     """Shared MCP JSON-RPC dispatcher for stdio and Streamable-HTTP transports."""
 
@@ -447,7 +462,8 @@ class McpDispatcher:
             raise ValidationError("Expected max_wait_seconds 1..120 and max_result_chars 1..100000.")
         self.team = None
         self._team_lock = threading.Lock()
-        self._standalone = {}
+        self._standalone: dict[str, _EnvironmentLease] = {}
+        self._stdio_owner = "stdio-" + secrets.token_hex(16)
         self._http_teams: dict[tuple[Path, bool, str], AgentTeam] = {}
         self._http_diagnostics: dict[tuple[Path, bool], AgentTeam] = {}
         self._closed = False
@@ -513,6 +529,14 @@ class McpDispatcher:
                 team = AgentTeam(profile.codex_home, lambda: self._get_clients(profile), **options)
                 team.pool_factory = self.team.pool_factory
                 team.http = True
+                try:
+                    parts = json.loads(ctx.scope)
+                    principal, _ = parts
+                    if not isinstance(principal, str) or not principal or not isinstance(parts, list):
+                        raise ValueError
+                except (ValueError, TypeError):
+                    principal = ctx.scope or team.session
+                team.http_principal = hashlib.sha256(principal.encode()).hexdigest()
                 if inspect_only:
                     self._http_diagnostics[key[:2]] = team
                 else:
@@ -521,6 +545,29 @@ class McpDispatcher:
             team.result_root = self.team.result_root
             return team
 
+    def detach_environments(self, scope, *, ending):
+        """Called under the team map lock after HTTP admission drains."""
+        leases = [lease for lease in self._standalone.values() if lease.owner == scope]
+        if leases and not ending:
+            return None
+        for lease in leases:
+            del self._standalone[lease.worker]
+        return leases
+
+    def _env_owner(self, ctx):
+        if ctx.http_client is None:
+            return self._stdio_owner
+        if not ctx.scope:
+            raise BridgeError("Missing session scope.", code="not_owner")
+        return ctx.scope
+
+    def _owned_lease(self, ctx, worker):
+        with self._team_lock:
+            lease = self._standalone.get(worker)
+            if not lease or lease.owner != self._env_owner(ctx):
+                raise BridgeError("Unknown environment in this session.", code="unknown_id")
+            return lease
+
     def close(self) -> None:
         with self._team_lock:
             self._closed = True
@@ -528,12 +575,8 @@ class McpDispatcher:
             self._http_teams.clear()
             self._http_diagnostics.clear()
             leases, self._standalone = self._standalone, {}
-        for worker, manager in leases.items():
-            try:
-                manager.stop(worker)
-            except (BridgeError, OSError):
-                # A failed stop remains journaled for doctor / env gc.
-                pass
+        for lease in leases.values():
+            lease.close()
         for team in teams:
             team.close()
         if self.team:
@@ -750,7 +793,10 @@ class McpDispatcher:
                 request = admitted or self.admit_tool(req_id, params, scope)
                 try:
                     self._await_turn(request)
-                    with wait_delivery() as delivered:
+                    from .analytics import client_context
+
+                    client = http_client[0] if http_client else getattr(self, "client_name", None)
+                    with client_context(client), wait_delivery() as delivered:
                         result = self._handle_tools_call(
                             request,
                             params,
@@ -2101,11 +2147,34 @@ ENV_CAP_PROP = {"type": "integer", "minimum": 1, "maximum": 8388608, "descriptio
 
 
 def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
-    from .env_access import _agent_row, open_target
+    from .env_access import _HANDLE, open_target
 
     worker = args.get("worker")
-    if worker and not args.get("target"):
-        row = _agent_row(ctx.profile_ctx.codex_home, worker)
+    if worker and not args.get("target") and _HANDLE.fullmatch(worker):
+        dispatcher._owned_lease(ctx, worker)
+    elif worker and not args.get("target"):
+        from .dots_workers import worker_key
+        from .worker_plane import key_hash
+
+        team = dispatcher._agent_team(ctx)
+        with team.lock:
+            path = team._path(worker)
+            if path.exists():
+                row = team._load(path)
+                worker = worker_key(row, row["helpers"][0])
+            else:
+                # Resolve aliases against this principal's generations before
+                # consulting the shared worker registry.
+                prefix = re.fullmatch("[0-9a-f]{8,64}", worker)
+                matches = [
+                    (r, key)
+                    for r in team._rows()
+                    for helper in r["helpers"]
+                    if (key := worker_key(r, helper)) == worker or (prefix and key_hash(key).startswith(worker))
+                ]
+                if len(matches) != 1:
+                    raise team._unknown(worker)
+                row, worker = matches[0]
         if (
             row
             and (row.get("environment") or {}).get("mode") == "managed"
@@ -2130,9 +2199,7 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
                     },
                 )
     bundle = dispatcher._get_clients(ctx.profile_ctx)
-    return open_target(
-        ctx.profile_ctx.codex_home, bundle.backend, bundle.asb, worker=args.get("worker"), target=args.get("target")
-    )
+    return open_target(ctx.profile_ctx.codex_home, bundle.backend, bundle.asb, worker=worker, target=args.get("target"))
 
 
 def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, Any]) -> list[ToolSpec]:
@@ -2193,27 +2260,45 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
         return Environments(ctx.profile_ctx.codex_home, bundle.backend, bundle.asb)
 
     def h_start(args, ctx):
+        from .agents import on_delivery
+
+        owner = dispatcher._env_owner(ctx)
         manager = environments(ctx)
-        result = manager.start(draft=args.get("draft", False), cancel=ctx.cancel_event)
+        result = manager.start(draft=args.get("draft", False), cancel=ctx.cancel_event, owner=owner)
+        worker = result["worker"]
+        lease = _EnvironmentLease(worker, manager, owner)
+
+        def settle(success):
+            if success and not ctx.cancel_event.is_set():
+                return
+            with dispatcher._team_lock:
+                if dispatcher._standalone.get(worker) is not lease:
+                    return
+                del dispatcher._standalone[worker]
+            lease.close()
+
         with dispatcher._team_lock:
             if not dispatcher._closed and not ctx.cancel_event.is_set():
-                dispatcher._standalone[result["worker"]] = manager
+                dispatcher._standalone[worker] = lease
+                on_delivery(settle)
                 return result
-        manager.stop(result["worker"])
+        lease.close()
         raise BridgeError("Environment startup cancelled.", code="cancelled")
 
     def h_stop(args, ctx):
         worker = args["worker"]
-        result = environments(ctx).stop(worker)
+        lease = dispatcher._owned_lease(ctx, worker)
+        result = lease.manager.stop(worker, owner=lease.owner)
         with dispatcher._team_lock:
-            dispatcher._standalone.pop(worker, None)
+            if dispatcher._standalone.get(worker) is lease:
+                del dispatcher._standalone[worker]
         return result
 
     return [
         ToolSpec(
             "env_start",
             "Start managed compute without a model turn. Use worker on direct calls and env_stop.",
-            {"draft": {"type": "boolean", "description": "Use a threadless draft. Doctor and env gc discard it."}},
+            {"draft": {"type": "boolean", "description": "Use a threadless draft. Stop it explicitly with env_stop."}},
             (),
             destructive,
             h_start,

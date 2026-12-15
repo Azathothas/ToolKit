@@ -154,19 +154,69 @@ def _unique(pairs):
     return result
 
 
+def first_user_text(body: dict[str, Any]) -> str:
+    raw = body.get("input")
+    if isinstance(raw, str):
+        return raw.strip()
+    for item in raw if isinstance(raw, list) else ():
+        if isinstance(item, str):
+            return item.strip()
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        value = item.get("content")
+        if isinstance(value, str):
+            return value.strip()
+        if isinstance(value, list):
+            return " ".join(
+                part["text"]
+                for part in value
+                if isinstance(part, dict)
+                and part.get("type") in ("input_text", "text")
+                and isinstance(part.get("text"), str)
+            ).strip()
+        break
+    return ""
+
+
 def title_shortcut(body: dict[str, Any]) -> str | None:
-    """A local answer for a Codex title request; never intercepts a normal conversation."""
     instructions = body.get("instructions") or ""
     if body.get("tools") or not isinstance(instructions, str):
         return None
-    if not str(body.get("model", "")).endswith("-luna") or not instructions.lower().startswith(TITLE_PROMPTS):
+    luna = str(body.get("model", "")).endswith("-luna") and instructions.lower().startswith(TITLE_PROMPTS)
+    if not luna and body.get("turn_trigger") != "thread_title":
         return None
-    raw = body.get("input")
-    last = raw[-1] if isinstance(raw, list) and raw else raw
-    value = last.get("content") if isinstance(last, dict) else last
-    if not isinstance(value, str):
+    text = body.get("text", {})
+    if not isinstance(text, dict):
         return None
-    return " ".join(value.split()[:9])[:80] or "New conversation"
+    fmt = text.get("format")
+    value = " ".join(first_user_text(body).split())
+    if not fmt and luna:
+        return " ".join(value.split()[:9])[:80] or "New conversation"
+    if not isinstance(fmt, dict) or fmt.get("type") != "json_schema":
+        return None
+    schema = fmt.get("schema")
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return None
+    props = schema.get("properties")
+    if not isinstance(props, dict) or "title" not in props or props.keys() - {"title", "description"}:
+        return None
+    result = {}
+    for name, spec in props.items():
+        if (
+            not isinstance(spec, dict)
+            or spec.get("type") != "string"
+            or spec.keys() - {"type", "description", "minLength", "maxLength"}
+        ):
+            return None
+        default = 36 if name == "title" else 100
+        hi = spec.get("maxLength", default)
+        lo = spec.get("minLength", 0)
+        if type(hi) is not int or type(lo) is not int or not 0 <= lo <= hi or hi < 1:
+            return None
+        result[name] = (value or "New conversation")[: min(hi, default)].strip()
+        if len(result[name]) < lo:
+            return None
+    return json.dumps(result, ensure_ascii=False)
 
 
 def extract_call_object(text: str) -> dict[str, Any] | None:

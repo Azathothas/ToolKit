@@ -115,6 +115,8 @@ class NodeAsb(EnvAsb):
         script, args = argv[2], argv[4:]
         self.scripts.append(script)
         ok = {"exit_code": 0, "stdout": "", "stderr": ""}
+        if script == tw.PROXY_INSTALL:
+            return ok
         if script == INSTALL_SCRIPT:
             assert args[0].endswith("/scripts/tailbridge") and len(args[1]) == 64 and args[2].startswith("dot-")
             if self.install_exit:
@@ -311,6 +313,7 @@ def test_join_installs_mints_injects_and_records_hashes_only(rig):
     assert_nothing_identifying(everything_written(rig.home))
     # A healthy node is not joined twice.
     assert rig.workers.join(khash)["status"] == "joined" and len(rig.api.minted) == 1
+    assert rig.asb.scripts.count(tw.PROXY_INSTALL) == 2
 
 
 def test_join_reports_the_probe_reason_as_tailnet_unavailable(rig):

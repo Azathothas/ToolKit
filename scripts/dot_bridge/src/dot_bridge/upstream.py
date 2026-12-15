@@ -7,7 +7,7 @@ import random
 import re
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
@@ -20,22 +20,59 @@ from .fileio import atomic_write_text
 MAX_DIAGNOSIS_BYTES = 128 * 1024
 
 
-def classify_403(response: httpx.Response) -> str:
-    headers = response.headers
+MAX_LINE_BYTES = 16 * 1024 * 1024
+
+
+def require_identity(response):
+    """Check the wire representation before invoking any HTTP decoder."""
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+        response.close()
+        raise BackendError("Unexpected upstream content encoding.")
+
+
+def diagnostic_bytes(response):
+    require_identity(response)
+    cap = MAX_DIAGNOSIS_BYTES + 1
     try:
-        data = response.content
+        return response.content[:cap]
     except httpx.ResponseNotRead:
-        # Attach and room streams may not have a finite body. Keep one extra
-        # byte so a truncated diagnosis cannot be mistaken for complete JSON.
         prefix = bytearray()
         try:
-            for chunk in response.iter_bytes():
-                prefix.extend(chunk[: MAX_DIAGNOSIS_BYTES + 1 - len(prefix)])
-                if len(prefix) > MAX_DIAGNOSIS_BYTES:
+            for chunk in response.iter_raw():
+                prefix.extend(chunk[: cap - len(prefix)])
+                if len(prefix) == cap:
                     break
         finally:
             response.close()
-        data = bytes(prefix)
+        return bytes(prefix)
+
+
+def ndjson_lines(response):
+    require_identity(response)
+    line = bytearray()
+    try:
+        for chunk in response.iter_bytes():
+            start = 0
+            while start < len(chunk):
+                end = chunk.find(b"\n", start)
+                stop = len(chunk) if end < 0 else end
+                if len(line) + stop - start > MAX_LINE_BYTES:
+                    raise BackendError("Upstream event exceeds line limit.")
+                line.extend(chunk[start:stop])
+                if end < 0:
+                    break
+                yield line.decode("utf-8", "replace").removesuffix("\r")
+                line.clear()
+                start = end + 1
+        if line:
+            yield line.decode("utf-8", "replace")
+    finally:
+        response.close()
+
+
+def classify_403(response: httpx.Response) -> str:
+    headers = response.headers
+    data = diagnostic_bytes(response)
     body = data[:8192].decode("utf-8", "replace").lower()
     if "cf-mitigated" in headers or "html" in headers.get("content-type", "").lower():
         return "edge_blocked"
@@ -195,9 +232,29 @@ def backoff(attempt, retry_after=None, *, base=0.25, cap=10.0):
     return max(retry_after or 0.0, min(cap, delay))
 
 
+_operation = ContextVar("retry_operation", default=None)
+
+
+@contextmanager
+def retry_operation():
+    """Hold each lazily encountered circuit through all attempts and backoff."""
+    if _operation.get() is not None:
+        yield
+        return
+    with ExitStack() as stack:
+        marker = _operation.set((stack, set()))
+        token = retry_owner.set(True)
+        try:
+            yield
+        finally:
+            retry_owner.reset(token)
+            _operation.reset(marker)
+
+
 class Circuit:
     def __init__(self):
         self.lock = threading.Lock()
+        self.generation = 0
         self.failures = 0
         self.until = 0.0
 
@@ -210,10 +267,14 @@ class Circuit:
                 error.retry_after = math.ceil(left)
                 raise error
             if self.until:
-                self.until = time.monotonic() + 10  # only one half-open probe
+                self.generation += 1
+                self.until = time.monotonic() + 10  # bounded half-open probe
+            generation = self.generation
+            probe_until = self.until
         fault = False
         try:
-            yield
+            with request_deadline(probe_until) if probe_until else nullcontext():
+                yield
         except Exception as exc:
             status = getattr(exc, "status_code", None)
             fault = (
@@ -227,17 +288,20 @@ class Circuit:
             raise
         finally:
             with self.lock:
-                previous = self.until
-                self.failures = self.failures + 1 if fault else 0
-                self.until = time.monotonic() + 10 if self.failures >= 3 else 0
-                if isinstance(home, Path) and (previous or self.until):
-                    try:
-                        atomic_write_text(
-                            home / ".dot_bridge" / f"circuit-{kind}.json",
-                            json.dumps(time.time() + 10 if self.until else 0),
-                        )
-                    except OSError:
-                        pass
+                if self.generation == generation:
+                    previous = self.until
+                    self.failures = self.failures + 1 if fault else 0
+                    self.until = time.monotonic() + 10 if self.failures >= 3 else 0
+                    if self.until or previous:
+                        self.generation += 1
+                    if isinstance(home, Path) and (previous or self.until):
+                        try:
+                            atomic_write_text(
+                                home / ".dot_bridge" / f"circuit-{kind}.json",
+                                json.dumps(time.time() + 10 if self.until else 0),
+                            )
+                        except OSError:
+                            pass
 
 
 def circuits(home):
@@ -264,6 +328,12 @@ def guarded(kind):
                 group = "room"
             circuit = vars(self).setdefault("_circuit_" + group, Circuit())
             home = getattr(self.auth, "codex_home", None)
+            if operation := _operation.get():
+                stack, entered = operation
+                if circuit not in entered:
+                    stack.enter_context(circuit.call(home, group))
+                    entered.add(circuit)
+                return fn(self, *args, **kwargs)
             with circuit.call(home, group):
                 return fn(self, *args, **kwargs)
 

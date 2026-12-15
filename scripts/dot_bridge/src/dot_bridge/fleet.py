@@ -159,9 +159,15 @@ def event(row, data, now):
         ):
             raise ValueError("Invalid session")
         row["thread"] = thread
+    if row.get("terminal") in ("completed", "failed"):
+        return
+    if kind in ("turn.started", "turn.completed", "turn.failed") or (
+        kind in ("item.started", "item.completed") and isinstance(data.get("item"), dict)
+    ):
+        row["admission"] = row["attempt_admission"] = "accepted"
     if kind == "turn.completed":
         row["terminal"] = "completed"
-    elif kind == "turn.failed" and row.get("terminal") != "error":
+    elif kind == "turn.failed":
         row["terminal"] = "failed"
     elif kind in ("error", "stream.error", "transport.error"):
         row["terminal"] = "error"
@@ -273,7 +279,20 @@ def attempt(folder, row, prompt):
         with tempfile.TemporaryFile(dir=folder) as source:
             source.write(_input(row, prompt))
             source.seek(0)
-            proc = _start(command(row), row["cwd"], folder.parents[2], guard, source)
+            argv = command(row)
+            # A crash across launch cannot prove non-delivery.
+            # A continuation launch cannot undo acceptance of the original brief.
+            row.update(attempt_admission="uncertain", terminal=None)
+            if row["admission"] != "accepted":
+                row["admission"] = "uncertain"
+            _atomic_write_json(folder / "state.json", row)
+            try:
+                proc = _start(argv, row["cwd"], folder.parents[2], guard, source)
+            except OSError:
+                row["attempt_admission"] = "unsent"
+                if row["admission"] != "accepted":
+                    row["admission"] = "unsent"
+                return "launch failed"
         inbox = queue.Queue(maxsize=32)
         reader = threading.Thread(target=_read_events, args=(proc.stdout, inbox, closed), daemon=True)
         reader.start()
@@ -294,11 +313,7 @@ def attempt(folder, row, prompt):
             if code is not None:
                 exited = exited or time.monotonic()
                 if eof or (inbox.empty() and time.monotonic() - exited > 1):
-                    if code:
-                        return "nonzero exit"
-                    if row["terminal"] in ("completed", "failed"):
-                        return row["terminal"]
-                    return "stream error"
+                    return "nonzero exit" if code else "stream error"
             try:
                 item = inbox.get(timeout=0.2)
             except queue.Empty:
@@ -321,7 +336,11 @@ def supervise(folder, *, detached=False):
     state = folder / "state.json"
     with FileLock(folder / "owner.lock", timeout=0):
         row = load(folder)
-        prompt = row.pop("prompt")
+        if row["status"] != "starting":
+            return
+        prompt = row["prompt"]
+        row.update(admission="unsent", terminal=None)
+        row.pop("teardown_error", None)
         outcome = "failed"
         try:
             for retry in range(row["retries"] + 1):
@@ -334,11 +353,24 @@ def supervise(folder, *, detached=False):
                 finally:
                     if reap:
                         _reap_orphans()
-                if (
-                    outcome not in ("nonzero exit", "stream error", "stalled")
-                    or not row.get("thread")
-                    or retry == row["retries"]
-                ):
+                if row["terminal"] in ("completed", "failed"):
+                    if outcome != "stream error":
+                        row["teardown_error"] = outcome
+                    outcome = row["terminal"]
+                    break
+                if outcome == "stopped":
+                    break
+                admission = row.get("attempt_admission", row["admission"])
+                if admission == "uncertain":
+                    outcome = "check_delivery"
+                    break
+                if retry == row["retries"]:
+                    break
+                if admission == "accepted":
+                    if not row.get("thread") or outcome not in ("nonzero exit", "stream error", "stalled"):
+                        break
+                    prompt = NOTE
+                elif outcome != "launch failed":
                     break
                 row.update(status="backoff")
                 record(row, f"{outcome}, retry {retry + 1}")
@@ -346,10 +378,15 @@ def supervise(folder, *, detached=False):
                 deadline = time.monotonic() + min(60, 2 ** (retry + 1))
                 while time.monotonic() < deadline and not (folder / "stop").exists():
                     time.sleep(0.1)
-                prompt = NOTE
         except Exception:
-            outcome = "failed"
+            if row["terminal"] in ("completed", "failed"):
+                outcome = row["terminal"]
+                row["teardown_error"] = "supervisor error"
+            else:
+                outcome = "check_delivery" if row.get("attempt_admission") == "uncertain" else "failed"
         finally:
+            if outcome in ("completed", "failed") and row["terminal"] == outcome:
+                row.pop("prompt", None)
             row["status"] = outcome
             record(row, outcome)
             _atomic_write_json(state, row)
@@ -375,11 +412,21 @@ def busy(folder):
 
 def view(folder, row):
     result = {
-        key: row[key] for key in ("name", "status", "last_activity", "report", "attempt", "last_stall") if key in row
+        key: row[key]
+        for key in ("name", "status", "last_activity", "report", "attempt", "last_stall", "admission", "teardown_error")
+        if key in row
     }
     if row["status"] in ACTIVE:
         if not busy(folder) and (row["status"] != "starting" or time.time() - row["last_event"] > 15):
-            result["status"] = "supervisor exited"
+            result["status"] = (
+                row.get("terminal")
+                if row.get("terminal") in ("completed", "failed")
+                else (
+                    "check_delivery"
+                    if row.get("attempt_admission", row.get("admission")) == "uncertain"
+                    else "supervisor exited"
+                )
+            )
         elif reason := stall(row, time.time()):
             result.update(status="stalled", last_stall=reason)
     if row.get("last_event"):
@@ -434,7 +481,6 @@ def stop(folder):
         row = load(folder)
         if row["status"] in ACTIVE:
             row["status"] = "stopped"
-            row.pop("prompt", None)
             _atomic_write_json(folder / "state.json", row)
         return row
 
@@ -450,7 +496,16 @@ def account_home(args):
 def launch(folder, row):
     state = folder / "state.json"
     (folder / "stop").unlink(missing_ok=True)
-    row.update(status="starting", attempt=1, last_activity="starting", last_event=time.time())
+    row.pop("teardown_error", None)
+    row.update(
+        status="starting",
+        admission="unsent",
+        attempt_admission="unsent",
+        terminal=None,
+        attempt=1,
+        last_activity="starting",
+        last_event=time.time(),
+    )
     _atomic_write_json(state, row)
     # Use the same installed package (or checkout) regardless of the caller's cwd.
     bootstrap = (
@@ -478,7 +533,6 @@ def launch(folder, row):
             time.sleep(0.05)
         stop(folder)
     except OSError:
-        row.pop("prompt", None)
         row["status"] = "failed"
         _atomic_write_json(state, row)
     raise ValidationError("Fleet supervisor did not start. Check the CLI and profile.")
@@ -516,7 +570,9 @@ def submit(folder, args, home):
         digest = hashlib.sha256(json.dumps(intent).encode()).hexdigest()
         if (folder / "state.json").exists():
             previous = load(folder)
-            if previous.get("submission") == digest and (busy(folder) or previous["status"] == "completed"):
+            if previous.get("submission") == digest and (
+                busy(folder) or previous.get("admission") != "unsent" or previous["status"] == "completed"
+            ):
                 return previous
         if action == "run":
             if (folder / "state.json").exists():

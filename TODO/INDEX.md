@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 333  open 23  blocked 0  done 310
+total 333  open 22  blocked 0  done 311
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
 | P1 | 5 | 0 | 107 | 112 |
-| P2 | 11 | 0 | 152 | 163 |
+| P2 | 10 | 0 | 153 | 163 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **310** | **333** |
+| **all** | **22** | **0** | **311** | **333** |
 
 ---
 
@@ -158,7 +158,7 @@ total 333  open 23  blocked 0  done 310
 | TOOL-80 | P2 | M | done | Show cloud release state and preserve checkpoints before slot reuse | [`tooling.md`](tooling.md) |
 | TOOL-81 | P2 | M | open | Verify a public bridge release tag from a clean container | [`tooling.md`](tooling.md) |
 | TOOL-82 | P0 | L | done | Report partial batches and guard exports, close and cold uploads (QA2fix) | [`tooling.md`](tooling.md) |
-| TOOL-83 | P2 | L | open | Review the integrated bridge twice per scope | [`tooling.md`](tooling.md) |
+| TOOL-83 | P2 | L | done | Review the integrated bridge twice per scope | [`tooling.md`](tooling.md) |
 | TOOL-84 | P1 | M | open | Restore proxy and certificate settings in managed SSH sessions | [`tooling.md`](tooling.md) |
 | TOOL-85 | P1 | S | open | Refresh and verify the named cloud worker configuration | [`tooling.md`](tooling.md) |
 | TOOL-86 | P2 | L | open | Package the managed VM keeper and verify recovery | [`tooling.md`](tooling.md) |

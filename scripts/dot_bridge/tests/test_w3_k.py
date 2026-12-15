@@ -214,5 +214,5 @@ def test_startup_retries_only_local_hedge_cleanup(server, monkeypatch):
         http_server.hedge, "retry_cleanup", lambda ledger, worker_pool, account: calls.append((worker_pool, account))
     )
     h.start()
-    assert calls == [(h.pools[-1], "default")]
+    assert calls == [(h.pools[-1], http_server.hash_token("one"))]
     h.stop()

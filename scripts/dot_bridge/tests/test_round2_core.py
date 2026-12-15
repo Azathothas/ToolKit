@@ -59,7 +59,8 @@ def test_pinned_teams_and_scoped_control(tmp_path):
             assert rpc(d, pinned, scope, "agent_send", name="job", message="stop")["code"] == "not_owner"
             assert rpc(d, pinned, scope, "agent_close", name="job")["code"] == "not_owner"
         assert rpc(d, pinned, "alpha", "agent_wait", timeout=2)["ready"][0]["name"] == "job"
-        assert rpc(d, pinned, "beta", "agent_wait", names=["job"], timeout=0)["ready"]
+        assert not rpc(d, pinned, "beta", "agent_wait", names=["job"], timeout=0)["ready"]
+        assert rpc(d, pinned, "beta", "agent_result", name="job")["code"] == "not_owner"
         assert rpc(d, pinned, "alpha", "agent_close", name="job")["status"] == "closed"
     finally:
         d.close()
@@ -191,7 +192,8 @@ def test_config_override_requires_owned_current_version(tmp_path, override):
     with pytest.raises(BridgeError) as exc:
         cloud.resolve_offline(asb, tmp_path, environ={cloud.OFFLINE_ENV_OVERRIDE: cfg["id"]})
     assert exc.value.code == "network_isolation_unsupported"
-    assert cloud.resolve(asb, tmp_path, environ={cloud.ENV_OVERRIDE: cfg["id"]}).config_id == cloud.BASE_CONFIG_ID
+    with pytest.raises(cloud.CloudEnvConfigError, match="Required worker configuration"):
+        cloud.resolve(asb, tmp_path, environ={cloud.ENV_OVERRIDE: cfg["id"]})
 
 
 def test_resume_failed_update(tmp_path, monkeypatch):

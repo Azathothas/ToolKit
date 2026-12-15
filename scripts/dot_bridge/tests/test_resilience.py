@@ -71,8 +71,11 @@ def test_stdio_crash(tmp_path):
         server = client(tmp_path, Mock())
         try:
             initialize(server, session)
-            assert call(server, "list")["structuredContent"]["agents"][0]["mine"] is mine
-            if mine:
+            agents = call(server, "list")["structuredContent"]["agents"]
+            if not mine:
+                assert agents == []  # Another stdio session cannot enumerate this worker.
+            else:
+                assert agents[0]["mine"]
                 assert call(server, "result", name="worker")["content"][0]["text"] == "durable"
         finally:
             server.close()
@@ -207,7 +210,7 @@ def test_ambiguous_submission_not_reissued(tmp_path):
     try:
         h.asb.add_user_message = Mock(side_effect=AsbRpcError("lost response", status_code=504))
         assert h.post(PATH, BODY, HEADERS).status_code == 504
-        assert h.post(PATH, BODY, HEADERS).status_code == 409
+        assert h.post(PATH, BODY, HEADERS).status_code == 503
         assert h.asb.add_user_message.call_count == 1
     finally:
         h.stop()
@@ -345,7 +348,7 @@ def test_unconfirmed_tool_reply_never_reissues(tmp_path):
         follow = follow_up(cap["body"], first["output"][-1], "private result")
         h.asb.respond_server_request = Mock(side_effect=AsbRpcError("reset", status_code=504))
         for _ in range(2):
-            assert h.post(PATH, follow, cap["headers"]).status_code == 409
+            assert h.post(PATH, follow, cap["headers"]).status_code == 503
         assert h.asb.respond_server_request.call_count == 1
         assert len(h.asb.added) == 1
     finally:

@@ -189,17 +189,16 @@ def test_a_window_below_the_preamble_plus_headroom_is_refused(tmp_path, dots):
 def test_the_cool_down_learns_from_refusals_and_successes(tmp_path):
     now = [1000.0]
     lock = ContainerLock(tmp_path, clock=lambda: now[0])
-    assert lock.cooldown_left() == 0 and lock.cooldown_estimate() == spec_mod.MANAGED_COOL_DOWN_DEFAULT_S
+    assert lock.cooldown_left() == 0
     lock.note_close()
-    now[0] += 200  # refused 200 s after a close: the estimate moves past it
+    assert lock.cooldown_left() == 0
     wait = lock.note_refused()
-    assert lock.cooldown_estimate() == 260 and wait == 60
-    now[0] += 100  # worked 300 s after the close: no lower than what worked
+    now[0] += wait
+    assert lock.cooldown_left() == 0
+    assert wait < lock.note_refused() <= 600
+    now[0] += 1
     lock.note_provisioned(started_at=now[0])
-    assert lock.cooldown_estimate() == 300 or lock.cooldown_estimate() >= 260
-    lock.note_close()
-    now[0] += 10
-    assert 0 < lock.cooldown_left() <= lock.cooldown_estimate()
+    assert lock.cooldown_left() == 0
 
 
 def test_the_profile_lock_queues_a_second_server_through_cooldown(tmp_path, managed, monkeypatch):
@@ -229,6 +228,7 @@ def test_the_profile_lock_queues_a_second_server_through_cooldown(tmp_path, mana
         assert waiting["retry_after_s"] > 0 and len(managed.asb.forks) == 1
         gate.set()
         wait_ready(first, ["holder"])
+        lock.note_refused()
         closed = tool(first, "close", name="holder")["structuredContent"]
         assert closed["container"] == "stopped" and lock.holder() is None
         cap = tool(second, "capabilities")["structuredContent"]["managed_slot"]

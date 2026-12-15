@@ -173,6 +173,7 @@ class MessagesRequest:
     thinking: bool
     _key: bytes
     _input_tokens: int = 0
+    has_attachments: bool = False
 
     def signature(self, summary: str) -> str:
         return "db1_" + hmac.digest(self._key, summary.encode(), "sha256").hex()
@@ -198,6 +199,8 @@ class _History:
             ]
         if role != "user" or kind not in ("image", "document"):
             raise ValidationError("Unsupported message content or tool result.")
+        # File and content documents may expand to plain text, also inside tool results.
+        self.request.has_attachments = True
         source = _object(block.get("source"))
         if source.get("type") not in ("base64", "file", "url", "text", "content"):
             raise ValidationError("Unsupported image or document source.")

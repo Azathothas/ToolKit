@@ -36,7 +36,15 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect as ws_connect
 
 from . import wire
-from .backend import CHATGPT_ORIGIN, ROOM_HEADERS, ROOM_MESSAGE_FIELDS, DotsBackendClient, dot_display_label
+from .auth import AccountPin
+from .backend import (
+    CHATGPT_ORIGIN,
+    ROOM_HEADERS,
+    ROOM_MESSAGE_FIELDS,
+    DotsBackendClient,
+    RoomSendUncertainError,
+    dot_display_label,
+)
 from .errors import BackendError, BridgeError, ValidationError, redact_text
 from .messages import is_from_dot, normalize_message
 
@@ -532,6 +540,7 @@ class DotsWsClient:
         probe_reply_timeout: float = PROBE_REPLY_TIMEOUT,
     ) -> None:
         self.backend = backend
+        self._pin = backend._pin if isinstance(backend, DotsBackendClient) else AccountPin()
         self._ws_connect = ws_connector or ws_connect
         self.activate_room_live = activate_room_live
         self.clock = clock or time.monotonic
@@ -556,7 +565,8 @@ class DotsWsClient:
     ) -> Iterator[PushEvent]:
         """Connect, subscribe, keep presence alive and yield PushEvents until close, deadline or cancel."""
         ws_url = validate_ws_url(self.backend.get_ws_url())
-        creds = self.backend.auth.read(refresh_if_expired=True)
+        self._pin.check(self.backend.auth.read(refresh_if_expired=False))
+        creds = self._pin.check(self.backend.auth.read(refresh_if_expired=True))
         headers = {
             "Authorization": f"Bearer {creds.access_token}",
             wire.table("backend.headers")["account_id"]: creds.account_id,
@@ -1001,6 +1011,7 @@ class RoomTurnResult:
     reconciled: bool = False
     is_throttled: bool = False
     server_notice: str | None = None
+    replayed: bool = False
 
     @property
     def text(self) -> str:
@@ -1030,17 +1041,24 @@ def collect_dot_replies(
     meta_key, trigger_key = ROOM_MESSAGE_FIELDS["metadata"], ROOM_MESSAGE_FIELDS["turn_trigger"]
     kept: list[dict[str, Any]] = []
     unknown = 0
-    for m in raw_items:
-        if not isinstance(m, dict) or not is_from_dot(m, author_map, dot_name):
+    created = ROOM_MESSAGE_FIELDS["created_at"]
+    for m in sorted((row for row in raw_items if isinstance(row, dict)), key=lambda row: str(row.get(created) or "")):
+        if not is_from_dot(m, author_map, dot_name):
+            if m.get("role") != "system":
+                break
             continue
+        target = m.get("reply_to")
+        if isinstance(target, dict):
+            target = target.get("message_id") or target.get("id")
+        parent = m.get("reply_to_message_id") or target or m.get("reply_root_message_id")
+        if parent and parent != after:
+            break
         meta = m.get(meta_key) if isinstance(m.get(meta_key), dict) else {}
         trigger = meta.get(trigger_key)
         if trigger is not None and trigger not in REPLY_TURN_TRIGGERS:
             note_unknown("turn_trigger", trigger, backend)
             unknown += 1
         kept.append(m)
-    created = ROOM_MESSAGE_FIELDS["created_at"]
-    kept.sort(key=lambda m: str(m.get(created) or ""))
     return kept, unknown
 
 
@@ -1054,6 +1072,7 @@ def wait_for_room_turn(
     pre_turns: frozenset[str],
     pre_known: bool,
     ignore_turn_hashes: frozenset[str] = frozenset(),
+    replay_count: int | None = None,
     deadline: float,
     cancel_event: threading.Event | None = None,
     timing: TurnTiming | None = None,
@@ -1099,6 +1118,10 @@ def wait_for_room_turn(
             dot_name=dot_name,
             deadline=time.monotonic() + remaining,
         )
+        if replay_count is not None:
+            replies = replies[:replay_count]
+            if len(replies) != replay_count:
+                raise RoomSendUncertainError("Missing room reply range.")
         sig = tuple((m.get("id"), m.get(ROOM_MESSAGE_FIELDS["updated_at"])) for m in replies)
         if sig != signature:
             signature = sig
@@ -1109,7 +1132,13 @@ def wait_for_room_turn(
     def finish(
         status: str, *, complete: bool, completion: str | None = None, code: str | None = None
     ) -> RoomTurnResult:
-        snap = watcher.snapshot() if watcher else LiveSnapshot()
+        # A replay belongs to the historical message range. Current live
+        # status may belong to a different request, including a later refusal.
+        snap = watcher.snapshot() if watcher and replay_count is None else LiveSnapshot()
+        if complete:
+            ids = [m.get("id") for m in replies]
+            if not all(isinstance(mid, str) and mid.strip() for mid in ids) or len(set(ids)) != len(ids):
+                raise RoomSendUncertainError("Missing or ambiguous room reply identifiers.")
         result.status = status
         result.complete = complete
         result.completion = completion
@@ -1138,6 +1167,13 @@ def wait_for_room_turn(
             return finish("cancelled", complete=False, code="cancelled")
         if now >= deadline:
             return finish("timeout", complete=False, code="timeout")
+        if replay_count is not None:
+            fetch()
+            if now_fn() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+                # No part of an unverified replay can be returned as partial output.
+                replies.clear()
+                continue
+            return finish("completed", complete=True, completion="quiet_period")
         snap = watcher.snapshot() if watcher else LiveSnapshot()
         if snap.known:
             for th in snap.threads:

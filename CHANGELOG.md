@@ -23,6 +23,11 @@ entry. A superseded one is amended in place with a dated note.
 
 ## 2026-12-15
 
+### 2026-12-15T12:32:30Z Fix the round 17 review findings before the first bridge release
+
+**Record:** `TOOL-83` in [the tooling record](TODO/tooling.md). Six independent reviews gave 60 dispositions. Seven packages fixed the 57 confirmed items, including unauthenticated generation (`G1`), a plaintext remote tunnel (`R1`), cross-caller worker custody (`A01`), account switches during a send (`T1`) and a permanent 409 after an unconfirmed submission. Each fix has a red-first test. The manual covers the HTTPS relay over SSH and the Messages route, and `docs/AGENTS.md` names the `dot-bridge-v*` release train.
+**Deployed:** No deploy. Offline tests and one scratch gateway trial only. Existing remote MCP installations need setup again. The public tag waits for `TOOL-81`.
+
 ### 2026-12-15T10:45:38Z Connect the media routes and refresh the installed references
 
 **Record:** `TOOL-79` in [the tooling record](TODO/tooling.md). Files and Messages use the existing listener guards. The manuals and packaged skills cover the new commands, routes and errors.

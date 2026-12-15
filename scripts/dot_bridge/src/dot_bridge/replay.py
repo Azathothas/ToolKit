@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Durable Responses receipts. File ownership spans admission through terminal publication."""
+"""Durable provider receipts. File ownership spans admission through terminal publication."""
 
 import hashlib
 import json
@@ -16,36 +16,109 @@ from .fileio import atomic_write_text
 TTL = 3600
 
 
-def fingerprint(req, body, headers, principal, plane):
-    if req.wire != "responses" or plane != "worker":
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def request_identity(req, headers):
+    hdr = {k.lower(): v.strip() for k, v in headers.items() if isinstance(v, str)}
+    if key := req.submission_key or hdr.get("idempotency-key"):
+        return "idempotency", key
+    if turn := req.turn_id or hdr.get("x-codex-turn-id") or hdr.get("turn-id"):
+        return "turn", turn
+    for name in ("x-client-request-id", "x-request-id"):
+        client = hdr.get(name)
+        if client and client not in (
+            hdr.get("thread-id"),
+            hdr.get("session-id"),
+            hdr.get("x-claude-code-session-id"),
+            req.conv_id,
+        ):
+            return "request", client
+    return None
+
+
+def payload_digest(req, body, *, messages=None):
+    from .provider_bridge import item_hash
+
+    return _digest(
+        [
+            req.wire,
+            req.model,
+            req.effort,
+            req.context_window,
+            req.environment,
+            req.cloud_alias,
+            req.stream,
+            req.artifacts,
+            req.instructions,
+            req.tools,
+            req.tool_note,
+            req.store,
+            req.service_tier,
+            req.previous_response_id,
+            [item_hash(item) for item in req.items],
+            {k: v for k, v in body.items() if k not in ("metadata", "request_id", "turn_id", "trace_id")},
+            (messages.max_tokens, messages.stops, messages.thinking) if messages else None,
+        ]
+    )
+
+
+def fingerprint(req, body, headers, principal, plane, *, account=None, messages=None):
+    if req.wire not in ("responses", "messages", "chat") or plane != "worker":
         return None
-    thread = headers.get("thread-id")
-    session = headers.get("session-id")
-    client = headers.get("x-client-request-id") or headers.get("x-request-id")
-    turn = req.turn_id or headers.get("x-codex-turn-id") or headers.get("turn-id")
-    # Codex 0.177.4 sends the thread id as x-client-request-id even on new turns.
-    if not (turn or req.submission_key or (client and client not in (thread, session, req.conv_id))):
+    identity = request_identity(req, headers)
+    if not identity:
         return None
-    identity = [
-        principal,
-        plane,
-        thread,
-        session,
-        client,
-        req.conv_id,
-        turn,
-        req.submission_key,
-        req.agent_name,
-        req.lane,
-        req.model,
-        req.effort,
-        req.context_window,
-        req.environment,
-        req.cloud_alias,
-        body.get("prompt_cache_key"),
-        body,
-    ]
-    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    hdr = {k.lower(): v for k, v in headers.items()}
+    return _digest(
+        [
+            principal,
+            account or req.account_scope,
+            plane,
+            hdr.get("thread-id"),
+            hdr.get("session-id"),
+            hdr.get("x-claude-code-session-id"),
+            req.conv_id,
+            req.agent_name,
+            req.lane,
+            identity,
+            payload_digest(req, body, messages=messages),
+        ]
+    )
+
+
+def recent_turns(session):
+    """Newest first. Never mistake an incomplete or foreign page for an empty history."""
+    from .asb import _scope_id
+    from .upstream import request_deadline
+
+    with request_deadline(time.monotonic() + 5):
+        page = session.pool.asb.list_turns(session.thread_id, limit=2, sort_direction="desc")
+    if not isinstance(page, dict):
+        raise BridgeError("Turn history unavailable.", code="upstream_unavailable")
+    data = page.get("data")
+    rows = data.get("values") if isinstance(data, dict) else page.get("turns")
+    if (
+        not isinstance(rows, list)
+        or any(
+            _scope_id("thread", source) not in (None, session.thread_id)
+            or (len(rows) < 2 and (source.get("nextCursor") or source.get("next_cursor")))
+            for source in (page, data)
+            if isinstance(source, dict)
+        )
+        or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("id"), str)
+            or not row["id"]
+            or _scope_id("thread", row) not in (None, session.thread_id)
+            or _scope_id("turn", row) not in (None, row["id"])
+            for row in rows
+        )
+        or len({row["id"] for row in rows}) != len(rows)
+    ):
+        raise BridgeError("Turn history unavailable.", code="upstream_unavailable")
+    return rows
 
 
 class Receipt:
@@ -55,6 +128,7 @@ class Receipt:
         self.events = []
         self.disconnected = False
         self.response_id = None
+        self.before_publish = None
         try:
             self.data = json.loads(path.read_text(encoding="utf8"))
             if not isinstance(self.data, dict) or "state" not in self.data:
@@ -74,7 +148,19 @@ class Receipt:
         self.path.unlink(missing_ok=True)
         self.data = {}
 
+    def unresolved(self):
+        ref = self.path.stem[:12] + "-" + _digest(self.data)[:16]
+        exc = BridgeError(
+            "Submission outcome unknown. Retry shortly. Only after verifying non-admission, run "
+            f"python -m dot_bridge.replay resolve {ref} --codex-home HOME --confirm-not-admitted",
+            code="upstream_unavailable",
+        )
+        exc.retry_after = 2
+        return exc
+
     def publish(self, headers, result=None, *, output_items=None):
+        if self.before_publish:
+            self.before_publish()
         self.save(
             state="complete",
             headers=headers,
@@ -182,3 +268,35 @@ class WorkerQueue:
             with self.changed:
                 self.waiting.remove(ticket)
                 self.changed.notify_all()
+
+
+def resolve(home, ref):
+    """Operator has verified the absence of a mutation. Compare again under the claim lock."""
+    import re
+
+    if not re.fullmatch("[a-f0-9]{12}-[a-f0-9]{16}", ref):
+        raise ValueError("Invalid receipt reference.")
+    prefix, version = ref.split("-")
+    matches = list((home / ".dot_bridge" / "replay").glob(prefix + "*.json"))
+    if len(matches) == 1:
+        with claim(home, matches[0].stem) as receipt:
+            if receipt.data.get("state") == "submitting" and _digest(receipt.data)[:16] == version:
+                receipt.rejected()
+                return
+    raise ValueError("Missing, ambiguous or changed submission. Nothing cleared.")
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="Clear one independently verified unadmitted submission.")
+    parser.add_argument("action", choices=["resolve"])
+    parser.add_argument("ref")
+    parser.add_argument("--codex-home", type=Path, required=True)
+    parser.add_argument("--confirm-not-admitted", action="store_true", required=True)
+    args = parser.parse_args()
+    try:
+        resolve(args.codex_home, args.ref)
+    except ValueError as error:
+        parser.error(str(error))

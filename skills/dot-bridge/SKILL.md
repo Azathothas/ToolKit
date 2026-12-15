@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=d59a29812dd25d9af1ea2035dcc765f2f904c13be351d068dde02cb4c3e104c0 -->
+<!-- bridge-sha256: PinnedSha256=d0c52b86bf66e0dbff73ad19c524370702498ac78355831f8362e7ef0d8f6528 -->
 
 # dot-bridge
 
@@ -42,7 +42,7 @@ The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names o
 
 A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. Changes or unverifiable old keys return `request_key_conflict`. Keys survive adoption and expire when close removes the worker. Reusing its name then starts a new `generation_id`.
 
-A worker can pause with a single line `[[NEEDS_INPUT]] Which format?`. Check `ready` for `status=needs_input` and `question`, including each assignment. Answer with `agent_send` to the named worker to keep its context.
+Set `expect_input=true` on agent_spawn or an assignment to request a first-turn question. Ordinary answers remain literal. Check `ready` for `status=needs_input` and `question`, including each assignment. Answer with `agent_send` to the named worker to keep its context.
 
 Use `agent_wait(activity=true)` to wake on new activity. Pass the last `next_cursor` as `cursor` for explicit polling. Keep the same selector. Without a cursor the session tracks delivery. Live events stay in memory, up to 64 per spawn. A host can request progress with `_meta.progressToken`.
 
@@ -182,7 +182,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. Invalid OAuth sett
 | Managed tool output | Server-side: each tool output the worker sees is cut to about 4 KB, and many parallel calls come back as one summary. The preamble tells the worker to read in chunks under 4 KB and never claim unseen text. |
 | Input files | 32 per call; managed: 8 MiB each, 32 MiB in all; images, documents and inline text up to 256 KiB in all |
 | Overhead | About 33842 input tokens per forked worker turn, nearly all inherited from the Dot's worker thread (the bridge adds about 180); about 16512 of them are cached on a first turn and 33792 on a follow-up. 35000 to 60000 on a managed one. Batch small questions into one prompt, and prefer follow-ups on one worker to many fresh workers. |
-| Managed container | One per account, held through a lock file in the profile (`$CODEX_HOME/.dot_bridge/managed-container.json`) across every MCP server process. First turn 50 to 201 s while it provisions; the platform frees the slot 120 to 300 s after a close. Managed assignments queue in order. The server waits for the slot and retries. |
+| Managed container | One fork per account and one draft per owned configuration. Account reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
 | Host timeout | Codex installs `tool_timeout_sec = 300`; Claude Code uses its own MCP tool timeout. Every tool returns well inside both. |
 <!-- agent_spec:end limits -->
 
@@ -275,7 +275,7 @@ Every failure has an `error_code` (refusals also carry `code`). A failed turn's 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `b3cb695e5e7a`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `e4db2b22ceee`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -454,7 +454,7 @@ Check availability for `expected_generation_id, files, interrupt, message, name,
 
 Required inputs are `name`.
 
-Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, files, model, name, network, outputs, prompt, request_key, root_index, service_tier, tailnet, timeout_s, workspace, workspace_root`.
+Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, files, model, name, network, outputs, prompt, request_key, root_index, service_tier, tailnet, timeout_s, workspace, workspace_root`.
 
 ### agent_wait
 

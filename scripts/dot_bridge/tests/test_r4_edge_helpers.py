@@ -174,6 +174,14 @@ def test_remote_install_tunnel_repeat_and_conflict(tmp_path, monkeypatch, capsys
 
     token = "a" * 64
     h = Harness(tmp_path, principals=http_server.parse_token_specs([token]))
+    import ssl
+
+    tls_dir = tmp_path / "tls"
+    remote_mcp._prepare_tls(tls_dir)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tls_dir / "server.pem", tls_dir / "server.key")
+    h.server.socket = context.wrap_socket(h.server.socket, server_side=True)
+
     monkeypatch.setattr(remote_mcp, "_port_free", lambda _: True)
     # The generated program normally runs in its own process.
     monkeypatch.setattr("os.umask", lambda _mask: 0)
@@ -183,7 +191,7 @@ def test_remote_install_tunnel_repeat_and_conflict(tmp_path, monkeypatch, capsys
     def script(home):
         plan = remote_mcp.plan(tmp_path / home, "a@host", h.server.server_port, prepare=False)
         assert token not in json.dumps(plan)
-        assert "SKILL.md" in plan["transfer"] and "ExitOnForwardFailure=yes" in plan["tunnel"]
+        assert "SKILL.md" in plan["transfer"] and "relay.py" in plan["tunnel"]
         source = plan["remote_setup"].split("<<'BRIDGE_SETUP' &&\n")[1].split("\nBRIDGE_SETUP")[0]
         args = ast.literal_eval(ast.parse(source).body[-1].value.args[0])
         stage = ast.literal_eval(ast.parse(source).body[-1].value.args[1])
@@ -192,6 +200,7 @@ def test_remote_install_tunnel_repeat_and_conflict(tmp_path, monkeypatch, capsys
     def stage(directory, name, credential):
         path = directory / name
         path.mkdir(parents=True)
+        (path / "ca.pem").write_bytes((tls_dir / "ca.pem").read_bytes())
         (path / "token").write_text(credential)
         (path / "SKILL.md").write_bytes(SKILL_PATH.read_bytes())
 

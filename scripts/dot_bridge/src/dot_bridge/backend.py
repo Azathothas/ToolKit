@@ -30,8 +30,8 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from . import wire
-from .auth import AuthManager
+from . import upstream, wire
+from .auth import AccountPin, AuthManager
 from .errors import AuthError, BackendError, UsageLimitExceededError, ValidationError
 from .fileio import atomic_replace
 from .messages import normalize_message, visible_messages
@@ -439,6 +439,7 @@ class DotsBackendClient:
         room_prepare: bool | None = None,
     ) -> None:
         self.auth = auth
+        self._pin = AccountPin()
         # Sent on room sends only, as the official client does, and only when explicitly configured.
         raw_cv = (client_version or bridge_env.get("DOT_BRIDGE_OAI_CLIENT_VERSION") or "").strip()
         if raw_cv == "detect":
@@ -494,13 +495,19 @@ class DotsBackendClient:
     def clear_cache(self, prefix: str | None = None) -> None:
         self._cache.invalidate(prefix)
 
+    def _credentials(self, *, refresh: bool):
+        """Use the same verified credential snapshot for both identity headers and authorization."""
+        if refresh:
+            self._pin.check(self.auth.read(refresh_if_expired=False))
+        return self._pin.check(self.auth.read(refresh_if_expired=refresh))
+
     def _headers(
         self,
         *,
         content_type: str | None = None,
         extra: dict[str, str] | None = None,
     ) -> tuple[dict[str, str], str]:
-        creds = self.auth.read(refresh_if_expired=True)
+        creds = self._credentials(refresh=True)
         headers: dict[str, str] = {
             "Authorization": f"Bearer {creds.access_token}",
             wire.table("backend.headers")["account_id"]: creds.account_id,
@@ -517,6 +524,13 @@ class DotsBackendClient:
         if tz_name:
             headers["x-openai-client-time-zone"] = tz_name
         if extra:
+            protected = {
+                "authorization",
+                wire.table("backend.headers")["account_id"].lower(),
+                ROOM_HEADERS["expected_account"].lower(),
+            }
+            if any(key.lower() in protected for key in extra):
+                raise ValidationError("Cannot override account headers.")
             headers.update(extra)
         return headers, creds.access_token
 
@@ -679,6 +693,7 @@ class DotsBackendClient:
         if use_cache:
             hit, cached = self._cache.get("dots:list")
             if hit:
+                self._credentials(refresh=False)
                 return list(cached)
         items: list[dict[str, Any]] = []
         cursor: str | None = None
@@ -778,6 +793,7 @@ class DotsBackendClient:
         if use_cache:
             hit, cached = self._cache.get(cache_key)
             if hit:
+                self._credentials(refresh=False)
                 return dict(cached)
         room = self.request_json("GET", f"/messaging/rooms/{urllib.parse.quote(room_id, safe='')}")
         self._cache.set(cache_key, room)
@@ -930,6 +946,7 @@ class DotsBackendClient:
     def prepare_room(self, room_id: str) -> str | None:
         """Warm the Dot's thread (aeon/prepare) and return the route header to echo; None when unavailable."""
         now = time.monotonic()
+        self._credentials(refresh=False)
         with self._routes_lock:
             cached = self._routes.get(room_id)
             if cached and cached[1] > now:
@@ -960,12 +977,18 @@ class DotsBackendClient:
     def find_message_by_request_id(self, room_id: str, request_id: str) -> dict[str, Any] | None:
         """Return our stored message from the newest page, matched by the echoed request_id."""
         page = self.read_messages_raw(room_id, limit=MAX_PAGE_LIMIT)
-        items = page.get("items") if isinstance(page.get("items"), list) else []
+        items = page.get("items") if isinstance(page, dict) else None
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise RoomSendUncertainError("Cannot verify room message history.")
         field = ROOM_MESSAGE_FIELDS["request_id"]
-        for item in reversed(items):
-            if isinstance(item, dict) and item.get(field) == request_id:
-                return item
-        return None
+        matches = [item for item in items if item.get(field) == request_id]
+        if not matches:
+            return None
+        post = matches[0]
+        mid = post.get(ROOM_MESSAGE_FIELDS["id"])
+        if len(matches) != 1 or not isinstance(mid, str) or not mid.strip() or post.get("deleted_at"):
+            raise RoomSendUncertainError("Missing or ambiguous room message receipt.")
+        return post
 
     def send_message(
         self,
@@ -1274,11 +1297,14 @@ class DotsBackendClient:
         try:
             while True:
                 with request_deadline(budget.deadline):
-                    headers, used_token = self._headers(content_type=None, extra={"Accept": "*/*"})
+                    headers, used_token = self._headers(
+                        content_type=None, extra={"Accept": "*/*", "Accept-Encoding": "identity"}
+                    )
                 try:
                     with self._client.stream(
                         "GET", url, headers=headers, timeout=budget.remaining(), follow_redirects=False
                     ) as resp:
+                        upstream.require_identity(resp)
                         check_status(self.auth, resp)
                         if resp.status_code == 401 and not refreshed:
                             refreshed = True
@@ -1304,6 +1330,7 @@ class DotsBackendClient:
                         if content_type.partition(";")[0].strip().lower() == "application/json":
                             metadata = bytearray()
                             for chunk in resp.iter_bytes(chunk_size=65536):
+                                budget.remaining()
                                 if len(metadata) + len(chunk) > 65536:
                                     raise BackendError("Oversized room file metadata.")
                                 metadata.extend(chunk)
@@ -1319,6 +1346,7 @@ class DotsBackendClient:
                             written = 0
                             with tmp_path.open("wb") as out_f:
                                 for chunk in resp.iter_bytes(chunk_size=65536):
+                                    budget.remaining()
                                     written += len(chunk)
                                     if written > bounded_max:
                                         raise ValidationError(

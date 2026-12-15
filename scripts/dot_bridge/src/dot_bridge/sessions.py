@@ -460,7 +460,8 @@ class ProjectSessionManager:
         }
         if not failover_from or not existing.get("dot_id"):
             session_updates["dot_id"] = str(dot_obj.get("id") or "")
-        session_rec = self.registry.upsert(project_id, session_updates)
+        # A verified replay must not advance or reactivate the project.
+        session_rec = existing if turn and turn.replayed else self.registry.upsert(project_id, session_updates)
         out: dict[str, Any] = {
             "project_id": project_id,
             "plane": "room",
@@ -504,6 +505,7 @@ class ProjectSessionManager:
         room_accounting: RoomAccounting | None = None,
         protocol: Turn | None = None,
         room_uploads: RoomUploads | None = None,
+        idempotency_key: str | None = None,
         resolved_settings: bool = False,
         model_alias: str | None = None,
         timeout: float = DEFAULT_PROJECT_TIMEOUT,
@@ -517,6 +519,12 @@ class ProjectSessionManager:
     ) -> dict[str, Any]:
         """Run one isolated turn inside `project_id`, serialized per-project and parallel across projects."""
         pid = validate_project_id(project_id)
+        room_key = None
+        if idempotency_key is not None:
+            if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key.strip()) <= 256:
+                raise ValidationError("idempotency_key must be 1-256 characters.")
+            # HTTP supplies the principal/account-scoped key. Also isolate direct session callers.
+            room_key = "project:" + hashlib.sha256(json.dumps([pid, idempotency_key]).encode()).hexdigest()
         if room_uploads is not None and (plane != "room" or room_uploads.project_id != pid):
             raise ValidationError("Room uploads require the selected room project without failover.")
         if not prompt or not prompt.strip():
@@ -581,6 +589,7 @@ class ProjectSessionManager:
             if plane == "room":
                 return self._run_room_turn(
                     room_accounting=room_accounting,
+                    idempotency_key=room_key,
                     protocol=protocol,
                     room_uploads=room_uploads,
                     response_id=response_id,
@@ -600,6 +609,7 @@ class ProjectSessionManager:
                     check_dot_tier(effective_tier)
                     return self._run_room_turn(
                         room_accounting=room_accounting,
+                        idempotency_key=room_key,
                         protocol=protocol,
                         response_id=response_id,
                         project_id=pid,
@@ -698,6 +708,7 @@ class ProjectSessionManager:
                     check_dot_tier(effective_tier)
                     return self._run_room_turn(
                         room_accounting=room_accounting,
+                        idempotency_key=room_key,
                         protocol=protocol,
                         response_id=response_id,
                         project_id=pid,

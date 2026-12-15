@@ -31,7 +31,7 @@ from typing import Any
 
 from . import wire
 from .asb import RPC_METHODS
-from .errors import BridgeError, ThreadNotFoundError, ValidationError
+from .errors import AsbRpcError, BridgeError, ValidationError
 from .input_staging import stage_write, staging_step, staging_target
 from .registry import process as bridge_env
 
@@ -310,7 +310,12 @@ class EnvService:
 
     def _write(self, env_id: str, path: str, data: bytes, timeout: float) -> None:
         req = {"environment_id": env_id, "path": path, "data_base64": base64.b64encode(data).decode("ascii")}
-        self.asb.unary(RPC_METHODS["WRITE_FILE"], req, timeout=timeout)
+        try:
+            self.asb.unary(RPC_METHODS["WRITE_FILE"], req, timeout=timeout)
+        except AsbRpcError as exc:
+            if str(exc.rpc_code).upper() in ("7", "PERMISSION_DENIED"):
+                exc.details = {**exc.details, "write_access_lost": True}
+            raise
 
     def read_directory(self, env_id: str, path: str) -> list[dict[str, Any]]:
         res = self.asb.unary(RPC_METHODS["READ_DIRECTORY"], {"environment_id": env_id, "path": path}, timeout=60.0)
@@ -398,19 +403,15 @@ def wait_stopped(
     while True:
         try:
             status = service.status(env_id, timeout=max(0.1, min(5.0, end - clock())))
-            if is_stopped(status):
+            if status.get("phase") == "deleted":
                 return "stopped"
-            if status.get("phase") in ("deleting", "stopping", "snapshotting"):
+            if status.get("phase") in ("deleting", "stopping", "snapshotting", "stopped", "snapshotted"):
                 last = "stopping"
             elif status.get("status") == "connected" or status.get("phase") == "running":
                 last = "still_running"
             else:
                 last = "unverified"
-        except ThreadNotFoundError:
-            return "stopped"
-        except (BridgeError, OSError) as exc:
-            if getattr(exc, "code", None) == "cloud_env_expired":
-                return "stopped"
+        except (BridgeError, OSError):
             last = "unverified"
         if clock() >= end:
             return last

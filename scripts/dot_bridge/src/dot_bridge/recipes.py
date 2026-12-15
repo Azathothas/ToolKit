@@ -130,6 +130,7 @@ OWNERS = {
         "tools": ["env_exec", "env_read", "env_write", "env_status", "env_start", "env_stop"],
         "examples": {
             "env": "env --help",
+            "env preflight": "env preflight --target pc",
             "env start": "env start",
             "env stop": "env stop --worker HANDLE",
             "env gc": "env gc",
@@ -152,6 +153,8 @@ OWNERS = {
             "tailnet scp": "tailnet scp --worker NAME -- input.txt :/workspace/input.txt",
             "cloudenv": "cloudenv --help",
             "cloudenv show": "cloudenv show",
+            "cloudenv pool": "cloudenv pool --help",
+            "cloudenv pool add": "cloudenv pool add 1",
             "cloudenv create": "cloudenv create",
             "cloudenv update": "cloudenv update",
             "cloudenv build": "cloudenv build",
@@ -255,7 +258,8 @@ Use live acceptance only with permission to spend credits. Compare route, fallba
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route and wait for the first turn. Check `inputs_ready` before direct file access.
 
-One managed slot serves each account. A single worker can keep its container for follow-ups.
+Each account can run one managed fork and one draft per owned configuration.
+A worker can keep its container for follow-ups.
 A completed batch assignment releases its container. An idle worker can yield to queued work.
 
 Keep-alive traffic cannot reserve a slot. Session expiry, stream heartbeats and container cleanup are separate.
@@ -309,6 +313,10 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
 
+Use a trusted host with Python and OpenSSL 1.1.1 or later. Rebuild older forwards for HTTPS.
+Set CODEX_CA_CERTIFICATE and SSL_CERT_FILE in the remote client shell to the staged public CA.
+Keep private keys on the operator PC. Renew before the one-year certificate expires.
+
 Run the setup block on the remote host. Compare the printed bundle digest and probe the authenticated endpoint.
 The server stamp covers the protocol. Repeat the transfer to check current remote bytes.
 
@@ -356,7 +364,7 @@ Pin exact unbound principals. Check x-dot-bridge-profile-failover and Retry-Afte
 Keep the dot_bridge provider. Resend complete history only when requested for migration.
 
 --hedge-first-output can double Dot usage during degradation.
-Check x-dot-bridge-hedged and analytics grouped by account, pool or surface.
+Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
 
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
@@ -367,13 +375,15 @@ Expect route echo and billing none. Never register an executable fixture action.
 GUIDES["dot-bridge-cloud"] += """
 ## Compute without model calls
 
+Use `dot_bridge env preflight --target pc` to check readiness without executing anything.
 Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket from Dot models.
+
 Substitute the returned worker for HANDLE. Verify running state before exec.
 For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
 Always finish with `dot_bridge env stop --worker HANDLE` and check for deletion.
 
 Only the full destructive set exposes env_start and env_stop.
-Doctor and env gc retire every recorded draft, even an active draft.
+Doctor and env gc retry pending cleanup and preserve running forks and drafts.
 Export named outputs before release and check the SHA-256 digest. Restore via files.
 """
 

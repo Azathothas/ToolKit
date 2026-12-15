@@ -32,7 +32,7 @@ def test_question_keeps_history_and_cannot_match_incidental_text(tmp_path, monke
     )
     d = server(tmp_path, make_bundle(asb))
     try:
-        tool(d, "spawn", name="docs", prompt="ask")
+        tool(d, "spawn", name="docs", prompt="ask", expect_input=True)
         row = wait_ready(d, ["docs"], include_text=False)[0]
         assert row["status"] == "needs_input" and row["question"] == "Color?"
         assert tool(d, "result", name="docs")["structuredContent"]["question"] == "Color?"
@@ -318,7 +318,13 @@ def test_question_interrupts_wait_all_and_preserves_batch_failure(tmp_path, monk
     asb.script = lambda t, n, p: response(t, n, "[[NEEDS_INPUT]] Color?") if p == "ask" else []
     d = server(tmp_path, make_bundle(asb))
     try:
-        tool(d, "spawn", name="pair", assignments=[dict(name=p, prompt=p) for p in ("ask", "slow")], timeout_s=2)
+        tool(
+            d,
+            "spawn",
+            name="pair",
+            assignments=[dict(name=p, prompt=p, expect_input=p == "ask") for p in ("ask", "slow")],
+            timeout_s=2,
+        )
         page = wait_ready(d, ["pair"], all=True)[0]
         assert page["status"] == "needs_input" and page["question"] == "Color?"
         other = wait_ready(d, ["pair"])[0]
@@ -336,7 +342,7 @@ def test_retry_limit_and_normal_failed_turn(tmp_path, monkeypatch):
 
     def broken(_, data, prompt):
         n.append(prompt)
-        data["thread"] = "fixture"
+        data.update(thread="fixture", admission="accepted")
         return "nonzero exit"
 
     monkeypatch.setattr(fleet, "attempt", broken)

@@ -393,12 +393,22 @@ def test_snapshot_waits_for_requested_environment(failure):
 )
 def test_managed_status_before_registry_exists(tmp_path, phase, expected):
     d = server(tmp_path, codex_bundle())
-    ctx = SimpleNamespace(profile_ctx=d.profile_ctx)
+    ctx = SimpleNamespace(profile_ctx=d.profile_ctx, http_client=None)
+    transport, principal = d.team._custody()
     handlers = {s.name: s.handler for s in mcp_stdio._env_tool_specs(d, {}, {})}
     try:
         d.team._save(
             {
                 "name": "test",
+                "v": 1,
+                "id": "test",
+                "owner": d.team.session,
+                "owner_transport": transport,
+                "owner_principal": principal,
+                "helpers": ["test"],
+                "created_at": "now",
+                "turn": 1,
+                "turns": [],
                 "environment": {"mode": "managed"},
                 "status": "queued" if phase == "queued" else "running",
                 "phase": phase,

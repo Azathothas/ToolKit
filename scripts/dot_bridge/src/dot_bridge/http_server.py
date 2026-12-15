@@ -43,11 +43,13 @@ import zlib
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
-from . import anthropic, artifacts, desktop_proxy, hedge, pool, replay, room_protocol, wire
+from . import analytics, anthropic, artifacts, desktop_proxy, hedge, pool, replay, room_protocol, wire
 from .agents import wait_delivery
 from .analytics import discover_unified_models, estimate_tokens, quota_fields
 from .arguments import TASK, check, check_dot_tier
@@ -108,7 +110,7 @@ from .responses import ChatEncoder, ResponseHistory, ResponsesEncoder, Turn, out
 from .routes import DISPATCH, TEMPLATES
 from .runtime_env import detect_codex_cli_version
 from .sessions import clamp_timeout, parse_context_window_arg, parse_optional_int, validate_project_id
-from .upstream import circuits, current_deadline
+from .upstream import circuits, current_deadline, request_deadline
 from .worker_plane import WorkerUnavailable, short_hash
 
 log = logging.getLogger(__name__)
@@ -579,9 +581,12 @@ class _ServerState:
                                 return None
                     except (TimeoutError, OSError):
                         return None
+            extra = dispatcher.detach_environments(scope, ending=ending)
+            if extra is None:
+                return None
             for key in teams:
                 del dispatcher._http_teams[key]
-            return list(teams.values())
+            return list(teams.values()) + extra
 
     def _forget_session(self, scope: str) -> None:
         self.mcp_clients.pop(scope, None)
@@ -829,6 +834,9 @@ class _ServerState:
             "tool_calls",
             "agent_name",
             "request_kind",
+            "title_generation",
+            "title_fallback",
+            "title_rename",
             "recovery",
             "policy_violation",
             "environment",
@@ -861,6 +869,10 @@ class _ServerState:
                     pass
 
 
+def _send_direct(fn, *args, **kwargs):
+    fn(*args, **kwargs)
+
+
 class _SseWriter:
     """Responses SSE frames with a monotonically increasing sequence_number."""
 
@@ -890,6 +902,19 @@ def month_bounds(ts: float) -> tuple[int, int]:
     return int(start.timestamp()), int(end.timestamp())
 
 
+class _Route(Enum):
+    OTHER = ""
+    MESSAGES = "/v1/messages"
+    COUNT = "/v1/messages/count_tokens"
+    FILES = "/v1/files"
+
+    @classmethod
+    def classify(cls, path):
+        if path.startswith(cls.FILES.value + "/"):
+            return cls.FILES
+        return next((r for r in cls if path == r.value), cls.OTHER)
+
+
 class GatewayServer(ThreadingHTTPServer):
     """Closing the server also closes the worker bridge (spares archived, bindings detached)."""
 
@@ -901,8 +926,54 @@ class GatewayServer(ThreadingHTTPServer):
     _reaper: threading.Thread | None = None
     _next_sweep = 0.0
 
+    def __init__(self, *args, **kwargs):
+        self.closing = threading.Event()
+        self._drain = threading.Condition()
+        self._connections = set()
+        super().__init__(*args, **kwargs)
+
+    def process_request_thread(self, request, client_address):
+        with self._drain:
+            admitted = not self.closing.is_set()
+            if admitted:
+                self._connections.add(request)
+        if not admitted:
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._drain:
+                self._connections.discard(request)
+                self._drain.notify_all()
+
+    def _fence(self):
+        with self._drain:
+            self.closing.set()
+            connections = tuple(self._connections)
+        if self.bridge is not None:
+            self.bridge.begin_shutdown()
+        if self.state and self.state.dot_pool:
+            self.state.dot_pool.close()
+        # Wake body reads, keep-alive clients and blocked writers without holding admission locks.
+        for connection in connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def shutdown(self):
+        self._fence()
+        super().shutdown()
+
+    def check_admission(self):
+        if self.closing.is_set():
+            raise BridgeError("Gateway closing.", code="cancelled")
+
     def service_actions(self) -> None:
         # Run on the accept loop, between requests. Use serve's normal cleanup path.
+        if self.closing.is_set():
+            return
         if self.drain_requested and self.drain_requested():
             raise KeyboardInterrupt
         now = time.monotonic()
@@ -918,10 +989,14 @@ class GatewayServer(ThreadingHTTPServer):
                 self._reaper.start()
 
     def server_close(self) -> None:
+        self._fence()
+        deadline = time.monotonic() + 2
         try:
             super().server_close()
+            with self._drain:
+                self._drain.wait_for(lambda: not self._connections, timeout=max(0, deadline - time.monotonic()))
             if self._reaper:
-                self._reaper.join()
+                self._reaper.join(timeout=max(0, deadline - time.monotonic()))
         finally:
             bridge, self.bridge = self.bridge, None
             try:
@@ -1082,7 +1157,16 @@ def create_http_server(
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         _access_path: str | None = None
+        _route = _Route.OTHER
         _messages: anthropic.MessagesRequest | None = None
+
+        def handle(self) -> None:
+            try:
+                super().handle()
+            except ConnectionError:
+                # The shutdown fence wakes keep-alive reads and writes on purpose.
+                if not self.server.closing.is_set():
+                    raise
 
         def setup(self) -> None:
             self.request.settimeout(state.config.socket_timeout)
@@ -1398,10 +1482,10 @@ def create_http_server(
             return config.principals[0] if hmac.compare_digest(digest, hash_token(current.access_token)) else None
 
         def _messages_path(self):
-            return getattr(self, "path", "").partition("?")[0] in ("/v1/messages", "/v1/messages/count_tokens")
+            return self._route in (_Route.MESSAGES, _Route.COUNT)
 
         def _authenticate(self, *, defer_rate: bool = False) -> TokenPrincipal | None:
-            protected = self._messages_path() or self.path.partition("?")[0].split("/")[:3] == ["", "v1", "files"]
+            protected = self._route != _Route.OTHER
             if not protected and not state.config.principals and state.config.allow_unauthenticated_loopback:
                 principal = TokenPrincipal(principal_id="loopback-anon", token_sha256="", profile=None)
                 return principal if defer_rate or self._rate_allowed(principal) else None
@@ -1572,7 +1656,10 @@ def create_http_server(
             )
 
         def _with_concurrency_guard(self, fn: Any, *, challenge: bool = False) -> None:
-            if not instance or self.path.partition("?")[0] in ("/healthz", "/readyz"):
+            if self.server.closing.is_set():
+                self.close_connection = True
+                return
+            if not instance or self._path in ("/healthz", "/readyz"):
                 self._dispatch_limited(fn, challenge)
                 return
             # Include body reads, cancellation, streaming writes and dispatcher cleanup.
@@ -1587,11 +1674,7 @@ def create_http_server(
             if not slot.acquire(blocking=False):
                 # HTTP already supplies a thread per connection. Reserve one bounded
                 # control slot so active requests can still be cancelled at capacity.
-                if (
-                    self.command == "POST"
-                    and self.path.partition("?")[0] == "/mcp"
-                    and state.cancel_slot.acquire(False)
-                ):
+                if self.command == "POST" and self._path == "/mcp" and state.cancel_slot.acquire(False):
                     try:
                         self._do_post_inner(cancel_only=True)
                     finally:
@@ -1600,7 +1683,9 @@ def create_http_server(
                     self._server_busy()
                 return
             try:
-                fn()
+                product = self.headers.get("User-Agent", "").partition(" ")[0].partition("/")[0]
+                with analytics.client_context(product):
+                    fn()
             finally:
                 slot.release()
 
@@ -1616,10 +1701,17 @@ def create_http_server(
             self._req_id_cached = None
             self._model_alias = None
             self._last_body_bytes = 0
+            self._route = _Route.OTHER
             if not super().parse_request():
                 return False
-            if not self.path.startswith(desktop_proxy.PREFIX):
-                path = self.path.partition("?")[0]
+            # BaseHTTPRequestHandler collapses leading slashes. Validate the original target.
+            target = self.requestline.split()[1]
+            if not target.startswith("/") or target.startswith("//") or "#" in target or target != self.path:
+                self._send_error(400, "Expected an origin-form request target without a fragment.")
+                return False
+            path = self._path = target.partition("?")[0]
+            self._route = _Route.classify(path)
+            if not path.startswith(desktop_proxy.PREFIX):
                 if path in (
                     "/mcp",
                     "/healthz",
@@ -1672,7 +1764,7 @@ def create_http_server(
         def _do_get_inner(self, challenge: bool) -> None:
             if not self._check_security_headers(challenge=challenge):
                 return
-            path = urllib.parse.urlsplit(self.path).path
+            path = self._path
             if path == TEMPLATES["health"]:
                 health: dict[str, Any] = {"status": "ok"}
                 if instance:
@@ -1754,16 +1846,12 @@ def create_http_server(
             principal = self._authenticate()
             if principal is None:
                 return
-            if self.path.startswith("/v1/files/"):
+            if self._route == _Route.FILES:
                 self._handle_files(principal)
                 return
             session = self.headers.get("Mcp-Session-Id")
             scope = json.dumps([principal.principal_id, session])
-            if (
-                self.path.partition("?")[0] != TEMPLATES["_delete_session"]
-                or not session
-                or not state.end_session(scope)
-            ):
+            if self._path != TEMPLATES["_delete_session"] or not session or not state.end_session(scope):
                 self._send_error(404, "Unknown MCP session", err_code="session_not_found")
                 return
             self._send_empty(202)
@@ -1774,8 +1862,8 @@ def create_http_server(
         def _do_post_inner(self, *, cancel_only: bool = False) -> None:
             if not self._check_security_headers():
                 return
-            path = urllib.parse.urlsplit(self.path).path
-            handler = DISPATCH.get(("POST", path))
+            path = self._path
+            handler = DISPATCH.get(("POST", self._route.value if self._messages_path() else path))
             principal = self._authenticate(defer_rate=handler == "_handle_mcp")
             if principal is None:
                 return
@@ -1833,7 +1921,7 @@ def create_http_server(
             return state.files.scope(principal.principal_id, digest)
 
         def _handle_files(self, principal):
-            path = self.path.partition("?")[0]
+            path = self._path
             body = b""
             try:
                 self._check_pool(principal, {})
@@ -1879,7 +1967,7 @@ def create_http_server(
                 if not isinstance(body, dict):
                     raise ValidationError("Expected a Messages object.")
                 self._check_pool(principal, body)
-                count = self.path.partition("?")[0].endswith("/count_tokens")
+                count = self._route == _Route.COUNT
                 request = anthropic.parse_messages(
                     body,
                     self.headers,
@@ -1986,6 +2074,8 @@ def create_http_server(
                 self._write_sse(json.dumps(event, ensure_ascii=True))
 
             try:
+                if self.server.closing.is_set():
+                    return
                 admitted = None
                 if stream:
                     # A client can cancel as soon as it sees the response headers.
@@ -2002,7 +2092,7 @@ def create_http_server(
                         if admitted is not None:
                             state.dispatcher.finish_tool(admitted)
                         raise
-                with wait_delivery() as delivered:
+                with analytics.client_context(client[0]), wait_delivery() as delivered:
                     reply = state.dispatcher.handle_message(
                         body,
                         profile_override=pctx,
@@ -2203,6 +2293,8 @@ def create_http_server(
                     since=query.get("since"),
                     project=query.get("project"),
                     group_by=query.get("group_by"),
+                    client=query.get("client"),
+                    surface=query.get("surface"),
                 )
                 # Strip local server filesystem path from remote HTTP responses.
                 res.pop("ledger_path", None)
@@ -2276,9 +2368,24 @@ def create_http_server(
                 cw_raw = body.get("context_window") if "context_window" in body else body.get("model_context_window")
                 cw_val = parse_context_window_arg(cw_raw, field_name="context_window")
                 timeout_val = clamp_timeout(body.get("timeout"))
+                meta = parse_turn_metadata(self.headers.get("x-codex-turn-metadata"))
+                turn_id = meta.get("turn_id")
+                # REST project turns have no provider transcript. Use the same identity precedence.
+                request = SimpleNamespace(
+                    submission_key=None,
+                    conv_id=meta.get("thread_id"),
+                    turn_id=turn_id.strip() if isinstance(turn_id, str) else None,
+                )
+                identity = replay.request_identity(request, self.headers)
+                key = None
+                if identity:
+                    scope = [principal.principal_id, _account_id(bundle), pid, identity, body]
+                    key = "gw:" + hash_token(json.dumps(scope, sort_keys=True, separators=(",", ":")))
+                self.server.check_admission()
                 res = bundle.sessions.run(
                     pid,
                     str(body["prompt"]),
+                    idempotency_key=key,
                     plane=str(body.get("plane") or "room"),
                     dot=body.get("dot"),
                     model=body.get("model"),
@@ -2311,6 +2418,7 @@ def create_http_server(
                 if mw_val is None or mw_val < 1:
                     raise ValidationError("max_workers must be a positive integer.")
                 timeout_val = clamp_timeout(body.get("timeout"))
+                self.server.check_admission()
                 res = bundle.sessions.fanout(
                     body["tasks"],
                     max_workers=mw_val,
@@ -2356,10 +2464,24 @@ def create_http_server(
                 entry["billing"] = billing_of(entry["route"])
             if entry.get("error_code") == "unsupported_effort":
                 entry.pop("effort", None)
+            if "title_rename" in entry and entry.get("route") != "local":
+                if (
+                    entry.get("error_code") in ("timeout", "request_timeout", "turn_timeout")
+                    or entry.get("status") == 504
+                ):
+                    entry["title_generation"] = "timeout"
+                elif entry.get("outcome") == "completed":
+                    entry["title_generation"] = "completed"
+                elif entry.get("error_code") or entry.get("status", 200) >= 400:
+                    entry["title_generation"] = "failed"
+                else:
+                    entry["title_generation"] = "unknown"
             state.emit_access_log(entry)
 
         def _record_ledger(self, pctx: ProfileContext, bundle: Any, **fields: Any) -> None:
             try:
+                fields.setdefault("client", analytics.current_client())
+                fields.setdefault("client_home", self._client_home)
                 bundle.ledger.record_turn(profile=pctx.name, **fields)
             except Exception as exc:  # noqa: BLE001 - analytics never changes a turn's outcome
                 state.emit_access_log(
@@ -2418,14 +2540,24 @@ def create_http_server(
                 "stream": bool(body.get("stream", False)),
                 "body_bytes": self._last_body_bytes,
             }
-            title = title_shortcut(body) if wire == "responses" else None
             try:
                 if wire == "responses":
                     self._check_pool(principal, body)
                 headers = self._messages.headers if self._messages else self.headers
                 req = parse_request(
-                    body, headers, wire=wire, defaults=state.defaults, title=title, files=self._input_files(principal)
+                    body, headers, wire=wire, defaults=state.defaults, files=self._input_files(principal)
                 )
+                # Resolve developer-supplied additional tools before considering local generation.
+                title = None
+                if wire == "responses" and not req.tools and not req.has_media:
+                    trigger = body.get("turn_trigger", req.meta.get("turn_trigger"))
+                    title = req.title = title_shortcut({**body, "turn_trigger": trigger})
+                    if title is not None or trigger == "thread_title":
+                        log.update(
+                            title_generation="not_attempted", title_fallback="not_attempted", title_rename="unknown"
+                        )
+                if self._messages:
+                    req.has_attachments = self._messages.has_attachments
                 if state.dot_pool:
                     req.files = None
                 if "room_attachments" in body and (
@@ -2435,6 +2567,7 @@ def create_http_server(
                 # parse_request consumes the conventional trailing @cloud. A client may
                 # also append an effort to an already advertised cloud slug.
                 pctx = self._resolve_principal_profile(principal)
+                self._client_home = pctx.codex_home
                 aliases = profile_aliases(pctx.codex_home) if req.model and not req.model.startswith("dot:") else {}
                 row_sets = None
                 if req.model.split("@", 1)[0].endswith((CLOUD_SUFFIX, MAX_SUFFIX)) and title is None:
@@ -2483,6 +2616,7 @@ def create_http_server(
                     self._send_bridge_error(exc)
                     return
             if title is not None:
+                log["title_fallback"] = "completed"
                 self._serve_local_title(req, title, log, started)
                 return
             try:
@@ -2507,18 +2641,37 @@ def create_http_server(
                     self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
                     self._send_bridge_error(exc)
                 return
-            if project_id or plane == "room":
-                self._serve_room(principal, body, req, log, started, project_id=project_id)
-                return
-            key = replay.fingerprint(req, body, self.headers, principal.principal_id, plane)
             try:
-                home = self._resolve_principal_profile(principal).codex_home
-                with replay.claim(home, key) as receipt:
+                self.server.check_admission()
+                bundle = state.dispatcher._get_clients(pctx)
+                req.account_scope = _account_id(bundle)
+                account = hash_token(req.account_scope.strip().casefold())
+                if self._artifact_account not in (None, account):
+                    raise ProfileIsolationError("File account changed before dispatch.")
+                if project_id or plane == "room":
+                    self._serve_room(principal, body, req, log, started, project_id=project_id)
+                    return
+                req.files = state.files.scope(principal.principal_id, account) if principal.token_sha256 else None
+                key = replay.fingerprint(
+                    req,
+                    body,
+                    self.headers,
+                    principal.principal_id,
+                    plane,
+                    account=req.account_scope,
+                    messages=self._messages,
+                )
+                with replay.claim(pctx.codex_home, key) as receipt:
+                    # The claim may have waited for another request to publish.
+                    if receipt and _account_id(bundle) != req.account_scope:
+                        raise ProfileIsolationError("Account changed during retry.")
                     req.receipt = receipt
                     if receipt and receipt.data.get("state") == "complete":
                         receipt.replay(self)
                         return
-                    self._serve_worker(principal, body, req, plane, log, started, row_sets, aliases)
+                    self._serve_worker(
+                        principal, body, req, plane, log, started, row_sets, aliases, pctx, bundle, account
+                    )
             except BridgeError as exc:
                 self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
                 self._send_bridge_error(exc)
@@ -2529,12 +2682,6 @@ def create_http_server(
             deadline = started + config.worker_turn_timeout_s
             refused = []
             window = req.context_window
-            # The same key must never replay a different negotiated wire format or output cap.
-            if req.submission_key or req.turn_id:
-                limits = (self._messages.stops, self._messages.thinking) if self._messages else None
-                req.submission_key = hash_token(
-                    json.dumps([req.submission_key, body, req.artifacts, limits], sort_keys=True)
-                )
 
             def compatible(member, candidate):
                 nonlocal window
@@ -2581,8 +2728,9 @@ def create_http_server(
                 member = attempt.member
                 ctx = member.profile
                 bundle = dispatcher._get_clients(ctx)
-                member.verify_account(_account_id(bundle))
                 request = attempt.request
+                request.account_scope = _account_id(bundle)
+                member.verify_account(request.account_scope)
                 request.context_window = window
                 if attempt.failover:
                     from .provider_bridge import render_transcript
@@ -2600,13 +2748,20 @@ def create_http_server(
                 with ExitStack() as claim:
                     receipt = claim.enter_context(replay.claim(ctx.codex_home, attempt.receipt_key))
                     request.receipt = receipt
+                    member.verify_account(_account_id(bundle))
                     saved = receipt.data
                     response_id = saved.get("response_id") or response_id
                     receipt.response_id = response_id
                     if saved.get("state") == "complete":
                         claims.enter_context(claim.pop_all())
                         return receipt
-                    if (resume or saved) and not (saved.get("state") == "active" and saved.get("turn_id")):
+                    if attempt.completed or (
+                        (resume or saved)
+                        and not (
+                            (saved.get("state") == "active" and saved.get("turn_id"))
+                            or (saved.get("state") == "submitting" and saved.get("key"))
+                        )
+                    ):
                         raise pool.PoolError("pool_uncertain")
                     fields = dict(
                         plane="worker",
@@ -2621,6 +2776,7 @@ def create_http_server(
                     if not saved:
                         self._record_ledger(ctx, bundle, **fields, status="started", winner=True)
                     try:
+                        self.server.check_admission()
                         ex = state.bridge.open(
                             ctx,
                             bundle,
@@ -2631,10 +2787,12 @@ def create_http_server(
                             resume_only=bool(saved),
                         )
                     except BridgeError as exc:
-                        if (
-                            isinstance(exc, pool.AdmissionError)
-                            and exc.submission == "rejected"
-                            and not exc.output_seen
+                        if not saved and (
+                            getattr(exc, "before_dispatch", False)
+                            or (
+                                getattr(exc, "submission", None) == "rejected"
+                                and not getattr(exc, "output_seen", False)
+                            )
                         ):
                             receipt.rejected()
                         if not saved:
@@ -2655,6 +2813,8 @@ def create_http_server(
                     artifact_account=self._artifact_account,
                     environment=environment,
                     pinned_profile=principal.profile,
+                    identity=replay.request_identity(req, self.headers),
+                    payload_digest=replay.payload_digest(req, body, messages=self._messages),
                     deadline=deadline,
                 ) as turn:
                     ex = turn.exchange
@@ -2679,11 +2839,11 @@ def create_http_server(
                         response_id,
                         {},
                         account=turn.member.account,
-                        retry=bool(turn.attempt.failover or ex.mode == "resume" or req.submission_key),
+                        retry=bool(turn.attempt.failover or ex.mode == "resume"),
                         attempt_id=turn.member.account,
                         turn=turn,
                     )
-                    if not (req.submission_key or req.turn_id):
+                    if not turn.attempt.keyed:
                         turn.attempt.request.receipt.rejected()
 
         def _serve_local_title(self, req: ProviderRequest, title: str, log: dict[str, Any], started: float) -> None:
@@ -2720,20 +2880,13 @@ def create_http_server(
             started: float,
             row_sets: list[list[dict[str, Any]]] | None,
             aliases: dict,
+            pctx: ProfileContext,
+            bundle: Any,
+            account: str,
         ) -> None:
             try:
                 if not req.model:
                     raise ValidationError("model is required (or start the gateway with --default-model).")
-                pctx = self._resolve_principal_profile(principal)
-                bundle = state.dispatcher._get_clients(pctx)
-                req.files = None
-                if principal.token_sha256 and getattr(bundle.backend, "auth", None) is not None:
-                    identity = bundle.backend.auth.read(refresh_if_expired=False).account_id
-                    if isinstance(identity, str) and identity.strip():
-                        account = hash_token(identity.strip().casefold())
-                        if self._artifact_account not in (None, account):
-                            raise ProfileIsolationError("File account changed before dispatch.")
-                        req.files = state.files.scope(principal.principal_id, account)
                 if row_sets is None:
                     row_sets = self._catalog_rows(principal, pctx, bundle, req.model)
                 row = self._validate_generation(row_sets, req, aliases)
@@ -2750,7 +2903,7 @@ def create_http_server(
                 response_id = req.receipt.data.get("response_id") or response_id
                 req.receipt.response_id = response_id
             attempt_id = "primary"
-            meta = dict(account=pctx.name, surface=req.wire, attempt_id=attempt_id, winner=True)
+            meta = dict(account=account, surface=req.wire, attempt_id=attempt_id, winner=True)
             if not reattaching:
                 self._record_ledger(
                     pctx, bundle, plane=plane, status="started", model=req.model, response_id=response_id, **meta
@@ -2774,6 +2927,7 @@ def create_http_server(
             queue = state.worker_queues.setdefault(pctx.codex_home, replay.WorkerQueue())
 
             def admit():
+                self.server.check_admission()
                 return state.bridge.open(pctx, bundle, req, principal_id=principal.principal_id, plane=plane)
 
             wait_until = min(started + min(2.0, state.config.worker_turn_timeout_s), current_deadline() or float("inf"))
@@ -2820,6 +2974,7 @@ def create_http_server(
                     or target in ("none", plane)
                     or req.cloud_alias
                     or req.has_media
+                    or req.has_attachments
                     or state.bridge.environment_for(req).own_tools
                 ):
                     self._log_generation(log, started, status=_status_for(exc), error_code=exc.code, route=None)
@@ -2842,6 +2997,7 @@ def create_http_server(
                     )
                     return
                 try:
+                    self.server.check_admission()
                     ex = state.bridge.open(pctx, bundle, req, principal_id=principal.principal_id, plane=target)
                 except BridgeError as exc2:
                     self._log_generation(log, started, status=_status_for(exc2), error_code=exc2.code)
@@ -2863,7 +3019,7 @@ def create_http_server(
                     bundle,
                     response_id,
                     fallback,
-                    account=pctx.name,
+                    account=account,
                     retry=reattaching or bool(fallback) or attempt_id != "primary",
                     attempt_id=attempt_id,
                 )
@@ -2884,6 +3040,7 @@ def create_http_server(
             status, client_gone, usage = 200, False, {}
             extra = turn.headers if turn else {}
             reason = "failover" if turn and turn.attempt.failover else "primary"
+            keyed = turn.attempt.keyed if turn else req.receipt is not None
             try:
                 # Everything after admission runs under this try: the binding lock is released in close().
                 if ex.mode not in ("continue", "resume"):
@@ -2893,9 +3050,12 @@ def create_http_server(
                     ex,
                     ledger=getattr(bundle, "ledger", None),
                     profile=pctx.name,
+                    client=analytics.current_client(),
+                    client_home=self._client_home,
                     account=account,
                     pool=state.dot_pool.config.id if turn else None,
-                    seconds=config.hedge_first_output,
+                    # A key suppresses racing even on the first, primary attempt.
+                    seconds=0 if keyed else config.hedge_first_output,
                     started=started,
                     deadline=started + config.worker_turn_timeout_s,
                     disconnected=self._disconnected,
@@ -2938,7 +3098,7 @@ def create_http_server(
                         event="error",
                     )
             finally:
-                ex.close(client_gone=client_gone and (not req.receipt or req.wire != "responses" or status != 499))
+                ex.close(client_gone=client_gone and (not req.receipt or status != 499))
                 if ex.final_status is None and ex.handle.status == "failed":
                     ex.final_status, ex.error_code = "failed", ex.handle.error_code
                 self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
@@ -3076,15 +3236,26 @@ def create_http_server(
 
         def _respond_messages(self, ex, req, hdrs):
             enc = anthropic.MessagesEncoder(self._messages, ex.response_id, reasoning=config.reasoning_summaries)
+            receipt = req.receipt
+            send = receipt.send if receipt else _send_direct
             if req.stream:
-                self._start_sse(hdrs)
+                send(self._start_sse, hdrs)
             try:
                 for event in enc.events(ex.stream(state.keepalive_seconds())):
                     if req.stream:
                         encoded = json.dumps(event)
-                        if req.receipt:
-                            req.receipt.events.append((event["type"], encoded))
-                        self._write_sse(encoded, event=event["type"])
+                        if receipt:
+                            receipt.events.append((event["type"], encoded))
+                    if event["type"] == "message_stop":
+                        if not req.stream:
+                            hdrs["x-dot-bridge-usage"] = "reported" if enc.usage else "estimated"
+                        self._output_items = enc.output_items
+                        if receipt and self._output_items is not None:
+                            if enc.cancel:
+                                ex.binding.hash_version = 0
+                            receipt.publish(hdrs, None if req.stream else enc.message, output_items=self._output_items)
+                    if req.stream:
+                        send(self._write_sse, encoded, event=event["type"])
             finally:
                 if enc.cancel:
                     ex.binding.hash_version = 0
@@ -3094,28 +3265,24 @@ def create_http_server(
                     status = {"rate_limit_error": 429, "overloaded_error": 529}.get(enc.error["error"]["type"], 500)
                     if status in (429, 529):
                         hdrs["Retry-After"] = "2"
-                    self._send_json(status, enc.error, hdrs)
+                    send(self._send_json, status, enc.error, hdrs)
                 else:
-                    hdrs["x-dot-bridge-usage"] = "reported" if enc.usage else "estimated"
-                    self._send_json(200, enc.message, hdrs)
-            if state.dot_pool and not enc.error:
-                self._output_items = enc.output_items
-                if self._output_items is not None:
-                    req.receipt.publish(hdrs, None if req.stream else enc.message, output_items=self._output_items)
+                    send(self._send_json, 200, enc.message, hdrs)
             return enc.usage
 
         def _respond_chat(self, ex: Any, req: ProviderRequest, hdrs: dict[str, str]) -> dict[str, Any]:
             enc = ChatEncoder(ex.response_id, req.model, artifacts=req.artifacts)
             include_usage = req.include_usage
+            send = req.receipt.send if req.receipt else _send_direct
             if req.stream:
-                self._start_sse(hdrs)
+                send(self._start_sse, hdrs)
             usage: dict[str, Any] = {}
             failed: tuple[str, str] | None = None
             for out in ex.stream(state.keepalive_seconds()):
                 chunks: list[dict[str, Any]] = []
                 if out.kind == "keepalive":
                     if req.stream:
-                        self._write_sse_comment("keep-alive")
+                        send(self._write_sse_comment, "keep-alive")
                     continue
                 if out.kind in ("text", "progress"):
                     chunks = enc.text(out.text)
@@ -3126,7 +3293,7 @@ def create_http_server(
                 elif out.kind == "end":
                     usage = dict(out.usage)
                     if out.status == "completed":
-                        if not enc.artifacts and state.dot_pool:
+                        if not enc.artifacts and req.receipt:
                             message = enc.result(usage)["choices"][0]["message"]
                             self._output_items = chat_to_responses({"messages": [message], "model": req.model})["input"]
                         chunks = enc.finish(usage, include_usage=include_usage)
@@ -3147,7 +3314,7 @@ def create_http_server(
                         encoded = json.dumps(chunk)
                         if req.receipt:
                             req.receipt.events.append((None, encoded))
-                        self._write_sse(encoded)
+                        send(self._write_sse, encoded)
             if req.stream:
                 if failed is not None:
                     self._write_sse(json.dumps({"error": {"message": failed[1], "type": failed[0], "code": failed[0]}}))
@@ -3155,7 +3322,7 @@ def create_http_server(
                     if req.receipt and self._output_items is not None:
                         req.receipt.events.append((None, "[DONE]"))
                         req.receipt.publish(hdrs, output_items=self._output_items)
-                    self._write_sse("[DONE]")
+                    send(self._write_sse, "[DONE]")
             elif failed is not None:
                 self._send_error(
                     _failure_status(failed[0]), failed[1], err_type="api_error", err_code=failed[0], extra_headers=hdrs
@@ -3168,7 +3335,7 @@ def create_http_server(
                     result["usage"] = None
                 if req.receipt and self._output_items is not None:
                     req.receipt.publish(hdrs, result, output_items=self._output_items)
-                self._send_json(200, result, hdrs)
+                send(self._send_json, 200, result, hdrs)
             return usage
 
         def _execute_room(
@@ -3184,10 +3351,12 @@ def create_http_server(
             room_accounting,
             protocol,
             room_uploads,
+            idempotency_key,
         ) -> tuple[str, str, dict[str, Any]]:
             """One room (or project-session) turn. Returns (text, reported model, usage)."""
             pctx = self._resolve_principal_profile(principal)
             bundle = state.dispatcher._get_clients(pctx)
+            self.server.check_admission()
             dot_target = state.config.default_dot
             if req.model.startswith("dot:"):
                 dot_target = req.model[4:].strip() or dot_target
@@ -3199,6 +3368,7 @@ def create_http_server(
                     room_accounting=room_accounting,
                     protocol=protocol,
                     room_uploads=room_uploads,
+                    idempotency_key=idempotency_key,
                     # Project sessions run in the Dot room (Dot credits); subagent only on an opted-in gateway.
                     plane="subagent" if self._plane_for(req) == "subagent" else "room",
                     dot=dot_target,
@@ -3230,7 +3400,7 @@ def create_http_server(
                 room_accounting=room_accounting,
                 protocol=protocol,
                 room_uploads=room_uploads,
-                idempotency_key=room_idempotency_key(req, principal.principal_id),
+                idempotency_key=idempotency_key,
                 priority="background" if req.helper else "interactive",
             )
             text = _room_text_or_raise(res)
@@ -3274,6 +3444,7 @@ def create_http_server(
             scope = (
                 principal.principal_id,
                 str(profile.codex_home),
+                hash_token(req.account_scope.strip().casefold()),
                 profile.name,
                 project_id or "",
                 req.model if req.model.startswith("dot:") else state.config.default_dot,
@@ -3283,15 +3454,23 @@ def create_http_server(
             )
             try:
                 # A keyed retry needs the same nonce. Never substitute inside client content.
-                if req.has_media:
+                if req.has_media or req.has_attachments:
                     raise ValidationError("Use explicit room attachments for persistent storage.")
                 uploads = room_protocol.prepare_uploads(
                     body, files=req.files, project_id=project_id, plane=log["plane"], fallback=bool(fallback)
                 )
-                nonce = None
-                if not project_id and (key := room_idempotency_key(req, principal.principal_id)):
+                nonce = key = None
+                if identity := replay.request_identity(req, self.headers):
+                    # The room adapter sorts the tool map but preserves each schema's property order.
+                    # Bind the other wire options separately without hashing the unsorted tools twice.
+                    options = {k: v for k, v in body.items() if k not in ("tools", "input")}
+                    payload = replay.payload_digest(replace(req, tools=[]), options, messages=self._messages)
+                    submission = hash_token(json.dumps([scope, identity, payload], separators=(",", ":")))
                     if uploads:
-                        key = uploads.bind_key(key)
+                        submission = uploads.bind_key(submission)
+                    key = room_idempotency_key(
+                        replace(req, submission_key=submission, turn_id=None), principal.principal_id
+                    )
                     nonce = hmac.digest(principal.token_sha256.encode(), key.encode(), "sha256").hex()[:16]
                 turn = Turn.prepare(body, state.history, scope, req.meta, nonce=nonce)
             except ValidationError as exc:
@@ -3319,6 +3498,7 @@ def create_http_server(
                         room_accounting=room_accounting,
                         protocol=turn,
                         room_uploads=uploads,
+                        idempotency_key=key,
                         project_id=project_id,
                         cancel_event=cancel_ev,
                         log=log,
@@ -3365,6 +3545,7 @@ def create_http_server(
                         room_accounting=room_accounting,
                         protocol=turn,
                         room_uploads=uploads,
+                        idempotency_key=key,
                         project_id=None,
                         cancel_event=cancel_ev,
                         log=log,
@@ -3483,10 +3664,34 @@ def create_http_server(
                 return
             self._serve_generation(principal, body, wire="responses")
 
+    def verify_login(member, settings):
+        with request_deadline(settings["deadline"], cancel=settings["cancel"]):
+            check_probe(settings)
+            bundle = dispatcher._get_clients(member.profile)
+            member.verify_account(_account_id(bundle))
+            bundle.backend.list_dots(use_cache=False)
+            check_probe(settings)
+            identity = _account_id(bundle)
+            member.verify_account(identity)
+            return identity
+
+    def check_probe(settings):
+        server.check_admission()
+        if settings["cancel"].is_set() or (
+            settings["deadline"] is not None and time.monotonic() >= settings["deadline"]
+        ):
+            raise BridgeError("Probe cancelled.", code="cancelled")
+
     def probe(member, settings):
+        with request_deadline(settings["deadline"], cancel=settings["cancel"]):
+            check_probe(settings)
+            return run_probe(member, settings)
+
+    def run_probe(member, settings):
         ctx = member.profile
         bundle = dispatcher._get_clients(ctx)
-        member.verify_account(_account_id(bundle))
+        account = _account_id(bundle)
+        member.verify_account(account)
         request = parse_request(
             {"model": settings["model"], "input": settings["input"], "reasoning": {"effort": settings["effort"]}},
             {"thread-id": settings["conv_id"]},
@@ -3500,9 +3705,12 @@ def create_http_server(
         code = None
         usage = {}
         try:
+            request.account_scope = account
+            check_probe(settings)
             ex = state.bridge.open(ctx, bundle, request, principal_id="pool-probe", plane="worker")
             try:
-                for event in ex.stream(state.keepalive_seconds()):
+                for event in ex.stream(min(0.2, state.keepalive_seconds())):
+                    check_probe(settings)
                     if event.kind == "end":
                         status, code, usage = event.status, event.code, event.usage
             finally:
@@ -3530,7 +3738,9 @@ def create_http_server(
             )
 
     if pool_config:
-        state.dot_pool = pool.DotPool(pool_config, probe=probe)
+        if pool_config.probe and config.worker_environment != "none":
+            raise ValidationError("Canaries require environment-free Dot workers.")
+        state.dot_pool = pool.DotPool(pool_config, probe=probe, verify_login=verify_login)
     server = GatewayServer((config.host, config.port), GatewayHandler)
     server.gateway_activity = activity if instance else None
     if instance:
@@ -3540,14 +3750,15 @@ def create_http_server(
     state.catalog.on_live = state.sync_local_catalog
     try:
         targets = (
-            [(m.profile, m.account) for m in pool_config.members]
-            if pool_config
-            else [(dispatcher.profile_ctx, dispatcher.profile_ctx.name)]
+            [(m.profile, m.account) for m in pool_config.members] if pool_config else [(dispatcher.profile_ctx, None)]
         )
         for ctx, account in targets:
             if isinstance(ctx.codex_home, Path) and (ctx.codex_home / ".dot_bridge" / "hedge-cleanup").is_dir():
                 bundle = dispatcher._get_clients(ctx)
-                hedge.retry_cleanup(bundle.ledger, state.bridge.state(ctx, bundle).pool, account=account)
+                verified = hash_token(_account_id(bundle).strip().casefold())
+                if account and account != verified:
+                    raise ProfileIsolationError("Pool account changed before cleanup.")
+                hedge.retry_cleanup(bundle.ledger, state.bridge.state(ctx, bundle).pool, account=verified)
     except BaseException:
         server.server_close()
         raise
