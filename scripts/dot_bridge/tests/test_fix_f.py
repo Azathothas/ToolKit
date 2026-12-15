@@ -258,8 +258,14 @@ def test_capabilities_reports_backends_models_limits_and_slot_without_network(tm
     assert codex["enabled"] is False and "--allow-codex-credits" in codex["opt_in"]
     assert codex["quota"]["weekly_window"]["reset_at"] == "2026-12-20T00:00:00Z"
     assert cap["models"] == [
-        {"model": "gpt-6.3-astra", "efforts": ["low", "high"], "catalog_default_effort": "low"},
+        {
+            "model": "gpt-6.3-astra",
+            "efforts": ["low", "high"],
+            "catalog_default_effort": "low",
+            "dots_default_context_window": spec_mod.CONTEXT_WINDOW_FALLBACK,
+        },
     ]
+    assert "dots_default_context_window" in cap["defaults"]["context_window"]
     lim = cap["limits"]
     assert lim["running_workers"] == spec_mod.MAX_RUNNING_WORKERS and lim["wait_cap_s"] == 2
     assert lim["page_chars"] == 3000 and lim["files"]["count"] == spec_mod.MAX_INPUT_FILES

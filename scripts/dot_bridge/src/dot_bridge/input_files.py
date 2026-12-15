@@ -296,12 +296,17 @@ def inline_block(files: list[InputFile]) -> str:
     """The prompt section that carries text files to a worker without a container."""
     if not files:
         return ""
-    parts = ["Input files from the client follow, each between its FILE and END FILE lines."]
+    parts = [
+        f"Input files from the client follow, each between its FILE and END FILE lines. {spec.NO_FINAL_NEWLINE_NOTE}"
+    ]
     for f in files:
         body = f.text() or ""
+        end = "=== END FILE ==="
         if body and not body.endswith("\n"):
+            # The LF only separates the content from the marker: the marker says it is not part of the file.
             body += "\n"
-        parts.append(f"=== FILE: {f.path} ===\n{body}=== END FILE ===")
+            end = f"=== END FILE {spec.NO_FINAL_NEWLINE} ==="
+        parts.append(f"=== FILE: {f.path} ===\n{body}{end}")
     return "\n\n".join(parts)
 
 

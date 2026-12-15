@@ -6540,7 +6540,7 @@ The bridge holds one local slot through cleanup. This does not establish a platf
 ## TOOL-81. Verify a public bridge release tag from a clean container
 
 **Source** the operator, release plan, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** M, **Status** open
+**Category** tooling, **Priority** P2, **Effort** M, **Status** done
 
 ---
 
@@ -6573,6 +6573,19 @@ dot_bridge post-install --dry-run
 Require exit zero from installation and preview. Verify the selected revision, repeat setup, eight
 tools, doctor and removal. Record missing sign-in separately. Refresh cloud content, gateways and
 skills before local, remote and independent client trials.
+
+## Result
+
+`dot-bridge-v0.1.0` installed from the public tag in an empty container on the VPS, with no checkout
+mount and no warm cache. The container was then disconnected from all networks. The MCP server
+answered `initialize` and listed the eight agent tools. The host's protected paths did not change.
+The first run failed only because the check script did not create `CODEX_HOME`; the rerun passed.
+
+```text
+tools/list 8 ['agent_adopt', 'agent_capabilities', 'agent_close', 'agent_list', 'agent_result', 'agent_send', 'agent_spawn', 'agent_wait']
+host: protected paths unchanged
+PASS dot-bridge-v0.1.0
+```
 
 ## TOOL-82. Report partial batches and guard exports, close and cold uploads (QA2fix)
 
@@ -6823,3 +6836,21 @@ dot_bridge acceptance --profile NAME --clients mcp --live
 Require exit zero. Independently repeat mixed batches, keyed retries, stale saves, malformed blocks,
 close and cold upload. Check progress, a question and reply, image transfer and cleanup.
 Compare observed results with the files and worker state. File any discrepancy.
+
+## Round 3 result
+
+A blind Codex client (`gpt-6.3-astra`, effort xhigh) used the released `dot-bridge-v0.1.0` MCP server
+on Dot credits and scored it **6.0/10** (weighted 6.3, capped for one silent failure). Keyed replay,
+interrupt, image input, misuse refusals, overwrite protection and cleanup passed. Three defects
+were found and fixed in 0.1.1:
+
+1. A text file without a final newline came back with one added. The inline FILE block format could
+   not express the difference. `=== END FILE (no final newline) ===` now carries it both ways.
+2. A batch of helper starts that met one transient upstream error counted it once per helper, opened
+   the per-profile circuit and refused the siblings locally as `upstream_unavailable`. Overlapping
+   faults now count once, and a caller with time left waits behind the circuit instead of failing.
+3. `agent_capabilities` showed the catalog window but not the window a Dot worker gets. Each model
+   row now carries `dots_default_context_window`, and `defaults.context_window` explains the
+   effective window in receipts.
+
+The task stays open until a fresh blind client repeats the trial on 0.1.1.

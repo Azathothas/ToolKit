@@ -57,6 +57,8 @@ FENCE_PATH = re.compile(
     r"""(?:"([^"]+)"|'([^']+)'|((?!(?:path|file|filename)=)[^\s'"`]+))"""
 )
 # The shape of a DOS 8.3 short name (`GIT~1`, `PROGRA~2.TXT`): such a component can alias any long name.
+# `=== END FILE (no final newline) ===` drops the LF that separates the content from the marker line.
+NO_FINAL_NEWLINE = re.compile(r"\(\s*no\s+final\s+newline\s*\)\Z", re.IGNORECASE)
 SHORT_NAME = re.compile(r"^[^~]{1,8}~[0-9]+(\.[^.]{0,3})?$")
 
 
@@ -504,13 +506,23 @@ def file_marker(line: str) -> str | None:
     return path or None
 
 
+def _end_parts(body: str) -> tuple[str | None, bool] | None:
+    """(path text or None, no final newline) for an END FILE marker body, else None."""
+    head, no_eol = body, False
+    if found := NO_FINAL_NEWLINE.search(body):
+        head, no_eol = body[: found.start()].rstrip(" \t"), True
+    upper = head.upper()
+    if upper == "END FILE":
+        return None, no_eol
+    if upper.startswith("END FILE:"):
+        return head[9:], no_eol
+    return None
+
+
 def end_marker(line: str) -> bool:
-    """`=== END FILE ===` or `=== END FILE: path ===`."""
+    """`=== END FILE ===` or `=== END FILE: path ===`, each optionally ending `(no final newline)`."""
     body = _marker_body(line)
-    if body is None:
-        return False
-    upper = body.upper()
-    return upper == "END FILE" or upper.startswith("END FILE:")
+    return body is not None and _end_parts(body) is not None
 
 
 def _closes(line: str, fence: str) -> bool:
@@ -536,6 +548,7 @@ def file_blocks(text: str) -> list[FileBlock]:
         raise ResultFileError(f"The answer is over {MAX_PARSE_CHARS} characters. Request a smaller answer or page it.")
     blocks = []
     path = fence = None
+    no_eol = False
     start = pos = 0
     while pos < len(text):
         end = text.find("\n", pos)
@@ -555,11 +568,16 @@ def file_blocks(text: str) -> list[FileBlock]:
                     raise ResultFileError("A FILE marker needs a path.")
                 start = pos
                 continue
-            if end_marker(line):
+            closing = None if marker is None else _end_parts(marker)
+            if closing is not None:
                 if path is None:
                     raise ResultFileError("Unexpected END FILE without a FILE marker.")
-                if ":" in marker and _marker_path(marker.split(":", 1)[1]) != path:
-                    raise ResultFileError(f"END FILE does not match {path!r}.")
+                named, no_eol = closing
+                if named is not None and _marker_path(named) != path:
+                    # A path that itself ends with the suffix keeps its plain meaning.
+                    if not no_eol or _marker_path(marker.split(":", 1)[1]) != path:
+                        raise ResultFileError(f"END FILE does not match {path!r}.")
+                    no_eol = False
             else:
                 bare = _bare(line)
                 if re.match(r"^={2,}\s*(?:file\b|end\s*file\b|end\s*=)", bare, re.IGNORECASE):
@@ -578,8 +596,10 @@ def file_blocks(text: str) -> list[FileBlock]:
                 continue
         if len(blocks) >= MAX_FILES:
             raise ResultFileError(f"At most {MAX_FILES} files per call.")
-        blocks.append(FileBlock(path, text[start:line_start], start, line_start))
+        stop = line_start - 1 if no_eol and text[start:line_start].endswith("\n") else line_start
+        blocks.append(FileBlock(path, text[start:stop], start, stop))
         path = fence = None
+        no_eol = False
     if fence:
         raise ResultFileError("Unterminated file fence. Request the complete file again.")
     if path is not None:

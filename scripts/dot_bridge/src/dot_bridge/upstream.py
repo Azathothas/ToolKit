@@ -254,23 +254,36 @@ def retry_operation():
 class Circuit:
     def __init__(self):
         self.lock = threading.Lock()
+        self.changed = threading.Condition(self.lock)
         self.generation = 0
         self.failures = 0
         self.until = 0.0
+        # Faults of overlapping operations count once: concurrent siblings that see one transient error
+        # (a batch of helper starts) are one failed observation of upstream, not three.
+        self.fault_seq = 0
+
+    def _wait_open(self, left, kind):
+        """Queue behind an open circuit or a half-open probe while the caller's deadline allows it."""
+        deadline = _deadline.get()
+        now = time.monotonic()
+        if deadline is None or deadline - now <= left + 0.05:
+            error = BridgeError(f"{kind} upstream unavailable. Retry shortly.", code="upstream_unavailable")
+            error.retry_after = math.ceil(left)
+            raise error
+        # Short slices keep a cancelled caller from parking here; its next RPC budget check raises.
+        self.changed.wait(min(left, 0.5))
 
     @contextmanager
     def call(self, home, kind):
         with self.lock:
-            left = self.until - time.monotonic()
-            if left > 0:
-                error = BridgeError(f"{kind} upstream unavailable. Retry shortly.", code="upstream_unavailable")
-                error.retry_after = math.ceil(left)
-                raise error
+            while (left := self.until - time.monotonic()) > 0:
+                self._wait_open(left, kind)
             if self.until:
                 self.generation += 1
                 self.until = time.monotonic() + 10  # bounded half-open probe
             generation = self.generation
             probe_until = self.until
+            seq = self.fault_seq
         fault = False
         try:
             with request_deadline(probe_until) if probe_until else nullcontext():
@@ -288,8 +301,10 @@ class Circuit:
             raise
         finally:
             with self.lock:
-                if self.generation == generation:
+                if self.generation == generation and not (fault and seq != self.fault_seq):
                     previous = self.until
+                    if fault:
+                        self.fault_seq += 1
                     self.failures = self.failures + 1 if fault else 0
                     self.until = time.monotonic() + 10 if self.failures >= 3 else 0
                     if self.until or previous:
@@ -302,6 +317,7 @@ class Circuit:
                             )
                         except OSError:
                             pass
+                self.changed.notify_all()
 
 
 def circuits(home):

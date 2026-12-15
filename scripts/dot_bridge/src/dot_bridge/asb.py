@@ -3145,6 +3145,19 @@ class AsbTurnDriver:
             self._finish(TURN_FAILED, code=code, message=message)
             return
         if getattr(exc, "code", None) == "upstream_unavailable":
+            # An open Attach circuit (often tripped by sibling streams) is a read-side pause, not a turn
+            # failure: re-attaching only re-subscribes to the same turn, so it never repeats paid work.
+            wait = getattr(exc, "retry_after", None)
+            if (
+                wait is not None
+                and self._reconnects < self.max_reconnects
+                and wait <= min(10, self.turn_timeout_s - self.busy_s)
+                and not self._interrupt_reason
+            ):
+                self._reconnects += 1
+                time.sleep(wait)
+                self._reattach()
+                return
             self.upstream_error = exc
             self._finish(TURN_FAILED, code=exc.code, message=str(exc))
             return

@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 333  open 22  blocked 0  done 311
+total 333  open 21  blocked 0  done 312
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
 | P1 | 5 | 0 | 107 | 112 |
-| P2 | 10 | 0 | 153 | 163 |
+| P2 | 9 | 0 | 154 | 163 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **22** | **0** | **311** | **333** |
+| **all** | **21** | **0** | **312** | **333** |
 
 ---
 
@@ -156,7 +156,7 @@ total 333  open 22  blocked 0  done 311
 | TOOL-78 | P2 | M | done | Report credential age and offer idle refresh (J) | [`tooling.md`](tooling.md) |
 | TOOL-79 | P2 | L | done | Integrate the media routes and verify installed references (K) | [`tooling.md`](tooling.md) |
 | TOOL-80 | P2 | M | done | Show cloud release state and preserve checkpoints before slot reuse | [`tooling.md`](tooling.md) |
-| TOOL-81 | P2 | M | open | Verify a public bridge release tag from a clean container | [`tooling.md`](tooling.md) |
+| TOOL-81 | P2 | M | done | Verify a public bridge release tag from a clean container | [`tooling.md`](tooling.md) |
 | TOOL-82 | P0 | L | done | Report partial batches and guard exports, close and cold uploads (QA2fix) | [`tooling.md`](tooling.md) |
 | TOOL-83 | P2 | L | done | Review the integrated bridge twice per scope | [`tooling.md`](tooling.md) |
 | TOOL-84 | P1 | M | open | Restore proxy and certificate settings in managed SSH sessions | [`tooling.md`](tooling.md) |

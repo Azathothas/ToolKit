@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=d0c52b86bf66e0dbff73ad19c524370702498ac78355831f8362e7ef0d8f6528 -->
+<!-- bridge-sha256: PinnedSha256=2d697daab2ba47ba5c2b875ddcde454a2a68b18f6412c702e55a48fb45fe3a38 -->
 
 # dot-bridge
 
@@ -120,7 +120,7 @@ agent_result(name="build-core", extract_files=true, dest="textstats")   # writes
 agent_result(name="notes", save_to="notes.md")                      # the whole answer to one file
 ```
 
-Extraction reads the entire answer, even for a short page. You can enclose all FILE blocks in one Markdown fence or enclose each block separately. The parser also accepts ```` ```lang path=relative/path ```` fences.
+To end a file without a final newline, close it with `=== END FILE (no final newline) ===`. Extraction reads the entire answer, even for a short page. You can enclose all FILE blocks in one Markdown fence or enclose each block separately. The parser also accepts ```` ```lang path=relative/path ```` fences.
 
 The effective window is often 95% of the request. Check `effective_window_percent` and `context_window_evidence` in verbose worker results.
 
@@ -275,7 +275,7 @@ Every failure has an `error_code` (refusals also carry `code`). A failed turn's 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `e4db2b22ceee`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `cb518a1db43c`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -428,7 +428,7 @@ Check availability for `compact`.
 
 ### agent_result
 
-`save_to writes full text or a page with positive offset or limit. Pin turn during newer work. extract_files writes closed blocks with hashes and spans. Ask for plain blocks like: === FILE: hello.py === print(1) === END FILE ===`
+`save_to writes full text or a page with positive offset or limit. Pin turn during newer work. extract_files writes closed blocks with hashes and spans. Ask for plain blocks like: === FILE: hello.py === print(1) === END FILE === No final newline: === END FILE (no final newline) ===`
 
 `agent_result({"name": "review", "offset": 0})`
 

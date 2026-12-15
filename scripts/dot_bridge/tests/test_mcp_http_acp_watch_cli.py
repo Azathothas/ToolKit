@@ -563,7 +563,7 @@ def test_install_mcp_atomic_toml_and_launcher_shims(two_profiles_env: dict[str, 
 def test_cli_version_profiles_and_doctor(two_profiles_env: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli_main(["--json", "version"])
     assert rc == 0
-    assert json.loads(capsys.readouterr().out)["version"] == "0.1.0"
+    assert json.loads(capsys.readouterr().out)["version"] == __import__("dot_bridge").__version__
 
     rc = cli_main(["--json", "profiles"])
     assert rc == 0

@@ -70,7 +70,7 @@ agent_result(name="build-core", extract_files=true, dest="textstats")   # writes
 agent_result(name="notes", save_to="notes.md")                      # the whole answer to one file
 ```
 
-Extraction reads the entire answer, even for a short page. You can enclose all FILE blocks in one Markdown fence or enclose each block separately. The parser also accepts ```` ```lang path=relative/path ```` fences.
+To end a file without a final newline, close it with `=== END FILE (no final newline) ===`. Extraction reads the entire answer, even for a short page. You can enclose all FILE blocks in one Markdown fence or enclose each block separately. The parser also accepts ```` ```lang path=relative/path ```` fences.
 
 The effective window is often 95% of the request. Check `effective_window_percent` and `context_window_evidence` in verbose worker results.
 

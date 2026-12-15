@@ -242,7 +242,13 @@ def wait_description() -> str:
     return "Collect once per completion_id. Check pending. Answer needs_input via agent_send. activity wakes on events."
 
 
-FILE_EXAMPLE = " Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ==="
+NO_FINAL_NEWLINE = "(no final newline)"
+NO_FINAL_NEWLINE_NOTE = f"To end a file without a final newline, close it with === END FILE {NO_FINAL_NEWLINE} ===."
+# tools/list must stay under 8 KiB, so the tool descriptions carry the short form of the note.
+FILE_EXAMPLE = (
+    " Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===\n"
+    f"No final newline: === END FILE {NO_FINAL_NEWLINE} ==="
+)
 RESULT_DESCRIPTION = (
     "save_to writes full text or a page with positive offset or limit. Pin turn during newer work. "
     "extract_files writes closed blocks with hashes and spans." + FILE_EXAMPLE

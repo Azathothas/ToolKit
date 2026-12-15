@@ -13,7 +13,7 @@ standing rules and the rulings in force, and history is in git, the entries and
 session started 2026-12-15T12:28:07Z (Windows probe)
 baseline        integrated bridge and profile references, all 25 checks passed
 head            working tree on main
-entries         total 333  open 22  blocked 0  done 311
+entries         total 333  open 21  blocked 0  done 312
 this session    Reconciled the round 17 review fixes for release dot-bridge-v0.1.0
 ```
 
@@ -78,7 +78,7 @@ The inventory below comes from prior checks. The record pass did not change live
 3. **Routing, integration and cloud.** **Closed:** `TOOL-74`, `TOOL-75`, `TOOL-76`, `TOOL-77`, `TOOL-78`, `TOOL-79` and `TOOL-80`.
 4. **Independent review.** **Closed:** `TOOL-83`. Six reviews, 60 dispositions and seven fix packages in round 17.
 5. **Cloud access.** Fix SSH settings in `TOOL-84`. Verify the named configuration under `TOOL-85` at rollout.
-6. **Release and rollout.** Verify the public tag and clean installation in `TOOL-81`. Refresh gateways and skills.
+6. **Release and rollout.** **Closed:** `TOOL-81`. The public tag installed cleanly in an empty container; gateways and skills were refreshed.
 7. **Blind trial.** Run `TOOL-87` with the built-in provider. Restore guidance and check the installed copies.
 8. **Live acceptance.** Finish observer, recovery, joint-host and Desktop checks in `TOOL-54`, `TOOL-55`, `TOOL-56` and `TOOL-58`.
 9. **Managed VM.** Package the keeper and verify loss recovery in `TOOL-86`.

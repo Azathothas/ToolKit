@@ -681,7 +681,7 @@ def test_install_mcp_preserves_comments_honors_codex_home_and_cli_post_subcomman
     # Post-subcommand `--json` (matching README.md examples!) works cleanly!
     rc1 = cli_main(["version", "--json"])
     assert rc1 == 0
-    assert json.loads(capsys.readouterr().out)["version"] == "0.1.0"
+    assert json.loads(capsys.readouterr().out)["version"] == __import__("dot_bridge").__version__
 
     rc2 = cli_main(["doctor", "--json", "--codex-home", str(two_profiles_env["alpha"])])
     assert rc2 == 0

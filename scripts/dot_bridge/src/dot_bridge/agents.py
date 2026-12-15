@@ -21,7 +21,7 @@ from . import agent_spec as spec_mod
 from .activity import Changes, LiveActivity, Steering
 from .analytics import _ensure_private_dir, model_hidden
 from .arguments import codex_settings
-from .catalog import ModelCatalog, cached_models
+from .catalog import EFFECTIVE_WINDOW_PERCENT, ModelCatalog, cached_models
 from .credits import billing_of, require_codex_credits
 from .dots_workers import (
     EPHEMERAL_REFUSAL,
@@ -3591,6 +3591,7 @@ class AgentTeam:
                 "catalog_default_effort": r.get("default_reasoning_level"),
                 **({"context_window": r["context_window"]} if r.get("context_window") else {}),
                 **({"max_context_window": r["max_context_window"]} if r.get("max_context_window") else {}),
+                "dots_default_context_window": catalog_window(r),
             }
             for r in rows
             if isinstance(r, dict) and r.get("slug")
@@ -3627,7 +3628,15 @@ class AgentTeam:
                 "never a fallback."
             ),
             "backends": {"dots": {"enabled": True, "credits": "dot", "default": True}, "codex": codex},
-            "defaults": {"backend": spec_mod.DEFAULT_BACKEND, "model": spec_mod.DEFAULT_MODEL, "effort": effort},
+            "defaults": {
+                "backend": spec_mod.DEFAULT_BACKEND,
+                "model": spec_mod.DEFAULT_MODEL,
+                "effort": effort,
+                "context_window": (
+                    "dots_default_context_window on the model row (its largest window). Receipts report the "
+                    f"effective window: {EFFECTIVE_WINDOW_PERCENT}% of it, the rest is reserved for output."
+                ),
+            },
             "models": models,
             **({"alias_patterns": patterns} if patterns else {}),
             "models_source": "catalog" if models else "none (refresh=true fetches it)",
