@@ -16,12 +16,15 @@ your replies. It cannot see this machine: report the commands you ran and their 
   GitHub releases) work, slowly.
 - The command runner ends each command's session 1-2 minutes after the command returns. A process
   that must outlive a command needs `setsid` (`setsid -f CMD > LOG 2>&1 < /dev/null`).
-- One container per account at a time. It stops when the worker is closed. Files do not survive it.
+- Profiles share one managed fork per account. Each owned configuration has a separate draft slot.
+  A batch releases each container after its assignment. An idle worker can yield its container to queued work.
+  Save requested outputs before release. Local files disappear with the container.
 
 ## Tools
 
-Python 3.12 and uv, Node 24 and npm, gcc 14, Java 21, Go, Rust (rustup, cargo, clippy, rustfmt),
-cmake, ninja, jq, yq, ripgrep, fd, shellcheck, soar and the Docker CLI. Your own installs go to
+Check the setup report for installed versions and failed steps. The base image can lack tools such as Node.
+The worker installer adds Go, Rust, cmake, ninja, jq, yq, ripgrep, fd, shellcheck and soar.
+Your own installs go to
 `~/.local`: `uv tool install`, `npm install -g` (prefix `~/.local`), `soar install`, or a release
 binary in `~/.local/bin` after you check its SHA-256. Run `. ~/.config/dot-bridge-cloud-worker/env.sh`
 in a shell that does not find a tool.
@@ -36,10 +39,10 @@ files. Files it writes in `/workspace` can show another owner here; fix that fro
 
 ## Tailnet
 
-A rootless Tailscale node (tailbridge) is installed at `~/.dtn`, logged out. The bridge on the
-operator's PC joins it with a single-use key when the operator asks for a tailnet worker, and removes
-it when the worker closes. You never hold a key, never log in, never mint keys and never change the
-tailnet policy. Do not try. Read the `cloud-worker-ops` skill before you touch the node.
+Setup leaves the rootless Tailscale node at `~/.dtn` logged out.
+
+The operator's bridge handles join and cleanup. Keep API access tokens and OAuth credentials off the worker.
+Never request a key. Never log in. Never change the tailnet policy. Read the `cloud-worker-ops` skill before you touch the node.
 
 ## Skills
 

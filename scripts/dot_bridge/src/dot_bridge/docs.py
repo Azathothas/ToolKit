@@ -54,7 +54,9 @@ def mode_tools(spec, mode):
 
 def facts(spec):
     """Every count, list and number the hand-written docs may state, read from the code that defines it."""
+    from . import __version__
     from .acceptance import MCP_LIVE_TOOLS
+    from .agents import MAX_MANAGED_BYTES, MAX_MANAGED_JOBS
     from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_OUTPUT_CAP, MAX_TIMEOUT_MS
     from .errors import CLOUD_ENV_BUSY_RETRY_S
     from .input_staging import CONNECT_S, STEP_S, TOTAL_S
@@ -89,6 +91,11 @@ def facts(spec):
         "tools.agent_review": [n for n in order if n not in read],
         "tools.destructive": [n for n in grouped if n in DESTRUCTIVE_GATED_TOOLS],
         "tools.mcp_live": list(MCP_LIVE_TOOLS),
+        "bridge.tag": f"dot-bridge-v{__version__}",
+        "agents.queue_default_s": a.QUEUE_TIMEOUT_DEFAULT_S,
+        "agents.managed_jobs": MAX_MANAGED_JOBS,
+        "agents.managed_queue_mib": MAX_MANAGED_BYTES // MIB,
+        "agents.cooldown_s": a.MANAGED_COOL_DOWN_S,
         "agents.running_workers": a.MAX_RUNNING_WORKERS,
         "agents.assignments": a.MAX_ASSIGNMENTS,
         "agents.wait_s": a.DEFAULT_WAIT_S,
@@ -331,7 +338,7 @@ def cli_text(spec, owner=None):
             out.append(
                 "Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same "
                 "ChatGPT user and workspace. Keep the same profile and Dot throughout. "
-                "Check the sandbox with `dot_bridge computer status`.\n\n"
+                "Run `dot_bridge computer status` before registration. Check for `sandbox=ready`.\n\n"
                 "Registration, serving and attachment require a working Linux sandbox. "
                 "Install Bubblewrap (`bwrap`) and enable user namespaces. "
                 "The bridge refuses to register, serve or attach on Windows.\n\n"
@@ -340,14 +347,16 @@ def cli_text(spec, owner=None):
                 "With `--allow-unsandboxed`, commands run with your full host permissions for this session. "
                 "The sandbox check still applies.\n\n"
                 "In another terminal, run `dot_bridge computer attach` when status shows `connected=true`. "
-                "The desktop stays attached unless you pass `--replace`. Check `usable` before sending work. "
+                "The desktop stays attached unless you pass `--replace`. Run `dot_bridge computer status` again. "
+                "Check `registered`, `connected` and `attached`. Wait for `usable=true` before sending work.\n\n"
                 "Run `dot_bridge computer detach` to disconnect this computer. Stopping the service also tries "
                 "to detach it. Only the ChatGPT UI can delete a registration."
             )
         if key == "replay":
             out.append(
-                "Use the original provider profile. Run `dot_bridge replay status` to see pending submissions. "
-                "Check `ref`, `age_s`, `phase`, `lookup`, `remote_status` and `reconcile_after` in seconds. "
+                "The gateway automatically checks uncertain submissions on retry. "
+                "Use the original provider profile. Run `dot_bridge replay status` to see pending submissions.\n\n"
+                "Check `ref`, `age_s`, `phase`, `lookup` and `remote_status`. Read `reconcile_after` in seconds. "
                 "Wait for the retry interval. Repeat the same request on the same owner.\n\n"
                 "Run `dot_bridge replay resolve REF` to clear a verified non-admission. "
                 "The bridge rejects stale or ambiguous references. "
@@ -424,8 +433,8 @@ def worker_help(name):
             "If the wait exceeds that limit, the bridge returns `queue_timeout`. "
             "Check `agent_list` before retrying.\n\n"
             "Managed workers use a proxy by default. Set `network=false` to block network traffic. "
-            "Use `allow_writes=true` for a writable `/workspace`. The worker joins the tailnet after turn one "
-            "if you set `tailnet=true`.\n\n"
+            "Use `allow_writes=true` for a writable `/workspace`. "
+            "With `tailnet=true`, the bridge tries to join after turn one.\n\n"
             "Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`. "
             "Direct workers can read small binary files as base64 text in `content`. "
             "Use managed storage for raw bytes."
@@ -488,7 +497,8 @@ def worker_help(name):
         )
     if name == "agent_list":
         return (
-            f"{agent_spec.READINESS_RULE} `exec_ready` indicates that the worker session has started.\n\n"
+            f"{agent_spec.READINESS_RULE}\n\nFor managed work, `exec_ready` marks the run phase. "
+            "Release clears readiness. Check `env_status` for a connection before `env_exec`.\n\n"
             "Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. "
             "Check `assignment_status` for each worker's phase and `queue_estimate_s`. "
             "The estimate stays null until this queue has timing samples. "
@@ -721,6 +731,15 @@ def network_text(spec, *, manual=False):
     return "\n\n".join(out)
 
 
+def release_install(known):
+    url = f"git+https://github.com/Azathothas/ToolKit@{known['bridge.tag']}#subdirectory=scripts/dot_bridge"
+    return (
+        f'Install the release with `uv tool install --python 3.13 "{url}"`. '
+        "For an upgrade, add `--force` after `install`. "
+        "For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root."
+    )
+
+
 def skills(spec):
     known = facts(spec)
     catalog = []
@@ -736,8 +755,11 @@ def skills(spec):
             f"---\nname: {name}\ndescription: {json.dumps(intro)}\n---",
             "# " + name,
             INDEX,
-            "Install from the ToolKit root with `uv tool install --python "
-            "3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.",
+            release_install(known),
+            "Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. "
+            "Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. "
+            "Run `dot_bridge post-install`. Restart running gateways and affected clients.",
+            "Use `dot_bridge --help` or `cg_profile help`.",
             setup_text(known),
             known["provider.usage"],
             guide.strip(),
@@ -840,6 +862,15 @@ def requirements_text(known):
     return "\n\n".join(
         [
             "Install [uv](https://docs.astral.sh/uv/). For a Git URL, install Git.",
+            release_install(known),
+            f"For the bootstrap scripts below, use `--ref {known['bridge.tag']}` on Unix "
+            f"or `-Ref {known['bridge.tag']}` on Windows.",
+            "Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. "
+            "Repeat setup for each CLI home after an upgrade.",
+            "For Windows profiles, preview `cg_profile install -Profile NAME -DryRun`. "
+            "Apply with `cg_profile install -Profile NAME`. "
+            "For Claude Code, refresh the skill with `dot_bridge install-skill --target claude-code`. "
+            "Restart running gateways and MCP clients after setup.",
             setup_text(known),
             f"`dot_bridge post-install --dry-run` exits {known['post_install.needs_confirmation']} "
             "when setup would ask. "
@@ -891,7 +922,10 @@ def manuals(spec):
             "state": state_text(spec),
         },
     )
-    yield PROFILE / "README.md", {"index": INDEX, "profile": profile_text(spec.profile)}
+    yield (
+        PROFILE / "README.md",
+        {"index": INDEX, "installation": release_install(known), "profile": profile_text(spec.profile)},
+    )
 
 
 def compare(path, expected):

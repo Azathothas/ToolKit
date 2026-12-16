@@ -50,15 +50,21 @@ These belong to the Windows MSIX package or host services and cannot be separate
 
 ## Install
 
-Install the packaged command with uv and PowerShell 7.5+ (`winget install --id Microsoft.PowerShell`). From the ToolKit root:
+Install uv and Git. Use PowerShell 7.5 or later (`winget install --id Microsoft.PowerShell`).
+
+<!-- bridge-docs:begin installation -->
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.5#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+<!-- bridge-docs:end installation -->
+
+Put the uv tool directory first on PATH. Check `dot_bridge version`. Sign in before profile setup.
+After installation or an upgrade, review the preview before running the second command.
 
 ```powershell
-uv tool install --python 3.13 ./scripts/dot_bridge
 & (Join-Path (uv tool dir --bin) 'cg_profile.exe') install -DryRun
 & (Join-Path (uv tool dir --bin) 'cg_profile.exe') install
 ```
 
-Sign in once with Codex before profile setup. The [bridge install guide](../dot_bridge/README.md#install) covers a published Git ref, bootstraps, single-home MCP setup and removal. Keep the uv tool directory first on PATH. The packaged manager points profiles at the installed bridge.
+The [bridge install guide](../dot_bridge/README.md#install) covers bootstraps, single-home MCP setup and removal. The packaged manager points profiles at the installed bridge.
 
 For development, run the checkout directly and keep it in place:
 
@@ -76,7 +82,7 @@ Review the first command's per-profile plan before running the second. `-WhatIf`
 
 Running clients keep the old path until restarted. Restart them before removing the old checkout, and keep any checkout still used by other profiles. Identical files report `no change`.
 
-**Claude Code requires one extra step.** Run `& "$HOME/bin/dot_bridge.ps1" install-mcp --target claude-code --profile NAME` for the desired Codex home. Repeat after switching checkouts. Install leaves Claude Code settings alone. Claude Code wiring includes skills and a `CLAUDE.md` hint. Reconnect after updates.
+**Claude Code requires one extra step.** For the packaged tool, run `dot_bridge install-mcp --target claude-code --profile NAME`. For checkout shims, use `& "$HOME/bin/dot_bridge.ps1"` in place of `dot_bridge`. Repeat after switching checkouts. Install leaves Claude Code settings alone. Claude Code wiring includes skills and a `CLAUDE.md` hint. Reconnect after updates.
 
 Without a `gateway` object, setup adds MCP workers and keeps your chat provider. Setup stops an unused managed gateway only if its owner still matches. It warns if the active provider uses the gateway or another gateway took over. To use Dot credits for chats, [add a gateway](#loopback-gateway) first.
 

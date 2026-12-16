@@ -1,9 +1,8 @@
 # cloud_worker: the "dot-bridge cloud worker" environment
 
-The sources of a private Codex Cloud environment configuration. Managed-container dot_bridge workers fork
-onto it instead of the Orbit base configuration `asenvcfg_base`, which has no setup.
-`src/dot_bridge/cloud_worker_env.py` renders these files into the configuration and keeps the configuration in
-step with them. `dot_bridge cloudenv show` is the command.
+Managed workers can use this private cloud configuration. The base image has no bridge setup.
+`src/dot_bridge/cloud_worker_env.py` renders the sources. Run `dot_bridge cloudenv show` to inspect the selection.
+Run `dot_bridge cloudenv update` after source changes. Check the published snapshot with `dot_bridge cloudenv verify`.
 
 ## What the configuration holds
 
@@ -17,9 +16,10 @@ step with them. `dot_bridge cloudenv show` is the command.
 | start_skill | `start-skill.md` |
 | secrets, runtime requirements, repositories, portals | none |
 
-⛔ The configuration holds no secret: no environment secret, no key, no OAuth value. The tailnet node is
-installed logged out. The bridge on the operator's PC mints a single-use key and joins the node after
-the worker exists (`tailnet_worker.py`). The install fetches nothing from a private source.
+⛔ Keep the Tailscale API access token or OAuth client on the operator PC.
+The configuration contains no credentials. Setup leaves the node logged out.
+For an optional join, the bridge mints a single-use key for the worker.
+See [tailnet setup](../README.md#tailnet-opt-in).
 
 ## Files
 
@@ -84,7 +84,8 @@ The platform supplies `installScript` and `startSkill` to a fork. The bridge mus
 See `TOOL-57` for the onboarding tests and build times.
 
 1. `cloudenv build` starts an onboarding environment without a thread via `CreateOnboardingDraft`.
-   The build uses the account's only container slot.
+   The build shares the configuration's draft slot with standalone drafts.
+   Profiles share a separate managed fork slot per account.
 2. `bootstrap` writes the installer with `WriteFile`, starts it under `setsid` and polls for completion.
    The container runs it as `agent` (uid 1000). Use `rootbox` for packages that need root.
 3. The bridge checks the setup report even if the installer exits successfully.
@@ -115,18 +116,19 @@ dot_bridge cloudenv offline show                      # use create to prepare it
 `resolve_worker_env_config(asb, home)` returns `(config_id, cwd, source)`. The order is
 `DOT_BRIDGE_CLOUD_ENV_CONFIG`, then `cloudenv select`, then an overridden wire.json
 `cloud.managed_environment_config_id`, then the configuration named `dot-bridge cloud worker`.
-Selection can fall back to `asenvcfg_base`. Fresh lookup failures or stale setup can block admission.
+Only the implicit default can fall back to `asenvcfg_base`.
+An unavailable explicit selection blocks admission. Stale setup or a failed lookup can also block admission.
 Check `Resolution.detail` and verify the selected snapshot before launch.
 
 ## The offline configuration (network=false)
 
-`agent_spawn environment=managed network=false` forks onto a second private configuration, "dot-bridge cloud
-worker (offline)": `network_policy: disabled`, by default no install script, no start skill (with no network there is
-nothing to download; the base image has Python, uv, Node, git and gcc). `cloudenv offline create` makes it
-once; it is ready at once, no snapshot build needed. `cloud_worker_env.resolve_offline` picks it
-(`DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE` overrides the name or id) and accepts it only when it is owned,
-ready and has its network disabled; anything else refuses the spawn with `network_isolation_unsupported`.
-An override can include its own installer and skills. The bridge never falls back to a networked configuration.
+`agent_spawn environment=managed network=false` uses a separate, private configuration with `network_policy: disabled`.
+The bridge creates the default offline configuration on first use. Run `dot_bridge cloudenv offline create` to prepare it in advance.
+The default needs no snapshot build. It has no installer or start skill. Verify available tools on the worker.
 
-The proxy variables can still appear in the environment. The proxy blocks data, and direct DNS fails.
-The worker can still write to `/workspace` with write permission. See `TOOL-57` for the network checks.
+`DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE` can select another configuration with its own installer and skills.
+The bridge checks identity, ownership, readiness and disabled networking.
+A failed isolation check returns `network_isolation_unsupported`. The bridge never falls back to a networked configuration.
+
+The platform can still supply proxy variables. `TOOL-57` records the proxy and DNS refusals.
+File transfers use the platform service. Request `allow_writes=true` for workspace writes.

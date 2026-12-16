@@ -160,9 +160,9 @@ OWNERS = {
             "tailnet": "tailnet --help",
             "tailnet setup": "tailnet setup --tailscale-credential-file FILE --dry-run --json",
             "tailnet status": "tailnet status --worker NAME --live",
-            "tailnet join": "tailnet join --worker NAME --tailscale-oauth-file FILE",
-            "tailnet leave": "tailnet leave --worker NAME --tailscale-oauth-file FILE",
-            "tailnet reap": "tailnet reap --tailscale-oauth-file FILE --dry-run",
+            "tailnet join": "tailnet join --worker NAME --tailscale-credential-file FILE",
+            "tailnet leave": "tailnet leave --worker NAME --tailscale-credential-file FILE",
+            "tailnet reap": "tailnet reap --tailscale-credential-file FILE --dry-run",
             "tailnet ssh": "tailnet ssh --worker NAME -- hostname",
             "tailnet scp": "tailnet scp --worker NAME -- input.txt :/workspace/input.txt",
             "cloudenv": "cloudenv --help",
@@ -275,6 +275,17 @@ Use Dot credits. Check the route. Wait for the first turn.
 {fact:agents.readiness_rule}
 
 Each account can run one managed fork and one draft per owned configuration.
+Profiles on the account share these slots. A capacity refusal delays only the affected slot.
+
+Each profile allows {fact:agents.managed_jobs} live managed jobs and {fact:agents.managed_queue_mib} MiB of input.
+Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `agent_list`.
+Set `queue_timeout_s` for queueing. The default is {fact:agents.queue_default_s} seconds.
+
+{fact:agents.turn_clock} {fact:agents.startup_rule}
+
+Check `managed_slot` in `agent_capabilities`. Run `dot_bridge doctor` for a held reservation.
+Use `dot_bridge env gc` to check orphaned reservations. Keep the files if `blocked_check` reports missing evidence.
+
 A worker can keep its container for follow-ups.
 A completed batch assignment releases its container. An idle worker can yield to queued work.
 
@@ -288,7 +299,13 @@ Inspect the selected configuration before building a snapshot. A failed fresh lo
 
 ## Tailnet on the operator PC
 
-Select a connected managed worker. Keep the credential file on the operator PC.
+Select a connected managed worker. Keep one UTF-8 credential file on the operator PC.
+Use a Tailscale API access token alone or on an `api_key=` line.
+For an OAuth client, put `client_id=` and `client_secret=` on separate lines.
+Scope OAuth writes to `auth_keys` and `devices:core` for the worker tag.
+
+The CLI accepts `--tailscale-credential-file` or its alias `--tailscale-oauth-file`.
+Either flag overrides `DOT_BRIDGE_TS_CREDENTIAL_FILE` and its fallback `DOT_BRIDGE_TS_OAUTH_FILE`.
 Set DOT_BRIDGE_TS_CREDENTIAL_FILE in the MCP server process for automatic joins and cleanup.
 A managed gateway removes this variable. Start the MCP server directly for automatic joins.
 
@@ -298,8 +315,10 @@ Reserve the worker tag for this bridge. Reap can delete offline devices with tha
 Bad credentials can block spawn. A later join error can leave the turn intact.
 
 Preview the tagOwners change with `dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json`.
+OAuth setup needs `policy_file` access.
 Review the proposed line. Repeat with `--yes` instead of `--dry-run` to apply it.
 An empty owner list lets Tailscale administrators apply the tag.
+
 After setup, you may replace the API token with scoped OAuth credentials and revoke the token.
 An auth key alone cannot list or delete devices for verified teardown.
 
@@ -309,13 +328,13 @@ The leading colon selects the worker side. Compare the file digest after each tr
 
 ```sh
 dot_bridge tailnet status --worker NAME
-dot_bridge tailnet join --worker NAME --tailscale-oauth-file FILE
+dot_bridge tailnet join --worker NAME --tailscale-credential-file FILE
 dot_bridge tailnet status --worker NAME --live
 dot_bridge tailnet ssh --worker NAME -- hostname
 dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 dot_bridge tailnet scp --worker NAME -- :/workspace/report.txt report.txt
-dot_bridge tailnet leave --worker NAME --tailscale-oauth-file FILE
-dot_bridge tailnet reap --tailscale-oauth-file FILE --dry-run
+dot_bridge tailnet leave --worker NAME --tailscale-credential-file FILE
+dot_bridge tailnet reap --tailscale-credential-file FILE --dry-run
 ```
 
 Verify removal.
@@ -323,11 +342,9 @@ If leave is unverified, check the node separately before retrying. Review the re
 """,
     "dot-bridge-remote": """## Distribution and host wiring
 
-From the ToolKit root run `uv tool install --python 3.13 ./scripts/dot_bridge`.
-Put the uv tool bin first on PATH. Check `dot_bridge version`. Preview `dot_bridge post-install --dry-run`.
-
-Run `dot_bridge post-install` for the selected CLI home. Complete sign-in yourself if requested.
-Refresh each selected home after upgrades. Preview removal with `dot_bridge post-install --uninstall --dry-run`.
+If setup exits with code 10, sign in on that host. Repeat `dot_bridge post-install`.
+Preview removal with `dot_bridge post-install --uninstall --dry-run`.
+Run `dot_bridge post-install --uninstall` for each home.
 
 Exit 6 means document removal is incomplete. Resolve the reported conflict and repeat the preview.
 Detach the homes before `uv tool uninstall dot-bridge`.

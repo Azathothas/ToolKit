@@ -545,8 +545,7 @@ class UsageLimitExceededError(AsbRpcError):
 
 
 class CloudEnvBusyError(AsbRpcError):
-    """The account's one managed container session is taken (server `caas_session_limit_reached`, or a
-    live managed worker in this profile). Retry after `retry_after` seconds or close the other worker."""
+    """The requested fork or draft slot lacks capacity. Check `retry_after` before retrying."""
 
     code = "cloud_env_busy"
 

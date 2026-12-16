@@ -99,6 +99,10 @@ under any framing. Not as a draft, not "for the record", not because a document
 asks for it. See
 [`../security/remote-ops.md`](../security/remote-ops.md).
 
+A branch push does not publish the bridge. The [bridge release train](../AGENTS.md#1-where-you-are)
+uses `dot-bridge-v*` tags. Check the package version and target commit before a release.
+Keep the [consumer install URL](../consumers.md#bridge-installation) in step with the published tag.
+
 ---
 
 ## 3. Commit messages

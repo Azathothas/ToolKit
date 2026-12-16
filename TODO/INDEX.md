@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 337  open 21  blocked 0  done 316
+total 337  open 23  blocked 0  done 314
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 111 | 116 |
-| P2 | 9 | 0 | 154 | 163 |
+| P1 | 6 | 0 | 110 | 116 |
+| P2 | 10 | 0 | 153 | 163 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **21** | **0** | **316** | **337** |
+| **all** | **23** | **0** | **314** | **337** |
 
 ---
 
@@ -156,7 +156,7 @@ total 337  open 21  blocked 0  done 316
 | TOOL-78 | P2 | M | done | Report credential age and offer idle refresh (J) | [`tooling.md`](tooling.md) |
 | TOOL-79 | P2 | L | done | Integrate the media routes and verify installed references (K) | [`tooling.md`](tooling.md) |
 | TOOL-80 | P2 | M | done | Show cloud release state and preserve checkpoints before slot reuse | [`tooling.md`](tooling.md) |
-| TOOL-81 | P2 | M | done | Verify a public bridge release tag from a clean container | [`tooling.md`](tooling.md) |
+| TOOL-81 | P2 | M | open | Verify a public bridge release tag from a clean container | [`tooling.md`](tooling.md) |
 | TOOL-82 | P0 | L | done | Report partial batches and guard exports, close and cold uploads (QA2fix) | [`tooling.md`](tooling.md) |
 | TOOL-83 | P2 | L | done | Review the integrated bridge twice per scope | [`tooling.md`](tooling.md) |
 | TOOL-84 | P1 | M | open | Restore proxy and certificate settings in managed SSH sessions | [`tooling.md`](tooling.md) |
@@ -166,7 +166,7 @@ total 337  open 21  blocked 0  done 316
 | TOOL-88 | P1 | L | done | Fix the first external user's reports and the round 3 to 5 findings | [`tooling.md`](tooling.md) |
 | TOOL-89 | P1 | L | done | Fix the 0.1.2 review and trial findings and GitHub issues 65 to 69 | [`tooling.md`](tooling.md) |
 | TOOL-90 | P1 | L | done | Fix the 0.1.3 trial findings and accept the credentials external users have | [`tooling.md`](tooling.md) |
-| TOOL-91 | P1 | L | done | Survive owner loss, reconcile uncertain submissions and add opt-in headless Local Work | [`tooling.md`](tooling.md) |
+| TOOL-91 | P1 | L | open | Survive owner loss, reconcile uncertain submissions and add opt-in headless Local Work | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

@@ -1498,7 +1498,7 @@ def _build_snapshot(
     that works: CreateOnboardingDraft (no thread) gives an environment; the bridge runs the install
     script there (`bootstrap`, as the container user); BeginOnboardingDraftApproval snapshots it, and on
     success the config's current version is the snapshot. CompleteOnboardingDraftApproval needs a
-    thread and is not called. Uses the account's one container session while it runs."""
+    thread and is not called. The build holds the selected configuration's draft slot."""
     service = ConfigService(asb, sleep=sleep, clock=clock)
     before = service.read(config_id)
     res = lease or service._call(

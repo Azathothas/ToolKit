@@ -18,13 +18,13 @@ Every command accepts `--json`. Checkout launchers can use installed packages if
 | Interface | Command | Use |
 | --- | --- | --- |
 | Stdio MCP server | `dot_bridge mcp` | Named workers (`agent_*`) for Codex and Claude Code |
-| HTTP gateway | `dot_bridge serve`, `dot_bridge gateway status` | Streamable-HTTP `/mcp`, `/v1/responses` and `/v1/chat/completions` for a native client |
-| Operator CLI | `list`, `send`, `read`, `delegate`, `project`, `usage`, `quota`, `models`, `workers`, `env`, `tailnet`, `cloudenv`, `contract`, `doctor` | Direct terminal use and scripts |
+| HTTP gateway | `dot_bridge serve`, `dot_bridge gateway status` | Streamable HTTP `/mcp`, `/v1/responses`, `/v1/chat/completions`, `/v1/messages` and `/v1/messages/count_tokens` |
+| Operator CLI | `list`, `send`, `read`, `delegate`, `project`, `usage`, `quota`, `models`, `workers`, `env`, `tailnet`, `cloudenv`, `computer`, `replay`, `contract`, `doctor` | Direct terminal use and scripts |
 | Plane 3 recorder | `dot_bridge exec --help`, `dot_executor` | Loopback recorder and guard for the PC's `codex exec-server` |
 | Event relay | `dot_bridge watch` | Zero-port WebSocket watcher with optional thread routing |
 | ACP adapter | `dot_bridge acp` | Agent Client Protocol over stdio |
 
-Run `dot_bridge --help` and `dot_bridge tailnet ssh --help`. See the generated reference below for private controls and parser defaults.
+Run `dot_bridge --help` for the command list. See [headless Local Work](#computer) for Linux setup. See [replay](#replay) for pending provider requests. See the generated reference below for private controls and parser defaults.
 
 ---
 
@@ -95,10 +95,16 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 
 ## Install
 
-Install with [uv](https://docs.astral.sh/uv/). From the ToolKit root, use the local source. For a published revision, replace the local path with `"git+https://github.com/Azathothas/ToolKit@REF#subdirectory=scripts/dot_bridge"` and substitute a trusted commit or tag for `REF`.
-
 <!-- bridge-docs:begin requirements -->
 Install [uv](https://docs.astral.sh/uv/). For a Git URL, install Git.
+
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.5#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+
+For the bootstrap scripts below, use `--ref dot-bridge-v0.1.5` on Unix or `-Ref dot-bridge-v0.1.5` on Windows.
+
+Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Repeat setup for each CLI home after an upgrade.
+
+For Windows profiles, preview `cg_profile install -Profile NAME -DryRun`. Apply with `cg_profile install -Profile NAME`. For Claude Code, refresh the skill with `dot_bridge install-skill --target claude-code`. Restart running gateways and MCP clients after setup.
 
 dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.
 
@@ -113,20 +119,19 @@ Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the 
 <!-- bridge-docs:end requirements -->
 
 ```sh
-uv tool install --python 3.13 ./scripts/dot_bridge
 dot_bridge post-install --dry-run
 dot_bridge post-install
 ```
 
-Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version` for the source and install type. The wheel includes five client skills, worker files and Windows profile manager. The tool runs independently of the checkout.
+The wheel includes the client skills, worker files and the Windows profile manager. The tool runs independently of the checkout.
 
 For one-step setup, run `sh scripts/dot_bridge/install.sh` or `powershell.exe -NoProfile -File scripts/dot_bridge/install.ps1`. Use a trusted local script. If you download it, save it and verify its SHA-256 against an independently trusted copy before running it. The scripts verify pinned uv downloads.
 
-Use `--ref REF` or `-Ref REF` for a published revision. Preview with `--dry-run` or `-DryRun`. Rerun to replace the tool. Use `--yes` or `-Yes` to accept upgrades unattended.
+Pass the release tag with `--ref` on Unix or `-Ref` on Windows. Preview with `--dry-run` or `-DryRun`. Only an existing installation can preview setup. The preview uses that version. Rerun without the preview flag to replace the tool. Use `--yes` or `-Yes` to accept upgrades unattended.
 
-Post-install reuses a compatible Codex CLI or provisions the private copy described above. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `agents`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in yourself and repeat `dot_bridge post-install`.
+Post-install reuses a compatible Codex CLI or provisions the private copy described above. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `agents`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in on that host. Repeat `dot_bridge post-install`.
 
-For removal, run `dot_bridge post-install --uninstall --dry-run` and then `dot_bridge post-install --uninstall` in each CLI home. Exit 6 means detach is incomplete. Resolve document conflicts and repeat the preview before removing the tool.
+For removal, preview each CLI home with `dot_bridge post-install --uninstall --dry-run`. Run `dot_bridge post-install --uninstall` in each home. Exit 6 means detach is incomplete. Resolve document conflicts and repeat the preview before removing the tool.
 
 Check other clients, shortcuts and provider commands before `uv tool uninstall dot-bridge`. The bootstrap's `--uninstall` or `-Uninstall` combines the last home's detach and tool removal. It verifies the selected receipt and bin directory before detach and removal. Shared prerequisites stay installed.
 
@@ -578,7 +583,7 @@ A conversation maps to one worker. The key includes the profile, principal, conv
 | `prefix` | Matching history and an outstanding tool call from this worker | 30 min |
 | `one_shot` | None. A new binding for each request. | 30 min |
 
-A managed container binding is released after 30 idle minutes, because it holds the account's one container.
+The gateway releases an idle managed binding after 30 minutes. It holds the account's managed fork slot.
 
 A paused turn keeps its billing plane and environment. If the original worker is replaced, resend the full conversation without `previous_response_id`. Requests requiring worker-owned tools cannot use `project_id` or room fallback.
 
@@ -619,7 +624,9 @@ Worker and subagent requests use each model's advertised `max_context_window`, w
 | `GET /v1/codex/usage` | The own-token `usage_url`: Dot quota as one monthly period, in the shape Codex decodes (see [Desktop acceptance](#desktop-acceptance)) |
 | `/backend-api/*` | Signed-in Desktop passthrough on loopback only. The app supplies its own authentication. Browser Origin requests are refused. See [Desktop acceptance](#desktop-acceptance). |
 | `POST /v1/responses` | OpenAI Responses API, JSON and SSE |
-| `POST /v1/responses/compact` | Returns 404 by design |
+| `POST /v1/responses/compact` | Returns 404 |
+| `POST /v1/messages` | Messages API, JSON and SSE |
+| `POST /v1/messages/count_tokens` | Estimate the input token count |
 | `POST /v1/chat/completions` | Chat Completions, JSON and SSE. `dot:NAME` models use the room plane. |
 | `GET /v1/analytics`, `GET /v1/quota` | Zero-PII rollups and unified quota |
 | `GET /v1/projects`, `GET /v1/projects/ID` | Project sessions |
@@ -639,7 +646,9 @@ For worker Responses retries, keep the same turn ID, distinct client request ID 
 
 Private `.dot_bridge/replay/` receipts include tool arguments and response content. Treat them as sensitive. A full replay uses the original response ID and event sequence for one hour. The bridge periodically removes old receipts.
 
-After a crash, the bridge checks the worker generation and turn ID and recovers through ListTurns or Attach. An unconfirmed submission returns a conflict. Inspect the original worker before issuing new work.
+After a crash, the gateway checks the original worker and turn on retry. It can recover an answer or reattach to running work. It can clear a confirmed non-admission.
+
+Before streaming, an unknown submission returns HTTP 503. Wait for `Retry-After` or `reconcile_after` seconds. Retry the same request on the same owner. Use `dot_bridge replay status` to inspect pending work. See [replay](#replay) before clearing a receipt.
 
 The managed lease holder restarts a crashed listener after 0.2 seconds and doubles the delay on repeated failures. Five failures within one minute stop the loop. Check `crash_count` in health and gateway status. Stop and idle update exits stay final.
 
@@ -667,16 +676,16 @@ The MCP server uses Dot credits by default. `dot_bridge mcp --allow-codex-credit
 
 | Tool | Purpose |
 | --- | --- |
-| `agent_spawn` | Start a named worker. Returns at once (`phase: starting`). |
-| `agent_wait` | Collect each completion once per session. Check `delivery` before acting on a result. Use `include_text=false` for a preview. Use `total_bytes` for UTF-8 file size. `total_chars` counts characters. The first line shows up to <!--fact:agents.wait_preview_chars-->160<!--/fact--> characters. Use `agent_result(name="tests", save_to="report.txt")` for the complete answer. `names` filters the roster. `all=true` waits until completion or timeout. Collect any `pending` batch turn numbers on the next poll. With `_meta.progressToken`, receive phases, summary updates, tool names and output previews about once a second. At most `--max-wait-seconds` (<!--fact:agents.wait_s-->30<!--/fact--> s) per call. The server refuses longer waits. Call `agent_wait` again to keep waiting. |
+| `agent_spawn` | Start a named worker. The receipt can show queued or starting work. |
+| `agent_wait` | Collect each completion once per session. Check `delivery` for first delivery or redelivery. Claim the result before taking external action. Use `include_text=false` for a preview. Use `total_bytes` for UTF-8 file size. `total_chars` counts characters. The first line shows up to <!--fact:agents.wait_preview_chars-->160<!--/fact--> characters. Use `agent_result(name="tests", save_to="report.txt")` for the complete answer. `names` filters the roster. `all=true` waits until completion or timeout. Collect any `pending` batch turn numbers on the next poll. With `_meta.progressToken`, receive phases, summary updates, tool names and output previews about once a second. At most `--max-wait-seconds` (<!--fact:agents.wait_s-->30<!--/fact--> s) per call. The server refuses longer waits. Call `agent_wait` again to keep waiting. |
 | `agent_result` | Read a page of a finished answer (<!--fact:agents.page_chars-->6000<!--/fact--> characters), one assignment's answer (`name` = assignment), or extract files. HTTP without a result root returns files for the client to write. |
 | `agent_send` | Follow up with a worker or a single assignment. <!--fact:agents.turn_rule-->Turn numbers count across the batch.<!--/fact--> Use `interrupt=true` for one member only when the backend supports separate cancellation. |
 | `agent_list` | List the profile roster, owners and unread turns. Use `compact=true` for status without previews. |
 | `agent_adopt` | Take ownership after the owner process exits. Use the batch name for a batch. |
 | `agent_close` | Stop work, archive the remote thread and report `remote_archive`. Adopts a worker whose owner process exited. |
-| `agent_capabilities` | Check backends, models, efforts, windows, limits and workspace roots. Only Codex reports quota windows. Use `refresh=true` to update them. Inspect fork sources, seed state, cloud readiness and `server_version`. After release, the managed slot reports `state: cooldown` and `retry_after_s`. |
+| `agent_capabilities` | Check backends, models, efforts, windows, limits and workspace roots. Only Codex reports quota windows. Use `refresh=true` to update them. Inspect fork sources, seed state, cloud readiness and `server_version`. Check `managed_slot.free`. A capacity refusal can produce `state: cooldown` and `retry_after_s`. |
 
-[`agent_spec.py`](src/dot_bridge/agent_spec.py) defines the defaults, limits, overhead estimates and error codes. It supplies tool descriptions, server instructions and the generated skill blocks. Run `python -m dot_bridge.agent_spec --write-skill` to refresh those blocks. The drift test lives in `tests/test_fix_f.py`.
+[`agent_spec.py`](src/dot_bridge/agent_spec.py) defines the defaults, limits, overhead estimates and error codes. It supplies tool descriptions, server instructions and the generated skill blocks. Run `python -m dot_bridge.docs --write` to refresh the manuals and skills. Run `python -m dot_bridge.docs --check` to check coverage.
 
 Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverInfo.server_version`), `agent_list` or `agent_capabilities`. The server checks the skill in its own checkout. A mismatch adds an `advisory`, also on the first `agent_spawn`. Check the installed client copy separately. Restart the MCP server or select MCP servers > dot_bridge > Reconnect.
 
@@ -695,14 +704,15 @@ Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverI
 | Managed inputs | A fork receives files at `/workspace/<path>` through EnvironmentService WriteFile, even with `network=false`. On turn one it waits for `/workspace/.dot-bridge-inputs`. Request outputs before release. |
 | Staging connection | Check `staging` in the roster for progress. Connection takes up to <!--fact:agents.staging_connect_s-->120<!--/fact--> seconds. |
 | Staging step | Allow <!--fact:agents.staging_step_s-->30<!--/fact--> seconds for each directory step, file and marker. |
-| Staging total | The shorter of <!--fact:agents.staging_total_s-->210<!--/fact--> seconds and the remaining turn budget applies. |
+| Staging total | Allow up to <!--fact:agents.staging_total_s-->210<!--/fact--> seconds within the remaining budget. First uploads use turn time. Follow-up uploads precede admission. |
 | `context_window` | Each Dot worker uses its model's catalog maximum unless you pass a token count or `default` for the standard window. Values below <!--fact:agents.context_window_min-->56000<!--/fact--> return `context_window_too_small`: the worker's preamble needs room, and its size depends on the account and model. Auto-compaction starts at 75% of the configured window. |
 | `environment` | `dots` only: `none` (default) or `managed` |
 | `allow_writes` | `managed` only. Without it the whole container file system is read-only. |
 | `network` | Managed workers use the platform proxy by default. With `false`, the server creates the offline configuration on first use. It verifies isolation before starting the turn. |
-| `tailnet` | `managed` only: join the operator's tailnet after the first turn |
-| `timeout_s` (alias `timeout`) | 1 to <!--fact:agents.timeout_max_s-->1800<!--/fact--> seconds; default <!--fact:agents.timeout_default_s-->240<!--/fact-->, or <!--fact:agents.timeout_managed_s-->900<!--/fact--> for `environment=managed`. A follow-up inherits the spawn timeout unless you set `timeout_s` on `agent_send`. <!--fact:agents.turn_clock-->The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact--> <!--fact:agents.startup_rule-->Acquisition and fork use a separate startup budget. First-turn input staging uses turn time.<!--/fact--> |
-| `request_key` | Spawn and send share keys. Repeat an identical request to check delivery. A match returns `replayed: true`. Changes or retired keys cause `request_key_conflict`. <!--fact:agents.key_rule-->You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name.<!--/fact--> |
+| `tailnet` | Managed workers only. The bridge attempts a join after the first turn. Supply an API access token or OAuth client on the operator PC. |
+| `timeout_s` (alias `timeout`) | 1 to <!--fact:agents.timeout_max_s-->1800<!--/fact--> seconds. The default is <!--fact:agents.timeout_default_s-->240<!--/fact-->, or <!--fact:agents.timeout_managed_s-->900<!--/fact--> for `environment=managed`. A follow-up inherits the spawn timeout unless you set `timeout_s` on `agent_send`. <!--fact:agents.turn_clock-->The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact--> <!--fact:agents.startup_rule-->Acquisition and fork use a separate startup budget. First-turn input staging uses turn time.<!--/fact--> |
+| `queue_timeout_s` | Set the queue wait separately on spawn or send. Choose 1 to <!--fact:agents.timeout_max_s-->1800<!--/fact--> seconds. The default is <!--fact:agents.queue_default_s-->300<!--/fact--> seconds. Follow-ups inherit the spawn value unless you override it. Expiry returns `queue_timeout`. |
+| `request_key` | Spawn and send share keys. Repeat the identical request to check a lost reply. A match returns `replayed: true`. Changes or retired keys cause `request_key_conflict`. <!--fact:agents.key_rule-->You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name.<!--/fact--> |
 | `expect_input` | Request a first-turn question on a spawn or assignment. Managed batches with multiple assignments reject this option. Spawn each question separately. |
 | `workspace`, `workspace_root`, `service_tier` | Dot accepts `workspace=off` without a root and `service_tier=default` or `auto`. Use Codex for workspace access or other tiers. |
 
@@ -714,7 +724,13 @@ A spawn receipt can show `route: null` while the worker starts. Verify settings 
 
 Send to the batch with `agent_send` or address one worker with `agent_send name=NAME`. Use `agent_wait names=[NAME]` for that worker's answers. Check `assignments[].confirmed` for each helper. Each row reports status and available timing. For different efforts the roster shows `effort: mixed` and an `assignments` map.
 
-A wait can deliver a helper while others run. Global, batch and helper waits share one inbox per session. Use `all=true` on the first wait for a complete batch, subject to timeout. After collecting a helper, use `agent_result` to read the whole finished batch again.
+A wait can deliver a helper while others run. Global, batch and helper waits share one inbox per session. Use `all=true` on the first wait for a complete batch, subject to timeout. Use `agent_result` to reread a finished batch.
+
+Check `delivery` on each completion. Another session can receive `redelivered` after the first collection. The wait summary reports `collected` or `redelivered`. Check `first_delivered_at` and `first_delivered_by` for the first receipt. A pending confirmation sets `delivery_pending=true`.
+
+A plain result read leaves delivery unchanged. Use `agent_result` with `ack=true` to collect it. For an exclusive claim, also set `expected_completion_id` to the returned `completion_id`. Act only on `claimed=true`. A lost reply preserves the claim. Check `claimed_by` and `claimed_at` before manual recovery.
+
+A prior member claim blocks a batch claim. Confirm an interruption and its recovered answer separately. They share one claim.
 
 Set `interrupt=true` to replace a queued follow-up. An interrupted managed upload releases the container. Check `agent_wait` for the cancelled turn and any numbered `follow_up: dropped` result. For `cleanup_pending`, follow `retry_advice` after `retry_after_s` seconds.
 
@@ -737,11 +753,13 @@ For `extract_files=true`, close each `=== FILE: relative/path ===` block with `=
 
 Inputs and writes use the first local MCP workspace root. Select another with `root_index` (zero-based in `agent_capabilities.workspace_roots`). Absolute inputs may be inside any listed root. Clients without roots use `mcp --result-root DIR` or the working directory. Absolute output paths, `..`, links and reparse points, `.git` and reserved Windows names are refused (`result_file_refused`); an existing file is kept unless `overwrite=true`. The reply lists each file with `bytes` and `sha256` and omits the text.
 
-After a stdio crash, the next agent call reclaims orphaned workers through the adoption path when the profile, host name and initialization `_meta.sessionId` match. Codex may also supply `CODEX_THREAD_ID`. Only a digest is stored. Without a stable session identifier, inspect `agent_list` and use `agent_adopt` explicitly. A live lease always wins.
+After a stdio crash, the next agent call reclaims orphaned workers through the adoption path when the profile, host name and initialization `_meta.sessionId` match. Codex may also supply `CODEX_THREAD_ID`. Only a digest is stored. Without a stable session identifier, inspect `agent_list` and use `agent_adopt` explicitly. A live lease prevents adoption.
+
+Adoption and result reads check the saved submission against the exact remote turn. Look for `recovered=true` on a recovered answer. A missing turn alone cannot prove rejection. Never resend while `submission=unknown`. Check `next_call` and `retry_safe`.
 
 An authenticated HTTP session DELETE or one hour of inactivity starts draining the session. A gateway shutdown detaches workers without a container so a new process can resume their history. The janitor archives idle forks that nobody adopts. Managed workers must release the account slot.
 
-`agent_close` archives each fork and reports `remote_archive` as `confirmed`, `not_needed` or `failed`. For a managed container it also reports `container: stopped` after the server confirms it. For `remote_archive: pending` or `status: cleanup_pending`, check `agent_list`. A fork or its slot can still need cleanup. Follow `retry_advice` and repeat close after `retry_after_s`.
+`agent_close` archives each fork and reports `remote_archive` as `confirmed`, `not_needed`, `pending` or `failed`. For a managed container it also reports `container: stopped` after the server confirms it. For `remote_archive: pending` or `status: cleanup_pending`, check `agent_list`. A fork or its slot can still need cleanup. Follow `retry_advice`. Repeat close after `retry_after_s`.
 
 A missing row cannot confirm a stop. For `unknown` or `ambiguous`, inspect the fork warning. If close reports `uncertain_members`, call `agent_wait` before closing again.
 
@@ -818,9 +836,11 @@ After a managed turn compacts, the next turn starts with a recap of the first an
 
 The managed preamble asks the worker to keep state in `/workspace/NOTES.md`. Each tool output can stop at about 4 KB. Parallel calls can return a single summary. See `TOOL-57` for the long-loop tests.
 
-**Container slot.** Profiles on the same account share a fork reservation under `~/.dot_bridge/compute/{account}/fork/managed-container.json`. Each owned draft configuration has a separate slot. The lock records the client, session prefix, process ID, worker and time. Close releases the lock after a confirmed stop. Otherwise the lock enters `stopping`. A free session lease or a dead local process can make a lock stale.
+**Container slot.** Profiles on the same account share a fork reservation under `~/.dot_bridge/compute/{account}/fork/managed-container.json`. Each owned draft configuration has a separate slot. The lock records the client, session prefix, process ID, worker and time. Close releases the lock after a confirmed stop. Otherwise the lock enters `stopping`.
 
-The adjacent `cloud-cooldown.json` stores the last close time and the estimated wait. The estimate starts at 180 seconds. A refusal raises it past the observed delay. A successful start can lower it. Only worker starts affect the estimate. See `TOOL-57` for the onboarding comparison.
+Owner exit alone cannot release a reservation. Run `dot_bridge doctor` to inspect the holder. Run `dot_bridge env gc` to check for orphans. The bridge checks ownership, local references and remote inventory before release. If a check fails, inspect `blocked_check`. Keep the reservation files.
+
+Each slot has its own `cloud-cooldown.json`. A capacity refusal starts a delay of <!--fact:agents.cooldown_s-->5 to 600<!--/fact--> seconds. Repeated refusals can double the delay. Successful provisioning clears the earlier refusal. Closing a worker alone starts no delay.
 
 Check `settings.confirmed` for the effective context window. A catalog limit of <!--fact:agents.context_window_fallback-->872000<!--/fact--> with a 95 percent allowance gives <!--fact:agents.context_window_fallback_effective-->828400<!--/fact--> tokens. Queue time and container setup add to worker time. Check `managed_slot.free` after close because a cooldown can outlast the last worker.
 
@@ -838,9 +858,9 @@ The platform can still supply proxy variables such as `https_proxy` and a `GH_TO
 
 `pc_readonly` needs one explicit project folder. The bridge refuses a drive root, the home folder, any folder above it, and any folder that holds or sits inside `CODEX_HOME` or `~/.ssh` (`pc_root_refused`). The bridge requests a read-only sandbox. Live enforcement by the Desktop exec-server remains unverified (`TOOL-58`).
 
-Managed assignments queue in order across batches and spawns. Each profile allows eight live managed jobs and 64 MiB of input, including queued follow-ups. Excess requests return `busy`.
+Managed assignments queue in order across batches and spawns. Each profile allows <!--fact:agents.managed_jobs-->8<!--/fact--> live managed jobs and <!--fact:agents.managed_queue_mib-->64<!--/fact--> MiB of input. Queued follow-ups count towards both limits. Excess requests return `busy`.
 
-The queue is shared across processes. `agent_list` shows `assignment_status`, `queue_position` and `retry_after_s`. The server retries container admission within `queue_timeout_s`. Check `queue_reason` and `queued_s` in `agent_list`.
+The queue is shared across processes. `agent_list` shows `assignment_status`, `queue_position` and `retry_after_s`. Set `queue_timeout_s` for the managed queue and fork capacity waits. Startup can reach its own deadline first. Check `queue_reason` and `queued_s` in `agent_list`.
 
 A missing cloud configuration builds in the background during `preparing cloud environment`. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
 
@@ -864,7 +884,7 @@ After close, check `container: stopped` and the slot state. A confirmed archive 
 
 `env status|info|exec|read|write|ls|push|pull|history` uses no model turn. History reads the local log. Transfers can make several service calls.
 
-The target is a managed worker's container or the Dot's own workspace (`--target dot-workspace`). The flag `--worker` takes an agent name, a worker key or a key-hash prefix. The target `pc` offers `status` and `info` only. Exec, read and write there would bypass the desktop guard and the recorder.
+The target is a managed worker's container or the Dot's own workspace (`--target dot-workspace`). Use `--worker` with an environment handle, an agent name, a worker key or a key-hash prefix. For `pc`, use `status`, `info` or `dot_bridge env preflight --target pc`. These checks run no command on the PC. Exec, read and write there would bypass the desktop guard and the recorder.
 
 | Limit | Value |
 | --- | --- |
@@ -878,7 +898,7 @@ Exec, read, write, list and transfers use audited operations. Status, info, hist
 
 ### Managed container inventory
 
-This is the stock environment `asenvcfg_base` (the Orbit base environment). The Dot's own workspace is shown for comparison. Source: TOOL-57.
+`TOOL-57` measured the stock base and the Dot workspace below. Images vary. Check the setup report for available tools.
 
 | | Managed container | Dot workspace |
 | --- | --- | --- |
@@ -896,7 +916,7 @@ This is the stock environment `asenvcfg_base` (the Orbit base environment). The 
 
 ### Cloud worker environment (dot-bridge cloud worker)
 
-The bridge checks the named online configuration before queueing a managed spawn. For stale content, run `dot_bridge cloudenv update` once and retry. The update takes the profile lock and publishes a snapshot using the single container slot.
+An unavailable explicit selection blocks admission. The implicit default can fall back to the base image. Check `source` and `fallback`. For stale content, run `dot_bridge cloudenv update`. The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.
 
 Run `dot_bridge cloudenv show` to compare the local specification with the selected environment. Use `dot_bridge cloudenv verify` to check for drift. The snapshot adds Go, Rust, build tools and skills. Run `cw-session-start --status` inside the worker to check setup. See the [environment sources and build steps](cloud_worker/README.md).
 
@@ -905,21 +925,21 @@ Run `dot_bridge cloudenv show` to compare the local specification with the selec
 A managed worker can join the operator's tailnet. This is off by default. Request it with `agent_spawn ... environment=managed tailnet=true`, or join a running worker with `dot_bridge tailnet join --worker NAME`.
 
 ```powershell
-.\dot_bridge.ps1 tailnet status --tailscale-oauth-file oauth.txt --live
-.\dot_bridge.ps1 tailnet join --worker my-agent --tailscale-oauth-file oauth.txt
-.\dot_bridge.ps1 tailnet ssh --worker my-agent --tailscale-oauth-file oauth.txt -- hostname
+.\dot_bridge.ps1 tailnet status --tailscale-credential-file FILE --live
+.\dot_bridge.ps1 tailnet join --worker my-agent --tailscale-credential-file FILE
+.\dot_bridge.ps1 tailnet ssh --worker my-agent --tailscale-credential-file FILE -- hostname
 dot_bridge tailnet scp --worker my-agent -- input.txt :/workspace/input.txt
 dot_bridge tailnet scp --worker my-agent -- :/workspace/report.txt report.txt
-.\dot_bridge.ps1 tailnet leave --worker my-agent --tailscale-oauth-file oauth.txt
-.\dot_bridge.ps1 tailnet reap --tailscale-oauth-file oauth.txt --dry-run
+.\dot_bridge.ps1 tailnet leave --worker my-agent --tailscale-credential-file FILE
+.\dot_bridge.ps1 tailnet reap --tailscale-credential-file FILE --dry-run
 ```
 
 Requirements:
 
 - The tailnet policy defines `tag:dot-cloud-workers`. The tag should be reached and never reaching: it must not open connections to admin devices.
 - Keep one UTF-8 credential file on the operator PC. The bridge uses it only locally. Use `--tailscale-credential-file FILE` or the existing `--tailscale-oauth-file FILE`.
-- For an API token, open Tailscale Settings, then Keys, then Generate access token. Choose 1 to 90 days. Save the token alone or on an `api_key=` line. It grants your role's full API rights.
-- Run `dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json`. Review the proposed `tagOwners` entry. Replace `--dry-run` with `--yes` to apply it. Setup needs policy access. If setup cannot preserve HuJSON or check the policy version, add the suggested line by hand.
+- For an API access token, open Tailscale Settings, then Keys, then Generate access token. Choose 1 to 90 days. Save the token alone or on an `api_key=` line. It grants your role's full API rights.
+- Run `dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json`. Review the proposed `tagOwners` entry. Replace `--dry-run` with `--yes` to apply it. OAuth setup needs `policy_file` access. A ready policy does not establish join or cleanup permissions. If setup cannot preserve HuJSON or check the policy version, add the suggested line by hand.
 - For least privilege, open Trust credentials, then Credential, then OAuth, then Generate credential. Grant `auth_keys` and `devices:core` write access only for `tag:dot-cloud-workers`. Save `client_id=` and `client_secret=` on separate lines. You may revoke the API token after setup. Keep a valid credential for join, leave and reap.
 - For `agent_spawn tailnet=true`, set `DOT_BRIDGE_TS_CREDENTIAL_FILE` on the MCP server. The bridge also accepts `DOT_BRIDGE_TS_OAUTH_FILE` as a fallback.
 - A managed gateway removes both variables from its child environment. For automatic joins, start the MCP server directly with the variable set. Missing or malformed credentials can block spawn. A later join failure can leave the completed turn intact. Only the operator manages membership.
@@ -1222,7 +1242,9 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `closed_generation` | The worker closed. Check `key_expires_at`. Spawn with a fresh `request_key`. |
 | `file_type_mismatch` | The file header does not match its extension. Use `agent_send` to request valid bytes in a base64 block. |
 | `tailnet_credential_auth_key` | A join key cannot list or delete devices. Run `dot_bridge tailnet setup` with an API token or OAuth client. |
-| `cloud_env_busy` | The account's one container is taken. HTTP 429. Retry after `retry_after_s` (<!--fact:agents.cloud_env_busy_retry_s-->120<!--/fact--> s; 60 s after a refused container start). |
+| `cloud_env_busy` | The requested slot lacks capacity. HTTP 429. Check `retry_after_s` and the slot state before retrying. |
+| `queue_timeout` | The queue deadline expired. Check `agent_list` before retrying. |
+| `turn_timeout` | Startup or execution exceeded its budget. Check `submission` and `next_call` before retrying. |
 | `network_isolation_unsupported` | `network=false` without a ready, owned, network-disabled offline config (`dot_bridge cloudenv offline create`). |
 | `file_output_disabled` | HTTP `save_to` needs `serve --mcp-result-root DIR`. |
 | `result_file_refused` | Unsafe path, existing file, missing blocks or extraction limit exceeded. |
@@ -1300,15 +1322,15 @@ See `TOOL-57` in [the tooling record](../../TODO/tooling.md) for Windows timings
 - First turns can take several minutes. The cause of the outliers remains unknown (`TOOL-57`).
 - `x-dot-bridge-confirmed-effort` and `-context-window` can read `unconfirmed` on a first response.
 - The window of an existing non-fork thread cannot be set. Each turn requests `model_context_window` again. <!--fact:agents.window_rule-->The bridge sets `context_window_mismatch` only when the confirmed window falls below 90% of the request. A window of exactly 90% passes. An unconfirmed window remains unknown.<!--/fact-->
-- Desktop logs show worker traffic. Full picker, helper and sub-agent acceptance remains open. `TOOL-58` also tracks the pending Claude Code blind QA round and fresh-clone test.
-- Codex `exec`'s own Windows sandbox fails outside the app package identity. That is client-side.
+- Desktop logs show worker traffic. `TOOL-58` tracks visible controls and the fresh-clone test. `TOOL-87` tracks blind trials separately.
+- Headless [Local Work](#computer) requires Linux, Bubblewrap, user namespaces and user sign-in. The manual executor ran a command on Linux. The `computer` commands have tests with fakes. Live command acceptance remains open.
 - `delegate` and `project` cannot use the worker plane.
 - Room route: the model picker is cosmetic, cancellation does not interrupt the Dot, and messages from other triggers can appear in a reply.
-- Forks cannot use the Dot's own workspace. Each account has one managed slot. See [cloud environments](#cloud-environments) for proxy and PC access limits.
-- Container egress uses a proxy. The stock base lacks CMake, Go and Rust.
-- Billing is proven only as availability. Per-turn Dot quota accounting is not attributed.
+- Forks cannot use the Dot's own workspace. Profiles share one managed fork per account. Each owned configuration has a separate draft slot. See [cloud environments](#cloud-environments) for proxy and PC access limits.
+- Online containers use an egress proxy. Verify installed tools on the selected image.
+- Dot reports refusals. It publishes no balance, exact reset or verified account-wide worker cap.
 - The Codex-credit quota gate uses a cached preflight. After the credit reset time shown by `doctor`, the cache may still refuse until it expires. Recheck with `doctor --live`.
-- Each spawn accepts up to four assignments. Each MCP session can run up to eight workers.
+- Each spawn accepts up to <!--fact:agents.assignments-->4<!--/fact--> assignments. Each MCP session can run up to <!--fact:agents.running_workers-->8<!--/fact--> workers.
 - Check `tailbridge_pin` for fallback to the older build and its compatibility helpers.
 - Explicit settings win over translated gateway variables. The child gets selected overrides, profile home and managed instance. Other bridge variables are stripped.
 - `/v1/messages` and `/v1/messages/count_tokens` are offered. A deep health check is not. `/healthz` is liveness only and `/readyz` makes no network probe.
@@ -1333,7 +1355,7 @@ See `TOOL-57` in [the tooling record](../../TODO/tooling.md) for Windows timings
 | `DOT_BRIDGE_WORKSPACE_ROOT`, `DOT_BRIDGE_TASKS_ROOT`, `DOT_BRIDGE_PODMAN` | Workspace projects and Podman sandboxes |
 | `DOT_BRIDGE_EXEC_LOG_DIR` | Unpinned exec recorder log folder |
 | `DOT_BRIDGE_ROOM_*` | Room transport. See that section. |
-| `DOT_BRIDGE_TS_OAUTH_FILE` and the tailnet variables | See the tailnet section |
+| `DOT_BRIDGE_TS_CREDENTIAL_FILE`, its fallback `DOT_BRIDGE_TS_OAUTH_FILE` and the other tailnet variables | See the tailnet section |
 
 ---
 
@@ -1489,7 +1511,9 @@ dot_bridge version
 dot_bridge replay status
 ```
 
-Use the original provider profile. Run `dot_bridge replay status` to see pending submissions. Check `ref`, `age_s`, `phase`, `lookup`, `remote_status` and `reconcile_after` in seconds. Wait for the retry interval. Repeat the same request on the same owner.
+The gateway automatically checks uncertain submissions on retry. Use the original provider profile. Run `dot_bridge replay status` to see pending submissions.
+
+Check `ref`, `age_s`, `phase`, `lookup` and `remote_status`. Read `reconcile_after` in seconds. Wait for the retry interval. Repeat the same request on the same owner.
 
 Run `dot_bridge replay resolve REF` to clear a verified non-admission. The bridge rejects stale or ambiguous references. It rechecks the receipt and refuses active or admitted work.
 
@@ -1745,13 +1769,15 @@ dot_bridge computers
 dot_bridge computer --help
 ```
 
-Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same ChatGPT user and workspace. Keep the same profile and Dot throughout. Check the sandbox with `dot_bridge computer status`.
+Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same ChatGPT user and workspace. Keep the same profile and Dot throughout. Run `dot_bridge computer status` before registration. Check for `sandbox=ready`.
 
 Registration, serving and attachment require a working Linux sandbox. Install Bubblewrap (`bwrap`) and enable user namespaces. The bridge refuses to register, serve or attach on Windows.
 
 Run `dot_bridge computer register` once. Run `dot_bridge computer serve` from a dedicated folder without secrets. The sandbox shares host networking. It mounts this folder read-only at `/work`. With `--allow-unsandboxed`, commands run with your full host permissions for this session. The sandbox check still applies.
 
-In another terminal, run `dot_bridge computer attach` when status shows `connected=true`. The desktop stays attached unless you pass `--replace`. Check `usable` before sending work. Run `dot_bridge computer detach` to disconnect this computer. Stopping the service also tries to detach it. Only the ChatGPT UI can delete a registration.
+In another terminal, run `dot_bridge computer attach` when status shows `connected=true`. The desktop stays attached unless you pass `--replace`. Run `dot_bridge computer status` again. Check `registered`, `connected` and `attached`. Wait for `usable=true` before sending work.
+
+Run `dot_bridge computer detach` to disconnect this computer. Stopping the service also tries to detach it. Only the ChatGPT UI can delete a registration.
 
 ### computer register
 
@@ -2379,7 +2405,7 @@ Use `dot_bridge workers probe` to test a fork. Review idle entries before `dot_b
 
 ### tailnet
 
-`Manage tagged Tailscale nodes for managed workers. Keep the API token or OAuth client on the operator PC.`
+`Manage tagged Tailscale nodes for managed workers. Keep the API access token or OAuth client on the operator PC.`
 
 ```sh
 dot_bridge tailnet --help
@@ -2395,7 +2421,7 @@ dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--dry-run` | `dry_run StoreTrue arity 0, default False, group 1 optional` | `Validate without saving changes (default).` |
 | `--yes` | `yes StoreTrue arity 0, default False, group 1 optional` | `Apply the validated change if the policy still matches.` |
 
@@ -2409,7 +2435,7 @@ dot_bridge tailnet status --worker NAME --live
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None` | `Only this worker.` |
 | `--live` | `live StoreTrue arity 0, default False` | `Also check the node, this PC's view and a ping.` |
 
@@ -2418,12 +2444,12 @@ dot_bridge tailnet status --worker NAME --live
 `Join a managed worker's container.`
 
 ```sh
-dot_bridge tailnet join --worker NAME --tailscale-oauth-file FILE
+dot_bridge tailnet join --worker NAME --tailscale-credential-file FILE
 ```
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
 
 ### tailnet leave
@@ -2431,12 +2457,12 @@ dot_bridge tailnet join --worker NAME --tailscale-oauth-file FILE
 `Remove the node and verify it is gone.`
 
 ```sh
-dot_bridge tailnet leave --worker NAME --tailscale-oauth-file FILE
+dot_bridge tailnet leave --worker NAME --tailscale-credential-file FILE
 ```
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
 
 ### tailnet reap
@@ -2444,12 +2470,12 @@ dot_bridge tailnet leave --worker NAME --tailscale-oauth-file FILE
 `Delete orphaned tagged devices (offline, not held here).`
 
 ```sh
-dot_bridge tailnet reap --tailscale-oauth-file FILE --dry-run
+dot_bridge tailnet reap --tailscale-credential-file FILE --dry-run
 ```
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--dry-run` | `dry_run StoreTrue arity 0, default False` | `Count only.` |
 
 ### tailnet ssh
@@ -2462,7 +2488,7 @@ dot_bridge tailnet ssh --worker NAME -- hostname
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
 | `argv` | `argv Store arity ..., default None` | `-- [SSH OPTIONS] [COMMAND]` |
 
@@ -2476,7 +2502,7 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
 | `argv` | `argv Store arity ..., default None` | `-- SRC DST (remote side as :/path)` |
 
@@ -2850,7 +2876,7 @@ dot_bridge serve --token-file FILE
 | `--worker-turn-timeout` | `worker_turn_timeout Store/float arity 1, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
 | `--tool-deadline` | `tool_deadline Store/float arity 1, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
 | `--transcript-window-share` | `transcript_window_share Store/float arity 1, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
-| `--worker-environment` | `worker_environment Store arity 1, default 'none', choices none, managed, pc_readonly` | `Default environment of worker turns. none: the client's tools only. managed: the worker's own tools in a private Linux cloud container (one per account; client tools are not registered). pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for deliberate read-only inspection. The Dot's own workspace cannot host workers.` |
+| `--worker-environment` | `worker_environment Store arity 1, default 'none', choices none, managed, pc_readonly` | `Default environment of worker turns. none: the client's tools only. managed: the worker's own tools in a private Linux container. Profiles share one managed fork per account. Client tools stay off. pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for deliberate read-only inspection. The Dot's own workspace cannot host workers.` |
 | `--worker-pc-root` | `worker_pc_root Store arity 1, default None, local path` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
 | `--allow-environment-header` | `allow_environment_header StoreTrue arity 0, default False` | `Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).` |
 | `--environment-allow-writes` | `environment_allow_writes StoreTrue arity 0, default False` | `Managed containers: make /workspace writable on every turn (default read-only).` |
@@ -3076,7 +3102,9 @@ Available with `http/agents, http/agents +credits, http/agents +credits +files, 
 
 `List workers.`
 
-inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true. `exec_ready` indicates that the worker session has started.
+inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
+
+For managed work, `exec_ready` marks the run phase. Release clears readiness. Check `env_status` for a connection before `env_exec`.
 
 Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. Check `assignment_status` for each worker's phase and `queue_estimate_s`. The estimate stays null until this queue has timing samples. It uses the median time and queue position. Check `agent_capabilities.limits` for `running_now`, `acquiring_now` and `queued_now`. During refresh, check `cloud_config_last_known` and its `age_s` before relying on an earlier status.
 
@@ -3184,7 +3212,7 @@ Dot workers accept `context_window` from 56000 to the model maximum. The Dot tur
 
 Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. Choose 1 to 1800 seconds. The default queue limit is 300 seconds. Follow-ups inherit the spawn limit unless you override it. If the wait exceeds that limit, the bridge returns `queue_timeout`. Check `agent_list` before retrying.
 
-Managed workers use a proxy by default. Set `network=false` to block network traffic. Use `allow_writes=true` for a writable `/workspace`. The worker joins the tailnet after turn one if you set `tailnet=true`.
+Managed workers use a proxy by default. Set `network=false` to block network traffic. Use `allow_writes=true` for a writable `/workspace`. With `tailnet=true`, the bridge tries to join after turn one.
 
 Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`. Direct workers can read small binary files as base64 text in `content`. Use managed storage for raw bytes.
 
@@ -4315,7 +4343,10 @@ Doctor and `dot_bridge env gc` check pending cleanup and preserve running forks 
 Check `managed_slot` for the reservation state, owner status and retry delay. Follow the recovery command.
 If the bridge cannot verify a release, check `blocked_check` and the inventory. Keep the reservation files.
 
-Stop MCP handles in the same session. Unrecorded upstream drafts cannot be enumerated.
+Stop MCP handles in the same session. Use `env_stop` for a pending setup lease that belongs to that session.
+Check the original setup error. If creation lost its reply, the bridge checks the owned configuration and inventory.
+It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env gc` after the reported delay.
+
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
 One fork per account and one draft per owned configuration can run across homes. Each slot has its own cooldown.

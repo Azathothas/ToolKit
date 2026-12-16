@@ -11,14 +11,14 @@ the commands you ran and their results.
 
 ## Rules
 
-- ⛔ You never hold, ask for, print or store a Tailscale key, an OAuth secret or a login URL. You
+- ⛔ You never hold, ask for, print or store a Tailscale key, an API access token, an OAuth secret or a login URL. You
   never run `tailscale login`, `tailscale up` with a key or `--auth-key`, and you never mint keys or
   change the tailnet policy, tags or ACLs. You cannot do these from here, and you must not try.
   Only the bridge joins this node.
 - Keep tailnet addresses, node names and node ids out of your replies and files.
 - Do not change the node's settings (routes, exit node, `serve`, `funnel`, tags, hostname) unless
   the task asks for it by name.
-- Do not stop, log out or uninstall the node. The bridge does that when the worker closes.
+- Do not stop, log out or uninstall the node. The bridge handles cleanup on release.
 - No GitHub account is linked to this machine. Do not configure GitHub credentials, `gh auth`, a git
   credential helper or SSH keys for GitHub. Public clones over https work without them.
 
@@ -29,10 +29,10 @@ the commands you ran and their results.
 | Account | `agent` (uid 1000), home `$HOME`, work in `/workspace` |
 | Setup facts | `/workspace/.dot-bridge-setup.json` (also `~/.local/state/dot-bridge-cloud-worker/setup.json`) |
 | Setup log | `~/.local/state/dot-bridge-cloud-worker/setup.log` |
-| Root | `sudo` only when the facts say `"sudo": "configured"`; otherwise `rootbox` |
+| Root | Use `sudo` only when `cw-session-start --status` reports `sudo: passwordless`. Otherwise use `rootbox`. |
 | Egress | HTTPS proxy with TLS inspection; UDP blocked; only WebSocket upgrades pass |
 | Background work | The runner ends each command's session 1-2 minutes after it returns. Use `setsid -f CMD > LOG 2>&1 < /dev/null` |
-| Lifetime | The container stops when the worker closes. Nothing here survives that. |
+| Lifetime | A batch releases each container after its assignment. An idle worker can yield to queued work. Save outputs before release. |
 
 `cw-session-start --status` prints the summary: setup, tailnet, sudo and Docker.
 

@@ -198,7 +198,7 @@ UPDATE_CONFIG_BACKOFF_S = 0.5
 # its sub-agents never blocks them. Live threads (paused ones included) stay under this multiple.
 HARD_CAP_FACTOR = 2
 # Janitor: rows of dead owners unused this long are archived; a managed row sooner (it holds the
-# account's one container slot). At most JANITOR_MAX_ARCHIVES archive RPCs per pass.
+# account's managed fork slot). At most JANITOR_MAX_ARCHIVES archive RPCs per pass.
 JANITOR_IDLE_S = 86400.0
 JANITOR_MANAGED_IDLE_S = 1800.0
 JANITOR_INTERVAL_S = 600.0
@@ -218,7 +218,7 @@ CUSTOM_TOOL_INPUT_SCHEMA: dict[str, Any] = {
 }
 MAX_CUSTOM_FORMAT_CHARS = 4000
 ACTIVE_STATES = ("active", "idle")
-# Rows that may still hold the account's one managed container session.
+# Rows that may still hold the account's managed fork slot.
 CONTAINER_HOLDING_STATES = ("active", "idle", "archive_failed", "archiving")
 # Seconds `workers close` and agent_close wait for ReadEnvironmentStatuses to report the container stopped
 # (measured: about 30 s after archiving).
@@ -1879,8 +1879,7 @@ class WorkerPool:
         Default: every session is archived. `keep_adoptable=True` (the gateway, whose restart must
         resume a conversation mid tool call, and agent_adopt) detaches environment-free sessions so the
         next process adopts them with their history; the janitor archives any nobody adopts within
-        JANITOR_IDLE_S. A managed session is archived either way: it holds the account's one container
-        slot, which a dead owner must never keep."""
+        JANITOR_IDLE_S. Both modes archive managed sessions to release the account's managed fork slot."""
         self._janitor_stop.set()
         janitor, self._janitor = self._janitor, None
         if janitor is not None:

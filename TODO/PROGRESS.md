@@ -10,31 +10,34 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-15T12:28:07Z (Windows probe)
-baseline        integrated bridge and profile references, all 25 checks passed
-head            working tree on main
-entries         total 337  open 21  blocked 0  done 316
-this session    Reconciled the round 17 review fixes for release dot-bridge-v0.1.0
+session started 2026-12-16T10:07:57Z (Windows baseline)
+baseline        dot-bridge-v0.1.5, 25 gate checks passed, 100% reference coverage
+head            main at f531866 (dot-bridge-v0.1.5), documentation edits in the working tree
+entries         total 337  open 23  blocked 0  done 314
+this session    Updated the manuals, skills and work record for the published bridge
 ```
 
 ## Baseline
 
-The Windows probe and local gate cover the working tree. The suite results come from
-[the tooling record](tooling.md). Other rows retain earlier measurements.
+The Windows probe and gate cover this checkout. The documentation checks cover the current edits.
+Older suite and host measurements retain their original scope. No live QA has run on 0.1.5.
 
 | what | value | read from |
 | --- | --- | --- |
 | the gate | 25/25 passed, no skips | `pwsh -NoProfile -File scripts/common/check-gate.ps1` |
-| `dot_bridge` pytest | 2,741 passed and 16 skipped on each of three consecutive runs | `TOOL-79`, Windows integration |
+| bridge release | Six tags from `dot-bridge-v0.1.0` through `dot-bridge-v0.1.5`. HEAD matches the last tag. | `git tag --list 'dot-bridge-v*'` and `git describe --tags --exact-match` |
+| bridge documentation | 52 tests passed. Ruff lint and format checks passed. | `tests/test_docs.py` and `tests/test_doc_facts.py` |
+| last recorded full bridge runs | 3,030 passed and 16 skipped twice before 0.1.0 | `TOOL-83` |
+| last blind QA | 0.1.4 rubric rounds scored 10.0 and 9.8. The operator scored owner loss 6/10. | `TOOL-87` |
 | Pester | 37/37 passed | `TOOL-79`, profile checks |
 | profile suite | 79 passed, 5 live cases skipped | Earlier run of `pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1` |
 | ShellCheck | 0.9.0 and 0.11.0 each passed 67 tracked scripts | `TOOL-79`, `-s sh` |
-| manuals and skills | 100% coverage of 94 commands, 211 options, 54 tools, 70 variants and 25 routes. 632 examples. | `TOOL-79`, `dot_bridge.docs --check` |
+| manuals and skills | 100% coverage. 107 commands, 221 options, 25 profile verbs, 54 tools, 70 variants and 25 routes. 159 inputs, 209 files, 213 codes and 762 examples. | `dot_bridge.docs --check` |
 | mutation rows | 2,161 at `2225272` | `tools/repo/mutations.json` |
 | CI | 20 jobs, 3 of them required; a `wsl-toolkit` push 752 to 780 s, its 12 shards at most 736 s | `gh run view` on the last five runs |
 | the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time | `.githooks/pre-push` |
 | the acceptance suite | 104 cases quick, 111 full; the full suite 998 s with the installed 9.0.1 on a fresh instance | `acceptance.ps1`; the last run |
-| the last release | `wsl-toolkit-v9.0.1`, 22 assets, 19 release jobs green on a second attempt | `gh release view`, `gh run view` |
+| last WSL release | `wsl-toolkit-v9.0.1`, 22 assets, 19 release jobs green on a second attempt | `gh release view`, `gh run view` |
 | this host | Windows 11 Pro 26300, PowerShell 7.7.1, Go 1.27.0, git 2.55.0, ShellCheck 0.11.0, PSScriptAnalyzer 1.25.0, node 26.7.0, uv 0.12.0 | `scripts/doctor/doctor.ps1` |
 
 ### This host's state
@@ -56,36 +59,50 @@ The inventory below comes from prior checks. The record pass did not change live
 
 ## This session
 
-- Reconciled the six round 17 reviews and the seven fix packages for release `dot-bridge-v0.1.0`.
-  The four critical findings (`G1`, `R1`, `A01`, `T1`) and the stranded-submission 409 have red-first tests.
-- Corrected the bridge manual for the HTTPS relay over SSH and the Messages route. Added the third release train to `docs/AGENTS.md`.
-- Closed `TOOL-83`. Ran the full suite, lint, Pester, generated documentation, ShellCheck and the gate.
+- Checked the published tag against HEAD. Updated the bridge and Windows profile manuals through their sources.
+- Corrected installation, recovery, delivery claims, queue limits, timeout guidance, cloud slots and tailnet credentials.
+- Updated the worker instructions and release guidance. Regenerated the client skills. Reviewed every open tooling entry.
+- Reopened `TOOL-81` for outstanding public installs and `TOOL-91` for its required release trials. No entry closed in this pass.
 
 ## In progress
 
-- The public tag has no clean installation proof (`TOOL-81`). The orchestrator closes it after that check.
-- Proxy helpers and configuration reporting are fixed offline. Live SSH and named configuration checks remain (`TOOL-84`, `TOOL-85`).
-  Existing remote MCP installations must prepare, transfer and set up again for the HTTPS relay.
-- The keeper remains a prototype (`TOOL-86`). The third blind trial needs the reviewed build (`TOOL-87`).
-- Worker refusals and daily notices do not establish a Dot balance, a worker cap or an exact reset.
-- Live checks still need two observers, ownership transfer, all three clients and visible Desktop controls.
-  Keep experimental passthrough off. The earlier slot timing failure has no confirmed cause.
+- 0.1.5 ships owner-loss recovery, delivery claims, orphan release, gateway reconciliation and opt-in headless Local Work.
+  `TOOL-91` tracks acceptance. `TOOL-87` holds the trial scores.
+- Issues 51 to 53, 55 to 62 and 64 to 68 closed with evidence.
+  The release fixes 54, 63 and 69. They await verification and closure. Issue 70 concerns `host.sh`.
+- The manual Linux executor ran a command. Only fakes cover `dot_bridge computer`.
+  Live acceptance needs Bubblewrap, user namespaces and user sign-in.
+- The VPS was unreachable. Clean public installs remain unverified from 0.1.2 onward.
+  The earlier public proof covers 0.1.0. Keep the fresh-clone check separate.
+- The proxy helper and configuration checks have offline coverage. The named snapshot needs the updated worker files.
+  A base image cannot prove the named configuration. Keep experimental passthrough off.
+- Dot refusals establish no balance, exact reset or account-wide worker cap. The earlier slot timing failure remains unexplained.
 
 ## The work order
 
-1. **Recovery and worker interaction.** **Closed:** `TOOL-67`, `TOOL-68` and `TOOL-82`.
-2. **Media and clients.** **Closed:** `TOOL-69`, `TOOL-70`, `TOOL-71`, `TOOL-72` and `TOOL-73`.
-3. **Routing, integration and cloud.** **Closed:** `TOOL-74`, `TOOL-75`, `TOOL-76`, `TOOL-77`, `TOOL-78`, `TOOL-79` and `TOOL-80`.
-4. **Independent review.** **Closed:** `TOOL-83`. Six reviews, 60 dispositions and seven fix packages in round 17.
-5. **Cloud access.** Fix SSH settings in `TOOL-84`. Verify the named configuration under `TOOL-85` at rollout.
-6. **Release and rollout.** **Closed:** `TOOL-81`. The public tag installed cleanly in an empty container; gateways and skills were refreshed.
-7. **Blind trial.** Run `TOOL-87` with the built-in provider. Restore guidance and check the installed copies.
-8. **Live acceptance.** Finish observer, recovery, joint-host and Desktop checks in `TOOL-54`, `TOOL-55`, `TOOL-56` and `TOOL-58`.
-9. **Managed VM.** Package the keeper and verify loss recovery in `TOOL-86`.
-10. **Other bridge checks.** Keep `TOOL-49` and `TOOL-51`. `TOOL-50` retains rest windows, retry budgets and deep health.
-11. **Host environment.** Continue `HOST-05`, then `HOST-06` and `HOST-02`. The data disk is `HOST-04`.
-12. **Package managers and benchmark.** Decide `HOST-08` before `HOST-03`. Then measure `HOST-07`.
-13. **Kernel and measurements.** Continue `HOST-13`, `HOST-12` and `HOST-14`.
+1. **Blind QA first.** Run both rubric tracks and the operator's active-crash trial on 0.1.5 for `TOOL-87` and `TOOL-91`.
+   Check recovery, claims, orphan release and replay. Record each score. Require at least 9/10 on every track.
+2. **Issue verification.** Under `TOOL-91`, verify pending setup cleanup (54), Windows executable checks (63) and lost draft replies (69).
+   Close each issue only with evidence.
+3. **Linux acceptance.** Exercise the opt-in `computer` commands and confirm desktop continuity under `TOOL-58`.
+4. **Public installs.** Verify 0.1.5 in a clean container first. Complete the other missing tags under `TOOL-81`.
+5. **Cloud rollout.** Refresh and verify the named snapshot under `TOOL-85`. Repeat live SSH and offline checks under `TOOL-84`.
+6. **Live clients.** Finish observer and project checks in `TOOL-54`. Verify two-host recovery in `TOOL-55`.
+   Finish joint-host and Desktop acceptance in `TOOL-56` and `TOOL-58`.
+7. **Managed VM.** Package the keeper and prove loss recovery under `TOOL-86`.
+8. **Other checks.** Prove offline fixtures and guard mutations in `TOOL-49`.
+   Finish rest windows, fanout retry budgets and deep health in `TOOL-50`. Check credential patterns and pin expiry in `TOOL-51`.
+9. **Deferred work.** Keep D9 with `TOOL-55` and `TOOL-86`. It covers combined recovery, durable jobs, payload checks and project transfers.
+   Keep wrapper ranks 3 and 6 deferred. They cover recent room evidence and minimal policy context.
+10. **Host environment.** Continue `HOST-05`, then `HOST-06` and `HOST-02`. The data disk is `HOST-04`.
+11. **Package managers and benchmark.** Decide `HOST-08` before `HOST-03`. Then measure `HOST-07`.
+12. **Kernel and measurements.** Continue `HOST-13`, `HOST-12` and `HOST-14`.
+13. **Recovery and worker interaction.** **Closed:** `TOOL-67`, `TOOL-68` and `TOOL-82`.
+14. **Media and clients.** **Closed:** `TOOL-69`, `TOOL-70`, `TOOL-71`, `TOOL-72` and `TOOL-73`.
+15. **Routing, integration and cloud.** **Closed:** `TOOL-74`, `TOOL-75`, `TOOL-76`, `TOOL-77`, `TOOL-78`, `TOOL-79` and `TOOL-80`.
+16. **Integrated review.** **Closed:** `TOOL-83`. Six reviews produced 60 dispositions and seven fix packages.
+17. **Release fixes.** **Closed:** `TOOL-88`, `TOOL-89` and `TOOL-90` shipped in 0.1.2, 0.1.3 and 0.1.4 respectively.
+   Each release received three trial scores.
 
 ## Open questions for the operator
 

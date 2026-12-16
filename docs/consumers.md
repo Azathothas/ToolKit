@@ -14,7 +14,7 @@ nobody is watching.
 
 ⛔ A consumer owns its migration. Work in ToolKit does not edit another
 repository, advance its pin, or preserve a deleted compatibility product.
-Before moving, the consumer reads the latest
+Before moving a `wsl-toolkit` pin, the consumer reads the latest
 [`wsl-toolkit` manual](../tools/windows/wsl-toolkit/wsl-toolkit.md) and release
 notes directly; copied invocation prose is not an interface.
 
@@ -22,6 +22,22 @@ notes directly; copied invocation prose is not an interface.
 Operator scripts and machines that are not visible from this repository may also
 hold old paths or releases, so a change to a fetched file says which consumers
 were checked rather than assuming the answer.
+
+---
+
+## Bridge installation
+
+The `dot-bridge` package includes `dot_bridge` and the Windows `cg_profile` command.
+Use the release tag in the Git URL. GitHub's Latest release follows a different release train.
+
+```sh
+uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.5#subdirectory=scripts/dot_bridge"
+```
+
+For an upgrade, add `--force` after `install`. Check `dot_bridge version`.
+Follow the [bridge setup steps](../scripts/dot_bridge/README.md#install) for each CLI home.
+For Windows profiles, review the [profile installation plan](../scripts/cg_profile/README.md#install).
+Restart clients after setup.
 
 ---
 

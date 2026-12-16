@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=67c9f73c95f6d3e6d9692f22dc5f2910921f1f53cc53c80ecea2a343389991b3 -->
+<!-- bridge-sha256: PinnedSha256=b1963e6982d5a271478d3cea5f662da7cc14c41c0928d930a8fbb91b70a3162e -->
 
 # dot-bridge
 
@@ -13,7 +13,11 @@ Read this index before choosing a tool. Check tools/list and agent_capabilities 
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
-Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.5#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+
+Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
+
+Use `dot_bridge --help` or `cg_profile help`.
 
 dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.
 
@@ -32,7 +36,7 @@ Check tools/list on the client. Use only the advertised arguments. The gateway o
 
 ## Get the tool
 
-- Install uv. Run the checkout's `scripts/dot_bridge/dot_bridge.ps1 install` on Windows or `dot_bridge install` elsewhere.
+- For checkout shims only, run `./scripts/dot_bridge/dot_bridge install` on Unix or `.\scripts\dot_bridge\dot_bridge.ps1 install` on Windows.
 - Run `dot_bridge --help` for the command reference. Test the handshake with `dot_bridge doctor --probe-mcp --json`.
 - Pin the home with `--codex-home`. Use `install-mcp --tool-set agents` for the 8 worker tools. Check the target with `--dry-run`.
 - Run `install-skill --target codex --force` or `--target claude-code --claude-config-dir DIR --force` to refresh this skill.
@@ -229,7 +233,10 @@ agent_list()
 ```
 
 - Wait between your own tasks and before you finish. Repeat the wait while work remains. One wait lasts at most 30 s or the lower server limit. The server refuses longer waits before collecting results. Call `agent_wait` again to keep waiting.
-- The inbox delivers each completed turn once per session. Another session may see `delivery=redelivered`. Claim the completion before taking external action. Use `next_offset` with `agent_result` for more pages.
+- The inbox delivers each completed turn once per session. Another session may see `delivery=redelivered`. Check `first_delivered_by` and `first_delivered_at`. A pending delivery still needs confirmation.
+- Read the result before taking external action. Call `agent_result` with `ack=true` and `expected_completion_id` set to the returned `completion_id`.
+- Act only on `claimed=true`. A lost reply preserves the claim. Check `claimed_by` and `claimed_at` before any manual recovery.
+- An ordinary acknowledgement collects the result for your session. It gives no exclusive claim. Use `next_offset` with `agent_result` for more pages.
 - A follow-up goes to the same worker, which keeps its history. Follow-ups to distinct direct workers can run together. One follow-up can queue per target during a turn. `interrupt=true` stops the turn and replaces a queued follow-up. Interrupting a managed upload releases its container. Check `agent_wait` for a numbered `follow_up: dropped` result if the worker closes or loses its container.
 - A follow-up inherits the spawn's timeout unless it passes `timeout_s`. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. Acquisition and fork use a separate startup budget. First-turn input staging uses turn time.
 - After `turn_timeout`, use `allow_partial=true` with `save_to` to save a draft.
@@ -240,7 +247,8 @@ agent_list()
 - Cancelling a wait stops only the observer. Workers keep running.
 - Use a unique `request_key` per submission. Reuse it to check a lost reply. After a safe rejection, wait for the retry delay. Repeat the identical send with that key if `request_key_reusable=true`.
 - You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new key for new work.
-- Only the owner controls a live worker. After the owner's process exits, call `agent_list`. Take ownership with `agent_adopt`. `agent_close` adopts automatically. Check the last result before you retry work. Sending to a worker you closed says it was closed.
+- Only the owner controls a live worker. After the owner's process exits, call `agent_list`. Take ownership with `agent_adopt`. `agent_close` adopts automatically. Check the last result before you retry work.
+- The bridge checks saved submission evidence during recovery. Never resend while admission remains unknown. A closed worker refuses new sends.
 
 ## Cloud containers
 
@@ -248,11 +256,11 @@ agent_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | One per account. MCP processes share a queue and wait through the cool-down. Check `agent_list` for `assignment_status` and `queue_position`. |
-| Machine | Debian 13 runs as `agent` (uid 1000) without root, `sudo` or `apt`. Use `uv` or install packages in a virtual environment. |
-| Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. The bare base configuration reports `fallback: true`. |
-| First turn | Allow 50 to 201 s for provisioning. A stale configuration blocks queueing. Run `dot_bridge cloudenv update`. Retry the spawn. |
-| Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. The bridge sets `environment_config.thread_sandbox` to workspace-write. |
+| Containers | Profiles share one managed fork per account. Each owned configuration has its own draft slot. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
+| Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
+| Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
+| First turn | Allow 50 to 201 s for provisioning. Stale content can block admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
+| Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. Check `environment_config.thread_sandbox` for `workspace_write` or a refusal. |
 | Lost writes | If `/workspace` becomes read-only, the worker ends with `WRITE_ACCESS_LOST`. Check `write_access_lost`. Close the worker. Spawn again. |
 | Network | On by default through the proxy. `network=false` uses the offline configuration with networking disabled and a blank installer by default. Overrides can add setup and skills. The server creates it on first use and refuses to run if verification fails. The bridge verifies the disabled network policy at fork time. The platform can still supply `https_proxy` and `GH_TOKEN`. The bridge sets neither. Keep credentials private. File transfers use the platform control service. The bridge does not independently measure egress on each run. `connecting` means the container is still starting. |
 | Assignments | Managed batches run serially, each with a fresh container. |
@@ -264,21 +272,21 @@ agent_list()
 | Files in | The bridge writes `files` into `/workspace`. On the first turn the worker waits for `/workspace/.dot-bridge-inputs`. Check `staging` in `agent_list` for phase, elapsed seconds and timeout. Do not send secrets. |
 | Staging connection | Allow 120 seconds to connect. |
 | Staging step | Directory creation, each file and the marker each get 30 seconds. |
-| Staging total | The shorter of 210 seconds and the remaining turn budget applies. |
+| Staging total | Allow up to 210 seconds within the remaining budget. Follow-up uploads precede admission. |
 
-Add `tailnet=true` for an operator-managed join after turn 1. Invalid API token or OAuth settings can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet setup --help` on the operator PC.
+Add `tailnet=true` for an operator-managed join after turn 1. The operator needs an API access token or an OAuth client. Invalid credentials can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet setup --help` on the operator PC.
 
 ## Limits
 
 <!-- agent_spec:begin limits -->
 | Setting | Value |
 | --- | --- |
-| Running workers | 8 for each session. Each assignment is one worker; completed workers that are still open do not count. |
+| Running workers | 8 for each session. Each assignment counts as one worker. Completed workers that are still open do not count. |
 | Assignments | 1 to 4 for each spawn |
 | Wait | Effective cap is the smaller of 30 s and the configured limit (`--max-wait-seconds` accepts 1 to 120). Call `agent_wait` again for more time. |
 | Result page | 6000 characters by default |
 | Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to 1800 s. Default 240, or 900 for a managed worker. A follow-up without `timeout_s` inherits the spawn's. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. Check `partial` after `turn_timeout`. |
-| Queue timeout | `queue_timeout_s` limits queue time to 300 seconds by default. Follow-ups inherit the spawn limit unless you override it. |
+| Queue timeout | Set `queue_timeout_s` from 1 to 1800 seconds. The default is 300 seconds. Expiry returns `queue_timeout`. Follow-ups inherit the spawn limit unless you override it. |
 | Context window | Dot accepts 56000 through the model maximum. A smaller window leaves too little room for the preamble and triggers `context_window_too_small`. |
 | Managed tool output | each tool output the worker sees is cut to about 4 KB, and many parallel calls come back as one summary. Read chunks under 4 KB. |
 | Input files | Up to 32 files per call. Use distinct destination paths. All types share 8 MiB per file and 32 MiB total. |
@@ -288,7 +296,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. Invalid API token 
 | Media | 8 MiB each, 32 MiB total. Media skips the text limit. Pixel and duration limits also apply. |
 | Managed files | 8 MiB each, 32 MiB total. Managed workers skip the direct text limit. |
 | Overhead | An estimate. Costs vary by account and model. The first turn used 33821 input tokens (one account, gpt-6.3-astra, effort low). That includes about 180 for the bridge. Managed workers used 35000 to 60000 input tokens. Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |
-| Managed container | One fork per account and one draft per owned configuration. Account reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
+| Managed container | One managed fork per account and one draft per owned configuration. Account reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
 | Host timeout | Codex defaults to `tool_timeout_sec = 300`. Other hosts set their own limits. Poll asynchronous work with `agent_wait`. Keep synchronous calls like `env_exec` inside the host timeout or raise it first. |
 <!-- agent_spec:end limits -->
 
@@ -392,7 +400,7 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `ceba2e424755`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `3fe13a8be709`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -465,7 +473,9 @@ Check availability for `discard_unread, expected_generation_id, name`.
 
 `List workers.`
 
-inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true. `exec_ready` indicates that the worker session has started.
+inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
+
+For managed work, `exec_ready` marks the run phase. Release clears readiness. Check `env_status` for a connection before `env_exec`.
 
 Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. Check `assignment_status` for each worker's phase and `queue_estimate_s`. The estimate stays null until this queue has timing samples. It uses the median time and queue position. Check `agent_capabilities.limits` for `running_now`, `acquiring_now` and `queued_now`. During refresh, check `cloud_config_last_known` and its `age_s` before relying on an earlier status.
 
@@ -549,7 +559,7 @@ Dot workers accept `context_window` from 56000 to the model maximum. The Dot tur
 
 Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. Choose 1 to 1800 seconds. The default queue limit is 300 seconds. Follow-ups inherit the spawn limit unless you override it. If the wait exceeds that limit, the bridge returns `queue_timeout`. Check `agent_list` before retrying.
 
-Managed workers use a proxy by default. Set `network=false` to block network traffic. Use `allow_writes=true` for a writable `/workspace`. The worker joins the tailnet after turn one if you set `tailnet=true`.
+Managed workers use a proxy by default. Set `network=false` to block network traffic. Use `allow_writes=true` for a writable `/workspace`. With `tailnet=true`, the bridge tries to join after turn one.
 
 Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`. Direct workers can read small binary files as base64 text in `content`. Use managed storage for raw bytes.
 

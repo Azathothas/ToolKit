@@ -240,11 +240,13 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     computer = _add("computer", "Opt in to headless Local Work on a Linux host.")
     computer.description = (
         "Headless Local Work is opt-in. Sign in on this host with codex login as the same ChatGPT user. "
-        "Linux needs working Bubblewrap and user namespaces. Windows needs a desktop sandbox that we cannot verify. "
+        "Linux needs working Bubblewrap and user namespaces. The bridge refuses registration, "
+        "serving and attachment on Windows. "
         "The sandbox shares host networking for the local forwarder. Only share work directories without secrets. "
         "Your profile stores the registration in .dot_bridge/computer.json. "
         "Run register first. Run serve from a dedicated work directory. Run attach in another terminal. "
-        "Use the same profile and Dot throughout. Stop serve to detach. Only the ChatGPT UI can delete a registration."
+        "Use the same profile and Dot throughout. Run detach before stopping serve. On exit, "
+        "serve also tries to detach. Only the ChatGPT UI can delete a registration."
     )
     commands = computer.add_subparsers(dest="computer_command", required=True)
     for name, help_text in (
@@ -573,7 +575,8 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     # --- tailnet (opt-in nodes for managed-container workers) ---
     p_tn = _add(
         "tailnet",
-        "Manage tagged Tailscale nodes for managed workers. Keep the API token or OAuth client on the operator PC.",
+        "Manage tagged Tailscale nodes for managed workers. Keep the API access token or OAuth "
+        "client on the operator PC.",
     )
     tnsub = p_tn.add_subparsers(dest="tailnet_verb", required=True)
     tn_cfg = argparse.ArgumentParser(add_help=False)
@@ -581,7 +584,8 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "--tailscale-oauth-file",
         "--tailscale-credential-file",
         metavar="FILE",
-        help="Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. "
+        help="Local UTF-8 file with one API access token (optional api_key= prefix) or "
+        "client_id= and client_secret= lines. "
         "Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.",
     )
     setup_help = (
@@ -1014,7 +1018,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         choices=("none", "managed", "pc_readonly"),
         default="none",
         help="Default environment of worker turns. none: the client's tools only. managed: the worker's own "
-        "tools in a private Linux cloud container (one per account; client tools are not registered). "
+        "tools in a private Linux container. Profiles share one managed fork per account. Client tools stay off. "
         "pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, "
         "outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for "
         "deliberate read-only inspection. The Dot's own workspace cannot host workers.",

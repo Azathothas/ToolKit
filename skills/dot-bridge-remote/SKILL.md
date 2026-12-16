@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=1bc635844b6af11c2d484eb1a6dd57cc13666929b26fa5fdc2854c96b6e91fe1 -->
+<!-- bridge-sha256: PinnedSha256=196b8122531aa470361782ce35673c9e5cbd5a0c2ae7985ad60e732da8f9a8c1 -->
 
 # dot-bridge-remote
 
@@ -13,7 +13,11 @@ Read this index before choosing a tool. Check tools/list and agent_capabilities 
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
-Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.5#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+
+Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
+
+Use `dot_bridge --help` or `cg_profile help`.
 
 dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.
 
@@ -28,11 +32,9 @@ The default provider display name is "Dot Bridge". Monthly estimates use the API
 
 ## Distribution and host wiring
 
-From the ToolKit root run `uv tool install --python 3.13 ./scripts/dot_bridge`.
-Put the uv tool bin first on PATH. Check `dot_bridge version`. Preview `dot_bridge post-install --dry-run`.
-
-Run `dot_bridge post-install` for the selected CLI home. Complete sign-in yourself if requested.
-Refresh each selected home after upgrades. Preview removal with `dot_bridge post-install --uninstall --dry-run`.
+If setup exits with code 10, sign in on that host. Repeat `dot_bridge post-install`.
+Preview removal with `dot_bridge post-install --uninstall --dry-run`.
+Run `dot_bridge post-install --uninstall` for each home.
 
 Exit 6 means document removal is incomplete. Resolve the reported conflict and repeat the preview.
 Detach the homes before `uv tool uninstall dot-bridge`.
@@ -294,7 +296,7 @@ dot_bridge serve --token-file FILE
 | `--worker-turn-timeout` | `worker_turn_timeout Store/float arity 1, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
 | `--tool-deadline` | `tool_deadline Store/float arity 1, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
 | `--transcript-window-share` | `transcript_window_share Store/float arity 1, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
-| `--worker-environment` | `worker_environment Store arity 1, default 'none', choices none, managed, pc_readonly` | `Default environment of worker turns. none: the client's tools only. managed: the worker's own tools in a private Linux cloud container (one per account; client tools are not registered). pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for deliberate read-only inspection. The Dot's own workspace cannot host workers.` |
+| `--worker-environment` | `worker_environment Store arity 1, default 'none', choices none, managed, pc_readonly` | `Default environment of worker turns. none: the client's tools only. managed: the worker's own tools in a private Linux container. Profiles share one managed fork per account. Client tools stay off. pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for deliberate read-only inspection. The Dot's own workspace cannot host workers.` |
 | `--worker-pc-root` | `worker_pc_root Store arity 1, default None, local path` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
 | `--allow-environment-header` | `allow_environment_header StoreTrue arity 0, default False` | `Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).` |
 | `--environment-allow-writes` | `environment_allow_writes StoreTrue arity 0, default False` | `Managed containers: make /workspace writable on every turn (default read-only).` |

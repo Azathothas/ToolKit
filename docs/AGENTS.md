@@ -29,12 +29,13 @@ development branch is published as a nightly prerelease on a `herdr-nightly-*`
 tag by [`../.github/workflows/herdr-nightly.yml`](../.github/workflows/herdr-nightly.yml).
 [`../tools/windows/wsl-toolkit/README.md`](../tools/windows/wsl-toolkit/README.md)
 is how the compiled half is built.
-The `dot_bridge` Python package (`dot-bridge`, which also ships `cg_profile`) is
-tagged `dot-bridge-v*`, starting with `dot-bridge-v0.1.0`, and installed with
-`uv tool install` from Git at that tag. Its GitHub release is never marked
-Latest, and the tag starts no release workflow.
-[`../scripts/dot_bridge/README.md`](../scripts/dot_bridge/README.md) is how it
-is installed.
+
+The `dot-bridge-v*` tags publish the `dot-bridge` Python package. The package ships `dot_bridge` and `cg_profile` together.
+The releases run from `dot-bridge-v0.1.0` through `dot-bridge-v0.1.5`.
+The tag starts no release workflow. Keep the GitHub release off Latest.
+
+Install from the [pinned Git URL](consumers.md#bridge-installation).
+The [bridge manual](../scripts/dot_bridge/README.md#install) covers setup and upgrades.
 
 ⛔ **Nothing else is.** No image, no other package, no fourth release train. BSD container
 images are built by `pkgforge-dev/docker-bsd`.

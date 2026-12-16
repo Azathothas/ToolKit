@@ -24,7 +24,7 @@ def manual_prose(text):
             "For `remote_archive: pending`, wait for the active turn to finish and repeat close. "
             "For `status: cleanup_pending`, repeat close to check the stop.",
             "For `remote_archive: pending` or `status: cleanup_pending`, check `agent_list`. "
-            "A fork or its slot can still need cleanup. Follow `retry_advice` and repeat close after `retry_after_s`.",
+            "A fork or its slot can still need cleanup. Follow `retry_advice`. Repeat close after `retry_after_s`.",
         ),
         (
             "Collect unread completions once, answer in `text`.",
@@ -40,8 +40,8 @@ def manual_prose(text):
         ),
         (
             "The server waits through the cool-down and retries container admission.",
-            "The server retries container admission within `queue_timeout_s`. "
-            "Check `queue_reason` and `queued_s` in `agent_list`.",
+            "Set `queue_timeout_s` for the managed queue and fork capacity waits. "
+            "Startup can reach its own deadline first. Check `queue_reason` and `queued_s` in `agent_list`.",
         ),
         (
             "The turn timeout starts after preparation.",
@@ -220,6 +220,270 @@ def manual_prose(text):
             "workers with `agent_wait`. Keep synchronous `env_exec` calls within the host timeout or "
             "raise it first.",
         ),
+        (
+            "Install with [uv](https://docs.astral.sh/uv/). From the ToolKit root, use the local source. For"
+            " a published revision, replace the local path with "
+            '`"git+https://github.com/Azathothas/ToolKit@REF#subdirectory=scripts/dot_bridge"` and '
+            "substitute a trusted commit or tag for `REF`.\n\n",
+            "",
+        ),
+        (
+            "uv tool install --python 3.13 ./scripts/dot_bridge\ndot_bridge post-install --dry-run",
+            "dot_bridge post-install --dry-run",
+        ),
+        (
+            "Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version` for the "
+            "source and install type. The wheel includes five client skills, worker files and Windows "
+            "profile manager.",
+            "The wheel includes the client skills, worker files and the Windows profile manager.",
+        ),
+        (
+            "Use `--ref REF` or `-Ref REF` for a published revision.",
+            "Pass the release tag with `--ref` on Unix or `-Ref` on Windows.",
+        ),
+        (
+            "Rerun to replace the tool.",
+            "Only an existing installation can preview setup. The preview uses that version. "
+            "Rerun without the preview flag to "
+            "replace the tool.",
+        ),
+        (
+            "Install the packaged command with uv and PowerShell 7.5+ (`winget install --id "
+            "Microsoft.PowerShell`). From the ToolKit root:\n\n```powershell\nuv tool install --python 3.13 "
+            "./scripts/dot_bridge",
+            "Install uv and Git. Use PowerShell 7.5 or later (`winget install --id Microsoft.PowerShell`).\n\n"
+            "<!-- bridge-docs:begin installation -->\n<!-- bridge-docs:end installation -->\n\nPut the uv tool "
+            "directory first on PATH. Check `dot_bridge version`. Sign in before profile setup.\nAfter "
+            "installation or an upgrade, review the preview before running the second command.\n\n"
+            "```powershell",
+        ),
+        (
+            "Sign in once with Codex before profile setup. The [bridge install "
+            "guide](../dot_bridge/README.md#install) covers a published Git ref, bootstraps, single-home MCP"
+            " setup and removal. Keep the uv tool directory first on PATH. The packaged manager points "
+            "profiles at the installed bridge.",
+            "The [bridge install guide](../dot_bridge/README.md#install) covers bootstraps, single-home MCP "
+            "setup and removal. The packaged manager points profiles at the installed bridge.",
+        ),
+        (
+            'Run `& "$HOME/bin/dot_bridge.ps1" install-mcp --target claude-code --profile NAME` for the '
+            "desired Codex home.",
+            "For the packaged tool, run `dot_bridge install-mcp --target claude-code --profile NAME`. For "
+            'checkout shims, use `& "$HOME/bin/dot_bridge.ps1"` in place of `dot_bridge`.',
+        ),
+        (
+            "Streamable-HTTP `/mcp`, `/v1/responses` and `/v1/chat/completions` for a native client",
+            "Streamable HTTP `/mcp`, `/v1/responses`, `/v1/chat/completions`, `/v1/messages` and "
+            "`/v1/messages/count_tokens`",
+        ),
+        (
+            "`models`, `workers`, `env`, `tailnet`, `cloudenv`, `contract`",
+            "`models`, `workers`, `env`, `tailnet`, `cloudenv`, `computer`, `replay`, `contract`",
+        ),
+        (
+            "Run `dot_bridge --help` and `dot_bridge tailnet ssh --help`.",
+            "Run `dot_bridge --help` for the command list. See [headless Local Work](#computer) for Linux "
+            "setup. See [replay](#replay) for pending provider requests.",
+        ),
+        (
+            "After a crash, the bridge checks the worker generation and turn ID and recovers through "
+            "ListTurns or Attach. An unconfirmed submission returns a conflict. Inspect the original worker "
+            "before issuing new work.",
+            "After a crash, the gateway checks the original worker and turn on retry. It can recover an "
+            "answer or reattach to running work. It can clear a confirmed non-admission.\n\n"
+            "Before streaming, an unknown submission returns HTTP 503. Wait for `Retry-After` or "
+            "`reconcile_after` seconds. Retry the same request on the "
+            "same owner. Use `dot_bridge replay status` to inspect pending work. See [replay](#replay) "
+            "before clearing a receipt.",
+        ),
+        (
+            "Check `delivery` before acting on a result.",
+            "Check `delivery` for first delivery or redelivery. Claim the result before taking external action.",
+        ),
+        (
+            "After release, the managed slot reports `state: cooldown` and `retry_after_s`.",
+            "Check `managed_slot.free`. A capacity refusal can produce `state: cooldown` and `retry_after_s`.",
+        ),
+        (
+            "Start a named worker. Returns at once (`phase: starting`).",
+            "Start a named worker. The receipt can show queued or starting work.",
+        ),
+        (
+            "Run `python -m dot_bridge.agent_spec --write-skill` to refresh those blocks. The drift test "
+            "lives in `tests/test_fix_f.py`.",
+            "Run `python -m dot_bridge.docs --write` to refresh the manuals and skills. Run `python -m "
+            "dot_bridge.docs --check` to check coverage.",
+        ),
+        (
+            "The shorter of <!--fact:agents.staging_total_s-->210<!--/fact--> seconds and the remaining turn"
+            " budget applies.",
+            "Allow up to <!--fact:agents.staging_total_s--><!--/fact--> seconds within the remaining budget."
+            " First uploads use turn time. Follow-up uploads precede admission.",
+        ),
+        (
+            "`managed` only: join the operator's tailnet after the first turn",
+            "Managed workers only. The bridge attempts a join after the first turn. Supply an API access "
+            "token or OAuth client on the operator PC.",
+        ),
+        (
+            "seconds; default <!--fact:agents.timeout_default_s-->",
+            "seconds. The default is <!--fact:agents.timeout_default_s-->",
+        ),
+        (
+            "| `request_key` | Spawn and send share keys. Repeat an identical request to check delivery.",
+            "| `queue_timeout_s` | Set the queue wait separately on spawn or send. Choose 1 to "
+            "<!--fact:agents.timeout_max_s--><!--/fact--> seconds. The default is "
+            "<!--fact:agents.queue_default_s--><!--/fact--> seconds. Follow-ups inherit the spawn value "
+            "unless you override it. Expiry returns `queue_timeout`. |\n| `request_key` | Spawn and send "
+            "share keys. Repeat the identical request to check a lost reply.",
+        ),
+        (
+            "After collecting a helper, use `agent_result` to read the whole finished batch again.",
+            "Use `agent_result` to reread a finished batch.\n\nCheck `delivery` on each completion. Another "
+            "session can receive `redelivered` after the first collection. The wait summary reports "
+            "`collected` or `redelivered`. Check `first_delivered_at` and `first_delivered_by` for the first"
+            " receipt. A pending confirmation sets `delivery_pending=true`.\n\nA plain result read leaves "
+            "delivery unchanged. Use `agent_result` with `ack=true` to collect it. For an exclusive claim, "
+            "also set `expected_completion_id` to the returned `completion_id`. Act only on `claimed=true`. "
+            "A lost reply preserves the claim. Check `claimed_by` and `claimed_at` before manual recovery.\n\n"
+            "A prior member claim blocks a batch claim. Confirm an interruption and its recovered answer "
+            "separately. They share one claim.",
+        ),
+        (
+            "A live lease always wins.",
+            "A live lease prevents adoption.\n\nAdoption and result reads check the saved submission against "
+            "the exact remote turn. Look for `recovered=true` on a recovered answer. A missing turn alone "
+            "cannot prove rejection. Never resend while `submission=unknown`. Check `next_call` and "
+            "`retry_safe`.",
+        ),
+        (
+            "`remote_archive` as `confirmed`, `not_needed` or `failed`.",
+            "`remote_archive` as `confirmed`, `not_needed`, `pending` or `failed`.",
+        ),
+        (
+            "A free session lease or a dead local process can make a lock stale.",
+            "Owner exit alone cannot release a reservation. Run `dot_bridge doctor` to inspect the holder. "
+            "Run `dot_bridge env gc` to check for orphans. The bridge checks ownership, local references and"
+            " remote inventory before release. If a check fails, inspect `blocked_check`. Keep the "
+            "reservation files.",
+        ),
+        (
+            "The adjacent `cloud-cooldown.json` stores the last close time and the estimated wait. The "
+            "estimate starts at 180 seconds. A refusal raises it past the observed delay. A successful start"
+            " can lower it. Only worker starts affect the estimate. See `TOOL-57` for the onboarding "
+            "comparison.",
+            "Each slot has its own `cloud-cooldown.json`. A capacity refusal starts a delay of "
+            "<!--fact:agents.cooldown_s--><!--/fact--> seconds. Repeated refusals can double the delay. "
+            "Successful provisioning clears the earlier refusal. Closing a worker alone starts no delay.",
+        ),
+        (
+            "Each profile allows eight live managed jobs and 64 MiB of input, including queued follow-ups.",
+            "Each profile allows <!--fact:agents.managed_jobs--><!--/fact--> live managed jobs and "
+            "<!--fact:agents.managed_queue_mib--><!--/fact--> MiB of input. Queued follow-ups count towards "
+            "both limits.",
+        ),
+        (
+            "The bridge checks the named online configuration before queueing a managed spawn. For stale "
+            "content, run `dot_bridge cloudenv update` once and retry. The update takes the profile lock and"
+            " publishes a snapshot using the single container slot.",
+            "An unavailable explicit selection blocks admission. The implicit default can fall back to the "
+            "base image. Check `source` and `fallback`. For stale content, run `dot_bridge cloudenv update`."
+            " The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.",
+        ),
+        (
+            "This is the stock environment `asenvcfg_base` (the Orbit base environment). The Dot's own "
+            "workspace is shown for comparison. Source: TOOL-57.",
+            "`TOOL-57` measured the stock base and the Dot workspace below. Images vary. Check the setup "
+            "report for available tools.",
+        ),
+        (
+            "--tailscale-oauth-file oauth.txt",
+            "--tailscale-credential-file FILE",
+        ),
+        (
+            "For an API token, open Tailscale Settings",
+            "For an API access token, open Tailscale Settings",
+        ),
+        (
+            "`DOT_BRIDGE_TS_OAUTH_FILE` and the tailnet variables",
+            "`DOT_BRIDGE_TS_CREDENTIAL_FILE`, its fallback `DOT_BRIDGE_TS_OAUTH_FILE` and the other tailnet variables",
+        ),
+        (
+            "- Desktop logs show worker traffic. Full picker, helper and sub-agent acceptance remains open. "
+            "`TOOL-58` also tracks the pending Claude Code blind QA round and fresh-clone test.",
+            "- Desktop logs show worker traffic. `TOOL-58` tracks visible controls and the fresh-clone test."
+            " `TOOL-87` tracks blind trials separately.",
+        ),
+        (
+            "- Codex `exec`'s own Windows sandbox fails outside the app package identity. That is client-side.",
+            "- Headless [Local Work](#computer) requires Linux, Bubblewrap, user namespaces and user "
+            "sign-in. The manual executor ran a command on Linux. The `computer` commands have tests with "
+            "fakes. Live command acceptance remains open.",
+        ),
+        (
+            "Each account has one managed slot.",
+            "Profiles share one managed fork per account. Each owned configuration has a separate draft slot.",
+        ),
+        (
+            "Container egress uses a proxy. The stock base lacks CMake, Go and Rust.",
+            "Online containers use an egress proxy. Verify installed tools on the selected image.",
+        ),
+        (
+            "Each spawn accepts up to four assignments. Each MCP session can run up to eight workers.",
+            "Each spawn accepts up to <!--fact:agents.assignments--><!--/fact--> assignments. Each MCP "
+            "session can run up to <!--fact:agents.running_workers--><!--/fact--> workers.",
+        ),
+        (
+            "Billing is proven only as availability. Per-turn Dot quota accounting is not attributed.",
+            "Dot reports refusals. It publishes no balance, exact reset or verified account-wide worker cap.",
+        ),
+        (
+            "A managed container binding is released after 30 idle minutes, because it holds "
+            "the account's one container.",
+            "The gateway releases an idle managed binding after 30 minutes. It holds the account's managed fork slot.",
+        ),
+        (
+            "Setup needs policy access.",
+            "OAuth setup needs `policy_file` access. A ready policy does not establish join or cleanup permissions.",
+        ),
+        (
+            "Sign in yourself and repeat `dot_bridge post-install`.",
+            "Sign in on that host. Repeat `dot_bridge post-install`.",
+        ),
+        (
+            "For removal, run `dot_bridge post-install --uninstall --dry-run` and then "
+            "`dot_bridge post-install --uninstall` in each CLI home.",
+            "For removal, preview each CLI home with `dot_bridge post-install --uninstall --dry-run`. "
+            "Run `dot_bridge post-install --uninstall` in each home.",
+        ),
+        (
+            "| `POST /v1/responses/compact` | Returns 404 by design |",
+            "| `POST /v1/responses/compact` | Returns 404 |\n"
+            "| `POST /v1/messages` | Messages API, JSON and SSE |\n"
+            "| `POST /v1/messages/count_tokens` | Estimate the input token count |",
+        ),
+        (
+            "The flag `--worker` takes an agent name, a worker key or a key-hash prefix.",
+            "Use `--worker` with an environment handle, an agent name, a worker key or a key-hash prefix.",
+        ),
+        (
+            "The target `pc` offers `status` and `info` only.",
+            "For `pc`, use `status`, `info` or `dot_bridge env preflight --target pc`. These "
+            "checks run no command on the PC.",
+        ),
+        (
+            "A fork or its slot can still need cleanup. Follow `retry_advice` and repeat close after `retry_after_s`.",
+            "A fork or its slot can still need cleanup. Follow `retry_advice`. Repeat close after `retry_after_s`.",
+        ),
+        (
+            "The server retries container admission within `queue_timeout_s`.",
+            "Set `queue_timeout_s` for the managed queue and fork capacity waits. "
+            "Startup can reach its own deadline first.",
+        ),
+        (
+            "Otherwise the lock enters `stopping`. Owner exit alone",
+            "Otherwise the lock enters `stopping`.\n\nOwner exit alone",
+        ),
     )
     for old, new in replacements:
         text = text.replace(old, new)
@@ -277,6 +541,14 @@ INPUT_ROWS = (
 
 
 MANUAL_ROWS = (
+    (
+        "| `cloud_env_busy` | The account's one container",
+        "| `cloud_env_busy` | The requested slot lacks capacity. HTTP 429. "
+        "Check `retry_after_s` and the slot state before retrying. |\n"
+        "| `queue_timeout` | The queue deadline expired. Check `agent_list` before retrying. |\n"
+        "| `turn_timeout` | Startup or execution exceeded its budget. "
+        "Check `submission` and `next_call` before retrying. |",
+    ),
     (
         "| `worker_lost`, `worker_released` |",
         "| `worker_lost` | Worker history is unavailable. Check `next_call` and `agent_list` before retrying. |\n"
@@ -914,7 +1186,10 @@ Doctor and `dot_bridge env gc` check pending cleanup and preserve running forks 
 Check `managed_slot` for the reservation state, owner status and retry delay. Follow the recovery command.
 If the bridge cannot verify a release, check `blocked_check` and the inventory. Keep the reservation files.
 
-Stop MCP handles in the same session. Unrecorded upstream drafts cannot be enumerated.
+Stop MCP handles in the same session. Use `env_stop` for a pending setup lease that belongs to that session.
+Check the original setup error. If creation lost its reply, the bridge checks the owned configuration and inventory.
+It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env gc` after the reported delay.
+
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
 One fork per account and one draft per owned configuration can run across homes. Each slot has its own cooldown.

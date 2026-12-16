@@ -4,7 +4,7 @@ Check tools/list on the client. Use only the advertised arguments. The gateway o
 
 ## Get the tool
 
-- Install uv. Run the checkout's `scripts/dot_bridge/dot_bridge.ps1 install` on Windows or `dot_bridge install` elsewhere.
+- For checkout shims only, run `./scripts/dot_bridge/dot_bridge install` on Unix or `.\scripts\dot_bridge\dot_bridge.ps1 install` on Windows.
 - Run `dot_bridge --help` for the command reference. Test the handshake with `dot_bridge doctor --probe-mcp --json`.
 - Pin the home with `--codex-home`. Use `install-mcp --tool-set agents` for the {fact:tools.agents} worker tools. Check the target with `--dry-run`.
 - Run `install-skill --target codex --force` or `--target claude-code --claude-config-dir DIR --force` to refresh this skill.
@@ -138,7 +138,10 @@ agent_list()
 ```
 
 - Wait between your own tasks and before you finish. Repeat the wait while work remains. One wait lasts at most {fact:agents.wait_s} s or the lower server limit. The server refuses longer waits before collecting results. Call `agent_wait` again to keep waiting.
-- The inbox delivers each completed turn once per session. Another session may see `delivery=redelivered`. Claim the completion before taking external action. Use `next_offset` with `agent_result` for more pages.
+- The inbox delivers each completed turn once per session. Another session may see `delivery=redelivered`. Check `first_delivered_by` and `first_delivered_at`. A pending delivery still needs confirmation.
+- Read the result before taking external action. Call `agent_result` with `ack=true` and `expected_completion_id` set to the returned `completion_id`.
+- Act only on `claimed=true`. A lost reply preserves the claim. Check `claimed_by` and `claimed_at` before any manual recovery.
+- An ordinary acknowledgement collects the result for your session. It gives no exclusive claim. Use `next_offset` with `agent_result` for more pages.
 - A follow-up goes to the same worker, which keeps its history. Follow-ups to distinct direct workers can run together. One follow-up can queue per target during a turn. `interrupt=true` stops the turn and replaces a queued follow-up. Interrupting a managed upload releases its container. Check `agent_wait` for a numbered `follow_up: dropped` result if the worker closes or loses its container.
 - A follow-up inherits the spawn's timeout unless it passes `timeout_s`. {fact:agents.turn_clock} {fact:agents.startup_rule}
 - After `turn_timeout`, use `allow_partial=true` with `save_to` to save a draft.
@@ -149,7 +152,8 @@ agent_list()
 - Cancelling a wait stops only the observer. Workers keep running.
 - Use a unique `request_key` per submission. Reuse it to check a lost reply. After a safe rejection, wait for the retry delay. Repeat the identical send with that key if `request_key_reusable=true`.
 - {fact:agents.key_rule} Use a new key for new work.
-- Only the owner controls a live worker. After the owner's process exits, call `agent_list`. Take ownership with `agent_adopt`. `agent_close` adopts automatically. Check the last result before you retry work. Sending to a worker you closed says it was closed.
+- Only the owner controls a live worker. After the owner's process exits, call `agent_list`. Take ownership with `agent_adopt`. `agent_close` adopts automatically. Check the last result before you retry work.
+- The bridge checks saved submission evidence during recovery. Never resend while admission remains unknown. A closed worker refuses new sends.
 
 ## Cloud containers
 
@@ -157,11 +161,11 @@ agent_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | One per account. MCP processes share a queue and wait through the cool-down. Check `agent_list` for `assignment_status` and `queue_position`. |
-| Machine | Debian 13 runs as `agent` (uid 1000) without root, `sudo` or `apt`. Use `uv` or install packages in a virtual environment. |
-| Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. The bare base configuration reports `fallback: true`. |
-| First turn | Allow {fact:agents.managed_first_turn_s} s for provisioning. A stale configuration blocks queueing. Run `dot_bridge cloudenv update`. Retry the spawn. |
-| Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. The bridge sets `environment_config.thread_sandbox` to workspace-write. |
+| Containers | Profiles share one managed fork per account. Each owned configuration has its own draft slot. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
+| Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
+| Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
+| First turn | Allow {fact:agents.managed_first_turn_s} s for provisioning. Stale content can block admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
+| Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. Check `environment_config.thread_sandbox` for `workspace_write` or a refusal. |
 | Lost writes | If `/workspace` becomes read-only, the worker ends with `WRITE_ACCESS_LOST`. Check `write_access_lost`. Close the worker. Spawn again. |
 | Network | On by default through the proxy. `network=false` uses the offline configuration with networking disabled and a blank installer by default. Overrides can add setup and skills. The server creates it on first use and refuses to run if verification fails. The bridge verifies the disabled network policy at fork time. The platform can still supply `https_proxy` and `GH_TOKEN`. The bridge sets neither. Keep credentials private. File transfers use the platform control service. The bridge does not independently measure egress on each run. `connecting` means the container is still starting. |
 | Assignments | Managed batches run serially, each with a fresh container. |
@@ -173,9 +177,9 @@ agent_list()
 | Files in | The bridge writes `files` into `/workspace`. On the first turn the worker waits for `/workspace/.dot-bridge-inputs`. Check `staging` in `agent_list` for phase, elapsed seconds and timeout. Do not send secrets. |
 | Staging connection | Allow {fact:agents.staging_connect_s} seconds to connect. |
 | Staging step | Directory creation, each file and the marker each get {fact:agents.staging_step_s} seconds. |
-| Staging total | The shorter of {fact:agents.staging_total_s} seconds and the remaining turn budget applies. |
+| Staging total | Allow up to {fact:agents.staging_total_s} seconds within the remaining budget. Follow-up uploads precede admission. |
 
-Add `tailnet=true` for an operator-managed join after turn 1. Invalid API token or OAuth settings can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet setup --help` on the operator PC.
+Add `tailnet=true` for an operator-managed join after turn 1. The operator needs an API access token or an OAuth client. Invalid credentials can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet setup --help` on the operator PC.
 
 ## Limits
 

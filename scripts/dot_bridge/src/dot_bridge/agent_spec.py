@@ -617,8 +617,8 @@ def _limits_block() -> str:
         [
             "| Setting | Value |",
             "| --- | --- |",
-            f"| Running workers | {MAX_RUNNING_WORKERS} for each session. Each assignment is one worker; "
-            "completed workers that are still open do not count. |",
+            f"| Running workers | {MAX_RUNNING_WORKERS} for each session. Each assignment counts as one worker. "
+            "Completed workers that are still open do not count. |",
             f"| Assignments | 1 to {MAX_ASSIGNMENTS} for each spawn |",
             f"| Wait | Effective cap is the smaller of {DEFAULT_WAIT_S} s and the configured limit "
             f"(`--max-wait-seconds` accepts 1 to {WAIT_CAP_LIMIT_S}). Call `agent_wait` again for more time. |",
@@ -626,7 +626,8 @@ def _limits_block() -> str:
             f"| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to {SPAWN_TIMEOUT_MAX_S} s. Default "
             f"{SPAWN_TIMEOUT_DEFAULT_S}, or {MANAGED_TIMEOUT_DEFAULT_S} for a managed worker. A follow-up without "
             f"`timeout_s` inherits the spawn's. {TURN_CLOCK} Check `partial` after `turn_timeout`. |",
-            f"| Queue timeout | `queue_timeout_s` limits queue time to {QUEUE_TIMEOUT_DEFAULT_S} seconds by default. "
+            f"| Queue timeout | Set `queue_timeout_s` from 1 to {SPAWN_TIMEOUT_MAX_S} seconds. "
+            f"The default is {QUEUE_TIMEOUT_DEFAULT_S} seconds. Expiry returns `queue_timeout`. "
             "Follow-ups inherit the spawn limit unless you override it. |",
             f"| Context window | Dot accepts {DOTS_CONTEXT_WINDOW_MIN} through the model maximum. "
             "A smaller window leaves too little room for the preamble and triggers `context_window_too_small`. |",
@@ -637,7 +638,7 @@ def _limits_block() -> str:
             f"That includes about {o['fork_ours_tokens']} for the bridge. "
             f"Managed workers used {o['managed_input_tokens']} input tokens. "
             "Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |",
-            "| Managed container | One fork per account and one draft per owned configuration. "
+            "| Managed container | One managed fork per account and one draft per owned configuration. "
             "Account reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "
             f"{MANAGED_COOL_DOWN_S} s. Managed assignments queue in order. |",
