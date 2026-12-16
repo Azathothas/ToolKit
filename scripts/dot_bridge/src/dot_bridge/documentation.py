@@ -166,7 +166,10 @@ def reconcile(
             else:
                 conflict = "shared link. Use --detach-link for a skill folder or refresh its source with --force"
         if conflict:
-            if strict and not inspect_only:
+            # A hint file (AGENTS.md, CLAUDE.md) holding only the user's own guidance is left alone and reported
+            # in its row, so it never blocks a skill install. An edited managed block still refuses, as does
+            # any conflict on uninstall.
+            if strict and not inspect_only and not (hint and conflict == "unmanaged guidance" and not remove):
                 raise ValueError(f"{key}: {conflict}")
             action = "none"
         newline = "\r\n" if "\r\n" in (current or text) else "\n"
@@ -178,13 +181,18 @@ def reconcile(
             payload = b"\xef\xbb\xbf" + payload
         if action == "none":
             payload = raw
+        writes = action not in ("none", "uninstall", "detach-link")
         row = dict(
             status=status,
             action=action,
+            # The absolute file this row reads and writes, and whether a write must create its folder.
+            path=os.path.abspath(path),
+            creates_folder=writes and not path.parent.is_dir(),
             shared=shared,
             problem=conflict,
             backup_path=None,
-            actual=actual,
+            # No hash for a missing file or block (the empty-input hash reads like an empty file).
+            actual=None if status == "missing" else actual,
             expected=expected,
         )
         if not remove and not conflict:

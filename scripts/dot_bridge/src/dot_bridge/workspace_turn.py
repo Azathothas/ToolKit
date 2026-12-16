@@ -81,7 +81,7 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
         if (
             not schema
             or not isinstance(args, dict)
-            or not set(schema["required"]) <= args.keys() <= schema["properties"].keys()
+            or not set(schema.get("required", ())) <= args.keys() <= schema["properties"].keys()
             or not all(isinstance(value, str) for value in args.values())
         ):
             raise ValueError("Invalid workspace request")

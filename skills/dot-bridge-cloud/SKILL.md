@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=251cf405732aa5e66612cd6401662c7748a75231ed5a5c5e995d857a8a5fc671 -->
+<!-- bridge-sha256: PinnedSha256=f2c8ba687239872107f696993a9de079ed86f87428064e814c9209fa4670d34d -->
 
 # dot-bridge-cloud
 
@@ -13,7 +13,7 @@ Read this index before choosing a tool. Check tools/list and agent_capabilities 
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
-Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`. It needs Codex CLI 0.177.4 or newer (`codex --version`); `dot_bridge post-install` offers a verified private copy when the newest one found is older.
 
 ## Managed worker on the gateway host
 

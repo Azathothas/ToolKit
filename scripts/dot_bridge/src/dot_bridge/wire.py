@@ -363,6 +363,17 @@ _SPECS: dict[str, _Spec] = {
             "dot_root_thread": "/tbo/{dot}/root-thread",
             "start_dot_thread": "/tbo/start_dot_thread/{dot}",
             "dot_computers": "/tbo/{dot}/computers",
+            "dot_computer_action": "/tbo/{dot}/computers/{environment}/{action}",
+            "dot_environment_status": "/tbo/{dot}/environment/status",
+            "dot_environment_action": "/tbo/{dot}/environment/{action}",
+            "dot_runtime_action": "/tbo/{dot}/runtime/{action}",
+            "dot_automations": "/tbo/{dot}/automations",
+            "dot_automation_action": "/tbo/{dot}/automations/{action}",
+            "dot_activity_topics": "/tbo/{dot}/activity/topics",
+            "dot_activity_items": "/tbo/{dot}/activity/topics/{topic}/items",
+            # Account-wide plugin service (the Codex CLI's own route; measured 2026-12-15). The per-Dot
+            # /tbo/{dot}/plugins/installed answered 404 on every account (GitHub issue 55).
+            "installed_plugins": "/ps/plugins/installed",
             "usage": "/wham/usage",
             "models": "/wham/models",
             "plan_limit_history": "/wham/usage/plan_limit_history",

@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=0f2e038a4bc2968916b781c900e76d5348f7801ee4d08b70183802311ddd8f54 -->
+<!-- bridge-sha256: PinnedSha256=ea7c81c0b7a83c8d5dd79307fb7e23a254072b0fa43b8283a620179a89184900 -->
 
 # dot-bridge-remote
 
@@ -13,7 +13,7 @@ Read this index before choosing a tool. Check tools/list and agent_capabilities 
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
-Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`. It needs Codex CLI 0.177.4 or newer (`codex --version`); `dot_bridge post-install` offers a verified private copy when the newest one found is older.
 
 ## Distribution and host wiring
 
@@ -92,8 +92,8 @@ dot_bridge post-install --dry-run
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--yes` | `yes StoreTrue arity 0, default False` | `Accept a private Codex CLI upgrade.` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+| `--yes` | `yes StoreTrue arity 0, default False` | `Accept a private Codex CLI download, or remove an older private copy.` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `Print the plan the real run applies. Exit 11: the real run will ask.` |
 | `--uninstall` | `uninstall StoreTrue arity 0, default False` | `Detach this command from the selected home.` |
 
 ### mcp-probe
@@ -138,6 +138,7 @@ dot_bridge install-mcp --dry-run
 | `--claude-config-dir` | `claude_config_dir Store/Path arity 1, default None, local path` | `Claude Code folder (CLAUDE_CONFIG_DIR).` |
 | `--claude-desktop-dir` | `claude_desktop_dir Store/Path arity 1, default None, local path` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
 | `--scope` | `scope Store arity 1, default 'user', choices user, project, local` | `scope` |
+| `--claude-cli` | `claude_cli Store/Path arity 1, default None, local path` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
 | `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `tool set` |
 | `--default-effort` | `default_effort Store arity 1, default None` | `Default reasoning effort for delegated workers.` |
 | `--required --no-required` | `required BooleanOptional arity 0, default None` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |

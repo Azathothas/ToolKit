@@ -2,7 +2,7 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=b76b46f8e831e26c965bb48058af9dd3e8fcb7366d659bb91e1f43b723169a87 -->
+<!-- bridge-sha256: PinnedSha256=9a49dbc82b3107a4251f27de5713e236341585cf10451e00558dc20703625d76 -->
 
 # cg-profile
 
@@ -13,7 +13,7 @@ Read this index before choosing a tool. Check tools/list and agent_capabilities 
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
-Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`. It needs Codex CLI 0.177.4 or newer (`codex --version`); `dot_bridge post-install` offers a verified private copy when the newest one found is older.
 
 ## Windows and PowerShell 7.5 or later
 

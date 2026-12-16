@@ -27,7 +27,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -96,6 +96,7 @@ from .errors import (
     ValidationError,
 )
 from .fileio import atomic_replace
+from .fork_ledger import ForkLedger, epoch_of, peek_made
 from .registry import process as bridge_env
 from .sessions import _atomic_write_json
 from .upstream import backoff, request_deadline, retry_owner
@@ -170,6 +171,25 @@ SOURCE_TTL_S = 600.0
 SEED_TIMEOUT_S = 90.0
 FORK_QUEUE_TIMEOUT_S = 90.0
 FORK_BACKOFF_S = (0.5, 1.5)
+# A Fork reply lost to a 5xx or a reset: a fork of its source made inside the attempt's window, widened by
+# this clock-skew allowance on either side, can be the attempt's own. Settled only by a lookup this long
+# after the attempt.
+FORK_LOOKUP_SKEW_S = 30.0
+FORK_SETTLE_S = 15.0
+# A candidate younger than this may be a peer profile's fork whose reply is still in flight (the ASB client
+# timeout) or not yet journaled or registered: it is never archived before then.
+FORK_PEER_GRACE_S = 60.0
+FINAL_FORK_STATES = ("confirmed", "not_needed", "ambiguous", "unknown")
+# Why an uncertain Fork settled without archiving anything. Shown by agent_close and agent_list.
+FORK_AMBIGUOUS_ADVICE = (
+    "A worker fork whose creation reply was lost could not be matched to exactly one fork of ours, so nothing "
+    "was archived (another profile on the same account may own a similar fork). A stray idle fork may remain; "
+    "it costs only list clutter. Nothing to retry."
+)
+FORK_UNKNOWN_ADVICE = (
+    "A worker fork reply was lost before this build recorded the fork's source and window, so the bridge "
+    "cannot tell which fork it made. Nothing was archived and nothing is left to retry."
+)
 SEED_RETRY_S = 300.0
 SEED_TASK = "Reply only READY. Do not use tools, read files, or take any other action."
 SOURCE_PAGE_LIMIT = 50  # the /tbo threads endpoint caps a page at 50
@@ -1306,11 +1326,31 @@ class WorkerSession:
             context["context_reset"] = reset
             confirmed["context"] = context
             self.last_context = context
+        mismatch = settings_mismatch(self.requested, confirmed)
+        if mismatch:
+            confirmed["settings_mismatch"] = mismatch
         self.confirmed = confirmed
         self.last_used = self.pool.monotonic()
         status = "lost" if driver.error_code == "thread_not_found" else "idle"
         self.pool._record(self, status=status, turn_finished=True)
         self.pool.flush_drift()
+
+
+def settings_mismatch(requested: dict, confirmed: dict) -> dict[str, dict[str, Any]]:
+    """Requested versus server-confirmed model, effort and context window, one entry per setting the server
+    confirmed differently: {"effort": {"requested": "ultra", "confirmed": "xhigh"}}. A setting the server has
+    not confirmed (None) is no mismatch; effort_evidence and context_window_evidence say so. A window counts
+    when the server applied less than 90% of the request (it normally applies 95%). Every receipt, wait,
+    result and list view, and the mid-turn settings_warning, read this one comparison."""
+    out: dict[str, dict[str, Any]] = {}
+    for key in ("model", "effort"):
+        asked, got = requested.get(key), confirmed.get(key)
+        if isinstance(asked, str) and isinstance(got, str) and got and asked.strip().lower() != got.strip().lower():
+            out[key] = {"requested": asked, "confirmed": got}
+    asked, got = requested.get("context_window"), confirmed.get("context_window")
+    if type(asked) is int and asked > 0 and type(got) is int and got < asked * 0.9:
+        out["context_window"] = {"requested": asked, "confirmed": got}
+    return out
 
 
 def managed_reservation_status(home, backend, asb, rows, khash=None):
@@ -1434,6 +1474,7 @@ class WorkerPool:
             client, path, use_cache=False
         )
         self.registry = WorkerRegistry(self.root)
+        self.forks = ForkLedger(self.root, clock)
         self.owner = secrets.token_hex(16)
         self._lock = threading.RLock()
         self._key_locks: dict[str, threading.Lock] = {}
@@ -1538,6 +1579,9 @@ class WorkerPool:
             out = self.gc(older_than_s=JANITOR_IDLE_S, managed_older_than_s=JANITOR_MANAGED_IDLE_S, limit=limit)
             if pruned:
                 out["pruned"] = pruned
+            settled = self.reconcile_forks()
+            if settled:
+                out["uncertain_forks"] = settled
         except Exception as exc:  # noqa: BLE001 - the janitor must outlive one failed pass
             out = {"error": exc.code if isinstance(exc, BridgeError) else type(exc).__name__}
             _log.warning("worker janitor pass failed: %s", out["error"])
@@ -2286,6 +2330,7 @@ class WorkerPool:
             envs = self.fork_environments
             retries = 0
             while True:
+                lost: bool | None = None
                 try:
                     if startup and startup.stage != "queue":
                         startup.phase("queue", retries + 1)
@@ -2302,6 +2347,7 @@ class WorkerPool:
                             startup.phase("fork", retries + 1)
                             startup.remaining(90)
                         began = time.monotonic()
+                        began_wall = self.clock()
                         try:
                             claim = _reservation.get() if request.environment.mode == "managed" else None
                             if claim:
@@ -2318,11 +2364,17 @@ class WorkerPool:
                                 claim.dispatched = False
                                 if isinstance(exc, CloudEnvBusyError):
                                     exc.retry_after = max(exc.retry_after or 0, claim.slot.note_refused())
+                            # Still under the source's gate: no peer can fork this source meanwhile.
+                            lost = self._lost_fork(request, source, began_wall, exc)
                             raise
                         finally:
                             if startup:
                                 timings = startup.timings
                                 timings["fork_ms"] = timings.get("fork_ms", 0) + int((time.monotonic() - began) * 1000)
+                        made = _thread_id_of(res).strip() if isinstance(res, dict) else ""
+                        if made and made != source.thread_id:
+                            # Journaled before the gate opens, so a lookup for a lost reply never takes it.
+                            self._note_made(made)
                 except Timeout as exc:
                     raise BridgeError("Fork source is busy. Retry shortly.", code="worker_unavailable") from exc
                 except (UsageLimitExceededError, CloudEnvBusyError) as exc:
@@ -2341,6 +2393,9 @@ class WorkerPool:
                 except AsbRpcError as exc:
                     last_error = exc
                     if not rejected_before_commit(exc):
+                        if lost and self._retry_lost_fork(startup, retries, exc):
+                            retries += 1
+                            continue
                         failure = _unknown_creation("Fork outcome unknown.")
                         if request.environment.offline:
                             # Check whether the isolation guarantee changed during admission.
@@ -2371,6 +2426,9 @@ class WorkerPool:
                     codes.append(code)
                     break
                 except (WebSocketException, ConnectionError, TimeoutError) as exc:
+                    if lost and self._retry_lost_fork(startup, retries, exc):
+                        retries += 1
+                        continue
                     if startup and startup.stage == "fork":
                         startup.thread_created, startup.archive = None, "unknown"
                     raise BridgeError("Fork outcome unknown.", code="worker_unavailable") from exc
@@ -2464,6 +2522,236 @@ class WorkerPool:
         if not isinstance(values, list) or res.get("nextCursor") or res.get("next_cursor"):
             return None
         return len(values)
+
+    # --- forks whose reply was lost ---
+
+    def _note_made(self, thread_id: str) -> None:
+        try:
+            self.forks.note_made(thread_id)
+        except (OSError, Timeout) as exc:
+            _log.warning("fork journal unwritable (%s)", type(exc).__name__)
+
+    def _lost_fork(self, request: CreateRequest, source: WorkerSource, began_wall: float, exc: BaseException):
+        """Record a dispatched Fork whose outcome is unknown, then look for what it made while the source's
+        gate is still held. True: a complete lookup left no live fork of the attempt (the one it could prove
+        ours was archived), so a transient failure may be retried. False: recorded, not cleared (a candidate
+        too young to rule out a peer's fork, or an ambiguous lookup). None: not dispatched or refused, or a
+        managed fork (its container slot has its own reconciliation)."""
+        if request.environment.mode == "managed" or rejected_before_commit(exc):
+            return None
+        if not isinstance(exc, (AsbRpcError, WebSocketException, ConnectionError, TimeoutError)):
+            return None
+        try:
+            ref = self.forks.open(source.thread_id, began_wall, self.clock())
+        except (OSError, Timeout) as err:
+            _log.warning("uncertain fork unrecorded (%s)", type(err).__name__)
+            return False
+        startup = worker_startup.get()
+        if startup is not None:
+            refs = getattr(startup, "uncertain_forks", None)
+            if refs is None:
+                refs = startup.uncertain_forks = []
+            refs.append(ref)
+        # Retry only when the listing proved it shows this source's forks (it listed one): an empty page from
+        # a listing that cannot see them proves nothing.
+        state = self._settle_fork(ref, gated=True, witness=True)
+        return state in ("clear", "confirmed", "not_needed") and transient_rpc(exc)
+
+    def _retry_lost_fork(self, startup: WorkerStartup | None, retries: int, exc: BaseException) -> bool:
+        """Wait out one bounded backoff before repeating a cleared Fork; False past the budget."""
+        if retries >= len(FORK_BACKOFF_S):
+            return False
+        delay = backoff(0, getattr(exc, "retry_after", None), base=FORK_BACKOFF_S[retries])
+        left = startup.deadline - time.monotonic() if startup else FORK_QUEUE_TIMEOUT_S
+        if delay > 10 or delay + 1.0 >= left:
+            return False
+        if startup:
+            if startup.stop.wait(delay):
+                raise CancelledError from exc
+        else:
+            time.sleep(delay)
+        return True
+
+    def _peer_forks(self) -> set[str] | None:
+        """Fork ids other dot_bridge profiles on this machine hold: their registry rows and fork journals,
+        found through the cg_profile registry and read without their locks. Two profiles can share one
+        account, so these are never ours to archive. None when a peer's state exists but cannot be read."""
+        from .profiles import discover_profiles
+
+        try:
+            profiles = discover_profiles()
+        except (BridgeError, OSError):
+            return None
+        own = os.path.normcase(str(self.root.resolve()))
+        ids: set[str] = set()
+        for profile in profiles:
+            root = (profile.codex_home / ".dot_bridge" / "workers").resolve()
+            if os.path.normcase(str(root)) == own or not root.is_dir():
+                continue
+            found = None
+            for _ in range(3):  # a read can race an atomic replace on Windows
+                found = self._peer_state(root)
+                if found is not None:
+                    break
+                time.sleep(0.1)
+            if found is None:
+                return None
+            ids |= found
+        return ids
+
+    @staticmethod
+    def _peer_state(root: Path) -> set[str] | None:
+        made = peek_made(root)
+        if made is None:
+            return None
+        for name in ("registry.json", "registry.json.bak"):
+            try:
+                rows = _parse_registry((root / name).read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                if name == "registry.json":
+                    return made
+                return None
+            except (OSError, _CorruptRegistry, BridgeError):
+                continue
+            return made | {r["thread_id"] for r in rows.values() if isinstance(r.get("thread_id"), str)}
+        return None
+
+    def _fork_lookup(self, entry: dict[str, Any]) -> dict[str, Any] | None:
+        """ListThreads by originator, as source discovery lists them: `candidates` (fork id -> creation
+        epoch) are forks of the entry's exact source made inside its window that no registry or journal on
+        this machine holds and no lookup archived; `undated` counts such forks with no readable creation
+        time; `seen` says the listing showed any fork of the source; `fields` says any listed thread carried
+        a fork-source field at all. None when the listing was not complete."""
+        source = entry["source"]
+        with self.registry.lock:
+            known = {r.get("thread_id") for r in self.registry.load().values()}
+        known |= self.forks.made() | self.forks.archived()
+        low, high = entry["began"] - FORK_LOOKUP_SKEW_S, entry["ended"] + FORK_LOOKUP_SKEW_S
+        out: dict[str, Any] = {"candidates": {}, "undated": 0, "seen": False, "fields": False, "listed": 0}
+        cursor: str | None = None
+        for _ in range(MAX_SOURCE_PAGES):
+            res = retry_rpc(
+                lambda c=cursor: self.asb.list_threads(
+                    limit=TURN_PAGE_LIMIT, cursor=c, originators=self.source_originators
+                )
+            )
+            data = res.get("data") if isinstance(res, dict) else None
+            page = data.get("values") if isinstance(data, dict) else (res or {}).get("threads")
+            if not isinstance(page, list):
+                return None
+            for thread in page:
+                if not isinstance(thread, dict) or not isinstance(thread.get("id"), str):
+                    continue
+                out["listed"] += 1
+                tid = thread["id"]
+                if "forkedFromId" in thread or "forked_from_id" in thread:
+                    out["fields"] = True
+                parent = thread.get("forkedFromId") or thread.get("forked_from_id")
+                if parent != source or tid == source:
+                    continue
+                out["seen"] = True
+                if tid in known:
+                    continue
+                created = epoch_of(thread.get("createdAt", thread.get("created_at")))
+                if created is None:
+                    out["undated"] += 1
+                elif low <= created <= high:
+                    out["candidates"][tid] = created
+            cursor = res.get("nextCursor") or res.get("next_cursor")
+            if not cursor:
+                return out
+        return None
+
+    def _settle_fork(self, ref: str, *, gated: bool = False, witness: bool = False) -> str:
+        """Settle an uncertain Fork. Returns a final state (confirmed, not_needed, ambiguous, unknown) or
+        clear (nothing of ours is live now, settle delay not over), pending (lookup incomplete, or a
+        candidate too young to rule out a peer's in-flight fork) or failed (the archive failed).
+
+        Only the one unregistered fork of the exact source inside the attempt's window, held by no profile
+        on this machine, is archived. Two or more candidates, an undated fork of the source, an unreadable
+        peer profile or a listing without fork-source fields settle as ambiguous: nothing is archived. An
+        older attempt without a source settles as unknown. With `witness`, a listing that showed no fork of
+        the source at all reads as pending, never clear."""
+        entry = self.forks.entry(ref)
+        if entry is None:
+            return "unknown"
+        if entry.get("state") in FINAL_FORK_STATES:
+            return entry["state"]
+        now = self.clock()
+        source = entry.get("source")
+        if not source:
+            with suppress(OSError, Timeout):
+                self.forks.record(ref, [], state="unknown", reason="no_source")
+            return "unknown"
+        gate = None if gated else FileLock(str(self.root / f"fork-{short_hash(source, 32)}.lock"))
+        settle = now >= entry["ended"] + FORK_SETTLE_S
+        # Settling runs outside any admission budget, as cleanup does.
+        token = worker_startup.set(None)
+        reason = None
+        archived: list[str] = []
+        try:
+            with gate.acquire(timeout=10) if gate else nullcontext():
+                listed = self._fork_lookup(entry)
+                if listed is None:
+                    return "pending"
+                candidates = listed["candidates"]
+                earlier = list(entry.get("archived") or ())
+                if listed["undated"]:
+                    reason = "undated_fork"
+                elif len(candidates) + len(earlier) > 1:
+                    reason = "several_candidates"
+                elif listed["listed"] and not listed["fields"]:
+                    # The listing cannot show a fork's source: no lookup can prove anything.
+                    if not settle:
+                        return "pending"
+                    reason = "no_fork_fields"
+                elif candidates:
+                    ((tid, created),) = candidates.items()
+                    if now < created + FORK_PEER_GRACE_S:
+                        return "pending"
+                    peers = self._peer_forks()
+                    if peers is None:
+                        reason = "peer_unreadable"
+                    elif tid not in peers:
+                        archived = [tid] if self._archive_quietly(tid) == "confirmed" else []
+                        if not archived:
+                            return "failed"
+        except Exception as exc:  # noqa: BLE001 - an unreadable listing only leaves the attempt open
+            _log.info("uncertain fork lookup failed (%s)", getattr(exc, "code", type(exc).__name__))
+            return "pending"
+        finally:
+            worker_startup.reset(token)
+        if reason:
+            with suppress(OSError, Timeout):
+                self.forks.record(ref, [], state="ambiguous", reason=reason)
+                return "ambiguous"
+            return "pending"
+        if witness and not listed["seen"]:
+            if archived:
+                with suppress(OSError, Timeout):
+                    self.forks.record(ref, archived)
+            return "pending"
+        state = None
+        if settle:
+            state = "confirmed" if archived or entry.get("archived") else "not_needed"
+        try:
+            self.forks.record(ref, archived, state=state)
+        except (OSError, Timeout):
+            return "pending"
+        return state or "clear"
+
+    def reconcile_forks(self, refs: list[str] | None = None, *, limit: int = JANITOR_MAX_ARCHIVES) -> dict[str, str]:
+        """Settle uncertain Fork attempts (`refs`, else up to `limit` open ones): ref -> state, see
+        `_settle_fork`; clear reads as pending here. Never raises for one attempt."""
+        try:
+            wanted = list(dict.fromkeys(refs)) if refs is not None else self.forks.unsettled()[:limit]
+        except (OSError, Timeout):
+            return {ref: "pending" for ref in refs or ()}
+        out = {}
+        for ref in wanted:
+            state = self._settle_fork(ref)
+            out[ref] = "pending" if state == "clear" else state
+        return out
 
     def _primary_aeon_id(self) -> str:
         if self._aeon_id is None:
@@ -2674,7 +2962,22 @@ class WorkerPool:
             return {}
         res = self._managed_resolution()
         if res.needs_setup or (res.name == cloud.CONFIG_NAME and cloud._snapshot_pending(self.home).exists()):
-            cloud.ensure_config(self.asb, self.home)
+            try:
+                cloud.ensure_config(self.asb, self.home)
+            except (CloudEnvBusyError, cloud.CloudEnvConfigError):
+                raise
+            except BridgeError as exc:
+                if exc.code in ("turn_timeout", "cancelled"):
+                    raise
+                # First-use setup failed: one documented code with the cause, never a cleanup code that
+                # talks about an archive (GitHub issue 54). Its lease was settled before this point.
+                left = (exc.details.get("cleanup") or {}).get("worker")
+                raise cloud.CloudEnvConfigError(
+                    f"First-use cloud setup failed ({exc.code}). "
+                    + ("A setup lease is left: run `dot_bridge env gc`. " if left else "Nothing was left running. ")
+                    + "Run `dot_bridge cloudenv verify`, then retry the spawn.",
+                    details={"cause": exc.code, **({"cleanup": exc.details["cleanup"]} if left else {})},
+                ) from exc
             res = self._managed_resolution()
             if res.config_id == cloud.BASE_CONFIG_ID:
                 raise cloud.CloudEnvConfigError("The prepared cloud environment is unavailable.")

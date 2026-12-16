@@ -14,10 +14,11 @@ def test_no_gateway_keeps_implicit_openai_during_setup(tmp_path, monkeypatch, ca
     home.mkdir()
     config = home / "config.toml"
     config.write_text('model = "my-model"\n')
-    cloud = []
+    cloud, previews = [], []
 
-    def account_setup(home, port, max_models, *, background, catalog_pending):
-        cloud.append((port, catalog_pending))
+    def account_setup(home, port, max_models, *, background, catalog_pending, preview=False):
+        # The dry run plans the same account step without starting it.
+        (previews if preview else cloud).append((port, catalog_pending))
         return ""
 
     monkeypatch.setattr(install_mcp, "_account_setup", account_setup)
@@ -30,6 +31,7 @@ def test_no_gateway_keeps_implicit_openai_during_setup(tmp_path, monkeypatch, ca
         if flags:
             assert list(home.iterdir()) == [config]
     assert cloud == [(None, False), (None, False)]
+    assert previews == [(None, False)]
     cfg = tomllib.loads(config.read_text())
     mcp = cfg.pop("mcp_servers")["dot_bridge"]
     assert cfg == {"model": "my-model"}

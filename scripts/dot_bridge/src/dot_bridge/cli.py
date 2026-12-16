@@ -147,8 +147,12 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     fleet.add_parser(_add("fleet", "Run and monitor local Codex sessions on Dot credits."), sub_globals)
     _add("version", "Print dot_bridge version.")
     post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
-    post.add_argument("--yes", action="store_true", help="Accept a private Codex CLI upgrade.")
-    post.add_argument("--dry-run", action="store_true")
+    post.add_argument(
+        "--yes", action="store_true", help="Accept a private Codex CLI download, or remove an older private copy."
+    )
+    post.add_argument(
+        "--dry-run", action="store_true", help="Print the plan the real run applies. Exit 11: the real run will ask."
+    )
     post.add_argument("--uninstall", action="store_true", help="Detach this command from the selected home.")
     _add("profiles", "List discovered cg_profile entries.")
 
@@ -461,9 +465,13 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "connected PC, status and info only: exec, read and write there would run through the cloud relay, "
         "outside the desktop app's guard and the Plane 3 recorder, so they are refused.",
     )
+    from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS
+
     env_cap = argparse.ArgumentParser(add_help=False)
     env_cap.add_argument(
-        "--output-bytes-cap", type=int, help="Bytes of stdout/stderr or file data returned (default 65536)."
+        "--output-bytes-cap",
+        type=int,
+        help=f"Bytes of stdout/stderr or file data returned (default {DEFAULT_OUTPUT_CAP}).",
     )
     envsub.add_parser("status", help="Connection status and phase.", parents=[sub_globals, env_target])
     envsub.add_parser("info", help="Shell and working directory.", parents=[sub_globals, env_target])
@@ -471,7 +479,9 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "exec", help="Run one argv (after --) with no agent.", parents=[sub_globals, env_target, env_cap]
     )
     p_eexec.add_argument("--cwd", help="Absolute working directory (worker default /workspace).")
-    p_eexec.add_argument("--timeout-ms", type=int, help="Command timeout, 1000..600000 (default 60000).")
+    p_eexec.add_argument(
+        "--timeout-ms", type=int, help=f"Command timeout, 1000..{MAX_TIMEOUT_MS} (default {DEFAULT_TIMEOUT_MS})."
+    )
     p_eexec.add_argument("argv", nargs=argparse.REMAINDER, help="-- COMMAND ARGS...")
     p_eread = envsub.add_parser("read", help="Read one file.", parents=[sub_globals, env_target, env_cap])
     p_eread.add_argument("path")
@@ -600,6 +610,11 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "--claude-desktop-dir", type=Path, help="Chat-tab folder opened by Desktop Edit Config (claude-desktop)."
     )
     p_imcp.add_argument("--scope", choices=("user", "project", "local"), default="user")
+    p_imcp.add_argument(
+        "--claude-cli",
+        type=Path,
+        help="Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).",
+    )
     p_imcp.add_argument("--tool-set", choices=("agents", "full"), default="agents")
     p_imcp.add_argument("--default-effort", help="Default reasoning effort for delegated workers.")
     p_imcp.add_argument(
@@ -1180,6 +1195,11 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         checks["upstream_last_failure"] = "edge_blocked"
         advisories.append(FORBIDDEN_MESSAGES["edge_blocked"])
     advisories.extend(version_advisories())
+    from .agents import spec_hash
+    from .hosts import host_skill_advisories
+
+    # Host skill copies left behind by a tool upgrade (`uv tool install --force` without a skill refresh).
+    advisories.extend(host_skill_advisories(pctx.codex_home, spec_hash()))
 
     issues: list[str] = []
     if not pctx.codex_home.is_dir():
@@ -1525,7 +1545,9 @@ def main(argv: list[str] | None = None) -> int:
                 config_path=args.cg_config,
                 require_existing_codex_home=False,
             )
-            return post_install(ctx.codex_home, yes=args.yes, dry_run=args.dry_run, uninstall=args.uninstall)
+            return post_install(
+                ctx.codex_home, yes=args.yes, dry_run=args.dry_run, uninstall=args.uninstall, as_json=args.as_json
+            )
 
         if args.command == "profiles":
             profs = [
@@ -1584,6 +1606,8 @@ def main(argv: list[str] | None = None) -> int:
 
                 if args.required is not None:
                     raise ValidationError("--[no-]required applies only to Codex.")
+                if args.claude_cli and args.target != "claude-code":
+                    raise ValidationError("--claude-cli applies only to --target claude-code.")
                 if args.all_profiles or args.allow_direct_refresh or args.allow_cross_profile:
                     raise ValidationError("Claude requires one pinned profile and no fallback options.")
                 folder, deprecations = claude_host_dir(args.target, args.claude_config_dir, args.claude_desktop_dir)
@@ -1601,6 +1625,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.uninstall,
                     args.dry_run,
                     default_effort=args.default_effort,
+                    claude_cli=args.claude_cli,
                 )
                 if args.target == "claude-code" and not args.uninstall:
                     from .documentation import refresh
@@ -1616,7 +1641,7 @@ def main(argv: list[str] | None = None) -> int:
                     result["deprecations"] = deprecations
                 _emit({"results": [result]}, as_json=args.as_json)
                 return 0
-            if args.claude_config_dir or args.claude_desktop_dir or args.scope != "user":
+            if args.claude_config_dir or args.claude_desktop_dir or args.claude_cli or args.scope != "user":
                 raise ValidationError("Select a Claude target for Claude settings.")
             results = install_mcp_for_targets(
                 required=args.required,
@@ -2483,6 +2508,10 @@ def main(argv: list[str] | None = None) -> int:
 
         return 0
     except BridgeError as exc:
+        from .errors import classify_upstream
+
+        # The same status classifier as the MCP tools: a 404 names the id argument, a 4xx is not retryable.
+        exc = classify_upstream(exc, vars(args))
         if args.as_json:
             sys.stdout.write(json.dumps({"error": str(exc), "code": exc.code}, ensure_ascii=False) + "\n")
             sys.stdout.flush()

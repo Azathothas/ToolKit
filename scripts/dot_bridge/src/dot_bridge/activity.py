@@ -41,6 +41,8 @@ class LiveActivity:
         self.starts = {}
         self.tokens = {}
         self.first = {}
+        # Monotonic time of each running member's last upstream event (its turn's admission at first).
+        self.last = {}
 
     def add(self, helper, kind, text):
         if not text:
@@ -48,6 +50,16 @@ class LiveActivity:
         key = helper, kind
         with self.changes.condition:
             now = time.monotonic()
+            if kind == "event":
+                # Any upstream event: only the idle clock moves; nothing is queued or woken.
+                if helper in self.last:
+                    self.last[helper] = now
+                return
+            if kind == "status":
+                if text == "running":
+                    self.last[helper] = now
+                elif text != "starting":
+                    self.last.pop(helper, None)
             if kind == "status" and text == "starting":
                 self.starts[helper] = now
                 self.first[helper] = self.changes.sequence + 1
@@ -74,6 +86,12 @@ class LiveActivity:
             if helper in self.tokens:
                 event["tokens"] = int(self.tokens[helper])
             self.events.append(event)
+
+    def idle(self, helpers=None):
+        """Whole seconds since each running member's last upstream event."""
+        now = time.monotonic()
+        with self.changes.condition:
+            return {h: int(now - t) for h, t in self.last.items() if helpers is None or h in helpers}
 
     def read(self, cursor, helpers):
         with self.changes.condition:

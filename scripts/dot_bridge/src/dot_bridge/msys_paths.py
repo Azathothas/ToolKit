@@ -37,6 +37,7 @@ LOCAL_PATH_DESTS = frozenset(
     {
         "allowed_file_root",
         "cg_config",
+        "claude_cli",
         "claude_config_dir",
         "claude_desktop_dir",
         "claude_dir",

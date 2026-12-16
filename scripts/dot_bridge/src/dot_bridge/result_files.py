@@ -549,9 +549,10 @@ def file_blocks(text: str) -> list[FileBlock]:
     blocks = []
     path = fence = None
     no_eol = False
-    start = pos = 0
+    start = pos = lineno = 0
     while pos < len(text):
         end = text.find("\n", pos)
+        lineno += 1
         line_start = pos
         pos = len(text) if end == -1 else end + 1
         line = text[line_start:pos].removesuffix("\n")
@@ -581,7 +582,10 @@ def file_blocks(text: str) -> list[FileBlock]:
             else:
                 bare = _bare(line)
                 if re.match(r"^={2,}\s*(?:file\b|end\s*file\b|end\s*=)", bare, re.IGNORECASE):
-                    raise ResultFileError("Malformed or overlong FILE marker.")
+                    raise ResultFileError(
+                        f"Malformed or overlong FILE marker on line {lineno}: {line[:80]!r}. Use "
+                        "'=== FILE: relative/path ===' and '=== END FILE ===' on lines of their own."
+                    )
                 if path is None and (opened := FENCE_OPEN.match(bare)):
                     info = opened.group("info").strip()
                     if FENCE_LABEL.search(info):
@@ -769,6 +773,12 @@ class TurnArtifacts:
         for item in page.get("artifacts", []):
             path = (item["assignment"] + "/" if batch else "") + item["path"]
             files.append((path, self.read(page, item)))
+        if not files:
+            raise ResultFileError(
+                "This turn has no artifacts to export. export_artifacts writes managed /workspace checkpoints "
+                "(declare them with outputs=[paths] on an environment=managed worker) and generated images. "
+                "For '=== FILE: path ===' blocks in the answer, use extract_files=true."
+            )
         _validated_names(files, base)
         for path, _ in files:
             writer.target(path, base, overwrite=overwrite)

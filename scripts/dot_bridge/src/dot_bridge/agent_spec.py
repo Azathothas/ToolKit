@@ -67,20 +67,33 @@ MAX_INLINE_TOTAL_BYTES = 256 * 1024
 # Combined UTF-8 content of FILE blocks returned to an HTTP client.
 MAX_RESULT_FILE_BYTES = 1024 * 1024
 
-# --- measured overhead (input tokens per worker turn; see README "Overhead") ---
+# --- overhead estimate (input tokens per worker turn; see README "Overhead") ---
 
-# Measured 2026-12-14 on fresh forks (gpt-6.3-astra, low; .tmp/t57/fixF/overhead_probe.log). A one-line
-# prompt costs 33821 input tokens on turn 1 (16512 cached) and 33838 on turn 2 (33792 cached). The bridge's own
-# part is the developer instructions (~700 characters, ~180 tokens) and the prompt; no dynamic tools. The rest
-# is the forked Dot worker thread itself (persona, built-in tools, the one inherited turn). Turning off apps,
-# skill instructions and web search through UpdateConfig did not shrink it (34074) and reset the cache for
-# that turn; ReadTurnInputUsage, which would itemise it, is unavailable for this account.
+# An estimate, not a constant. Measured once, 2026-12-14, on fresh forks of one account (gpt-6.3-astra, effort
+# low; .tmp/t57/fixF/overhead_probe.log): a one-line prompt cost 33821 input tokens on turn 1 and 33838 on turn
+# 2. The bridge's own part is the developer instructions (~700 characters, ~180 tokens) and the prompt. The rest
+# is the forked Dot worker thread itself (persona, built-in tools, the inherited turn), so it differs by account
+# and model: GitHub issue 57 reported 9641 to 15206 on another account. ReadTurnInputUsage, which would itemise
+# it, is unavailable. Docs and agent_capabilities show it with this source, never as a fixed cost.
 OVERHEAD = {
+    "estimate": True,
     "fork_input_tokens": 33842,
-    "fork_cached_first_turn": 16512,
-    "fork_cached_follow_up": 33792,
+    "measured": "one account, gpt-6.3-astra, effort low",
+    "varies_with": "account and model (the Dot's own worker thread is most of it)",
     "fork_ours_tokens": 180,
     "managed_input_tokens": "35000 to 60000",
+    "check": "usage and context in a verbose agent_result",
+}
+
+# Efforts the catalog offers that a forked Dot worker cannot run. Measured 2026-12-15 (GitHub issue 53, two
+# probe turns on gpt-6.3-astra): the server answers `ultra` with configurationUpdate effort xhigh (the
+# catalog's multi_agent_reasoning_effort; ultra is the client's automatic delegation mode) and `persistent`
+# with effort `disabled`. agent_spawn refuses them with unsupported_effort, and agent_capabilities lists them
+# under worker_unsupported_efforts instead of a model's efforts. Other routes report the difference in
+# settings_mismatch.
+WORKER_UNSUPPORTED_EFFORTS = {
+    "ultra": "a Dot worker runs it as xhigh (ultra is the client's automatic delegation mode)",
+    "persistent": "a Dot worker runs it with reasoning disabled",
 }
 
 # --- managed containers ---
@@ -118,11 +131,15 @@ ERROR_CODES: dict[str, str] = {
     "unsupported_service_tier": "Dot routes cannot confirm Fast. Omit service_tier or use default.",
     "name_in_use": "That name is taken by a worker or an assignment. Pick another name, or agent_adopt it.",
     "partial_failure": "Some assignments failed. Inspect failed_members and use allow_partial for partial exports.",
+    "batch_failed": "Every assignment failed, for different reasons. Inspect failed_members and follow next_call.",
+    "batch_aborted": "Not run: another assignment of the batch could not start, so the batch stopped before any "
+    "turn. Retry with agent_send.",
     "newer_turn_pending": "Newer work is pending. Specify turn, expected_completion_id or last_completed=true.",
     "generation_mismatch": "The worker generation changed. Check agent_list.",
     "completion_mismatch": "The completion does not match this worker and turn. Check agent_wait.",
     "worker_closing": "Close was accepted. Collect outstanding results and repeat agent_close.",
-    "unknown_id": "No worker has that name. Check agent_list.",
+    "unknown_id": "No worker or resource has that name or id; the message names the argument. Check agent_list or "
+    "the matching list tool.",
     "not_owner": "Another session owns this worker. Only the owner controls it; agent_adopt after it exits.",
     "closed": "This MCP session is shutting down.",
     "busy": "Too many workers are running in this session, or a follow-up is already queued. Wait for a "
@@ -142,6 +159,8 @@ ERROR_CODES: dict[str, str] = {
     "and spawn again.",
     "cloud_env_connecting": "The cloud environment is connecting. Retry in 5 seconds.",
     "cloud_env_config_error": "Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update`.",
+    "environment_unverified": "The bridge could not verify the cloud environment's identity or receipt, so it did "
+    "not use it. Run `dot_bridge cloudenv verify`; `dot_bridge env gc` releases anything left.",
     "environment_unsupported": "That environment is not available to workers. Use environment=managed or none.",
     "network_isolation_unsupported": "The offline config could not be verified. The worker did not start.",
     "input_upload_failed": "The input files could not be written into the container. Close and spawn again.",
@@ -175,6 +194,8 @@ ERROR_CODES: dict[str, str] = {
     "asb_rpc_error": "The worker service returned an error (for example a model the server rejects). Retry "
     "once; run `dot_bridge doctor` if it repeats.",
     "timeout_error": "The server did not answer in time. Retry.",
+    "upstream_unavailable": "The service was briefly unavailable. Retry after retry_after_ms. For a worker, "
+    "follow next_call, and check agent_result first if remote_turn_created is true.",
     "tool_not_advertised": "The worker called a tool it was not given; the call was refused.",
     # Dot room fallback (route dot_coordinator)
     "room_busy": "Another Dot room turn is running. Retry shortly.",
@@ -205,6 +226,7 @@ OWN_MESSAGE_CODES = frozenset(
         "input_upload_failed",
         "turn_timeout",
         "context_window_too_small",
+        "cloud_env_config_error",
     }
 )
 OWN_MESSAGE_PREFIXES = ("dots_", "worker_", "tailnet_")
@@ -225,13 +247,15 @@ def error_text(code: str) -> str:
 
 
 def spawn_description() -> str:
-    return "Start on Dot credits. Reuse request_key for retries. Collect with agent_wait."
+    return "Start on Dot credits. Reuse request_key for retries. Collect with agent_wait. Batch name: <first>-batch."
 
 
 QUESTION_RULE = " Return your answer as ordinary text. The caller controls whether a follow-up is expected."
 
 SEND_DESCRIPTION = "Answer needs_input. steer guides, interrupt replaces. Retry with request_key."
-LIST_DESCRIPTION = "Roster and unread turns. compact=true omits previews."
+LIST_DESCRIPTION = (
+    "Roster and unread turns. compact=true omits previews. registry_incomplete: unreadable records skipped."
+)
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -348,13 +372,19 @@ def _backends_block() -> str:
             "Both backends take the same arguments (`prompt`, `assignments`, `model`, `effort`, `context_window`, "
             "`files`, `timeout_s`) and return the same result shape, `error_code` set and paging. Only `backend` "
             "changes. `environment`, `allow_writes`, `network` and `tailnet` are `dots` only; `workspace` and "
-            "`service_tier` are `codex` only. HTTP workspace reads are confined to `--allowed-file-root`.",
+            "`service_tier` are `codex` only (a Dot worker accepts `service_tier=default`). A refusal names the "
+            "backend rule first. HTTP workspace reads are confined to `--allowed-file-root`.",
             "Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.",
             "",
             f"Defaults: model `{DEFAULT_MODEL}`; omitted `effort` uses server default, then catalog default, else "
             f"`{FALLBACK_EFFORT}`. Each Dot worker defaults to its model's catalog maximum window "
-            f'({CONTEXT_WINDOW_FALLBACK} if unknown). Pass `context_window="default"` for the standard window. '
-            "An unknown model or effort is refused at spawn with the valid values.",
+            f'({CONTEXT_WINDOW_FALLBACK} if unknown). Pass `context_window="default"` for the standard window.',
+            "",
+            "An unknown model or effort is refused at spawn with the valid values. Dot workers refuse `ultra` and "
+            "`persistent` with `unsupported_effort`: the server runs them as `xhigh` and `disabled` "
+            "(`agent_capabilities.worker_unsupported_efforts`). If the server confirms a different model, effort or "
+            "window, every receipt, wait page, result and list row carries `settings_mismatch`. For example: "
+            '`{"effort": {"requested": "high", "confirmed": "medium"}}`. A batch keys it by assignment name.',
             "",
             "The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing "
             "`*` patterns to a catalog model, for example "
@@ -391,9 +421,10 @@ def _backends_block() -> str:
             "send, result or close. Use `expected_completion_id` for one result. With newer work pending, "
             "exports require `turn`, a completion ID or explicit `last_completed=true`. Check the saved turn.",
             "",
-            "Use the spawn name for the aggregate (`all=true`). A `partial_failure` lists `failed_members` with "
-            "completion IDs. Use `allow_partial=true` to save drafts with successful answers or extract only "
-            "successful members. Set `expected_files` to the exact list of paths before adding `dest`. "
+            "Use the spawn name for the aggregate (`all=true`). A `partial_failure` (some members failed) or a "
+            "batch `failed` (every member) lists `failed_members` with completion IDs, and `member_actions` "
+            "gives each member's next call. Use `allow_partial=true` to save drafts with successful answers "
+            "or extract only successful members. Set `expected_files` to the exact list of paths before adding `dest`. "
             "A suspicious delimiter or manifest mismatch prevents all writes.",
             "",
             "Close blocks new sends and drops queued turns. Collect unread results with `agent_wait` and repeat "
@@ -433,19 +464,19 @@ def _limits_block() -> str:
             f"| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to {SPAWN_TIMEOUT_MAX_S} s. Default "
             f"{SPAWN_TIMEOUT_DEFAULT_S}, or {MANAGED_TIMEOUT_DEFAULT_S} for a managed worker; a follow-up without "
             "`timeout_s` inherits the spawn's. Timeouts report `turn_timeout`. Check `partial` for output. |",
-            f"| Context window | {DOTS_CONTEXT_WINDOW_MIN} to the model's maximum for `dots` (the preamble alone "
-            f"is about {OVERHEAD['fork_input_tokens']} tokens); smaller is refused with "
-            "`context_window_too_small`. |",
+            f"| Context window | {DOTS_CONTEXT_WINDOW_MIN} to the model's maximum for `dots`, which leaves room for "
+            "the worker's preamble (see Overhead); smaller is refused with `context_window_too_small`. |",
             f"| Managed tool output | Server-side: {TOOL_OUTPUT_NOTE}. The preamble tells the worker to read in "
             "chunks under 4 KB and never claim unseen text. |",
             f"| Input files | {MAX_INPUT_FILES} per call; managed: {MAX_INPUT_FILE_BYTES // (1024 * 1024)} MiB "
             f"each, {MAX_INPUT_TOTAL_BYTES // (1024 * 1024)} MiB in all; images, documents and inline text up to "
             f"{MAX_INLINE_TOTAL_BYTES // 1024} KiB in all |",
-            f"| Overhead | About {o['fork_input_tokens']} input tokens per forked worker turn, nearly all "
-            f"inherited from the Dot's worker thread (the bridge adds about {o['fork_ours_tokens']}); about "
-            f"{o['fork_cached_first_turn']} of them are cached on a first turn and {o['fork_cached_follow_up']} on a "
-            f"follow-up. {o['managed_input_tokens']} on a managed one. Batch small questions into one prompt, and "
-            "prefer follow-ups on one worker to many fresh workers. |",
+            "| Overhead | An estimate. Most input tokens of a forked worker turn come from the Dot's own worker "
+            f"thread, so the cost varies with the {o['varies_with'].split(' (')[0]}. One measurement "
+            f"({o['measured']}) saw {o['fork_input_tokens']} on a first turn; the bridge adds about "
+            f"{o['fork_ours_tokens']}. A managed worker measured {o['managed_input_tokens']}. Read `usage` and "
+            "`context` in a `verbose=true` result of `agent_result` for your own figure. Batch small questions "
+            "into one prompt, and prefer follow-ups on one worker to many fresh workers. |",
             "| Managed container | One fork per account and one draft per owned configuration. "
             "Account reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "

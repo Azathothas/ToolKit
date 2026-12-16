@@ -6853,4 +6853,61 @@ were found and fixed in 0.1.1:
    row now carries `dots_default_context_window`, and `defaults.context_window` explains the
    effective window in receipts.
 
-The task stays open until a fresh blind client repeats the trial on 0.1.1.
+## Rounds 4 and 5 and the user trial on 0.1.1
+
+| Track | Client | Score |
+| --- | --- | --- |
+| Round 4 rubric | Codex CLI, `gpt-6.3-astra` xhigh, polaris Dot | 8.7/10, no cap |
+| Round 5 rubric | Claude Code session, Opus 5.5 medium, ajam Dot | 8.7/10, no cap |
+| Real-user trial | The operator's Codex agent in the polaris app, skills allowed | 4/10 for unattended delegation |
+
+Both rubric rounds lost points on follow-ups and interrupts. The real-user trial found that
+recovery advice and cleanup failed under faults. `TOOL-88` fixes them. The task stays open until
+every track scores 9/10 or more on a release.
+
+## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
+
+**Source** GitHub issues 51 to 64 (the first external user, 2026-12-15) and blind rounds 3, 4 and 5.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+0.1.1 scored 8.7/10 with two blind raters but 4/10 from a real user's agent that stressed recovery.
+An external user filed 14 issues against 0.1.1 on Windows with Claude Code and the Codex CLI.
+
+## Premise
+
+Every finished turn closed its own event stream, and the attach circuit counted that close as an
+upstream fault. Three finished turns opened it, so follow-ups and parallel starts failed locally.
+The other reports came from a few classes: dry runs that took a different path from the real run,
+hand-written facts in generated docs, requested and confirmed settings that nobody compared,
+backend errors without a status classifier, and cleanup paths that could leak a lease or a fork.
+
+## Approach
+
+Fix each class at its root, then search for and fix other members of the same class.
+
+- Our own stream closes, cancels and deadlines never count as faults. Starts wait out a brief open circuit within their budget.
+- A lost fork is retried or isolated to its member. A fork ledger settles it, archiving only a single candidate that no other profile claims.
+- Batch status, `member_actions`, `isError`, follow-up settings, phases, `idle_s` and latency all agree.
+- One comparison sets `settings_mismatch`. Dot workers refuse the efforts they cannot run.
+- One classifier maps backend status to codes in every tool, the CLI, HTTP and delegation.
+- `post-install` uses one planner for the preview and the real run, with JSON output. One resolver picks and reports the Codex CLI.
+- Counts, tool lists and the Codex minimum in the docs come from code, and `docs --check` fails on drift.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q
+uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
+```
+
+Require exit zero. Each issue has a regression test that fails on `dot-bridge-v0.1.1` and passes here.
+Repeat the three blind tracks on the release and record the scores in `TOOL-87`.
+

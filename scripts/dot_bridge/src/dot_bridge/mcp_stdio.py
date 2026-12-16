@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, agent_spec
+from . import env_access as _env_limits
 from .agents import INLINE_FILE, NAME, AgentTeam, wait_delivery
 from .agents import specs as agent_specs
 from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models, quota_fields, record_refusal
@@ -37,7 +38,14 @@ from .backend import DEFAULT_MAX_DOWNLOAD_BYTES, DotsBackendClient, dot_display_
 from .capabilities import INDEX
 from .catalog import cached_models
 from .delegate import DEFAULT_DELEGATE_TIMEOUT, DelegationManager
-from .errors import BridgeError, ValidationError, redact_text
+from .errors import (
+    UPSTREAM_GENERIC_CODES,
+    BridgeError,
+    ValidationError,
+    WorkspaceOfflineError,
+    classify_upstream,
+    redact_text,
+)
 from .exec_recorder import default_exec_log_dir
 from .exec_store import (
     find_and_kill_dot_processes,
@@ -83,6 +91,9 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
 )
 # agent_close and agent_send(interrupt) act only on the caller's own workers (ownership is enforced), so a
 # remote client can always clean up after itself; they are not gated.
+
+# dot_environment_status values that mean the Dot's own workspace must be woken before env_* can use it.
+DOT_WORKSPACE_OFFLINE = frozenset({"offline", "asleep", "sleeping", "stopped", "paused", "disconnected"})
 
 SERVER_INSTRUCTIONS = (
     INDEX
@@ -387,7 +398,8 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 "inputSchema": {
                     "type": "object",
                     "properties": properties,
-                    "required": list(spec.required),
+                    # An empty list says nothing; omitting it keeps tools/list inside its 8 KiB budget.
+                    **({"required": list(spec.required)} if spec.required else {}),
                     "additionalProperties": False,
                 },
                 "annotations": {
@@ -805,7 +817,7 @@ class McpDispatcher:
                             http_client=http_client,
                             scope=scope,
                         )
-                        if not result.get("isError"):
+                        if delivers(result):
                             delivered()
                 except ValidationError as exc:
                     record_refusal(
@@ -1024,15 +1036,18 @@ class McpDispatcher:
                 and any(page.get("artifacts") for page in pages)
             ):
                 content.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
-            return {"content": content, "structuredContent": structured, "isError": False}
+            return {"content": content, "structuredContent": structured, "isError": _reports_failure(name, structured)}
         except BridgeError as exc:
             # `error_code` mirrors `code` so refusals and failed turns share one field across backends.
             if name.startswith("env_") and exc.code == "cloud_env_offline":
                 exc = BridgeError(agent_spec.error_text(exc.code), code="cloud_env_connecting")
                 exc.retry_after = 5
+            if name.startswith(("dot_", "env_")):
+                # One status classifier (errors.classify_upstream): 404/400/409/422 are typed and permanent.
+                exc = classify_upstream(exc, arguments)
             err_payload = tool_error(name, exc)
             err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
-            if exc.code in ("partial_failure", "newer_turn_pending"):
+            if exc.code in ("partial_failure", "newer_turn_pending") or "failed_members" in exc.details:
                 keys = ("generation_id", "turn", "status", "failed_members", "failed_count", "partial", "pending_turns")
                 err_payload.update({k: exc.details[k] for k in keys if k in exc.details})
             if name.startswith("env_") and exc.code == "cleanup_pending" and exc.details.get("worker"):
@@ -1310,11 +1325,17 @@ class McpDispatcher:
 
         def h_dot_models(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
-            return discover_unified_models(
+            out = discover_unified_models(
                 b.backend,
                 b.asb,
                 include_hidden=bool(args.get("include_hidden", False)),
             )
+            if isinstance(out, dict):
+                from .agent_spec import WORKER_UNSUPPORTED_EFFORTS
+
+                # The catalog's efforts; a Dot worker (agent_spawn) cannot run these.
+                out["worker_unsupported_efforts"] = dict(WORKER_UNSUPPORTED_EFFORTS)
+            return out
 
         def h_dot_delegate(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
             b = _bundle(args, ctx)
@@ -1845,7 +1866,11 @@ class McpDispatcher:
                 "Update status or remove a Dot automation.",
                 {
                     "action": {"type": "string", "enum": ["set_status", "remove"]},
-                    "payload": {"type": "object"},
+                    "payload": {
+                        "type": "object",
+                        "description": "Request body: the automation's id from dot_automations, and the new status "
+                        "for set_status. A 422 names the missing field.",
+                    },
                     "dot": DOT_PROP,
                     "profile": PROFILE_PROP,
                 },
@@ -1863,7 +1888,7 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_plugins",
-                "List plugins installed on a Dot.",
+                "List plugins installed for the account; every Dot uses them.",
                 {"dot": DOT_PROP, "profile": PROFILE_PROP},
                 (),
                 ro,
@@ -2143,7 +2168,12 @@ ENV_TARGET_PROPS: dict[str, Any] = {
         "recorder, so they are refused.",
     },
 }
-ENV_CAP_PROP = {"type": "integer", "minimum": 1, "maximum": 8388608, "description": "Bytes returned (default 65536)."}
+ENV_CAP_PROP = {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": _env_limits.MAX_OUTPUT_CAP,
+    "description": f"Bytes returned (default {_env_limits.DEFAULT_OUTPUT_CAP}).",
+}
 
 
 def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
@@ -2253,6 +2283,34 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 raise
             return {**status, "status": "connecting", "phase": "starting", "retry_after_s": 5}
 
+    def dot_workspace(handler):
+        """target=dot-workspace: a generic upstream failure is checked against the Dot's own environment
+        status first, so an offline workspace answers workspace_offline with the wake path (issue 56)."""
+
+        def run(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
+            try:
+                return handler(args, ctx)
+            except BridgeError as exc:
+                if args.get("target") != "dot-workspace" or exc.code not in UPSTREAM_GENERIC_CODES:
+                    raise
+                try:
+                    state = dispatcher._get_clients(ctx.profile_ctx).backend.environment_status()
+                except BridgeError:
+                    raise exc from None
+                status = str((state or {}).get("status") or "").strip().lower()
+                if status == "connecting":
+                    busy = BridgeError(agent_spec.error_text("cloud_env_connecting"), code="cloud_env_connecting")
+                    busy.retry_after = 5
+                    raise busy from exc
+                if status in DOT_WORKSPACE_OFFLINE:
+                    raise WorkspaceOfflineError(
+                        f"The Dot workspace is {status}. Wake it with dot_environment_action(action='wake'), wait "
+                        "until dot_environment_status shows it connected, then retry."
+                    ) from exc
+                raise
+
+        return run
+
     def environments(ctx):
         from .env_access import Environments
 
@@ -2320,12 +2378,17 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 **ENV_TARGET_PROPS,
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                 "cwd": {"type": "string", "description": "Absolute directory (worker default /workspace)."},
-                "timeout_ms": {"type": "integer", "minimum": 1000, "maximum": 600000, "default": 60000},
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": _env_limits.MAX_TIMEOUT_MS,
+                    "default": _env_limits.DEFAULT_TIMEOUT_MS,
+                },
                 "output_bytes_cap": ENV_CAP_PROP,
             },
             ("argv",),
             destructive,
-            h_exec,
+            dot_workspace(h_exec),
         ),
         ToolSpec(
             "env_read",
@@ -2333,7 +2396,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             {**ENV_TARGET_PROPS, "path": {"type": "string"}, "output_bytes_cap": ENV_CAP_PROP},
             ("path",),
             ro,
-            h_read,
+            dot_workspace(h_read),
         ),
         ToolSpec(
             "env_write",
@@ -2347,7 +2410,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             },
             ("path",),
             destructive,
-            h_write,
+            dot_workspace(h_write),
         ),
         ToolSpec(
             "env_status",
@@ -2355,7 +2418,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             dict(ENV_TARGET_PROPS),
             (),
             ro,
-            h_status,
+            dot_workspace(h_status),
         ),
     ]
 
@@ -2423,6 +2486,35 @@ def _artifact_content(cache, pages):
                     "type": "resource",
                     "resource": {"uri": "dot-bridge://artifact/" + item["id"], "mimeType": mime, "blob": encoded},
                 }
+
+
+def delivers(result: dict[str, Any]) -> bool:
+    """Whether a tools/call result hands results to the client (so their delivery is committed): every
+    success, and a batch failure reported as an error result (it has no refusal `code`)."""
+    if not result.get("isError"):
+        return True
+    structured = result.get("structuredContent")
+    return (
+        isinstance(structured, dict)
+        and "code" not in structured
+        and bool(structured.get("failed_members") or structured.get("ready"))
+    )
+
+
+def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
+    """A batch result whose payload reports a failure (failed_members with a failed or partial_failure
+    status) is an error result, so the envelope's isError and the payload agree. agent_wait counts only
+    when every delivered page is such a failure and nothing is pending."""
+    if name == "agent_result":
+        pages: list[Any] = [structured]
+    elif name == "agent_wait" and not structured.get("pending"):
+        pages = structured.get("ready") or []
+    else:
+        return False
+    return bool(pages) and all(
+        isinstance(p, dict) and p.get("failed_members") and p.get("status") in ("failed", "partial_failure")
+        for p in pages
+    )
 
 
 def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str]]:
@@ -2555,7 +2647,7 @@ def run_stdio_server(
             reply = dispatcher.handle_message(parsed, emit_notification=_send, admitted=request)
             if reply is not None:
                 _send(reply)
-                if "result" in reply and not reply["result"].get("isError"):
+                if "result" in reply and delivers(reply["result"]):
                     delivered()
 
     # Only the stdio transport opts in. HTTP shares the dispatcher implementation.

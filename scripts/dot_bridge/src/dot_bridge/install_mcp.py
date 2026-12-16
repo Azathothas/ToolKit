@@ -809,7 +809,10 @@ def _prepare_cloud(home: Path, auth: Any) -> None:
             raise ValidationError(f"Cloud setup incomplete for {', '.join(failed)}.")
 
 
-def _account_setup(home: Path, port: int | None, max_models: bool, *, background: bool, catalog_pending: bool) -> str:
+def _account_setup(
+    home: Path, port: int | None, max_models: bool, *, background: bool, catalog_pending: bool, preview: bool = False
+) -> str:
+    """The account step's notice. `preview` returns the same notice without starting the background check."""
     from .auth import AuthManager, load_auth_file
     from .errors import AuthError
     from .gateway import _spawn_child, child_env
@@ -832,14 +835,17 @@ def _account_setup(home: Path, port: int | None, max_models: bool, *, background
     if ready and not catalog_pending:
         return ""
     if not background:
+        prefix = "Previous setup incomplete. Retrying" if current and not last.get("ready") else "Checking"
+        notice = f"{prefix} cloud prerequisites{' and the model catalog' if catalog_pending else ''} in the background."
+        if preview:
+            return "The real run starts this step: " + notice
         argv = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(home), "setup-profile", "--background"]
         if catalog_pending and port:
             argv += ["--port", str(port)]
         if not max_models:
             argv.append("--no-max-models")
         _spawn_child(argv, subprocess.DEVNULL, child_env(home, None))
-        prefix = "Previous setup incomplete. Retrying" if current and not last.get("ready") else "Checking"
-        return f"{prefix} cloud prerequisites{' and the model catalog' if catalog_pending else ''} in the background."
+        return notice
     auth = AuthManager(home)
     try:
         if port and catalog_pending:
@@ -869,7 +875,14 @@ def setup_profile(
     if port is not None and not 1024 <= port <= 65535:
         raise ValidationError("Expected a gateway port between 1024 and 65535.")
     if dry_run:
-        return _setup_local(home, port, effort, max_models, True, tool_set)
+        # The same account step as the real run, as a notice only: nothing starts in the background.
+        result = _setup_local(home, port, effort, max_models, True, tool_set)
+        notice = _account_setup(
+            home, port, max_models, background=False, catalog_pending=result["catalog_pending"], preview=True
+        )
+        if notice:
+            result["notices"].append(notice)
+        return result
     if not background:
         # Refuse foreign commands even before creating the setup directory or lock.
         update_codex_config(home, tool_set=tool_set, default_effort=effort, preserve_settings=True, dry_run=True)
@@ -933,6 +946,7 @@ def install_launchers(
     ps1_bytes = ps1_text.encode("ascii") if ps1_text.isascii() else ps1_text.encode("utf-8-sig")
 
     installed: list[str] = []
+    creates_folder = not target_dir.is_dir()
     if not dry_run:
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -973,6 +987,7 @@ def install_launchers(
         "changed": changed,
         "status": "no change" if not changed else "would install" if dry_run else "installed",
         "dest_dir": str(target_dir),
+        "creates_folder": creates_folder,
         "source_root": str(src_root),
         "installed": installed,
         "path_modified": False,

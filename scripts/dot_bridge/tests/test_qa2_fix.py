@@ -71,7 +71,9 @@ def test_mixed_batch(dispatcher, tmp_path, member_first):
     call(d, "send", **follow)
     reply = tool(d, "wait", names=["pair"], timeout=2, all=True)["structuredContent"]
     assert not reply["pending"]
-    assert call(d, "send", **follow)["status"] == "partial_failure"
+    # Every member of that follow-up timed out: the batch turn failed, with their shared code.
+    replayed = call(d, "send", **follow)
+    assert replayed["status"] == "failed" and replayed["error_code"] == "turn_timeout"
 
 
 @pytest.mark.parametrize(
@@ -202,7 +204,10 @@ def test_unread_and_receipts(client, managed):
 
 
 def test_unknown_close(dispatcher):
-    assert call(dispatcher[0], "close")["status"] == "unknown"
+    # A name that never existed is refused like agent_send's unknown name, never success-shaped.
+    refused = tool(dispatcher[0], "close", name="never-existed")
+    assert refused["isError"] and refused["structuredContent"]["code"] == "unknown_id"
+    assert "Check agent_list" in refused["structuredContent"]["error"]
 
 
 def test_interrupt_guidance(dispatcher, monkeypatch):
@@ -344,7 +349,7 @@ def test_single_assignment_timeout(dispatcher):
     ]
     call(d, "spawn", assignments=[dict(name="slow", prompt="slow")], timeout_s=1)
     aggregate = tool(d, "wait", names=["pair"], timeout=2, all=True)["structuredContent"]["ready"][0]
-    assert aggregate["status"] == "partial_failure"
+    assert aggregate["status"] == "failed" and aggregate["error_code"] == "turn_timeout"
     own = call(d, "result", "slow", expected_completion_id=aggregate["failed_members"][0]["completion_id"])
     assert own["error_code"] == "turn_timeout" and own["text"] == "draft"
     assert aggregate["completion_id"] != own["completion_id"]

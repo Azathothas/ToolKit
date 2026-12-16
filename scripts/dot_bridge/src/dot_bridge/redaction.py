@@ -9,7 +9,17 @@ from dataclasses import replace
 from typing import Any
 
 from .agent_spec import ERROR_CODES
-from .errors import AsbRpcError, AuthError, BackendError, BridgeError, _key_kind, redact_text
+from .errors import (
+    AsbRpcError,
+    AuthError,
+    BackendError,
+    BridgeError,
+    UpstreamClientError,
+    WorkspaceOfflineError,
+    _key_kind,
+    redact_text,
+    upstream_retryable,
+)
 from .registry import failure_for
 
 _INCLUDE_PERSONAL = {
@@ -46,6 +56,9 @@ def tool_error(name: str, exc: BridgeError) -> dict[str, Any]:
     code = exc.code
     if code == "backend_error" and name == "dot_start_thread":
         message = "Thread creation failed or is unconfirmed. Check existing threads before retrying."
+    elif isinstance(exc, (UpstreamClientError, WorkspaceOfflineError)):
+        # classify_upstream wrote it: it names the argument and never quotes the response.
+        message = str(exc)
     elif isinstance(exc, (BackendError, AsbRpcError, AuthError)) or code in (
         "bridge_error",
         "backend_error",
@@ -63,6 +76,8 @@ def tool_error(name: str, exc: BridgeError) -> dict[str, Any]:
     status = getattr(exc, "status_code", None)
     if type(status) is int and 100 <= status <= 599:
         payload["status_code"] = status
+    if isinstance(exc, (BackendError, AsbRpcError, WorkspaceOfflineError)):
+        payload["retryable"] = upstream_retryable(exc)
     retry = getattr(exc, "retry_after", None)
     if type(retry) in (int, float) and retry > 0 and math.isfinite(retry):
         payload["retry_after_s"] = math.ceil(retry)

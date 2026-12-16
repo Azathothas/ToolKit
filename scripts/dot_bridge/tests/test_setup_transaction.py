@@ -157,7 +157,9 @@ def test_k02_compatible_cli_survives_repeat_and_explicit_choice(monkeypatch, tmp
     monkeypatch.setattr(post_install, "_provision_codex", lambda path: pytest.fail("unnecessary download"))
     for _ in range(2):
         assert runtime_env.find_codex_binary() == private
-        assert post_install._ensure_codex(True) == Path(private)
+        plan = post_install.plan_codex(True)
+        assert plan["action"] == "none"
+        assert post_install._apply_codex(plan, as_json=False) == Path(private)
     candidates[0] = runtime_env.CodexCandidate(old, "explicit")
     assert runtime_env.find_codex_binary() == old
 

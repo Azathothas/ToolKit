@@ -472,6 +472,8 @@ def action_for(data):
     if data.get("error_stage") == "queue":
         return "Check active workers and retry after capacity frees up."
     if data.get("retry_safe") and data.get("retryable"):
+        if (data.get("next_call") or {}).get("tool") == "agent_send":
+            return "Repeat agent_send with the same message and a fresh request_key after the retry delay."
         return "Call agent_close, then repeat agent_spawn after the retry delay."
     if data.get("error_stage") in ("acquire", "fork", "verify"):
         return "Check fork sources with agent_capabilities and verify cleanup."

@@ -28,6 +28,41 @@ def room_lock(home: Path, timeout: float):
     return FileLock(str(folder / "room-turn.lock"), timeout=timeout)
 
 
+DOTS_CODEX_ONLY = (
+    "Dots workers cannot use workspace or workspace_root (backend=codex only). Omit them: pass files=[paths] "
+    "for inputs, or environment=managed for a container."
+)
+DOTS_ONLY_FIELDS = ("environment", "allow_writes", "network", "tailnet", "outputs")
+
+
+def refuse_backend_fields(args: dict, backend: str) -> None:
+    """agent_spawn's backend rules, checked before any generic field rule (workspace_root, environment,
+    outputs, files), so the first refusal names the real blocker."""
+    if backend == "dots":
+        if args.get("workspace", "off") != "off" or args.get("workspace_root") is not None:
+            raise ValidationError(DOTS_CODEX_ONLY)
+        from .arguments import check_dot_tier
+
+        # "default" (or "auto") asks for no tier, which is what a Dot route runs; other Dot routes agree.
+        check_dot_tier(args.get("service_tier"))
+        # Managed-only fields next, all named in one refusal, before files are read or inputs prepared.
+        mode = validate_environment({**args, "backend": "dots"})["mode"]
+        managed_only = [k for k in ("outputs", "tailnet") if (args.get(k) if k == "outputs" else args.get(k) is True)]
+        if mode != "managed" and managed_only:
+            raise ValidationError(f"{', '.join(managed_only)} require environment=managed.")
+        return
+    used = [
+        key
+        for key in DOTS_ONLY_FIELDS
+        if (key == "environment" and args.get(key, "none") != "none")
+        or (key == "network" and key in args)
+        or (key in ("allow_writes", "tailnet") and args.get(key) is True)
+        or (key == "outputs" and args.get(key))
+    ]
+    if used:
+        raise ValidationError(f"{', '.join(used)} require backend=dots (backend={backend} cannot use them).")
+
+
 def validate_environment(args: dict) -> dict:
     """agent_spawn environment fields as a registry-safe dict (mode, allow_writes, network)."""
     from .cloud_env import EnvironmentSpec, parse_environment
@@ -100,6 +135,11 @@ def catalog_window(row: dict | None) -> int:
     return spec.CONTEXT_WINDOW_FALLBACK
 
 
+def worker_efforts(efforts) -> list[str]:
+    """The efforts a Dot worker can run, in the given order: spec.WORKER_UNSUPPORTED_EFFORTS removed."""
+    return [e for e in efforts if e not in spec.WORKER_UNSUPPORTED_EFFORTS]
+
+
 def _one_setting(model, effort, window, home, catalog=None):
     """Checked (model, effort, window). With a catalog (cached, or fetched when none is cached) the model
     must be in it and the effort one the model offers; the refusal lists the valid values."""
@@ -119,7 +159,14 @@ def _one_setting(model, effort, window, home, catalog=None):
     valid = [e.strip().lower() for e in supported_efforts(row)] if row else []
     if effort is None:
         effort = default_effort(home, model, catalog)
-    choices = valid or sorted(known_efforts())
+    choices = worker_efforts(valid or sorted(known_efforts()))
+    if isinstance(effort, str) and effort.strip().lower() in spec.WORKER_UNSUPPORTED_EFFORTS:
+        level = effort.strip().lower()
+        raise ValidationError(
+            f"Effort {level!r} is not available to Dot workers: {spec.WORKER_UNSUPPORTED_EFFORTS[level]}. "
+            f"Valid for {model}: {', '.join(choices)}.",
+            code="unsupported_effort",
+        )
     if not isinstance(effort, str) or effort.strip().lower() not in choices:
         raise ValidationError(f"Invalid effort {effort!r} for {model}. Valid: {', '.join(choices)}.")
     maximum = catalog_window(row)
@@ -136,8 +183,8 @@ def _one_setting(model, effort, window, home, catalog=None):
             raise ValidationError(f"context_window exceeds {model}'s maximum of {maximum}.")
     if window is not None and window < spec.DOTS_CONTEXT_WINDOW_MIN:
         raise BridgeError(
-            f"context_window {window} leaves no room: a Dot worker's preamble alone is about "
-            f"{spec.OVERHEAD['fork_input_tokens']} tokens and the server uses 95% of the window. Use at least "
+            f"context_window {window} leaves no room for a Dot worker's preamble, whose size depends on the "
+            f"account and model, and the server uses 95% of the window. Use at least "
             f"{spec.DOTS_CONTEXT_WINDOW_MIN}.",
             code="context_window_too_small",
             details={"minimum": spec.DOTS_CONTEXT_WINDOW_MIN},
@@ -150,8 +197,7 @@ def validate_dots(args: dict, home: Path | None = None, catalog=None) -> tuple[s
     is used (else medium). An assignment may carry its own model, effort and context_window; the
     spawn-level values are the defaults. The per-assignment dict is empty when no assignment overrides.
     `catalog` returns the catalog rows (agents passes the cache, or a fetch when nothing is cached)."""
-    if args.get("workspace", "off") != "off" or any(k in args for k in ("workspace_root", "service_tier")):
-        raise ValidationError("Dots workers cannot set workspace or service_tier.")
+    refuse_backend_fields(args, "dots")
     if args.get("ephemeral") is False:
         raise ValidationError(EPHEMERAL_REFUSAL)
     assignments = args.get("assignments", [])
@@ -211,6 +257,13 @@ def helper_settings(row: dict, name: str) -> dict:
     }
 
 
+def requested_settings(row: dict, helpers) -> dict:
+    """A turn's `settings.requested`: each target's own settings when assignments differ, else the row's."""
+    if row.get("helper_settings"):
+        return {name: helper_settings(row, name) for name in helpers}
+    return {"model": row["model"], "effort": row["effort"], "context_window": row.get("context_window")}
+
+
 def parse_report(text: str, run: str, names: list[str]) -> list[dict] | None:
     """Ignore stale messages. Never count coordinator prose as worker output."""
     raw = text.strip()
@@ -266,7 +319,16 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
     if assignments:
         assignments = [a for a in assignments if a["name"] in names]
     if not assignments:
-        assignments = [{"name": n, "prompt": prompt, "ephemeral": True} for n in names]
+        # A follow-up asks each helper for its own spawn model and effort, never the spawn-level values.
+        assignments = [
+            {
+                "name": n,
+                "prompt": prompt,
+                "ephemeral": True,
+                **({k: helper_settings(row, n)[k] for k in ("model", "effort")} if row.get("helper_settings") else {}),
+            }
+            for n in names
+        ]
     request = {
         "model": row["model"],
         "effort": row["effort"],
@@ -438,6 +500,22 @@ def _elapsed_ms(start):
     return max(0, int((time.monotonic() - start) * 1000))
 
 
+# Codes of a start refused before submission that the same call may simply repeat.
+RETRYABLE_START_CODES = frozenset(
+    {
+        "worker_unavailable",
+        "asb_rpc_error",
+        "backend_error",
+        "cloud_env_busy",
+        "busy",
+        "turn_timeout",
+        "cloud_env_connecting",
+        # A circuit that stayed open past the start's budget (Circuit._wait_open); retry_after_ms says when.
+        "upstream_unavailable",
+    }
+)
+
+
 def _receipt(row, name, startup, code=None, exc=None):
     data = dict(
         worker=worker_label(name),
@@ -447,33 +525,33 @@ def _receipt(row, name, startup, code=None, exc=None):
         submission=startup.submission,
         **startup.timings,
     )
+    if getattr(startup, "uncertain_forks", None):
+        # Fork attempts whose reply was lost; agent_close (and the janitor) settle them by lookup.
+        data["uncertain_forks"] = list(startup.uncertain_forks)
     if code:
         data.update(diagnosis(startup.cause or exc, startup.stage, code, attempts=startup.attempts))
         archive = getattr(exc, "details", {}).get("remote_archive", startup.archive)
         safe = startup.submission == "rejected" and archive not in ("failed", "unknown")
+        retryable = safe and code in RETRYABLE_START_CODES
         data.update(
             error_code=code,
             remote_thread_created=startup.thread_created,
             remote_turn_created=startup.turn_created,
             remote_archive=archive,
             retry_safe=safe,
-            retryable=safe
-            and code
-            in (
-                "worker_unavailable",
-                "asb_rpc_error",
-                "backend_error",
-                "cloud_env_busy",
-                "busy",
-                "turn_timeout",
-                "cloud_env_connecting",
-            ),
+            retryable=retryable,
         )
         if startup.stage == "run":
             data["next_call"] = {
                 "tool": "agent_result",
                 "arguments": {"name": name, "turn": row["turn"], "verbose": True},
             }
+        elif retryable and row["turn"] > 1:
+            # A follow-up the bridge refused before any remote turn existed: the worker and its history
+            # are intact, so the same message is sent again (a fresh request_key, as the old one is spent).
+            targets = row.get("turn_helpers") or row["helpers"]
+            target = row["name"] if list(targets) == list(row["helpers"]) else name
+            data["next_call"] = {"tool": "agent_send", "arguments": {"name": target}}
         else:
             data["next_call"] = {"tool": "agent_close", "arguments": {"name": row["name"]}}
         data["suggested_action"] = action_for(data)
@@ -519,6 +597,12 @@ def turn_diagnostics(row, status, code, exc, retry_after, coordinator):
                     retryable=False,
                     suggested_action="Inspect each assignment before repeating any work.",
                 )
+                if data.get("next_call", {}).get("tool") == "agent_send":
+                    # One member's retry advice must not repeat the send of members that ran.
+                    data["next_call"] = {
+                        "tool": "agent_result",
+                        "arguments": {"name": row["name"], "turn": row["turn"], "verbose": True},
+                    }
         if retry_after:
             data["retry_after_ms"] = int(retry_after * 1000)
         return data
@@ -561,7 +645,10 @@ def _helper_history(row, name):
 
 def _can_replace(row, name):
     turn, data = next(_helper_history(row, name), ({}, {}))
-    if turn.get("status") != "cancelled":
+    own = ((turn.get("settings") or {}).get("confirmed") or {}).get(name, {})
+    # A member whose start failed before any worker existed has no history to lose either.
+    failed_start = own.get("status") == "failed" and data.get("error_stage") in ("queue", "acquire", "fork", "verify")
+    if turn.get("status") != "cancelled" and not failed_start:
         return False
     archive = data.get("remote_archive", row.get("cancel_archive"))
     return archive in ("confirmed", "not_needed") and data.get("remote_turn_created", False) is False
@@ -613,6 +700,72 @@ def _publish_activity(activity, name, ev):
             activity(name, "result", ev.data["output_preview"])
 
 
+# Member stages that end its part of the turn (the outcome status).
+MEMBER_DONE = frozenset({"completed", "failed", "cancelled", "interrupted", "needs_input"})
+_STAGE_WORDS = (("acquiring", ("queue", "acquire", "ready")), ("starting", ("start",)), ("running", ("run",)))
+
+
+def batch_phase(stages: dict[str, str], helpers) -> str:
+    """One phase for a batch that never contradicts a member: the slowest stage leads, with every count."""
+    counts = {}
+    for name in helpers:
+        stage = stages.get(name, "acquire")
+        word = next((w for w, group in _STAGE_WORDS if stage in group), "done")
+        counts[word] = counts.get(word, 0) + 1
+    if "acquiring" in counts:
+        lead = "acquiring Dot workers"
+    else:
+        lead = "waiting for Dot workers" if "starting" in counts else "working"
+    order = ("acquiring", "starting", "running", "done")
+    return lead + " (" + ", ".join(f"{counts[w]} {w}" for w in order if w in counts) + ")"
+
+
+def settings_warning(requested: dict, ev) -> dict | None:
+    """A settings discrepancy the server just revealed mid-turn (window, effort or reroute), before the turn
+    ends. `settings_mismatch` comes from the same comparison as the final receipt (worker_plane)."""
+    from .worker_plane import settings_mismatch
+
+    data = ev.data or {}
+    if ev.kind == "modelContextWindow":
+        mismatch = settings_mismatch(requested, {"context_window": data.get("model_context_window")})
+        if mismatch:
+            found = mismatch["context_window"]
+            return {
+                "context_window_mismatch": True,
+                "requested_window": found["requested"],
+                "effective_window": found["confirmed"],
+                "settings_mismatch": mismatch,
+            }
+    if ev.kind == "configurationUpdate":
+        mismatch = settings_mismatch(requested, {"effort": data.get("effort")})
+        if mismatch:
+            return {"settings_mismatch": mismatch}
+    if ev.kind == "modelRerouted" and data.get("to_model"):
+        out = {"rerouted_to": data["to_model"], "requested_model": requested.get("model")}
+        mismatch = settings_mismatch(requested, {"model": data["to_model"]})
+        return {**out, "settings_mismatch": mismatch} if mismatch else out
+    return None
+
+
+def latency(mark: dict[str, float], start: float, finished: float) -> dict[str, int]:
+    """End-to-end time of one member split into parts that add up to e2e_ms: queue, acquire, start (turn
+    admission), run, and sibling_wait (waiting for other members to be acquired before its start, and for
+    them to finish after it). other_ms is the remainder (bookkeeping)."""
+
+    def ms(a, b):
+        return max(0, int((b - a) * 1000)) if a is not None and b is not None else 0
+
+    parts = {
+        "queue_ms": ms(start, mark.get("acquire")),
+        "acquire_ms": ms(mark.get("acquire"), mark.get("acquired")),
+        "start_ms": ms(mark.get("drive"), mark.get("admitted") or mark.get("end")),
+        "run_ms": ms(mark.get("admitted"), mark.get("end")),
+        "sibling_wait_ms": ms(mark.get("acquired"), mark.get("drive")) + ms(mark.get("end"), finished),
+    }
+    total = ms(start, finished)
+    return {"e2e_ms": total, **parts, "other_ms": max(0, total - sum(parts.values()))}
+
+
 def run_dot_workers(
     pool, row: dict, prompt: str, assignments, stop, progress, files=None, *, activity=None, on_part=None
 ) -> tuple[str, dict, dict, dict, dict]:
@@ -650,22 +803,43 @@ def run_dot_workers(
     deadline = _turn_deadline(row)
     diagnostics = row.setdefault("_diagnostics", {})
 
+    # Each member's own stage, so the batch phase summarises every member instead of naming the last to report.
+    stages: dict[str, str] = {}
+    stage_lock = threading.Lock()
+
     def report(name, phase, attempt):
-        if row.get("_kind"):
-            if len(helpers) == 1 and attempt == 1 and phase in ("ready", "run"):
-                return
-            label = "waiting for Dot workers" if phase in ("start", "run") else "acquiring Dot workers"
-            progress(f"{label} ({name} {phase}, attempt {attempt})", None, helper_phase=(name, phase, attempt))
+        if not row.get("_kind"):
+            return
+        with stage_lock:
+            stages[name] = phase
+            if len(helpers) == 1:
+                if attempt == 1 and phase == "ready":
+                    return
+                if phase in MEMBER_DONE:
+                    return
+                label = (
+                    "working"
+                    if phase == "run"
+                    else f"{'waiting for' if phase == 'start' else 'acquiring'} Dot workers ({name} {phase}, attempt "
+                    f"{attempt})"
+                )
+            else:
+                label = batch_phase(stages, helpers)
+            progress(label, None, helper_phase=(name, phase, attempt))
 
     startups = {
         name: WorkerStartup(deadline, stop, lambda phase, attempt, h=name: report(h, phase, attempt))
         for name in helpers
     }
 
+    # Monotonic marks per member: acquire, acquired, drive, admitted, end (the latency breakdown).
+    marks: dict[str, dict[str, float]] = {name: {} for name in helpers}
+    turn_start = row.get("_queued_at", started_acquire)
+
     def acquire(name):
         startup = startups[name]
-        startup.timings["queue_ms"] = _elapsed_ms(row.get("_queued_at", started_acquire))
-        begin = time.monotonic()
+        startup.timings["queue_ms"] = _elapsed_ms(turn_start)
+        begin = marks[name]["acquire"] = time.monotonic()
         try:
             with startup.activate():
                 startup.phase("acquire")
@@ -675,6 +849,7 @@ def run_dot_workers(
                 startup.phase("ready")
                 return session
         finally:
+            marks[name]["acquired"] = time.monotonic()
             startup.finish_queue()
             startup.timings["acquire_ms"] = max(0, _elapsed_ms(begin) - startup.timings.get("close_ms", 0))
 
@@ -705,6 +880,21 @@ def run_dot_workers(
             sessions[name] = future.result()
         except BaseException as exc:
             failures[name] = exc
+    isolated: dict[str, BaseException] = {}
+    if failures and sessions and not stop.is_set() and env_mode != "managed":
+        # One member's failed start fails that member only; the members that started run and report on
+        # their own. A managed batch shares one container slot, so it still stops as a whole.
+        isolated, failures = failures, {}
+        cleanup = {name: startups[name].cleanup_binding for name in isolated if startups[name].cleanup_binding}
+        if cleanup:
+            row["workers"] = {**known, **cleanup}
+            progress("worker cleanup pending", None, bindings=cleanup)
+        for name, cause in isolated.items():
+            startups[name].cause = cause
+            code = getattr(cause, "code", None) or "worker_unavailable"
+            diagnostics[name] = _receipt(row, name, startups[name], code, cause)
+            if activity:
+                activity(name, "status", "failed")
     if failures or stop.is_set():
         # Any generation may be the first to acquire a helper. Release only unpublished
         # sessions, preserving the bindings of helpers that already had history.
@@ -725,12 +915,17 @@ def run_dot_workers(
         if cleanup:
             row["workers"] = {**known, **cleanup}
             progress("worker cleanup pending", None, bindings=cleanup)
+        # The member whose failure stopped the batch (the one raised below); the others keep batch_aborted.
+        blocker = next((n for n, exc in failures.items() if not isinstance(exc, WorkerUnavailable)), None)
+        blocker = blocker or next(iter(failures), None)
         for name in helpers:
             cause = failures.get(name)
             if not cause:
                 startups[name].stage = "acquire"
             code = getattr(cause, "code", "worker_unavailable") if cause else "batch_aborted"
             diagnostics[name] = _receipt(row, name, startups[name], "cancelled" if stop.is_set() else code, cause)
+            if code == "batch_aborted" and blocker and not stop.is_set():
+                diagnostics[name]["blocked_by"] = blocker
         archives = {diagnostics[n]["remote_archive"] for n in helpers if not known.get(n)}
         if stop.is_set():
             if not archives:
@@ -805,6 +1000,7 @@ def run_dot_workers(
                 outcomes[name] = {"status": "failed", "error_code": uploads[name]["error_code"], "text": ""}
                 return
         prior = session.confirmed
+        marks[name]["drive"] = time.monotonic()
         try:
             with startup.activate():
                 handle = retry_rpc(
@@ -821,7 +1017,8 @@ def run_dot_workers(
             startup.cause = exc
             outcomes[name] = {"status": "failed", "error_code": exc.code, "text": ""}
             return
-        started = time.monotonic()
+        started = marks[name]["admitted"] = time.monotonic()
+        startup.timings["start_ms"] = _elapsed_ms(marks[name]["drive"])
         startup.turn_created = True
         control = row.get("_controls", {}).get(name)
         if control:
@@ -847,6 +1044,12 @@ def run_dot_workers(
                 poll_s = 1.0
             for ev in handle.events(timeout=max(0, min(poll_s, deadline - time.monotonic()))):
                 seen = seen or ev.type != "signal" or ev.kind == "environmentActivity"
+                if activity:
+                    # Any upstream event, a usage signal included, resets the member's idle clock.
+                    activity(name, "event", ev.kind or ev.type or "event")
+                warning = settings_warning(session.requested, ev)
+                if warning:
+                    progress(None, None, settings_warning=(name, warning))
                 if (
                     control
                     and control.boundary.is_set()
@@ -986,11 +1189,13 @@ def run_dot_workers(
                         "text": "",
                     }
             if name in outcomes:
+                marks[name]["end"] = time.monotonic()
                 if outcomes[name].get("error_code") == "cloud_env_offline":
                     outcomes[name]["error_code"] = "cloud_env_connecting"
                 outcomes[name]["completed_at"] = _utc_now_iso()
                 if activity:
                     activity(name, "status", outcomes[name]["status"])
+                report(name, outcomes[name]["status"], startups[name].attempts)
                 session = sessions[name]
                 # A follow-up can change the session before the other helpers finish.
                 diagnostics[name] = _receipt(row, name, startups[name], outcomes[name].get("error_code"))
@@ -1010,11 +1215,30 @@ def run_dot_workers(
                         session.binding(),
                     )
 
+    route = next(iter(sessions.values())).route
+    for name in isolated:
+        with stage_lock:
+            stages[name] = "failed"
+        outcomes[name] = {"status": "failed", "error_code": diagnostics[name]["error_code"], "text": ""}
+        outcomes[name]["completed_at"] = _utc_now_iso()
+        confirmations[name] = {
+            "route": route,
+            "status": "failed",
+            "error_code": diagnostics[name]["error_code"],
+            "completed_at": outcomes[name]["completed_at"],
+            "diagnostics": diagnostics[name],
+        }
+        if on_part and len(helpers) > 1:
+            on_part(name, "", confirmations[name], route, None)
     threads = [threading.Thread(target=drive_timed, args=(n,), name="dot-worker-" + n, daemon=True) for n in sessions]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    finished = time.monotonic()
+    for name in sessions:
+        if name in diagnostics and marks[name].get("end"):
+            diagnostics[name]["latency"] = latency(marks[name], turn_start, finished)
     # Every request of the turn (a tool loop sends one per call), not only the last one.
     usage = {k: sum(int(usage.get(k) or 0) for usage in turn_usage.values()) for k in TOKEN_KEYS}
     if any(u.get("cached_input_tokens") is None for u in turn_usage.values()):
@@ -1034,11 +1258,7 @@ def run_dot_workers(
     settings = {
         "route": next(iter(sessions.values())).route,
         "environment": env.to_dict(),
-        "requested": (
-            {name: per[name] for name in helpers}
-            if row.get("helper_settings")
-            else {"model": row["model"], "effort": row["effort"], "context_window": row.get("context_window")}
-        ),
+        "requested": requested_settings(row, helpers),
         "confirmed": {name: confirmations[name] for name in helpers},
     }
     refs = {name: s.binding() for name, s in sessions.items()}
@@ -1086,24 +1306,109 @@ def run_dot_workers(
     return text, settings, usage, refs, parts
 
 
-def _archive_history(row, name, outcome):
-    """A successful close settles a known fork, never a lost creation reply."""
-    states = []
-    for _, data in _helper_history(row, name):
+def _legacy_fork_ref(row, turn, name):
+    return f"legacy-{row.get('id')}-{turn.get('turn')}-{name}"
+
+
+def _receipts(row, name):
+    for turn, data in _helper_history(row, name):
         for receipt in data.get("helper_diagnostics", [data]):
-            states.extend(a.get("remote_archive") for a in receipt.get("prior_attempts", []))
-            states.append(receipt.get("remote_archive"))
+            for attempt in [*receipt.get("prior_attempts", []), receipt]:
+                yield turn, attempt
+
+
+def _fork_refs(row, name):
+    """The receipt's uncertain Fork refs; an older lost reply without one gets a ref the ledger never holds,
+    so it settles as unknown (final): nothing recorded its source, so nothing can be archived for it."""
+    refs = []
+    for turn, receipt in _receipts(row, name):
+        refs.extend(receipt.get("uncertain_forks") or ())
+        if receipt.get("remote_archive") == "unknown" and not receipt.get("uncertain_forks"):
+            refs.append(_legacy_fork_ref(row, turn, name))
+    return refs
+
+
+def _archive_history(row, name, outcome, settled=None):
+    """A successful close settles a known fork; a lost creation reply is settled only by its fork lookup
+    (`settled`: ref -> state, from WorkerPool.reconcile_forks)."""
+    states, lookups = [], []
+    for turn, receipt in _receipts(row, name):
+        refs = list(receipt.get("uncertain_forks") or ())
+        state = receipt.get("remote_archive")
+        if state == "unknown" and not refs and settled is not None:
+            refs = [_legacy_fork_ref(row, turn, name)]
+        if refs and settled is not None:
+            looked = [settled.get(ref, "unknown") for ref in refs]
+            lookups.extend(looked)
+            if state == "unknown":
+                # The lookup's own verdict replaces the lost reply's unknown.
+                state = "confirmed"
+        states.append(state)
     if "unknown" in states:
         return "unknown"
+    if "failed" in lookups:
+        return "failed"
+    if "pending" in lookups:
+        return "pending"
+    # Final, and nothing was archived for them: reported, never retried.
+    for doubt in ("unknown", "ambiguous"):
+        if doubt in lookups:
+            return doubt
     if outcome == "not_needed":
         return next((s for s in ("failed", "confirmed") if s in states), outcome)
     return outcome
 
 
+def fork_doubts(root, row) -> dict:
+    """agent_list's view of a row's uncertain Forks that settled without an archive (ambiguous or unknown),
+    read from the profile's fork ledger in `root`. Empty for rows without uncertain Forks."""
+    refs = {
+        ref
+        for name in row.get("helpers") or []
+        for _, r in _receipts(row, name)
+        for ref in r.get("uncertain_forks") or ()
+    }
+    refs.update((row.get("released") or {}).get("uncertain_forks") or ())
+    if not refs:
+        return {}
+    from .fork_ledger import LEDGER_FILE
+    from .worker_plane import FORK_AMBIGUOUS_ADVICE, FORK_UNKNOWN_ADVICE
+
+    try:
+        entries = json.loads((root / LEDGER_FILE).read_text(encoding="utf-8")).get("uncertain") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    states = [entries[ref].get("state") for ref in refs if isinstance(entries.get(ref), dict)]
+    doubts = {state: states.count(state) for state in ("ambiguous", "unknown") if state in states}
+    if not doubts:
+        return {}
+    advice = FORK_AMBIGUOUS_ADVICE if "ambiguous" in doubts else FORK_UNKNOWN_ADVICE
+    return {"unarchived_forks": doubts, "fork_warning": advice}
+
+
+def settle_forks(pool, refs):
+    """ref -> state for uncertain Fork attempts; {} when the pool cannot settle them."""
+    reconcile = getattr(pool, "reconcile_forks", None)
+    if not refs or reconcile is None:
+        return {}
+    return reconcile(list(dict.fromkeys(refs)))
+
+
 def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> dict:
-    """Archive every helper's fork. `remote_archive` is confirmed, not_needed or failed; a managed
-    worker adds `container` (stopped once ReadEnvironmentStatuses confirms it)."""
+    """Archive every helper's fork. `remote_archive` is confirmed, not_needed, failed, pending (an
+    uncertain fork is still being settled) or unknown; a managed worker adds `container` (stopped once
+    ReadEnvironmentStatuses confirms it). `uncertain_forks` lists the attempts not settled yet."""
     outcomes, containers = [], []
+    # A managed fork holds the container slot, which has its own reconciliation; its lost reply stays unknown.
+    managed = (row.get("environment") or {}).get("mode") == "managed"
+    settleable = getattr(pool, "reconcile_forks", None) is not None and not managed
+    previous = row.get("released") or {}
+    earlier = list(previous.get("uncertain_forks") or ())
+    # An older close kept only the row and no record of its lost reply's source: nothing can be matched to
+    # it, so it settles as unknown (final) and nothing is archived.
+    trimmed = settleable and previous.get("remote_archive") == "unknown" and not earlier and not row.get("turns")
+    refs = [*earlier, *(ref for name in row.get("helpers") or [] for ref in _fork_refs(row, name))]
+    settled = settle_forks(pool, refs) if settleable else None
     for name in row.get("helpers") or []:
         before = time.monotonic()
         res = pool.release(
@@ -1122,14 +1427,30 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
                 data.update(
                     retryable=False, retry_safe=False, suggested_action="Verify remote cleanup before retrying."
                 )
-        outcomes.append(_archive_history(row, name, res["remote_archive"]))
+        outcomes.append(_archive_history(row, name, res["remote_archive"], settled))
         if res.get("container"):
             containers.append(res["container"])
-    if any(o not in ("confirmed", "not_needed", "unknown") for o in outcomes):
+    if earlier and settled is not None:
+        # Attempts recorded by an earlier close whose history is no longer kept.
+        looked = [settled.get(ref, "unknown") for ref in earlier]
+        outcomes.append(next((s for s in ("failed", "pending", "unknown", "ambiguous") if s in looked), "confirmed"))
+    if trimmed:
+        outcomes.append("unknown")
+    if any(o not in ("confirmed", "not_needed", "unknown", "pending", "ambiguous") for o in outcomes):
         archive = "failed"
+    elif settleable:
+        # A settled unknown or ambiguous is final: a pending lookup still outranks it.
+        archive = next((s for s in ("pending", "unknown", "ambiguous", "confirmed") if s in outcomes), "not_needed")
     else:
-        archive = next((s for s in ("unknown", "confirmed") if s in outcomes), "not_needed")
+        archive = next((s for s in ("unknown", "pending", "confirmed") if s in outcomes), "not_needed")
     out = {"remote_archive": archive}
+    if settleable and archive in ("unknown", "ambiguous"):
+        # Settled by the fork ledger: nothing was archived for it and nothing is left to retry.
+        out["fork_final"] = True
+    if settled or trimmed:
+        if pending := sorted(ref for ref, state in settled.items() if state in ("pending", "failed", "clear")):
+            out["uncertain_forks"] = pending
+        out["settled_forks"] = True
     if containers:
         out["container"] = containers[0] if len(set(containers)) == 1 else ",".join(containers)
     return out

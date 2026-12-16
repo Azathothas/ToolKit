@@ -189,7 +189,7 @@ ENVIRONMENT = {
     "HTTP_PROXY": Environment("rootbox", "Proxy pass-through, literal case", False),
     "LESS": Environment("env.sh", "Pager settings", False),
     "LOCALAPPDATA": Environment(
-        "acceptance, log_review, PS",
+        "acceptance, hosts, log_review, runtime_env, PS",
         "Packages, logs, executable lookup and protected paths / Clean mode session copy as LOCALAPPDATA",
         False,
     ),
@@ -858,6 +858,12 @@ FILES = {
     "%LOCALAPPDATA%/DotBridge/tools/codex.exe": FileFamily(
         "%LOCALAPPDATA%/DotBridge/tools/codex.exe", "Install", "runtime_env", "Private Windows CLI"
     ),
+    "%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe": FileFamily(
+        "%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe",
+        "Setup and client",
+        "hosts",
+        "Claude desktop app's bundled CLI, read-only; install-mcp runs the newest when `claude` is not on PATH",
+    ),
 }
 FAILURES = {
     "artifacts_not_negotiated": Failure("other", "responses", "Set x-dot-bridge-artifacts to references for Chat."),
@@ -898,6 +904,9 @@ FAILURES = {
     ),
     "connection_gone": Failure(
         "diagnostic / outcome", "exec_proxy", "Check the session and recover pending results before reconnecting."
+    ),
+    "conflict": Failure(
+        "other", "errors", "The backend refused the request in the resource's current state (HTTP 409). Check it first."
     ),
     "conversation_conflict": Failure(
         "other", "provider_bridge", "Inspect the redacted cause and operation status before retrying."
@@ -1023,7 +1032,9 @@ FAILURES = {
         "diagnostic / outcome", "worker_plane", "Check available fork sources and the selected seed policy."
     ),
     "not_found": Failure(
-        "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
+        "diagnostic / outcome",
+        "worker_plane errors",
+        "The backend has no such resource or route (HTTP 404). The same call fails again; check the arguments.",
     ),
     "not_implemented": Failure(
         "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
@@ -1135,6 +1146,9 @@ FAILURES = {
     ),
     "wait_deadline": Failure("other", "async_cli", "Inspect the redacted cause and operation status before retrying."),
     "workspace_missing": Failure("other", "mcp_stdio", "Correct the input or enable the required server feature."),
+    "workspace_offline": Failure(
+        "other", "mcp_stdio", "Wake the Dot workspace with dot_environment_action(action='wake'), then retry."
+    ),
 }
 RPC_ERRORS = {
     -32000: "Server busy, application failure or policy refusal",

@@ -193,7 +193,8 @@ def test_redacted_assignment_collision_preserves_own_outcome(workers):
     wait_ready(d, ["pair"], all=True)
     first = result(d, "thread-first")
     second = result(d, "thread-second")
-    assert first["remote_archive"] == "confirmed" and first["retry_safe"]
+    # One member's lost fork reply fails that member only; its sibling runs.
+    assert first["status"] == "completed"
     assert second["remote_archive"] == "unknown" and not second["retry_safe"]
 
 
@@ -234,7 +235,9 @@ def test_replacement_uncertainty_survives_send_and_close(workers):
     assert page["remote_archive"] == "unknown"
     send = tool(d, "send", name="pivot", message="more")["structuredContent"]
     close = tool(d, "close", name="pivot")["structuredContent"]
-    assert send["acquisition"].get("remote_archive") == "unknown" and close["remote_archive"] == "unknown"
+    assert send["acquisition"].get("remote_archive") == "unknown"
+    # Close never reports it archived; the bridge looks the fork up and names the next close.
+    assert close["remote_archive"] == "pending" and close["next_call"]["tool"] == "agent_close"
 
 
 def test_close_cannot_mask_unknown_sibling(workers):
@@ -252,7 +255,7 @@ def test_close_cannot_mask_unknown_sibling(workers):
     tool(d, "spawn", name="pair", assignments=[{"name": n, "prompt": "work"} for n in ("one", "two")])
     wait_ready(d, ["pair"], all=True)
     asb.archive_thread = archive
-    assert tool(d, "close", name="pair")["structuredContent"]["remote_archive"] == "unknown"
+    assert tool(d, "close", name="pair")["structuredContent"]["remote_archive"] == "pending"
 
 
 @pytest.mark.parametrize(("retry_after", "expected"), [(None, 3), ("30", 1)])

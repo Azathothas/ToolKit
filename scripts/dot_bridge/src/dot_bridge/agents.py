@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -25,6 +26,7 @@ from .catalog import EFFECTIVE_WINDOW_PERCENT, ModelCatalog, cached_models
 from .credits import billing_of, require_codex_credits
 from .dots_workers import (
     EPHEMERAL_REFUSAL,
+    MEMBER_DONE,
     ROUTE_COORDINATOR,
     TurnTimeoutError,
     WorkersCancelled,
@@ -33,23 +35,27 @@ from .dots_workers import (
     batch_text,
     catalog_default_effort,
     catalog_window,
+    fork_doubts,
     helper_settings,
     managed_retry_allowed,
     record_preparation_failure,
+    refuse_backend_fields,
     refuse_missing_history,
     release_dot_workers,
+    requested_settings,
     result_diagnostics,
     run_dot_workers,
     run_dots,
     turn_diagnostics,
     validate_dots,
     validate_environment,
+    worker_efforts,
     worker_key,
 )
 from .errors import CLOUD_ENV_BUSY_RETRY_S, BridgeError, ValidationError, redact_text
 from .registry import process as bridge_env
 from .sessions import _atomic_write_json, _utc_now_iso, validate_project_id
-from .worker_plane import key_hash, short_hash
+from .worker_plane import FORK_AMBIGUOUS_ADVICE, FORK_SETTLE_S, FORK_UNKNOWN_ADVICE, key_hash, short_hash
 from .workspace import workspace_tools
 from .workspace_path import checked_path
 from .workspace_turn import run_workspace_turn
@@ -65,6 +71,8 @@ WINDOW = {
 }
 ACTIVE = {"queued", "running", "stopping"}
 CONTAINER_STOP_WAIT_S = 10.0
+# A closed name's record (`<hash>.closed`) keeps a repeated agent_close idempotent across sessions this long.
+CLOSED_NAME_TTL_S = 7 * 86400
 RELEASE_GRACE_S = 5
 RELEASE_WARNING = "Queued managed work will release this container. Unsaved files, processes and memory will be lost."
 
@@ -157,7 +165,8 @@ TIMEOUT_S = {
     "type": "number",
     "minimum": 1,
     "maximum": spec_mod.SPAWN_TIMEOUT_MAX_S,
-    "description": "Inherited seconds. Default 240, managed 900.",
+    "description": f"Inherited seconds. Default {spec_mod.SPAWN_TIMEOUT_DEFAULT_S}, managed "
+    f"{spec_mod.MANAGED_TIMEOUT_DEFAULT_S}.",
 }
 
 
@@ -254,7 +263,7 @@ def specs(spec, handler, *, allow_codex_credits=False):
                 },
                 "tailnet": {**BOOL, "description": "Join the operator's tailnet after turn 1."},
             },
-            ("name",),
+            # A batch may omit name: it defaults to "<first assignment>-batch" (AgentTeam.call).
         ),
         tool(
             "send",
@@ -486,6 +495,11 @@ def _compact_one(c: dict) -> str:
     for flag in ("rerouted_to", "context_window_mismatch", "policy_violation", "write_access_lost"):
         if c.get(flag):
             out += f" {flag}={c[flag]}" if c[flag] is not True else f" {flag}"
+    mismatch = c.get("settings_mismatch") if isinstance(c.get("settings_mismatch"), dict) else {}
+    for key, found in mismatch.items():
+        if isinstance(found, dict) and not (key == "context_window" or (key == "model" and c.get("rerouted_to"))):
+            # e.g. "effort_mismatch=ultra->xhigh"; the window and a reroute have their own flags above.
+            out += f" {key}_mismatch={found.get('requested')}->{found.get('confirmed')}"
     return out
 
 
@@ -511,13 +525,56 @@ def _routing(record, assignment=None):
     if assignment is not None:
         route = assignment.get("route") or route
         evidence = [assignment]
+    evidence = [info for info in evidence if isinstance(info, dict)]
     fallback = route in (ROUTE_COORDINATOR, "dot_worker_shared") or any(
         info.get("route") in (ROUTE_COORDINATOR, "dot_worker_shared")
         or (info.get("environment_config") or {}).get("fallback") is True
         for info in evidence
-        if isinstance(info, dict)
     )
-    return {"route": route, "fallback": fallback}
+    out = {"route": route, "fallback": fallback}
+    # Requested versus confirmed (worker_plane.settings_mismatch): per setting for one worker, per
+    # assignment name for a batch.
+    confirmed = settings.get("confirmed") if isinstance(settings.get("confirmed"), dict) else {}
+    if assignment is not None or len(confirmed) == 1:
+        mismatch = next((info.get("settings_mismatch") for info in evidence), None)
+    else:
+        mismatch = {
+            name: info["settings_mismatch"]
+            for name, info in confirmed.items()
+            if isinstance(info, dict) and info.get("settings_mismatch")
+        }
+    if mismatch:
+        out["settings_mismatch"] = mismatch
+    return out
+
+
+_MEMBER_PHASES = {
+    "queue": "queued",
+    "acquire": "acquiring",
+    "ready": "acquired",
+    "start": "starting turn",
+    "run": "working",
+}
+
+
+def member_progress(stage, attempt):
+    """One member's own progress (assignment_status): its phase in words, or its outcome once it finished."""
+    if stage in MEMBER_DONE:
+        return {"status": stage, "phase": stage}
+    return {"phase": _MEMBER_PHASES.get(stage, stage), "stage": stage, "attempt": attempt}
+
+
+def batch_name(args):
+    """The spawn name a batch gets when the caller omits it: "<first assignment>-batch". Deterministic, so a
+    repeated request_key replays, and a taken name is refused like any other (name_in_use)."""
+    assignments = args.get("assignments")
+    first = assignments[0].get("name") if isinstance(assignments, list) and assignments else None
+    if not isinstance(first, str) or not first:
+        raise ValidationError(
+            'name is required without assignments, e.g. agent_spawn(name="review", prompt="..."). '
+            'A batch may omit it: agent_spawn(assignments=[{"name":"a","prompt":"..."}]) is named "a-batch".'
+        )
+    return first.strip()[:58] + "-batch"
 
 
 def _room_warning(reason):
@@ -615,6 +672,45 @@ def _member_error(info):
     return None
 
 
+def _member_error_text(info):
+    """A member's error message; batch_aborted names the sibling whose failed start stopped the batch."""
+    blocker = (info.get("diagnostics") or {}).get("blocked_by")
+    if info["error_code"] == "batch_aborted" and isinstance(blocker, str):
+        return (
+            f"Not run: assignment {blocker!r} could not start, so the batch stopped before any turn and this "
+            "worker was archived. Retry it with agent_send(name) once the batch can start."
+        )
+    return spec_mod.error_text(info["error_code"])
+
+
+_BATCH_LABELS = re.compile(r"(?m)^=== [^\n]* ===\n(?:\[failed: [^\]\n]*\]\n?)?")
+
+
+def _has_answer_text(t):
+    """Whether a batch turn holds any member's answer text, not only its headings and failure labels."""
+    parts = t.get("parts")
+    if isinstance(parts, dict) and parts:
+        return any(isinstance(body, str) and body.strip() for body in parts.values())
+    return bool(_BATCH_LABELS.sub("", t.get("text") or "").strip())
+
+
+def _no_export_reason(t, args):
+    """Why a turn's answer cannot be written, and the call that can."""
+    state = t["status"] + (f", {t['error_code']}" if t.get("error_code") else "")
+    if not t.get("text"):
+        return (
+            f"Turn {t['turn']} has no answer text to save ({state}). Check agent_list; send the work again "
+            "with agent_send if it is still needed."
+        )
+    size = f"{len(t['text'])}-character partial draft"
+    if args.get("save_to"):
+        return f"Turn {t['turn']} ended {state} with a {size}. Repeat with allow_partial=true to save it."
+    return (
+        f"Turn {t['turn']} ended {state}: its {size} is not a completed answer, so no files are extracted. "
+        "Save it with save_to=path and allow_partial=true."
+    )
+
+
 def _batch_failure(row, number, parts, settings):
     """Summarize terminal member evidence independently of inbox consumption."""
     confirmed = (settings or {}).get("confirmed") or {}
@@ -627,15 +723,92 @@ def _batch_failure(row, number, parts, settings):
             )
     if not failed:
         return {}
+    if len(failed) < len(parts):
+        status = code = "partial_failure"
+        error = spec_mod.error_text(code)
+    else:
+        # Every member failed: the batch failed, with the members' shared code when they agree.
+        codes = {m["error_code"] for m in failed}
+        status = "failed"
+        code = codes.pop() if len(codes) == 1 else "batch_failed"
+        error = f"Every assignment failed ({code}). " + spec_mod.error_text(code)
     return dict(
-        status="partial_failure",
-        error_code="partial_failure",
-        error=spec_mod.error_text("partial_failure"),
+        status=status,
+        error_code=code,
+        error=error,
         failed_members=failed,
         failed_count=len(failed),
         turn=number,
         generation_id=row["id"],
     )
+
+
+def _member_action(row, t, member, info):
+    """One batch member's next step, from its stored status and receipt (codes and flags, never text)."""
+    receipt = info.get("diagnostics") or {}
+    code = _member_error(info)
+    if not code and info.get("status") == "needs_input":
+        return {"name": member, "action": "answer", "next_call": {"tool": "agent_send", "arguments": {"name": member}}}
+    if not code:
+        call = {"tool": "agent_result", "arguments": {"name": member, "turn": t["turn"]}}
+        return {"name": member, "action": "collect", "next_call": call}
+    item = {"name": member, "error_code": code}
+    if code == "cancelled":
+        return {**item, "action": "none"}
+    if receipt.get("retry_safe") and receipt.get("retryable"):
+        # Nothing ran for this member: send its assignment again to it alone.
+        item.update(action="retry", next_call={"tool": "agent_send", "arguments": {"name": member}})
+        delay = receipt.get("retry_after_ms") or int((info.get("retry_after_s") or t.get("retry_after_s") or 0) * 1000)
+        if delay:
+            item["retry_after_ms"] = delay
+        return item
+    call = {"tool": "agent_result", "arguments": {"name": member, "turn": t["turn"], "verbose": True}}
+    return {**item, "action": "inspect", "next_call": call}
+
+
+_ACTION_ORDER = ("answer", "retry", "wait", "inspect", "collect")
+_ACTION_TEXT = {
+    "answer": "Answer {name}'s question with agent_send(name={name}).",
+    "retry": "Retry {name} with agent_send(name={name}) and its assignment{delay}.",
+    "wait": "Wait for {name} with agent_wait.",
+    "inspect": "Inspect {name} with agent_result(name={name}, verbose=true) before repeating its work.",
+    "collect": "Collect {name} with agent_result(name={name}).",
+}
+
+
+def _batch_advice(row, t, data):
+    """Aggregate advice of a batch turn: each member's own action. agent_close is advised only when no
+    member runs, awaits input or can be retried."""
+    confirmed = (t.get("settings") or {}).get("confirmed") or {}
+    members = list(t.get("helpers") or row.get("helpers") or t["parts"])
+    actions = []
+    for member in members:
+        if member not in t["parts"]:
+            if t.get("partial"):
+                call = {"tool": "agent_wait", "arguments": {"names": [member]}}
+                actions.append({"name": member, "action": "wait", "next_call": call})
+            continue
+        actions.append(_member_action(row, t, member, confirmed.get(member) or {}))
+    if not any(a["action"] in ("answer", "retry", "wait", "inspect") for a in actions):
+        return data
+    live = [a for a in actions if a["action"] in ("answer", "retry", "wait")]
+    ranked = sorted(
+        (a for a in actions if a["action"] in _ACTION_ORDER), key=lambda a: _ACTION_ORDER.index(a["action"])
+    )
+    lead = ranked[0]
+    text = " ".join(
+        _ACTION_TEXT[a["action"]].format(
+            name=a["name"], delay=f" after {a['retry_after_ms'] / 1000:g} s" if a.get("retry_after_ms") else ""
+        )
+        for a in ranked
+    )
+    data = {**data, "member_actions": actions}
+    if live:
+        data.update(next_call=lead["next_call"], suggested_action=text, retry_safe=False, retryable=False)
+    else:
+        # Nothing runs, awaits input or can be retried: read what is left, then close.
+        data.update(next_call=lead["next_call"], suggested_action=text + " Then close the batch with agent_close.")
+    return data
 
 
 def _failure_fields(t):
@@ -821,6 +994,21 @@ class AgentTeam:
         try:
             row = json.loads(path.read_text(encoding="utf-8"))
             if (
+                isinstance(row, dict)
+                and row.get("v") == 1
+                and "owner_transport" not in row
+                and "owner_principal" not in row
+                and isinstance(row.get("name"), str)
+                and self._path(row["name"]) == path
+            ):
+                # Written before records carried an owner principal (0.1.0): readable, but no principal can
+                # prove it owns it. Listings skip it like another principal's record.
+                raise BridgeError(
+                    "Worker record from an older release without an owner principal. Preserve it for recovery.",
+                    code="invalid_registry",
+                    details={"legacy": True},
+                )
+            if (
                 not isinstance(row, dict)
                 or row.get("owner_transport") not in ("http", "stdio")
                 or not row.get("owner_principal")
@@ -857,20 +1045,23 @@ class AgentTeam:
                         },
                     }
                 # Older records labelled a batch completed when any member succeeded.
+                # A batch whose every member failed was once labelled partial_failure.
                 for turn in row["turns"]:
-                    if turn.get("status") != "completed" or not turn.get("parts"):
+                    if turn.get("status") not in ("completed", "partial_failure") or not turn.get("parts"):
+                        continue
+                    if turn.get("assignment") or (turn.get("helpers") or row.get("helpers")) == [row["name"]]:
                         continue
                     failure = _batch_failure(row, turn["turn"], turn["parts"], turn.get("settings"))
-                    if failure:
+                    if failure and failure["status"] != turn["status"]:
                         turn.update(failure)
                         turn["text"] = batch_text(
                             turn["parts"], {m["name"]: m["error_code"] for m in failure["failed_members"]}
                         )
-                        if row["status"] == "completed" and row["turn"] == turn["turn"]:
+                        if row["status"] in ("completed", "partial_failure") and row["turn"] == turn["turn"]:
                             row.update(
-                                status="partial_failure",
-                                phase="partial_failure",
-                                error_code="partial_failure",
+                                status=failure["status"],
+                                phase=failure["status"],
+                                error_code=failure["error_code"],
                                 error=failure["error"],
                             )
                 return row
@@ -915,6 +1106,12 @@ class AgentTeam:
                     pass
                 path.unlink(missing_ok=True)
             except Timeout:
+                continue
+        for path in self.root.glob("*.closed"):
+            try:
+                if time.time() - path.stat().st_mtime >= CLOSED_NAME_TTL_S and not path.is_symlink():
+                    path.unlink(missing_ok=True)
+            except OSError:
                 continue
 
     def _absent(self, row):
@@ -982,16 +1179,44 @@ class AgentTeam:
             ),
             "generation_id": row["id"],
             **({"closing": True} if row.get("closing") else {}),
-            **(_failure_fields(row["turns"][-1]) if row["turns"] and row["status"] == "partial_failure" else {}),
+            **(
+                _failure_fields(row["turns"][-1])
+                if row["turns"] and row["status"] in ("partial_failure", "failed")
+                else {}
+            ),
             **self._assignment_view(row),
-            **self._queue_view(row, queue),
+            **self._live_view(row, self._queue_view(row, queue)),
             "billing": billing_of(row.get("backend", "codex")),
             **({"local_workspace_access": row["workspace"]} if row.get("environment") else {}),
             "mine": row["owner"] == self.session,
             "status": "orphaned" if row["status"] != "cleanup_pending" and self._absent(row) else row["status"],
+            # The owner settles cleanup (an uncertain fork included) by repeating close.
+            **(
+                {"next_call": {"tool": "agent_close", "arguments": {"name": row["name"]}}}
+                if row["status"] == "cleanup_pending" and row["owner"] == self.session
+                else {}
+            ),
             **_routing(row),
+            **(fork_doubts(self.root.parent / "workers", row) if row.get("backend") == "dots" else {}),
             "unread": any(self._unread(row)),
         }
+
+    def _live_view(self, row, queued):
+        """A running turn's liveness: idle_s (seconds since the last upstream event; per member in
+        assignment_status) and any settings_warning the server revealed mid-turn."""
+        if row["status"] not in ACTIVE:
+            return queued
+        out = dict(queued)
+        stream = self._activity.get(row["name"]) if row["owner"] == self.session else None
+        idle = stream.idle() if stream else {}
+        if idle:
+            out["idle_s"] = min(idle.values())
+            for member, state in (out.get("assignment_status") or {}).items():
+                if member in idle and state.get("status") == "running":
+                    state["idle_s"] = idle[member]
+        if row.get("settings_warnings"):
+            out["settings_warning"] = dict(row["settings_warnings"])
+        return out
 
     @staticmethod
     def _recap(row, helper):
@@ -1065,6 +1290,11 @@ class AgentTeam:
         for key in ("model", "effort"):
             values = {v[key] for v in rows.values()}
             out[key] = values.pop() if len(values) == 1 else "mixed"
+        # A window every assignment shares replaces the spawn-level one; differing windows stay an integer
+        # (the spawn-level value) and helper_settings lists each.
+        windows = {v["context_window"] for v in rows.values()}
+        if len(windows) == 1 and None not in windows:
+            out["context_window"] = windows.pop()
         return out
 
     def _workspace(self, args):
@@ -2155,6 +2385,12 @@ class AgentTeam:
             )
         job = (name, row["turn"])
         targets = set(row.get("turn_helpers") or row.get("helpers") or [name])
+        if not recover:
+            # A new turn of these targets starts without the previous turn's member progress or warnings.
+            for field in ("helper_progress", "settings_warnings"):
+                kept = {h: v for h, v in (row.pop(field, None) or {}).items() if h not in targets}
+                if kept:
+                    row[field] = kept
         recaps = {h: recap for h in targets if dots and not recover and (recap := self._recap(row, h))}
         if managed:
             row.pop("release_warning", None)
@@ -2209,12 +2445,29 @@ class AgentTeam:
             bindings=None,
             staging=None,
             helper_phase=None,
+            settings_warning=None,
         ):
             with self.lock:
                 current = self._load(self._path(name))
                 if helper_phase:
                     helper, stage, attempt = helper_phase
-                    current.setdefault("helper_progress", {})[helper] = {"phase": stage, "attempt": attempt}
+                    current.setdefault("helper_progress", {})[helper] = member_progress(stage, attempt)
+                if settings_warning:
+                    # Known mid-turn (the window the server applied, a reroute): shown before the turn ends.
+                    member, found = settings_warning
+                    warnings = current.setdefault("settings_warnings", {})
+                    # A later signal (effort, then window) adds to what an earlier one revealed.
+                    merged = {**warnings.get(member, {}), **found}
+                    mismatch = {
+                        **(warnings.get(member, {}).get("settings_mismatch") or {}),
+                        **(found.get("settings_mismatch") or {}),
+                    }
+                    if mismatch:
+                        merged["settings_mismatch"] = mismatch
+                    warnings[member] = merged
+                    if phase is None:
+                        self._save(current)
+                        return
                 if staging:
                     current["staging"] = staging
                 if inputs_ready:
@@ -2345,10 +2598,16 @@ class AgentTeam:
             # A single assignment still has an aggregate view. The backends raise for a
             # lone failure, so capture its evidence before publishing the batch receipt.
             members = row.get("turn_helpers") or row.get("helpers") or [name]
+            # The ledger records what these targets asked for (an assignment's own model and effort).
+            own = {(s["model"], s["effort"]) for s in (helper_settings(row, h) for h in members)}
+            pick = own.pop() if len(own) == 1 else (row["model"], row["effort"])
+            asked = {"model": pick[0], "effort": pick[1]}
             if status == "failed" and len(members) == 1 and members != [name] and not parts:
                 member = members[0]
                 settings = settings or {"route": row.get("route") or ("dot_worker" if dots else "codex_subagent")}
                 settings.setdefault("confirmed", {}).setdefault(member, {}).update(status=status, error_code=error_code)
+                if dots:
+                    settings.setdefault("requested", requested_settings(row, members))
                 parts = {member: text}
                 text = batch_text(parts, {member: error_code})
             if status == "completed" and row["turn"] == 1 and row.get("question_targets"):
@@ -2362,10 +2621,18 @@ class AgentTeam:
             if parts and row.get("helpers") != [name]:
                 outcome_failure = _batch_failure(row, row["turn"], parts, settings)
                 if outcome_failure:
-                    status = error_code = "partial_failure"
+                    status, error_code = outcome_failure["status"], outcome_failure["error_code"]
                     error = outcome_failure["error"]
             usage = usage or row.get("_observed_usage") or {}
             coordinator = dots and (settings or {}).get("route", row.get("route")) == ROUTE_COORDINATOR
+            if dots and not coordinator:
+                # Book what the server confirmed when every member agrees (a downgraded effort is grouped
+                # under the effort that ran), else what was asked.
+                ran = [c for c in ((settings or {}).get("confirmed") or {}).values() if isinstance(c, dict)]
+                for key in ("model", "effort"):
+                    values = {c.get(key) for c in ran}
+                    if len(values) == 1 and isinstance(value := next(iter(values)), str) and value:
+                        asked[key] = value
             diagnostics = turn_diagnostics(row, status, error_code, failure, retry_after, coordinator)
             if cancel_archive == "not_needed" and isinstance(admission_error, CancelledError):
                 diagnostics.update(remote_turn_created=False, remote_archive="not_needed")
@@ -2391,8 +2658,8 @@ class AgentTeam:
                     submission_id=submission,
                     profile=bundle.profile_name,
                     plane="room" if coordinator else "dot_worker" if dots else "subagent",
-                    model="dot" if coordinator else row["model"],
-                    effort=None if coordinator else row["effort"],
+                    model="dot" if coordinator else asked["model"],
+                    effort=None if coordinator else asked["effort"],
                     estimated_tokens=coordinator,
                     error_code=error_code,
                     status=status,
@@ -2425,15 +2692,25 @@ class AgentTeam:
                     parts = parts or {}
                     settings = settings or {"route": row.get("route") or ("dot_worker" if dots else "codex_subagent")}
                     helpers = row.get("turn_helpers") or row["helpers"]
+                    if dots:
+                        # What the targets asked for, even when no worker reported: their own spawn settings.
+                        settings.setdefault("requested", requested_settings(row, helpers))
                     for helper in helpers:
                         parts.setdefault(helper, text if len(helpers) == 1 else "")
+                        # A sibling stopped because another member could not start keeps batch_aborted.
+                        own = (row.get("_diagnostics", {}).get(helper) or {}).get("error_code")
                         settings.setdefault("confirmed", {}).setdefault(
-                            helper, {"status": status, "error_code": error_code}
+                            helper,
+                            {"status": status, "error_code": own if own == "batch_aborted" else error_code},
                         )
                 if settings and isinstance(settings.get("confirmed"), dict):
                     for helper, info in settings["confirmed"].items():
                         if helper in row["_diagnostics"] and isinstance(info, dict):
                             info["diagnostics"] = row["_diagnostics"][helper]
+                members_failed = outcome_failure
+                if not members_failed and status == "failed" and parts and row.get("helpers") != [name]:
+                    # A batch that failed as a whole still names each failed member.
+                    members_failed = _batch_failure(row, row["turn"], parts, settings)
                 if managed:
                     current.pop("managed_bytes", None)
                     for state in current["assignment_status"].values():
@@ -2486,9 +2763,9 @@ class AgentTeam:
                         **({"helpers": row["turn_helpers"]} if row.get("turn_helpers") else {}),
                         **({"parts": parts} if parts and row.get("helpers") != [name] else {}),
                         **{
-                            k: outcome_failure[k]
+                            k: members_failed[k]
                             for k in ("failed_members", "failed_count", "generation_id")
-                            if outcome_failure
+                            if members_failed
                         },
                         **({"environment_setup": setup} if setup is not None else {}),
                         **({"tailnet": tailnet} if tailnet is not None else {}),
@@ -2622,7 +2899,10 @@ class AgentTeam:
     def _turn_advice(row, t):
         data = result_diagnostics(t)
         pending = [int(n) for field in ("inflight", "pending_turns") for n in row.get(field, {}) if int(n) > t["turn"]]
-        if pending and (t["status"] == "cancelled" or data.get("next_call", {}).get("tool") == "agent_close"):
+        # With newer work queued, neither cleanup nor a repeat of this turn's message is the next step.
+        if pending and (
+            t["status"] == "cancelled" or data.get("next_call", {}).get("tool") in ("agent_close", "agent_send")
+        ):
             data.update(
                 retry_safe=False,
                 retryable=False,
@@ -2630,6 +2910,8 @@ class AgentTeam:
                 suggested_action="Wait for the pending follow-up.",
                 pending_turns=sorted(pending),
             )
+        elif t.get("parts") and not t.get("assignment") and row.get("helpers") != [row["name"]]:
+            data = _batch_advice(row, t, data)
         return data
 
     def _page(self, row, t, offset=0, limit=None, *, full_settings=None, verbose=False):
@@ -2733,6 +3015,12 @@ class AgentTeam:
                 for h in helpers
             }
             return next(iter(lines)) if len(lines) == 1 else "mixed (see assignments)"
+        targets = t.get("helpers") or ()
+        own = t.get("assignment") or (targets[0] if len(targets) == 1 else None)
+        if own and row.get("helper_settings") and not (isinstance(req, dict) and isinstance(req.get("effort"), str)):
+            # A turn that failed before any worker reported has no requested block: the assignment's own
+            # spawn settings are what it asked for, never the spawn-level (server default) values.
+            req = helper_settings(row, own)
         if isinstance(req, dict) and isinstance(req.get("model"), str) and isinstance(req.get("effort"), str):
             model, effort = req["model"], req["effort"]
         else:
@@ -2813,7 +3101,9 @@ class AgentTeam:
         if extract and dest == ".":
             dest = None
         if dest and not extract:
-            raise ValidationError("dest applies to extract_files.")
+            raise ValidationError(
+                "dest is a folder for extract_files=true or export_artifacts=true. For one file, use save_to=path."
+            )
         if not (save or extract):
             if args.get("overwrite"):
                 raise ValidationError("overwrite applies to save_to and extract_files.")
@@ -2875,8 +3165,12 @@ class AgentTeam:
             ]
             active.extend(n for n, targets in queued.items() if not helper or helper in targets)
             if roots is not None and active and not requested and not args.get("last_completed"):
+                first = not any(helper is None or self._includes(row, t, helper) for t in row["turns"])
                 raise ValidationError(
-                    spec_mod.error_text("newer_turn_pending"),
+                    f"The first turn of {helper or name!r} is still running; nothing has completed to save yet. "
+                    f"Call agent_wait(names=[{helper or name!r}]) until it completes, then repeat this call."
+                    if first
+                    else spec_mod.error_text("newer_turn_pending"),
                     code="newer_turn_pending",
                     details={"pending_turns": sorted(active), "generation_id": row["id"]},
                 )
@@ -2938,10 +3232,21 @@ class AgentTeam:
         partial_save = args.get("save_to") and t.get("error_code") in ("turn_timeout", "stream_lost")
         if failure := _failure_fields(t):
             if not args.get("allow_partial"):
-                raise ValidationError(failure["error"], code="partial_failure", details=failure)
+                raise ValidationError(failure["error"], code=failure["error_code"], details=failure)
             partial_save = True
-        if not t.get("text") or (t["status"] not in ("completed", "needs_input") and not partial_save):
-            raise ValidationError("No answer available to export. Use save_to for nonempty partial output.")
+            if args.get("save_to") and not _has_answer_text(t):
+                # Headings and failure labels only: refuse, and return the failure itself as the diagnostics.
+                raise ValidationError(
+                    f"No assignment of turn {t['turn']} produced answer text, so the draft would hold only "
+                    "headings and failure labels. Inspect failed_members (agent_result without save_to) and "
+                    "follow each member's next_call.",
+                    details=failure,
+                )
+        terminal = t["status"] in ("completed", "needs_input")
+        if not terminal and t.get("text") and args.get("save_to") and args.get("allow_partial"):
+            partial_save = True  # an explicit opt-in saves any nonempty draft
+        if not t.get("text") or (not terminal and not partial_save):
+            raise ValidationError(_no_export_reason(t, args))
         sliced = args.get("save_to") and ("limit" in args or args.get("offset", 0) > 0)
         offset = args.get("offset", 0) if sliced else 0
         page = self._page(
@@ -2965,20 +3270,38 @@ class AgentTeam:
             if sum(len(body) for body in answers.values()) > MAX_PARSE_CHARS:
                 raise ResultFileError("Combined answer exceeds the extraction limit.")
             parsed = []
+            skipped = 0
             for helper, body in answers.items():
                 info = confirmed.get(helper, {})
                 if _member_error(info):
                     if failure and args.get("allow_partial"):
+                        skipped += 1
                         continue
                     raise ResultFileError(
                         f"Assignment {helper!r} did not complete. Extract successful helpers by name."
                     )
-                for block in file_blocks(body):
+                try:
+                    blocks = file_blocks(body)
+                except ResultFileError as exc:
+                    raise ResultFileError(f"Assignment {helper!r}: {exc}") from exc
+                for block in blocks:
                     parsed.append((block.path, block.content))
                     spans.append({"name": helper, "start": block.start, "end": block.end})
+            if skipped and skipped == len(answers):
+                raise ResultFileError(
+                    f"Every assignment of turn {t['turn']} failed, so there is nothing to extract. Inspect "
+                    "failed_members (agent_result without extract_files) and follow each member's next_call."
+                )
             expected = args.get("expected_files")
             if expected is not None and sorted(expected) != sorted(path for path, _ in parsed):
-                raise ResultFileError("Extracted paths do not match expected_files. No files written.")
+                found = {path for path, _ in parsed}
+                missing = sorted(set(expected) - found)[:20]
+                extra = sorted(found - set(expected))[:20]
+                raise ResultFileError(
+                    f"Extracted paths do not match expected_files (missing: {missing}, extra: {extra}"
+                    + (", or a path listed twice" if not missing and not extra else "")
+                    + "). No files written."
+                )
         else:
             content = chunk if sliced else t["text"]
             spans.append({"name": t.get("assignment") or row["name"], "start": offset, "end": offset + len(content)})
@@ -3126,7 +3449,14 @@ class AgentTeam:
                 if ctx.cancel_event.is_set():
                     raise CancelledError
                 rows, incomplete = self._scan_rows()
-                disclosure = {"registry_incomplete": True} if incomplete else {}
+                disclosure = (
+                    {
+                        "registry_incomplete": True,
+                        "registry_note": f"{incomplete} unreadable worker record(s) skipped; kept for recovery.",
+                    }
+                    if incomplete
+                    else {}
+                )
                 rows.sort(key=lambda r: r["created_at"])
                 if action == "list":
                     queue = self._queue_from_rows(rows)
@@ -3168,6 +3498,8 @@ class AgentTeam:
                             "failed_members",
                             "failed_count",
                             "partial",
+                            "idle_s",
+                            "settings_warning",
                         )
                         out["agents"] = []
                         for row, view in zip(rows, roster, strict=True):
@@ -3324,6 +3656,8 @@ class AgentTeam:
                                 "failed_count",
                                 "partial",
                                 "note",
+                                "idle_s",
+                                "settings_warning",
                             )
                             if k in r
                         }
@@ -3337,6 +3671,15 @@ class AgentTeam:
                             agent["assignment_status"] = {
                                 h: v for h, v in agent["assignment_status"].items() if h in selected_helpers
                             }
+                            own = list(agent["assignment_status"].values())
+                            if len(own) == 1 and own[0].get("phase"):
+                                # A wait that selects one member shows its own phase; the batch's stays apart.
+                                agent["batch_phase"] = agent.get("phase")
+                                agent["phase"] = own[0]["phase"]
+                                if "idle_s" in own[0]:
+                                    agent["idle_s"] = own[0]["idle_s"]
+                                elif "idle_s" in agent:
+                                    del agent["idle_s"]
                     if ctx.cancel_event.is_set():
                         raise CancelledError
                     if watch:
@@ -3385,17 +3728,19 @@ class AgentTeam:
         return self._scan_rows(scheduling=scheduling)[0]
 
     def _scan_rows(self, *, scheduling=False):
+        """(rows, unreadable): rows this principal may see, and how many records could not be read. A legacy
+        record without an owner principal is no one's to list, so it is skipped like another principal's."""
         out = []
-        incomplete = False
+        unreadable = 0
         for p in self.root.glob("*.json"):
             try:
                 out.append(self._load(p, scheduling=scheduling))
             except BridgeError as exc:
                 if exc.code == "invalid_registry":
-                    incomplete = True
+                    unreadable += not exc.details.get("legacy")
                 elif exc.code != "not_owner":
                     raise
-        return out, incomplete
+        return out, unreadable
 
     def _batch_of(self, name):
         """The spawn name whose batch has an assignment called `name`, or None."""
@@ -3487,11 +3832,7 @@ class AgentTeam:
             **t,
             **timing,
             "route": settings.get("route") or t.get("route"),
-            **(
-                {"error_code": own["error_code"], "error": spec_mod.error_text(own["error_code"])}
-                if own.get("error_code")
-                else {}
-            ),
+            **({"error_code": own["error_code"], "error": _member_error_text(own)} if own.get("error_code") else {}),
             "status": status,
             **({"error_code": None, "error": None} if status in ("completed", "needs_input") else {}),
             "text": (t.get("parts") or {}).get(helper, t.get("text", "") if t.get("helpers") == [helper] else ""),
@@ -3511,6 +3852,40 @@ class AgentTeam:
                 code="unknown_id",
             )
         return BridgeError(f"Unknown worker {name!r}. Check agent_list.", code="unknown_id")
+
+    def _tomb_path(self, name):
+        return self.root / (hashlib.sha256(name.encode()).hexdigest() + ".closed")
+
+    def _bury(self, row, receipt):
+        """Remember a final close for this principal, so a later session's repeated close stays a no-op."""
+        transport, principal = self._custody()
+        mark = {
+            "generation_id": row["id"],
+            "closed_at": _utc_now_iso(),
+            "remote_archive": receipt.get("remote_archive"),
+            "owner_transport": transport,
+            "owner_principal": principal,
+        }
+        for name in dict.fromkeys([row["name"], *(row.get("helpers") or [])]):
+            try:
+                _atomic_write_json(self._tomb_path(name), {**mark, "name": name})
+            except OSError:
+                pass
+
+    def _tombstone(self, name):
+        """This principal's close record for `name`, or None (never closed, expired, or someone else's)."""
+        path = self._tomb_path(name)
+        try:
+            mark = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                mark["name"] == name
+                and (mark["owner_transport"], mark["owner_principal"]) == self._custody()
+                and time.time() - path.stat().st_mtime < CLOSED_NAME_TTL_S
+            ):
+                return mark
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return None
 
     def _not_owner(self, row):
         if self._absent(row):
@@ -3587,7 +3962,7 @@ class AgentTeam:
             {
                 "model": r["slug"],
                 **({"alias_of": r["alias_of"]} if r.get("alias_of") else {}),
-                "efforts": [e.lower() for e in supported_efforts(r)],
+                "efforts": worker_efforts(e.lower() for e in supported_efforts(r)),
                 "catalog_default_effort": r.get("default_reasoning_level"),
                 **({"context_window": r["context_window"]} if r.get("context_window") else {}),
                 **({"max_context_window": r["max_context_window"]} if r.get("max_context_window") else {}),
@@ -3638,6 +4013,8 @@ class AgentTeam:
                 ),
             },
             "models": models,
+            # Offered by the catalog (dot_models) but not run by a Dot worker; agent_spawn refuses them.
+            "worker_unsupported_efforts": dict(spec_mod.WORKER_UNSUPPORTED_EFFORTS),
             **({"alias_patterns": patterns} if patterns else {}),
             "models_source": "catalog" if models else "none (refresh=true fetches it)",
             "limits": {
@@ -3667,7 +4044,19 @@ class AgentTeam:
             "workspace_roots": [str(p) for p in roots],
             **({"http_workspace_access": "read" if self.http_workspace_root else "off"} if self.http else {}),
             **self.version_info(),
+            **self._skill_advisories(),
         }
+
+    def _skill_advisories(self):
+        """Installed host skill copies (this profile's Codex, ~/.agents, Claude Code) stamped with another tool
+        spec than this server's, as after `uv tool install --force` without a skill refresh."""
+        from .hosts import host_skill_advisories
+
+        try:
+            notes = host_skill_advisories(self.root.parent.parent, spec_hash())
+        except Exception:
+            return {}
+        return {"skill_advisories": notes} if notes else {}
 
     def advise_spawn(self, result):
         if not self._stale_notified:
@@ -3679,6 +4068,8 @@ class AgentTeam:
                         self._stale_notified = True
 
     def call(self, action, args, ctx):
+        if action == "spawn" and "name" not in args:
+            args = {**args, "name": batch_name(args)}
         if not ctx.http_client and getattr(self, "recovery_identity", None) and action not in ("adopt", "close"):
             from .stdio_recovery import recover
 
@@ -3749,11 +4140,19 @@ class AgentTeam:
                         refuse_missing_history(current, helper)
             # Rows written before backend=dots became the default carry no backend: they were Codex workers.
             backend = current.get("backend", "codex") if current else args.get("backend", spec_mod.DEFAULT_BACKEND)
+            if action == "spawn" and not replay:
+                # Backend rules first: the refusal names the real blocker, not a generic field rule.
+                refuse_backend_fields(args, backend)
             if args.get("files") is not None:
-                from .input_files import read_inputs
+                from .input_files import InputFileError, read_inputs
+                from .result_files import ResultFileError
 
                 items = args["files"]
-                roots = self._file_roots(args, ctx) if any(isinstance(item, str) for item in items) else ()
+                try:
+                    roots = self._file_roots(args, ctx) if any(isinstance(item, str) for item in items) else ()
+                except ResultFileError as exc:
+                    # The root is checked for an input here, never for a result file.
+                    raise InputFileError(f"Input files: {exc}") from exc
                 files = read_inputs(roots, items)
             fingerprint = self._request_hash(action, args, files, current) if key else None
             if replay:
@@ -3964,7 +4363,21 @@ class AgentTeam:
                     if receipt:
                         self._check_generation({"id": receipt["generation_id"]}, args)
                         return dict(receipt)
-                    return {"name": name, "status": "unknown", "remote_archive": "not_needed", **_routing({})}
+                    # A name this principal closed in an earlier session closes again as a no-op; a name that
+                    # never existed is refused like agent_send's unknown name.
+                    tomb = self._tombstone(name)
+                    if tomb is None:
+                        raise self._unknown(name)
+                    self._check_generation({"id": tomb["generation_id"]}, args)
+                    return {
+                        "name": name,
+                        "status": "closed",
+                        "already_closed": True,
+                        "closed_at": tomb["closed_at"],
+                        "generation_id": tomb["generation_id"],
+                        "remote_archive": tomb.get("remote_archive") or "confirmed",
+                        **_routing({}),
+                    }
                 raise self._unknown(name)
             # agent_close adopts a worker whose owner process is gone (a fresh server of the same client).
             absent_before = action in ("adopt", "close") and self._absent(row)
@@ -4313,6 +4726,7 @@ class AgentTeam:
         archive = "confirmed" if threads else "not_needed"
         container = tailnet = None
         missing_target = False
+        settled = {}
         try:
             bundle = self.clients()
             # Forks may exist even when the first turn failed, so release by key whenever workers were tried.
@@ -4322,8 +4736,12 @@ class AgentTeam:
                     self._worker_pool(bundle), row, verify_container_s=CONTAINER_STOP_WAIT_S if managed else 0.0
                 )
                 archive, container = (released["remote_archive"], released.get("container"))
+                settled = released
                 if archive == "not_needed" and row.get("released"):
-                    archive = row["released"]["remote_archive"]
+                    # An uncertain fork settled by lookup replaces the earlier unknown or pending state.
+                    earlier = row["released"]["remote_archive"]
+                    if not (released.get("settled_forks") and earlier in ("unknown", "pending")):
+                        archive = earlier
                     container = row["released"].get("container")
                 if managed and "unverified" in (container or ""):
                     pool = self._worker_pool(bundle)
@@ -4354,9 +4772,14 @@ class AgentTeam:
             raise
         # A later lookup of known bindings cannot settle a lost creation reply.
         previous = row.get("released") or {}
-        if previous.get("remote_archive") == "unknown" or row.get("cancel_archive") == "unknown":
+        if (previous.get("remote_archive") == "unknown" and not settled.get("settled_forks")) or row.get(
+            "cancel_archive"
+        ) == "unknown":
             archive = "unknown"
-        pending_archive = archive not in ("confirmed", "not_needed")
+        # An uncertain fork the ledger settled without archiving (ambiguous, or unknown without a source) is
+        # final: reported once, never retried.
+        fork_final = bool(settled.get("fork_final")) and archive == settled.get("remote_archive")
+        pending_archive = archive not in ("confirmed", "not_needed") and not fork_final
         pending_slot = False
         if (
             (row.get("environment") or {}).get("mode") == "managed"
@@ -4382,6 +4805,14 @@ class AgentTeam:
                 **(
                     {
                         "error_code": "cleanup_pending",
+                        "retry_after_s": int(FORK_SETTLE_S),
+                        "retry_advice": "A worker fork whose creation reply was lost is being looked up and "
+                        f"archived. Retry agent_close in {int(FORK_SETTLE_S)} seconds.",
+                        "next_call": {"tool": "agent_close", "arguments": {"name": name}},
+                    }
+                    if archive == "pending" and not pending_slot
+                    else {
+                        "error_code": "cleanup_pending",
                         "reconciliation_required": True,
                         "retry_advice": "Verify the remote fork and slot before retrying close.",
                     }
@@ -4392,6 +4823,11 @@ class AgentTeam:
                 ),
                 **_routing(row),
                 "remote_archive": archive,
+                **(
+                    {"fork_warning": FORK_AMBIGUOUS_ADVICE if archive == "ambiguous" else FORK_UNKNOWN_ADVICE}
+                    if fork_final
+                    else {}
+                ),
                 **({"container": container} if container else {}),
                 **({"tailnet": tailnet} if tailnet else {}),
             }
@@ -4399,7 +4835,11 @@ class AgentTeam:
                 current.update(
                     status="cleanup_pending",
                     phase="retry archive" if pending_archive else "retry container stop",
-                    released={"remote_archive": archive, "container": container},
+                    released={
+                        "remote_archive": archive,
+                        "container": container,
+                        **({"uncertain_forks": settled["uncertain_forks"]} if settled.get("uncertain_forks") else {}),
+                    },
                 )
                 if pending_archive:
                     keep = {
@@ -4443,6 +4883,7 @@ class AgentTeam:
                 self.batch_members.pop(name, None)
                 self.closed_names.update([name, *(row.get("helpers") or [])])
                 self.close_receipts[name] = receipt
+                self._bury(row, receipt)
             return dict(receipt)
 
     @staticmethod

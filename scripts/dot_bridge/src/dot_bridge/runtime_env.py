@@ -137,9 +137,8 @@ def make_httpx_client(
 def detect_codex_cli_version(*, codex_bin: str | None = None) -> str:
     """The Codex CLI version the bridge claims (UA, `/wham/models?client_version=`).
 
-    `DOT_BRIDGE_CODEX_CLI_VERSION` wins; otherwise the HIGHEST version among every
-    discovered codex binary (a packaged Desktop build is often newer than a PATH CLI, and
-    the catalog gates models by version). `codex_cli_version_info` says which binary.
+    `DOT_BRIDGE_CODEX_CLI_VERSION` wins; otherwise the version of the binary `resolve_codex` selects, the
+    same binary every caller runs. `codex_cli_version_info` says which binary.
     """
     if codex_bin:
         version = codex_binary_version(codex_bin)
@@ -157,25 +156,23 @@ def codex_cli_version_info() -> dict[str, Any]:
 
 
 def _detect_cli_version_info() -> dict[str, Any]:
-    candidates = [
-        {"path": c.path, "source": c.source, "version": codex_binary_version(c.path)} for c in codex_candidates()
-    ]
-    versioned = [c for c in candidates if c["version"]]
-    if not versioned:
+    selection = resolve_codex()
+    candidates = [{k: c[k] for k in ("path", "source", "version")} for c in selection.candidates]
+    common = {"candidates": candidates, "notes": list(selection.notes), "private": selection.private}
+    if not selection.version:
         return {
             "version": DEFAULT_CODEX_CLI_VERSION,
             "source": "default",
-            "path": None,
-            "binary_source": None,
-            "candidates": candidates,
+            "path": selection.path,
+            "binary_source": selection.source,
+            **common,
         }
-    best = max(versioned, key=lambda c: _version_key(c["version"]))
     return {
-        "version": best["version"],
+        "version": selection.version,
         "source": "detected",
-        "path": best["path"],
-        "binary_source": best["source"],
-        "candidates": candidates,
+        "path": selection.path,
+        "binary_source": selection.source,
+        **common,
     }
 
 
@@ -324,6 +321,7 @@ def version_advisories() -> list[str]:
             f"No codex binary answered --version; claiming the built-in CLI version {cli['version']}, which may be "
             "stale and hide newer models. Install codex, set DOT_BRIDGE_CODEX_BIN, or DOT_BRIDGE_CODEX_CLI_VERSION."
         )
+    out.extend(cli.get("notes") or ())
     desktop = codex_desktop_version_info()
     if desktop["source"] == "default":
         out.append(
@@ -425,20 +423,108 @@ def explicit_codex(path: str) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class CodexSelection:
+    """The one Codex CLI the bridge runs and reports. Every caller selects through `resolve_codex`."""
+
+    path: str | None
+    version: str | None
+    source: str | None
+    compatible: bool
+    reason: str  # explicit | newest | first | none
+    candidates: tuple[dict[str, Any], ...]
+    # The post-install copy, when one exists: {path, version, selected, stale}.
+    private: dict[str, Any] | None
+    notes: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "version": self.version,
+            "source": self.source,
+            "compatible": self.compatible,
+            "minimum": MIN_CODEX_CLI_VERSION,
+            "reason": self.reason,
+            "candidates": [dict(c) for c in self.candidates],
+            "private": dict(self.private) if self.private else None,
+            "notes": list(self.notes),
+        }
+
+
+def resolve_codex(
+    explicit: str | None = None,
+    *,
+    avoid_paths: set[Path] | None = None,
+    reject_batch_shims: bool = False,
+) -> CodexSelection:
+    """Select the Codex CLI to run, and say why.
+
+    An explicit choice (argument, DOT_BRIDGE_CODEX_BIN, DOT_RECORDER_CODEX) always wins. Otherwise the newest
+    version among the discovered binaries wins; equal versions keep the `codex_candidates` order. Without any
+    readable version the first candidate is kept for diagnostics and an upgrade prompt. A private post-install
+    copy that is not selected because it is older, or below MIN_CODEX_CLI_VERSION, is marked stale.
+    """
+    found = codex_candidates(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
+    rows = []
+    for c in found:
+        version = codex_binary_version(c.path)
+        rows.append({"path": c.path, "source": c.source, "version": version, "compatible": compatible_codex(version)})
+    chosen: dict[str, Any] | None = None
+    reason = "none"
+    if rows and rows[0]["source"] == "explicit":
+        chosen, reason = rows[0], "explicit"
+    elif rows:
+        versioned = [r for r in rows if r["version"]]
+        if versioned:
+            best = max(_version_key(r["version"]) for r in versioned)
+            chosen = next(r for r in versioned if _version_key(r["version"]) == best)
+            reason = "newest"
+        else:
+            chosen, reason = rows[0], "first"
+    private = next((r for r in rows if r["source"] == "private"), None)
+    notes: list[str] = []
+    private_row = None
+    if private is not None:
+        selected = chosen is private
+        older = bool(
+            chosen
+            and not selected
+            and chosen["version"]
+            and (not private["version"] or _version_key(private["version"]) < _version_key(chosen["version"]))
+        )
+        stale = not selected and (older or not private["compatible"])
+        private_row = {"path": private["path"], "version": private["version"], "selected": selected, "stale": stale}
+        if stale and chosen and chosen["compatible"]:
+            notes.append(
+                f"The private Codex CLI {private['path']} ({private['version'] or 'unknown version'}) is "
+                f"{'older than ' + chosen['path'] + ' (' + str(chosen['version']) + ')' if older else 'outdated'}, "
+                f"so the bridge runs {chosen['path']}. Run `dot_bridge post-install --yes` to remove the private copy."
+            )
+    if chosen is not None and reason != "explicit" and chosen["version"] and not chosen["compatible"]:
+        notes.append(
+            f"The newest Codex CLI found, {chosen['path']} ({chosen['version']}), is older "
+            f"than {MIN_CODEX_CLI_VERSION}. Run `dot_bridge post-install` to install a private copy."
+        )
+    return CodexSelection(
+        path=chosen["path"] if chosen else None,
+        version=chosen["version"] if chosen else None,
+        source=chosen["source"] if chosen else None,
+        compatible=bool(chosen and chosen["compatible"]),
+        reason=reason,
+        candidates=tuple(rows),
+        private=private_row,
+        notes=tuple(notes),
+    )
+
+
 def find_codex_binary(
     *,
     explicit: str | None = None,
     avoid_paths: set[Path] | None = None,
     reject_batch_shims: bool = False,
 ) -> str | None:
-    """Honor explicit selection, then prefer the first compatible CLI in discovery order."""
-    found = codex_candidates(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
-    if len(found) > 1 and found[0].source != "explicit":
-        for candidate in found:
-            if compatible_codex(codex_binary_version(candidate.path)):
-                return candidate.path
-    # Preserve the candidate for version diagnostics and an upgrade prompt.
-    return found[0].path if found else None
+    """The path `resolve_codex` selects: an explicit choice, else the newest discovered CLI."""
+    return resolve_codex(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims).path
 
 
 _PACKAGED_CODEX_RELATIVE = (
@@ -509,6 +595,10 @@ def locate_refresh_codex_all(
             code="refresh_unavailable",
         )
     found = codex_candidates(explicit, which=which, package_roots=package_roots, reject_batch_shims=False)
+    if found and found[0].source != "explicit" and which is None and package_roots is None:
+        # Try the binary the bridge runs and reports first, then the rest in discovery order.
+        selected = resolve_codex(explicit).path
+        found.sort(key=lambda c: not (selected and _same_path(Path(c.path), Path(selected))))
     if not found:
         raise AuthError(
             "No codex binary for token refresh: none configured, none on PATH, no OpenAI.Codex package. "

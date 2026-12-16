@@ -51,6 +51,8 @@ from .worker_plane import short_hash
 CLIENTS = ("desktop", "codex-cli", "mcp", "openai")
 DESKTOP_CLIENT_INFO = {"name": "codex_desktop", "title": "dot_bridge acceptance", "version": "0.0.0"}
 RPC_TIMEOUT_S = 60.0
+# The tools a live `mcp` acceptance check runs, in order (the README table is generated from this).
+MCP_LIVE_TOOLS = ("agent_spawn", "agent_wait", "agent_result", "agent_close")
 
 
 @dataclass
@@ -904,7 +906,7 @@ def _mcp(
 
         if not report.run(client, "initialize", initialize):
             return
-        wanted = ("agent_spawn", "agent_wait", "agent_result", "agent_close")
+        wanted = MCP_LIVE_TOOLS
 
         def tools() -> tuple[bool, str]:
             res = rpc.request("tools/list", {})

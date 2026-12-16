@@ -303,17 +303,17 @@ Validation rejects unknown keys. Each gateway requires a port.
 | key | accepted | meaning |
 | --- | --- | --- |
 | `mode` | `worker`, `room`, `subagent` | the route above |
-| `port` | integer 1024 to 65535, required | loopback port |
+| `port` | integer <!--fact:gateway.port_min-->1024<!--/fact--> to <!--fact:gateway.port_max-->65535<!--/fact-->, required | loopback port |
 | `fallback` | `none`, `room`; must differ from `mode` | plane used when the first one refuses; default `none`. `subagent` is refused: a fallback never spends Codex credits |
 | `allowCodexCredits` | `true`, `false` | the explicit opt-in for `mode: subagent`, passed to the gateway as `--allow-codex-credits`; default `false`. It also lets the gateway honour `x-dot-bridge-plane: subagent` and the Codex-credit `/mcp` tools |
-| `maxBodyMiB` | integer 1 to 256 | request body cap |
-| `rateLimitPerMinute` | integer 1 to 6000 | requests per minute |
+| `maxBodyMiB` | integer 1 to <!--fact:gateway.max_body_mib_max-->256<!--/fact--> | request body cap |
+| `rateLimitPerMinute` | integer 1 to <!--fact:gateway.rate_limit_max-->6000<!--/fact--> | requests per minute |
 | `defaultModel` | model slug: letters, digits, `.` `_` `:` `/` `-`, up to 128 characters | model for requests that name none |
 | `defaultEffort` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` | effort for requests that name none |
-| `defaultContextWindow` | integer of at least 32000 | override the advertised and default window. Otherwise each model uses its catalog maximum, falling back to 872000 |
+| `defaultContextWindow` | integer of at least <!--fact:agents.server_context_window_min-->32000<!--/fact--> | override the advertised and default window. Otherwise each model uses its catalog maximum, falling back to <!--fact:agents.context_window_fallback-->872000<!--/fact--> |
 | `workerStrategy` | one of `prewarm_orbit`, `fork`, `fork_full`, `direct_source`, `worker_tool_create`, or a list tried in order, with no repeats | Both fork strategies require empty history or one verified seed turn, even in an explicit list. |
-| `workerMax` | integer 1 to 64 | worker turns running at once |
-| `workerSpares` | integer 0 to 4 | warm spare workers |
+| `workerMax` | integer 1 to <!--fact:gateway.worker_max_max-->64<!--/fact--> | worker turns running at once |
+| `workerSpares` | integer 0 to <!--fact:gateway.worker_spares_max-->4<!--/fact--> | warm spare workers |
 | `workerSubagents` | `client`, `worker` | where Codex sub-agents run: in the client, or natively in the worker |
 | `workerEnvironment` | `none`, `managed` | For read-only PC access run `dot_bridge serve --worker-environment pc_readonly --worker-pc-root PATH` separately. |
 | `exposeCloudModels` | `true`, `false` | adds `<slug>-cloud` catalog entries |

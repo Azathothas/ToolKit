@@ -150,7 +150,8 @@ def test_mcp_http_error_excludes_response_body(full, name):
     for surface in (reply["content"], reply["structuredContent"]):
         assert "private-" not in json.dumps(surface)
     error = reply["structuredContent"]
-    assert error["code"] == error["error_code"] == "backend_error"
+    # A 400 is a permanent client error (issue 56): typed, not retryable, and still no response excerpt.
+    assert error["code"] == error["error_code"] == "validation_error" and error["retryable"] is False
     assert error["status_code"] == 400 and error["error"] in reply["content"][0]["text"]
 
 

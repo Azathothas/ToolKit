@@ -1220,6 +1220,13 @@ def cloudenv_command(
     if verb == "verify":
         report = verify(service.read(config_id), spec)
         report["publication_pending"] = _snapshot_pending(home).exists()
+        # A check like the others, with what to do (GitHub issue 54: ok was false with every check true).
+        report.setdefault("checks", {})["snapshot_published"] = not report["publication_pending"]
+        if report["publication_pending"]:
+            report["action"] = (
+                "A snapshot publication did not finish. Run `dot_bridge cloudenv update` to finish it; managed "
+                "spawns are refused until it does."
+            )
         report["ok"] = report["ok"] and not report["publication_pending"]
         if report["ok"]:
             report["resolves_to"] = resolve(asb, home, use_cache=False).public()
@@ -1419,6 +1426,7 @@ def _snapshot_lease(asb, config_id):
     row = dict(mode="draft", created=time.time(), state="starting", account=root.name, create_intent=False)
     with DotsBackendClient(asb.auth) as backend:
         manager = Environments(home, backend, asb)
+        failure = None
         with manager._operation(worker):
             try:
                 with draft_mutex(root):
@@ -1449,13 +1457,13 @@ def _snapshot_lease(asb, config_id):
                 except CloudEnvBusyError as exc:
                     exc.retry_after = slot.note_refused(exc.retry_after)
                     raise
+            except BaseException as exc:
+                failure = exc
+                raise
             finally:
-                if worker in manager.records():
-                    cleanup = _cleanup_context.get()
-                    if cleanup is None:
-                        manager._stop(worker, row)
-                    else:
-                        cleanup.run(manager._stop, worker, row)
+                # A cleanup failure never replaces the error that ended the lease (GitHub issue 54).
+                cleanup = _cleanup_context.get()
+                manager.settle(worker, row, failure, None if cleanup is None else cleanup.run)
 
 
 def build_snapshot(asb: Any, config_id: str, *, timeout_s: float = 1800.0, sleep=time.sleep, clock=time.monotonic):

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from dot_bridge import distribution, install_mcp, post_install
+from dot_bridge import distribution, install_mcp, post_install, runtime_env
 from dot_bridge.errors import ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -206,10 +206,12 @@ def test_bootstrap_preserves_unrelated_server(tmp_path):
 def test_codex_upgrade_requires_consent_and_verified_bytes(tmp_path, monkeypatch):
     target = tmp_path / "old-cli"
     target.write_bytes(b"previous")
-    monkeypatch.setattr(post_install, "find_codex_binary", lambda: str(target))
+    monkeypatch.setattr(
+        runtime_env, "codex_candidates", lambda *a, **kw: [runtime_env.CodexCandidate(str(target), "path")]
+    )
     monkeypatch.setattr(post_install, "private_codex", lambda: target)
     monkeypatch.setattr(
-        post_install, "codex_binary_version", lambda path: "0.1.0" if Path(path) == target else pytest.fail()
+        runtime_env, "codex_binary_version", lambda path: "0.1.0" if Path(path) == target else pytest.fail()
     )
     monkeypatch.setattr(sys, "stdin", io.StringIO("n\n"))
     with pytest.raises(ValidationError, match="declined"):

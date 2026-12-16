@@ -186,7 +186,39 @@ def claude_entry(home, tool_set, default_effort=None):
     return {"type": "stdio", "command": sys.executable, "args": ["-P", "-m", "dot_bridge", *args]}
 
 
-def install_claude(ctx, target, directory, scope, tool_set, uninstall, dry_run, *, default_effort=None):
+def _cli_version_key(folder):
+    return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", folder.name))
+
+
+def claude_desktop_cli(environ=None):
+    """The newest Claude Code CLI bundled with the Claude desktop app on Windows, or None:
+    %LOCALAPPDATA%/Claude*/<instance>/claude-code/<version>/<build>/claude.exe."""
+    env = bridge_env if environ is None else environ
+    local = (env.get("LOCALAPPDATA") or "").strip()
+    if os.name != "nt" or not local:
+        return None
+    bundled = [p for p in Path(local).glob("Claude*/*/claude-code/*/*/claude.exe") if p.is_file()]
+    return str(max(bundled, key=lambda p: _cli_version_key(p.parent.parent))) if bundled else None
+
+
+def find_claude_cli(explicit=None):
+    """{path, source} of the Claude Code CLI to run, or None. Order: --claude-cli, PATH, then the Claude desktop
+    app's bundled CLI. An explicit path that is not a file is an error, never a silent fallback."""
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not path.is_file():
+            raise ValidationError(f"--claude-cli {path} is not a file.")
+        return {"path": str(path.resolve()), "source": "option"}
+    found = shutil.which("claude")
+    if found:
+        return {"path": found, "source": "path"}
+    bundled = claude_desktop_cli()
+    return {"path": bundled, "source": "desktop"} if bundled else None
+
+
+def install_claude(
+    ctx, target, directory, scope, tool_set, uninstall, dry_run, *, default_effort=None, claude_cli=None
+):
     path = claude_path(target, directory, scope)
     home = ctx.codex_home
     entry = None if uninstall else claude_entry(home, tool_set, default_effort)
@@ -228,6 +260,19 @@ def install_claude(ctx, target, directory, scope, tool_set, uninstall, dry_run, 
             if args[:2] != ["--codex-home", str(home)]:
                 raise ValidationError("Claude entry belongs to a different Codex home.")
         out["changed"] = entry != current
+        # The dry run checks the same prerequisites as the real run.
+        cli = find_claude_cli(claude_cli) if target == "claude-code" else None
+        out["claude_cli"] = cli
+        if out["changed"] and scope == "local":
+            if not cli:
+                raise ValidationError(
+                    "Local scope requires the Claude CLI. Put `claude` on PATH or pass --claude-cli PATH."
+                )
+            if current and not uninstall:
+                raise ValidationError(
+                    f"A local {MCP_SERVER_NAME} entry already exists. Remove it with "
+                    f"`claude mcp remove --scope local {MCP_SERVER_NAME}`, then rerun."
+                )
         if dry_run or not out["changed"]:
             return out
         existed = path.is_file()
@@ -253,9 +298,8 @@ def install_claude(ctx, target, directory, scope, tool_set, uninstall, dry_run, 
                 "final_newline": raw.endswith(b"\n") if existed else True,
                 "pre_install_backup": backup.name if backup else None,
             }
-        cli = shutil.which("claude") if target == "claude-code" else None
         if cli and (not current or uninstall):
-            command = [cli, "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
+            command = [cli["path"], "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
             if not uninstall:
                 command.append(json.dumps(entry))
             env = bridge_env.copy()
@@ -266,8 +310,6 @@ def install_claude(ctx, target, directory, scope, tool_set, uninstall, dry_run, 
             except (OSError, subprocess.SubprocessError) as exc:
                 raise ValidationError("Claude MCP command failed. Check the selected scope and backup.") from exc
         else:
-            if scope == "local":
-                raise ValidationError("Local scope requires the Claude CLI. Remove the old entry before replacing it.")
             if entry:
                 doc.setdefault("mcpServers", {})[MCP_SERVER_NAME] = entry
             else:
@@ -400,6 +442,35 @@ def skill_advisories(hosts):
     return notes
 
 
+def host_skill_advisories(home, running, environ=None):
+    """One line per installed host copy of the dot-bridge skill whose tool-spec stamp differs from the running
+    server's (`running`), each naming its refresh command. Checks this profile's CODEX_HOME, ~/.agents and the
+    Claude Code folder (CLAUDE_CONFIG_DIR, else ~/.claude). A copy that is not installed is not reported."""
+    from .agent_spec import skill_stamp
+
+    env = bridge_env if environ is None else environ
+    claude = (env.get("CLAUDE_CONFIG_DIR") or "").strip() or None
+    copies = (
+        (Path(home), skill_repair("codex", home=home)),
+        (Path.home() / ".agents", "dot_bridge install-skill --target agents --force"),
+        (Path(claude).expanduser() if claude else Path.home() / ".claude", skill_repair("claude-code", claude)),
+    )
+    notes, seen = [], set()
+    for root, command in copies:
+        path = root / "skills" / "dot-bridge" / "SKILL.md"
+        try:
+            key = os.path.normcase(str(path.resolve()))
+            if key in seen or not path.is_file():
+                continue
+        except OSError:
+            continue
+        seen.add(key)
+        stamp = skill_stamp([path])
+        if stamp != running:
+            notes.append(f"Skill {path} has tool spec {stamp or 'unknown'}; this server runs {running}. Run: {command}")
+    return notes
+
+
 def _is_link(path):
     """A symlink or a Windows junction (Path.is_junction needs Python 3.12)."""
     try:
@@ -454,7 +525,13 @@ def install_skill(home, target, directory, dry_run, *, uninstall=False, detach_l
     rows = refresh(root, target, preview=dry_run, remove=uninstall, detach=detach_link, force=force, strict=True)
     primary = rows["skills/dot-bridge/SKILL.md"]
     info = skill_status(dest)
+    notices = [
+        f"{key} left unchanged ({row['problem']}). The skill was handled; add the guidance block by hand if wanted."
+        for key, row in rows.items()
+        if row.get("problem") and "/" not in key
+    ]
     return dict(
+        **({"notices": notices} if notices else {}),
         target=target,
         path=str(dest),
         action=primary["action"],

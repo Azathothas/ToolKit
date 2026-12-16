@@ -45,7 +45,7 @@ Use managed storage for audio and opaque binaries. No implicit media fallback to
 
 Inline files accept path and content or data_base64 with optional mimeType and detail.
 MCP image, audio and embedded resource blobs keep URIs inert. HTTP without roots accepts inline objects only.
-Allow 32 files, 8 MiB each, 32 MiB total and 256 KiB of inline UTF-8.
+Allow {fact:agents.input_files} files, {fact:agents.managed_file_mib} MiB each, {fact:agents.managed_total_mib} MiB total and {fact:agents.inline_kib} KiB of inline UTF-8.
 Request managed outputs by relative path. Export artifacts before close and restore via files.
 
 Progress tokens enable notifications. An exact successful single-line question only sets needs_input.
@@ -57,7 +57,7 @@ Local `workspace=off` still permits file transfers. Before `env_exec`, wait for 
 
 ## Getting the answer
 
-Use `agent_wait(include_text=false)` for status, `total_chars`, `total_bytes` and `first_line` (at most 160 characters). This consumes the inbox entry. Fetch the full answer with `agent_result(name="notes", save_to="notes.md")` before closing.
+Use `agent_wait(include_text=false)` for status, `total_chars`, `total_bytes` and `first_line` (at most {fact:agents.wait_preview_chars} characters). This consumes the inbox entry. Fetch the full answer with `agent_result(name="notes", save_to="notes.md")` before closing.
 
 By default `agent_wait` puts the answer first in both `text` and the content blocks. Use `agent_result` with `offset` for longer answers.
 
@@ -114,7 +114,7 @@ agent_list()
 | Lifetime | A single worker keeps its container until `agent_close` or another queued job needs the slot. Batch containers close after each assignment. Results remain readable until `agent_close`. |
 | Long tool loops | A loop that fills the window compacts mid-turn. The bridge sets the auto-compact limit to 75% of a configured `context_window`, reports `context` (`requests`, `context_tokens`, `compactions`, `context_reset`, cumulative tokens) on every answer, and after a mid-turn compaction starts the next turn with a client recap (first turn and latest turns, `recap_chars`). Still: repeat essential rules in follow-ups, and have the worker keep state in `/workspace/NOTES.md`. |
 | Tool output | Server-side: each tool output the worker sees is cut to about 4 KB, and many parallel calls come back as one summary. Ask for chunked reads and verifiable proof (a count or checksum), not "I read it all". |
-| Files in | `files=[...]`, written into `/workspace` (on the first turn the worker waits for `/workspace/.dot-bridge-inputs`). Check `staging` in `agent_list` for phase, elapsed seconds and timeout. Connection gets 120 seconds, then 30 seconds per step, up to 210 seconds total within the turn timeout. Do not send secrets. |
+| Files in | `files=[...]`, written into `/workspace` (on the first turn the worker waits for `/workspace/.dot-bridge-inputs`). Check `staging` in `agent_list` for phase, elapsed seconds and timeout. Connection gets {fact:agents.staging_connect_s} seconds, then {fact:agents.staging_step_s} seconds per step, up to {fact:agents.staging_total_s} seconds total within the turn timeout. Do not send secrets. |
 
 Add `tailnet=true` for an operator-managed join after turn 1. Invalid OAuth settings can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet ssh --help` on the operator PC.
 
@@ -125,7 +125,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. Invalid OAuth sett
 
 ## What a result proves
 
-- The first answer includes `settings`. Pass `verbose=true` to include them on later answers. The short form shows `confirmed`, `duration_ms` and `completed_at`. Example with verified effort and an accepted model: `gpt-6.3-astra/high ok window 828400`. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
+- The first answer includes `settings`. Pass `verbose=true` to include them on later answers. The short form shows `confirmed`, `duration_ms` and `completed_at`. Example with verified effort and an accepted model: `gpt-6.3-astra/high ok window {fact:agents.context_window_fallback_effective}`. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
 - `settings.confirmed` is what the server reported for model, effort and `context_window`. `context_window_mismatch` flags a difference.
 - Read `effort_evidence`. A switch gives `configuration_update`. The worker's initial effort gives `thread_default` without a switch. A previous confirmation can give `unchanged_since_confirmed`. Codex reports only `requested`. Treat `unverified` as unknown.
 - `fork_inherited_turns` is how many turns the worker's thread inherited from its source when it was forked (normally 1). It never changes.
@@ -146,7 +146,7 @@ Every failure has an `error_code` (refusals also carry `code`). A failed turn's 
 
 ## Permissions and privacy
 
-Allow `agent_list`, `agent_wait` and `agent_capabilities` as read tools. Review `agent_result` (can overwrite files), `agent_spawn`, `agent_send`, `agent_adopt` and `agent_close`.
+Allow {fact:tools.agent_read} as read tools. Review {fact:tools.agent_review}; `agent_result` can overwrite files.
 Claude Code names them `mcp__dot_bridge__agent_list` and so on. The installer leaves approval rules unchanged.
 
 Forked workers receive your prompts and any text you send. The Dot room fallback also keeps them in a persistent room that you cannot erase.

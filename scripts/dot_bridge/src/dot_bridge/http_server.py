@@ -81,11 +81,14 @@ from .errors import (
     CodexCreditsDisabledError,
     ProfileIsolationError,
     ThreadNotFoundError,
+    UpstreamClientError,
     UsageLimitExceededError,
     ValidationError,
+    WorkspaceOfflineError,
+    classify_upstream,
     redact_text,
 )
-from .mcp_stdio import McpDispatcher, _rpc_error, client_identity
+from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import MediaError
 from .model_aliases import alias_eligible, choices, profile_aliases, project_aliases, resolve_model
 from .profiles import ProfileContext, load_dot_pool
@@ -257,7 +260,12 @@ def _status_for(exc: BaseException) -> int:
     if isinstance(exc, CodexCreditsDisabledError):
         return 403
     if isinstance(exc, ValidationError):
-        return 404 if "Unknown project_id" in str(exc) else 400
+        return 404 if exc.code == "unknown_id" else 400
+    if isinstance(exc, UpstreamClientError):
+        # errors.classify_upstream: the backend's own client status (a local unknown Dot reads as 404).
+        return exc.status_code or 404
+    if isinstance(exc, WorkspaceOfflineError):
+        return 409
     if isinstance(exc, AuthError):
         return 401
     if isinstance(exc, ProfileIsolationError):
@@ -1275,6 +1283,7 @@ def create_http_server(
             self._send_json(status, {"error": err_obj}, hdrs or None)
 
         def _send_bridge_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
+            exc = classify_upstream(exc)
             self._pool_error = exc
             extra = dict(headers or {})
             retry_after = getattr(exc, "retry_after", None)
@@ -1306,6 +1315,15 @@ def create_http_server(
             elif status == 403:
                 self._send_error(
                     403, str(exc), err_type="permission_error", err_code=exc.code, extra_headers=extra, retryable=False
+                )
+            elif status in (409, 422):
+                self._send_error(
+                    status,
+                    str(exc),
+                    err_type="invalid_request_error",
+                    err_code=exc.code,
+                    extra_headers=extra,
+                    retryable=False,
                 )
             elif status == 404:
                 self._send_error(
@@ -2109,7 +2127,7 @@ def create_http_server(
                     else:
                         self._send_json(200, reply, headers)
                     self.wfile.flush()
-                    if "result" in reply and not reply["result"].get("isError"):
+                    if "result" in reply and delivers(reply["result"]):
                         delivered()
             except (OSError, UnicodeEncodeError):
                 self.close_connection = True

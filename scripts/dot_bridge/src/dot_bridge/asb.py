@@ -1461,14 +1461,42 @@ class AsbClient:
         on_response: Callable[[Any], None] | None,
         refreshed: bool,
     ) -> Iterator[dict[str, Any]]:
+        # Every end we cause raises LocalCancel: the circuit counts it neither as a fault nor as a success,
+        # and the guarded wrapper turns it into a quiet end of stream.
+        try:
+            yield from self._attach_loop(
+                client, own, payload, full_method, budget, cancel_event, on_connected, on_response, refreshed
+            )
+        except upstream.LocalCancel:
+            raise
+        except Exception:
+            # A turn that finishes (completed, interrupted, cancelled, detached) sets cancel_event and then
+            # closes its response from another thread; the blocked read then fails with a transport error
+            # (httpx.ReadError on Windows). That is our close, never an upstream fault.
+            if cancel_event is not None and cancel_event.is_set():
+                raise upstream.LocalCancel() from None
+            raise
+
+    def _attach_loop(
+        self,
+        client: httpx.Client,
+        own: httpx.Client | None,
+        payload: dict[str, Any],
+        full_method: str,
+        budget: RetryBudget,
+        cancel_event: threading.Event | None,
+        on_connected: Callable[[], None] | None,
+        on_response: Callable[[Any], None] | None,
+        refreshed: bool,
+    ) -> Iterator[dict[str, Any]]:
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                return
+                raise upstream.LocalCancel()
             budget.remaining()
             with request_deadline(budget.deadline):
                 headers, used_token = self._headers(accept="application/x-ndjson")
             if cancel_event is not None and cancel_event.is_set():
-                return
+                raise upstream.LocalCancel()
             with client.stream("POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()) as resp:
                 upstream.require_identity(resp)
                 check_status(self.auth, resp)
@@ -1492,13 +1520,16 @@ class AsbClient:
                         method=full_method,
                         status_code=resp.status_code,
                     )
+                # Headers in: the stream reached upstream. This settles a half-open probe at once; a stream
+                # may then run for minutes, far past the probe window.
+                upstream.stream_established()
                 if on_response is not None:
                     on_response(_StreamCloser(resp, own))
                 if on_connected is not None:
                     on_connected()
                 for line in upstream.ndjson_lines(resp):
                     if cancel_event is not None and cancel_event.is_set():
-                        return
+                        raise upstream.LocalCancel()
                     stripped = line.strip()
                     if not stripped:
                         continue
@@ -1681,15 +1712,20 @@ class AsbClient:
                 connected_ev.set()
                 ready_ev.set()
 
+            # As long as the caller waits for the connection (attach_ready below), the reader may queue
+            # behind an open Attach circuit; its thread does not carry the caller's deadline.
+            admit_by = time.monotonic() + startup_timeout(min(15.0, max(1.0, timeout)))
+
             def _reader() -> None:
                 try:
-                    for ev in self.attach(
-                        active_thread_id,
-                        timeout=timeout,
-                        cancel_event=cancel_ev,
-                        on_connected=_on_conn,
-                    ):
-                        event_queue.put(("event", ev))
+                    with upstream.stream_admission(admit_by):
+                        for ev in self.attach(
+                            active_thread_id,
+                            timeout=timeout,
+                            cancel_event=cancel_ev,
+                            on_connected=_on_conn,
+                        ):
+                            event_queue.put(("event", ev))
                     event_queue.put(("eof", None))
                 except Exception as exc:
                     if err_box is not None:
@@ -2746,69 +2782,78 @@ class AsbTurnDriver:
         self.started_at = self._clock()
         self._busy_tick = self.started_at
         before_dispatch = True
-        try:
-            if cancel_event is not None and cancel_event.is_set():
-                raise CancelledError
-            if self.deadline is not None and time.monotonic() >= self.deadline:
-                raise BridgeError("Worker turn deadline expired.", code="turn_timeout")
-            if resume:
-                self.asb.resume(self.thread_id)
-            ready, connected, errors = self._spawn_reader()
-            connect_timeout = startup_timeout(self.connect_timeout_s)
-            if self.deadline is not None:
-                connect_timeout = min(connect_timeout, max(0, self.deadline - time.monotonic()))
-            ready.wait(timeout=connect_timeout)
-            if errors:
-                raise errors[0]
-            if not connected.is_set():
-                raise AsbRpcError(
-                    "Timed out waiting for ThreadService/Attach before sending the message.",
-                    method=RPC_METHODS["ATTACH"],
+        # Every start runs inside its turn's budget, so a call behind a briefly open circuit queues
+        # (Circuit._wait_open) instead of failing the start at once. All waits behind open circuits
+        # together stay within one connect window; past it the start fails with upstream_unavailable.
+        startup = worker_startup.get()
+        budget_ends = [self.deadline, startup.deadline if startup else None, time.monotonic() + self.turn_timeout_s]
+        budget_end = min(end for end in budget_ends if end is not None)
+        admission_end = min(budget_end, time.monotonic() + self.connect_timeout_s)
+        with request_deadline(budget_end), upstream.stream_admission(admission_end):
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CancelledError
+                if self.deadline is not None and time.monotonic() >= self.deadline:
+                    raise BridgeError("Worker turn deadline expired.", code="turn_timeout")
+                if resume:
+                    self.asb.resume(self.thread_id)
+                connect_timeout = startup_timeout(self.connect_timeout_s)
+                if self.deadline is not None:
+                    connect_timeout = min(connect_timeout, max(0, self.deadline - time.monotonic()))
+                # The reader may queue behind an open Attach circuit for as long as this start waits for it.
+                ready, connected, errors = self._spawn_reader(connect_timeout)
+                ready.wait(timeout=connect_timeout)
+                if errors:
+                    raise errors[0]
+                if not connected.is_set():
+                    raise AsbRpcError(
+                        "Timed out waiting for ThreadService/Attach before sending the message.",
+                        method=RPC_METHODS["ATTACH"],
+                    )
+                self._drain_replay()
+                if self.deadline is not None and time.monotonic() >= self.deadline:
+                    raise BridgeError("Worker turn deadline expired.", code="turn_timeout")
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CancelledError
+                startup = worker_startup.get()
+                if startup:
+                    startup.remaining(self.connect_timeout_s)
+                    startup.turn_created = None  # The response can be lost after commit.
+                before_dispatch = False
+                added = self.asb.add_user_message(
+                    self.thread_id,
+                    text,
+                    model=model,
+                    effort=effort,
+                    service_tier=service_tier,
+                    developer_instructions=developer_instructions,
+                    output_schema=output_schema,
+                    config=config,
+                    environments=environments,
+                    summary=summary,
+                    mode=mode,
+                    turn_trigger=turn_trigger,
+                    turn_context=turn_context,
+                    approval_policy=approval_policy,
+                    allow_danger_sandbox=allow_danger_sandbox,
+                    deadline=min(self.deadline or float("inf"), time.monotonic() + self.turn_timeout_s),
+                    **({"sandbox_policy": sandbox_policy} if sandbox_policy is not None else {}),
                 )
-            self._drain_replay()
-            if self.deadline is not None and time.monotonic() >= self.deadline:
-                raise BridgeError("Worker turn deadline expired.", code="turn_timeout")
-            if cancel_event is not None and cancel_event.is_set():
-                raise CancelledError
-            startup = worker_startup.get()
-            if startup:
-                startup.remaining(self.connect_timeout_s)
-                startup.turn_created = None  # The response can be lost after commit.
-            before_dispatch = False
-            added = self.asb.add_user_message(
-                self.thread_id,
-                text,
-                model=model,
-                effort=effort,
-                service_tier=service_tier,
-                developer_instructions=developer_instructions,
-                output_schema=output_schema,
-                config=config,
-                environments=environments,
-                summary=summary,
-                mode=mode,
-                turn_trigger=turn_trigger,
-                turn_context=turn_context,
-                approval_policy=approval_policy,
-                allow_danger_sandbox=allow_danger_sandbox,
-                deadline=min(self.deadline or float("inf"), time.monotonic() + self.turn_timeout_s),
-                **({"sandbox_policy": sandbox_policy} if sandbox_policy is not None else {}),
-            )
-            self.turn_id = _scope_id("turn", added)
-            if startup:
-                startup.turn_created = True
-        except BaseException as exc:
-            if before_dispatch:
-                exc.before_dispatch = True
-            startup = worker_startup.get()
-            if startup and startup.turn_created is None and rejected_before_commit(exc):
-                startup.turn_created = False
-            self._reader_cancel.set()
-            self._close_streams()
-            with self._lock:
-                self._status = TURN_INTERRUPTED if isinstance(exc, CancelledError) else TURN_FAILED
-                self._terminal_consumed = True
-            raise
+                self.turn_id = _scope_id("turn", added)
+                if startup:
+                    startup.turn_created = True
+            except BaseException as exc:
+                if before_dispatch:
+                    exc.before_dispatch = True
+                startup = worker_startup.get()
+                if startup and startup.turn_created is None and rejected_before_commit(exc):
+                    startup.turn_created = False
+                self._reader_cancel.set()
+                self._close_streams()
+                with self._lock:
+                    self._status = TURN_INTERRUPTED if isinstance(exc, CancelledError) else TURN_FAILED
+                    self._terminal_consumed = True
+                raise
         admission = added.get("admissionOutcome")
         if admission is not None:
             outcome = ADMISSION_OUTCOMES.get(str(admission))
@@ -2931,12 +2976,19 @@ class AsbTurnDriver:
 
     # --- internals ---
 
-    def _spawn_reader(self) -> tuple[threading.Event, threading.Event, list[BaseException]]:
+    def _spawn_reader(
+        self, admit_s: float | None = None
+    ) -> tuple[threading.Event, threading.Event, list[BaseException]]:
+        """Start one Attach reader. It may queue up to `admit_s` behind an open Attach circuit: the
+        reader thread does not inherit the caller's deadline, so without this it would fail at once."""
         ready, connected = threading.Event(), threading.Event()
         errors: list[BaseException] = []
         cancel = self._reader_cancel
         self._reader_started_at = self._clock()
         attach_timeout = startup_timeout(self.attach_timeout_s)
+        admit_s = self.connect_timeout_s if admit_s is None else admit_s
+        ends = [time.monotonic() + admit_s, self.deadline, current_deadline(), upstream.current_admission()]
+        admit_by = min(end for end in ends if end is not None)
 
         def on_connected() -> None:
             connected.set()
@@ -2944,14 +2996,15 @@ class AsbTurnDriver:
 
         def reader() -> None:
             try:
-                for ev in self.asb.attach(
-                    self.thread_id,
-                    timeout=attach_timeout,
-                    cancel_event=cancel,
-                    on_connected=on_connected,
-                    on_response=self._track_response,
-                ):
-                    self._raw.put(("event", ev))
+                with upstream.stream_admission(admit_by):
+                    for ev in self.asb.attach(
+                        self.thread_id,
+                        timeout=attach_timeout,
+                        cancel_event=cancel,
+                        on_connected=on_connected,
+                        on_response=self._track_response,
+                    ):
+                        self._raw.put(("event", ev))
                 self._raw.put(("eof", None))
             except Exception as exc:
                 errors.append(exc)

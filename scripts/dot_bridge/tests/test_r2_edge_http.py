@@ -53,7 +53,8 @@ def test_mapped_agents(two_profiles_env):
             assert factory.call_args.args[0].codex_home == two_profiles_env["beta"]
             assert call("token1", "list")["agents"] == []
             assert call("token1", "result", name="job")["code"] == "unknown_id"
-            assert call("token1", "close", name="job")["remote_archive"] == "not_needed"
+            # Another principal's worker is unknown here: close refuses it like result does.
+            assert call("token1", "close", name="job")["code"] == "unknown_id"
             assert call("token2", "wait", names=["job"], timeout=2)["ready"]
             assert call("token2", "result", name="job")["status"] == "completed"
             assert call("token2", "close", name="job")["status"] == "closed"

@@ -7,6 +7,7 @@ import random
 import re
 import threading
 import time
+from concurrent.futures import CancelledError
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import wraps
@@ -188,6 +189,26 @@ def current_deadline() -> float | None:
     return _deadline.get()
 
 
+# How long a call may queue behind an open circuit (Circuit._wait_open), apart from its request deadline:
+# a turn start bounds its admission to its connect window, and a stream runs in its own reader thread,
+# which carries no caller deadline and whose transport budget (minutes) must not shrink to this.
+_admit: ContextVar[float | None] = ContextVar("circuit_admission", default=None)
+
+
+def current_admission() -> float | None:
+    return _admit.get()
+
+
+@contextmanager
+def stream_admission(deadline: float | None):
+    """Bound how long calls in this context may queue behind an open circuit."""
+    marker = _admit.set(deadline)
+    try:
+        yield
+    finally:
+        _admit.reset(marker)
+
+
 class RetryBudget:
     """A monotonic cutoff for the entire call, including retries and backoff."""
 
@@ -205,7 +226,12 @@ class RetryBudget:
             raise BridgeError("Request cancelled.", code="cancelled")
         left = self.deadline - time.monotonic()
         if left <= 0:
-            raise self.first or BackendError("Upstream request timed out.", status_code=504)
+            if self.first:
+                raise self.first
+            error = BackendError("Upstream request timed out.", status_code=504)
+            # Our own budget ran out before another attempt: no upstream answer was observed.
+            error.local_deadline = True
+            raise error
         # An in-flight synchronous request can only stop at its transport timeout.
         return min(left, 5.0 if cancel is not None else self.timeout)
 
@@ -251,6 +277,42 @@ def retry_operation():
             _operation.reset(marker)
 
 
+class LocalCancel(BridgeError):
+    """Our own cancellation (an interrupt, a close or a finished turn closing its stream) ended the call.
+
+    It says nothing about upstream: a circuit counts it neither as a fault nor as a success."""
+
+    def __init__(self, message: str = "Closed locally.") -> None:
+        super().__init__(message, code="cancelled")
+
+
+# Local outcomes: our cancel (LocalCancel, a RetryBudget cancel), our own deadline (a startup or turn budget),
+# and another circuit's refusal. None of them observed upstream.
+_LOCAL_CODES = frozenset({"cancelled", "turn_timeout", "upstream_unavailable"})
+
+
+def _ours(exc: BaseException) -> bool:
+    """True when the call ended for a reason we caused (a worker stop raises CancelledError)."""
+    return (
+        isinstance(exc, CancelledError)
+        or getattr(exc, "local_deadline", False) is True
+        or isinstance(exc, BridgeError)
+        and exc.code in _LOCAL_CODES
+    )
+
+
+# Seconds a circuit stays open after three consecutive faults, and the length of its half-open probe window.
+OPEN_S = 10.0
+
+_established: ContextVar = ContextVar("circuit_established", default=None)
+
+
+def stream_established() -> None:
+    """A stream got its response headers: that is the stream's observation of upstream (see Circuit.call)."""
+    if (settle := _established.get()) is not None:
+        settle()
+
+
 class Circuit:
     def __init__(self):
         self.lock = threading.Lock()
@@ -263,11 +325,20 @@ class Circuit:
         self.fault_seq = 0
 
     def _wait_open(self, left, kind):
-        """Queue behind an open circuit or a half-open probe while the caller's deadline allows it."""
-        deadline = _deadline.get()
+        """Queue behind an open circuit or a half-open probe while the caller's budget allows it.
+
+        The budget is the tighter of the request deadline and the admission bound (stream_admission)."""
+        ends = [d for d in (_deadline.get(), _admit.get()) if d is not None]
+        deadline = min(ends) if ends else None
         now = time.monotonic()
         if deadline is None or deadline - now <= left + 0.05:
-            error = BridgeError(f"{kind} upstream unavailable. Retry shortly.", code="upstream_unavailable")
+            # A local refusal: nothing was sent. retry_after says when the circuit admits calls again.
+            error = BridgeError(
+                f"The {kind} circuit is open after repeated upstream errors; nothing was sent. "
+                f"Retry in {math.ceil(left)} s.",
+                code="upstream_unavailable",
+                details={"circuit": kind, "local": True},
+            )
             error.retry_after = math.ceil(left)
             raise error
         # Short slices keep a cancelled caller from parking here; its next RPC budget check raises.
@@ -280,17 +351,33 @@ class Circuit:
                 self._wait_open(left, kind)
             if self.until:
                 self.generation += 1
-                self.until = time.monotonic() + 10  # bounded half-open probe
-            generation = self.generation
+                self.until = time.monotonic() + OPEN_S  # bounded half-open probe
             probe_until = self.until
             seq = self.fault_seq
-        fault = False
+            state = {"generation": self.generation}
+
+        def settle():
+            # A stream is healthy once its headers arrive; it may then stay open for minutes. Settle the
+            # probe now, so it neither holds the circuit half-open nor needs to end within the probe window.
+            with self.lock:
+                if self.generation != state["generation"]:
+                    return
+                previous, self.failures, self.until = self.until, 0, 0
+                if previous:
+                    self.generation += 1
+                    state["generation"] = self.generation  # a later real fault of this stream still counts
+                    self._persist(home, kind)
+                self.changed.notify_all()
+
+        local = fault = False
+        marker = _established.set(settle)
         try:
             with request_deadline(probe_until) if probe_until else nullcontext():
                 yield
         except Exception as exc:
             status = getattr(exc, "status_code", None)
-            fault = (
+            local = _ours(exc)
+            fault = not local and (
                 status in (408, 500, 502, 503, 504)
                 or isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
                 or isinstance(exc, BridgeError)
@@ -300,24 +387,40 @@ class Circuit:
             )
             raise
         finally:
+            try:
+                _established.reset(marker)
+            except ValueError:
+                pass  # A stream generator finalized from another context; the variable dies with it.
             with self.lock:
-                if self.generation == generation and not (fault and seq != self.fault_seq):
+                generation = state["generation"]
+                if local:
+                    # A call that ended for a reason of ours observed nothing: neither a fault nor a
+                    # success. Its unsettled half-open probe is released so the next call probes.
+                    if self.generation == generation and self.until:
+                        self.generation += 1
+                        self.until = 0
+                        self._persist(home, kind)
+                elif self.generation == generation and not (fault and seq != self.fault_seq):
                     previous = self.until
                     if fault:
                         self.fault_seq += 1
                     self.failures = self.failures + 1 if fault else 0
-                    self.until = time.monotonic() + 10 if self.failures >= 3 else 0
+                    self.until = time.monotonic() + OPEN_S if self.failures >= 3 else 0
                     if self.until or previous:
                         self.generation += 1
-                    if isinstance(home, Path) and (previous or self.until):
-                        try:
-                            atomic_write_text(
-                                home / ".dot_bridge" / f"circuit-{kind}.json",
-                                json.dumps(time.time() + 10 if self.until else 0),
-                            )
-                        except OSError:
-                            pass
+                    if previous or self.until:
+                        self._persist(home, kind)
                 self.changed.notify_all()
+
+    def _persist(self, home, kind):
+        if isinstance(home, Path):
+            try:
+                atomic_write_text(
+                    home / ".dot_bridge" / f"circuit-{kind}.json",
+                    json.dumps(time.time() + OPEN_S if self.until else 0),
+                )
+            except OSError:
+                pass
 
 
 def circuits(home):
@@ -356,8 +459,11 @@ def guarded(kind):
         @wraps(fn)
         def stream(self, *args, **kwargs):
             circuit = vars(self).setdefault("_circuit_" + kind, Circuit())
-            with circuit.call(getattr(self.auth, "codex_home", None), kind):
-                yield from fn(self, *args, **kwargs)
+            try:
+                with circuit.call(getattr(self.auth, "codex_home", None), kind):
+                    yield from fn(self, *args, **kwargs)
+            except LocalCancel:
+                return  # A stream we closed ends quietly, as a cancel seen between lines always did.
 
         return stream if kind == "attach" else call
 

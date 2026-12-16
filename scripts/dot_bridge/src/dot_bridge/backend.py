@@ -32,7 +32,7 @@ import httpx
 
 from . import upstream, wire
 from .auth import AccountPin, AuthManager
-from .errors import AuthError, BackendError, UsageLimitExceededError, ValidationError
+from .errors import AuthError, BackendError, UpstreamClientError, UsageLimitExceededError, ValidationError
 from .fileio import atomic_replace
 from .messages import normalize_message, visible_messages
 from .registry import process as bridge_env
@@ -136,6 +136,24 @@ def primary_dot_ref(primary: Any) -> tuple[str | None, str | None]:
     return found[0], found[1]
 
 
+def _plugin_row(plugin: dict[str, Any]) -> dict[str, Any]:
+    """One installed plugin in a compact, stable shape (the raw record carries the full app manifest)."""
+    release = plugin.get("release") if isinstance(plugin.get("release"), dict) else {}
+    skills = release.get("skills") if isinstance(release.get("skills"), list) else []
+    return {
+        "name": plugin.get("name"),
+        "display_name": release.get("display_name"),
+        "description": release.get("description"),
+        "version": release.get("version"),
+        "enabled": plugin.get("enabled"),
+        "status": plugin.get("status"),
+        "scope": plugin.get("scope"),
+        "installed_at": plugin.get("installed_at"),
+        "disabled_reason": plugin.get("disabled_reason"),
+        "skills": [s.get("name") if isinstance(s, dict) else s for s in skills][:50],
+    }
+
+
 def safe_path(path: str) -> str:
     """Replace id-like path segments so errors never carry room, Dot or thread ids."""
     return "/".join("{id}" if _ID_SEGMENT_RE.match(seg) else seg for seg in path.split("/"))
@@ -179,6 +197,32 @@ def _server_detail_code(body: Any) -> str | None:
         if isinstance(cand, str) and _CODE_RE.match(cand):
             return cand
     return None
+
+
+def server_detail(body: Any) -> str | None:
+    """The field-level reason of a 400, 409 or 422 in a few words ("payload.automation_id: field required"),
+    from a FastAPI-style `detail` list, a string `detail` or `error.message`. Bounded; redacted by BackendError."""
+    if not isinstance(body, dict):
+        return None
+    detail = body.get("detail")
+    if isinstance(detail, list):
+        parts = []
+        for item in detail[:3]:
+            if isinstance(item, dict) and isinstance(item.get("msg"), str):
+                loc = item.get("loc") if isinstance(item.get("loc"), list) else []
+                where = ".".join(str(x) for x in loc if str(x) != "body")
+                parts.append(f"{where}: {item['msg']}" if where else item["msg"])
+        text = "; ".join(parts)
+    elif isinstance(detail, str):
+        text = detail
+    elif isinstance(detail, dict) and isinstance(detail.get("message"), str):
+        text = detail["message"]
+    elif isinstance(body.get("error"), dict) and isinstance(body["error"].get("message"), str):
+        text = body["error"]["message"]
+    else:
+        text = ""
+    text = " ".join(text.split())[:240]
+    return text or None
 
 
 def room_error_from_response(status: int, body: Any, *, retry_after: float | None = None) -> RoomError:
@@ -659,9 +703,11 @@ class DotsBackendClient:
             if resp.status_code >= 400:
                 if room_call:
                     raise room_error_from_response(resp.status_code, _json_or_none(resp))
+                detail = server_detail(_json_or_none(resp)) if resp.status_code in (400, 409, 422) else None
                 raise BackendError(
                     f"{method} {shown} returned HTTP {resp.status_code}.",
                     status_code=resp.status_code,
+                    details={"server_detail": detail} if detail else None,
                 )
 
             if response_headers is not None:
@@ -757,8 +803,14 @@ class DotsBackendClient:
                 matches = dots[:1]
 
         if not matches:
-            known = [d.get("display_name") for d in dots]
-            raise BackendError(f"No Dot matching {name_or_id!r}. Known Dots: {known}")
+            known = ", ".join(repr(d.get("display_name")) for d in dots) or "none"
+            # Refused locally from the Dot list (unknown_id, not retryable), never a generic backend error.
+            raise UpstreamClientError(
+                f"No Dot matching dot={name_or_id!r}. Known Dots: {known}. Check dot_list.",
+                code="unknown_id",
+                status_code=None,
+                details={"arguments": ["dot"]},
+            )
 
         dot = matches[0]
         dot_id = str(dot["id"])
@@ -1489,13 +1541,17 @@ class DotsBackendClient:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         env_q = urllib.parse.quote(environment_id, safe="")
-        res = self.request_json("POST", f"/tbo/{dot_id}/computers/{env_q}/{action}", json_body=body or {})
+        res = self.request_json(
+            "POST",
+            BACKEND_PATHS["dot_computer_action"].format(dot=dot_id, environment=env_q, action=action),
+            json_body=body or {},
+        )
         return {"dot": dot.get("display_name"), "environment_id": environment_id, "action": action, "result": res}
 
     def environment_status(self, *, dot_name: str | None = None) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        res = self.request_json("GET", f"/tbo/{dot_id}/environment/status")
+        res = self.request_json("GET", BACKEND_PATHS["dot_environment_status"].format(dot=dot_id))
         return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
 
     def environment_action(
@@ -1510,7 +1566,9 @@ class DotsBackendClient:
             raise ValidationError(f"Unsupported environment action {action!r}; expected one of {allowed}.")
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        res = self.request_json("POST", f"/tbo/{dot_id}/environment/{action}", json_body=body or {})
+        res = self.request_json(
+            "POST", BACKEND_PATHS["dot_environment_action"].format(dot=dot_id, action=action), json_body=body or {}
+        )
         return {"dot": dot.get("display_name"), "action": action, "result": res}
 
     def runtime_action(
@@ -1525,7 +1583,9 @@ class DotsBackendClient:
             raise ValidationError(f"Unsupported runtime action {action!r}; expected one of {allowed}.")
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        res = self.request_json("POST", f"/tbo/{dot_id}/runtime/{action}", json_body=body or {})
+        res = self.request_json(
+            "POST", BACKEND_PATHS["dot_runtime_action"].format(dot=dot_id, action=action), json_body=body or {}
+        )
         return {"dot": dot.get("display_name"), "action": action, "result": res}
 
     def list_automations(
@@ -1539,7 +1599,7 @@ class DotsBackendClient:
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         res = self.request_json(
             "GET",
-            f"/tbo/{dot_id}/automations",
+            BACKEND_PATHS["dot_automations"].format(dot=dot_id),
             params={"limit": max(1, min(limit, 100)), "cursor": cursor},
         )
         return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
@@ -1558,13 +1618,15 @@ class DotsBackendClient:
             raise ValidationError("payload must be a JSON object.")
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        res = self.request_json("POST", f"/tbo/{dot_id}/automations/{action}", json_body=payload)
+        res = self.request_json(
+            "POST", BACKEND_PATHS["dot_automation_action"].format(dot=dot_id, action=action), json_body=payload
+        )
         return {"dot": dot.get("display_name"), "action": action, "result": res}
 
     def list_activity_topics(self, *, dot_name: str | None = None) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        res = self.request_json("GET", f"/tbo/{dot_id}/activity/topics")
+        res = self.request_json("GET", BACKEND_PATHS["dot_activity_topics"].format(dot=dot_id))
         return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
 
     def list_activity_items(self, topic_id: str, *, dot_name: str | None = None) -> dict[str, Any]:
@@ -1573,14 +1635,28 @@ class DotsBackendClient:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         topic_q = urllib.parse.quote(topic_id, safe="")
-        res = self.request_json("GET", f"/tbo/{dot_id}/activity/topics/{topic_q}/items")
+        res = self.request_json("GET", BACKEND_PATHS["dot_activity_items"].format(dot=dot_id, topic=topic_q))
         return {"dot": dot.get("display_name"), "topic_id": topic_id, **res}
 
-    def list_plugins(self, *, dot_name: str | None = None) -> dict[str, Any]:
-        dot, _ = self.resolve_dot(dot_name)
-        dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        res = self.request_json("GET", f"/tbo/{dot_id}/plugins/installed")
-        return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
+    def list_plugins(self, *, dot_name: str | None = None, limit: int = 100) -> dict[str, Any]:
+        """Plugins installed for the account, which every Dot of the account uses. The plugin service is
+        account-wide: there is no per-Dot route (GitHub issue 55). `dot`, when given, must name a Dot."""
+        if dot_name:
+            self.resolve_dot(dot_name)
+        plugins: list[dict[str, Any]] = []
+        token: str | None = None
+        seen: set[str] = set()
+        while True:
+            res = self.request_json(
+                "GET", BACKEND_PATHS["installed_plugins"], params={"limit": max(1, min(limit, 100)), "pageToken": token}
+            )
+            page = res.get("plugins") if isinstance(res, dict) else None
+            plugins.extend(_plugin_row(p) for p in page or () if isinstance(p, dict))
+            token = (res.get("pagination") or {}).get("next_page_token") if isinstance(res, dict) else None
+            if not page or not isinstance(token, str) or not token or token in seen or len(plugins) >= 1000:
+                break
+            seen.add(token)
+        return {"scope": "account", "count": len(plugins), "plugins": plugins}
 
     def get_usage(self) -> dict[str, Any]:
         return self.request_json("GET", BACKEND_PATHS["usage"])

@@ -105,7 +105,8 @@ def test_lost_mutation_reply_never_replayed(workers, stage):
     assert page["remote_thread_created" if stage == "fork" else "remote_turn_created"] is None
     assert ledger.read_records()[0]["retryable"] is False
     close = tool(d, "close", name="lost")["structuredContent"]
-    assert close["remote_archive"] == ("unknown" if stage == "fork" else "confirmed")
+    # A lost Fork reply is settled by lookup: the first close says pending, never confirmed.
+    assert close["remote_archive"] == ("pending" if stage == "fork" else "confirmed")
 
 
 def test_refusal_before_dispatch_and_legacy_summary(workers):

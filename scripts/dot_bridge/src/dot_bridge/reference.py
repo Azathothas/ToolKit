@@ -503,7 +503,9 @@ cmake, node and uv as booleans.
 Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.
 Ordinary text never triggers a control action. Workspace execution requires a dynamic tool call.
 
-Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait.
+Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
+it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
+Records from 0.1.0 that carry no owner principal are skipped silently, like another principal's records.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.
 
@@ -527,3 +529,60 @@ Restore via files on a fresh spawn. Session memory holds 256 items or 128 MiB fo
 Compact listings show lifecycle, activity and a five-second release_warning. Released workers reject sends with
 worker_lost.
 """
+
+# The README "Full set groups" table. docs --check fails when a full-set tool is missing here or a name is unknown.
+TOOL_GROUPS = (
+    (
+        "Messaging",
+        ("dot_list", "dot_send", "dot_read", "dot_react", "dot_mark_read", "dot_upload_file", "dot_download_file"),
+    ),
+    ("Elicitations", ("dot_elicitation_get", "dot_elicitation_respond")),
+    (
+        "Orchestration",
+        (
+            "dot_threads",
+            "dot_start_thread",
+            "dot_computers",
+            "dot_computer_action",
+            "dot_environment_status",
+            "dot_environment_action",
+            "dot_runtime_action",
+            "dot_automations",
+            "dot_automation_action",
+            "dot_activity",
+            "dot_plugins",
+            "dot_usage",
+            "dot_models",
+            "dot_quota",
+            "dot_analytics",
+        ),
+    ),
+    (
+        "Projects",
+        (
+            "dot_project_run",
+            "dot_project_fanout",
+            "dot_project_list",
+            "dot_project_status",
+            "dot_project_reset",
+            "dot_project_archive",
+        ),
+    ),
+    (
+        "Delegation",
+        ("dot_delegate", "dot_delegate_status", "dot_delegate_wait_any", "dot_delegate_cancel", "dot_delegate_list"),
+    ),
+    ("Supervision (rooted stdio only)", ("dot_supervise",)),
+    ("Local executor", ("dot_exec_agents", "dot_exec_activity", "dot_exec_command_output", "dot_exec_kill")),
+    ("Environments", ("env_start", "env_status", "env_exec", "env_read", "env_write", "env_stop")),
+)
+
+# Hand-written lines may repeat a fact's value only when the line states another fact with that value. Each
+# entry is (fact, phrase on the line). Keep the reason next to it.
+FACT_EXEMPT = (
+    ("codex.minimum", "bundled Codex"),  # the Codex version a tested Desktop build bundles
+    ("codex.minimum", "treats streamed"),  # observed behavior of one Codex release
+    ("codex.minimum", "tested Codex"),  # the Codex release a gateway test used
+    # A sample `confirmed` line in a code span, where an inline fact marker would show as text.
+    ("agents.context_window_fallback_effective", "ok window"),
+)

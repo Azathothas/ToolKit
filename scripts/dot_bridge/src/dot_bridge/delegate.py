@@ -39,7 +39,15 @@ from .arguments import check_dot_tier, check_model
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient
 from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_label
 from .credits import require_codex_credits
-from .errors import FORBIDDEN_MESSAGES, BridgeError, DelegationError, ValidationError, redact_text
+from .errors import (
+    FORBIDDEN_MESSAGES,
+    BridgeError,
+    DelegationError,
+    UpstreamClientError,
+    ValidationError,
+    classify_upstream,
+    redact_text,
+)
 from .registry import process as bridge_env
 from .room_protocol import RoomUploads, correction_candidate, verify_correction
 from .upstream import request_deadline
@@ -90,7 +98,7 @@ PUBLIC_ERROR_TEXT: dict[str, str] = {
     "invalid_tool_call": "Invalid client tool request.",
     "internal_error": "The delegation failed unexpectedly. Retry, and check the bridge log if it repeats.",
 }
-_SAFE_MESSAGE_ERRORS = ("validation_error", "delegation_error")
+_SAFE_MESSAGE_ERRORS = ("validation_error", "delegation_error", "unknown_id")
 ROOM_RESULT_TEXT: dict[str, str] = {
     "room_turn_failed": "The Dot turn failed. Check the Dot room.",
     "room_turn_interrupted": "The Dot turn was interrupted before it finished.",
@@ -118,6 +126,11 @@ def default_room_timing() -> TurnTiming:
 
 def public_error(exc: BaseException) -> tuple[str, str]:
     """Return (code, text) that is safe to store and return. Detail goes to the debug log only."""
+    if isinstance(exc, BridgeError):
+        # The shared status classifier: a 4xx becomes a typed, bridge-written refusal (errors.classify_upstream).
+        exc = classify_upstream(exc)
+        if isinstance(exc, UpstreamClientError):
+            return exc.code, str(exc)
     code = getattr(exc, "code", None)
     code = code if isinstance(code, str) and code else "internal_error"
     log.debug("dot_bridge: delegation error %s: %s", code, _RPC_PATH_RE.sub("<rpc>", redact_text(str(exc))))
@@ -1486,7 +1499,9 @@ class DelegationManager:
         with self._lock:
             rec = self._records.get(delegation_id)
             if rec is None:
-                raise DelegationError(f"Unknown delegation id: {delegation_id!r}.")
+                raise DelegationError(
+                    f"Unknown delegation id: {delegation_id!r}. Check dot_delegate_list.", code="unknown_id"
+                )
             rec.cancel_event.set()
             active_thread_id = rec.thread_id
             is_subagent_running = rec.mode == "subagent" and rec.status == "running"

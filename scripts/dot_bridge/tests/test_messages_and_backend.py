@@ -210,8 +210,8 @@ def test_backend_full_messaging_files_elicitations_and_orchestration(tmp_path: P
             return httpx.Response(200, json={"items": [{"id": "top-1"}]})
         if path == "/backend-api/tbo/dot-1/activity/topics/top-1/items":
             return httpx.Response(200, json={"items": [{"id": "act-1"}]})
-        if path == "/backend-api/tbo/dot-1/plugins/installed":
-            return httpx.Response(200, json={"items": [{"id": "plug-1"}]})
+        if path == "/backend-api/ps/plugins/installed":
+            return httpx.Response(200, json={"plugins": [{"name": "plug-1"}], "pagination": {"next_page_token": None}})
         if path == "/backend-api/wham/usage":
             return httpx.Response(200, json={"plan_type": "plus", "rate_limit": {"allowed": True}})
         return httpx.Response(404, text=f"unhandled {path}")
@@ -264,7 +264,7 @@ def test_backend_full_messaging_files_elicitations_and_orchestration(tmp_path: P
     assert backend.automation_action("set_status", {"id": "auto-1", "enabled": False})["result"]["updated"] is True
     assert backend.list_activity_topics()["items"][0]["id"] == "top-1"
     assert backend.list_activity_items("top-1")["items"][0]["id"] == "act-1"
-    assert backend.list_plugins()["items"][0]["id"] == "plug-1"
+    assert backend.list_plugins()["plugins"][0]["name"] == "plug-1"
     assert backend.get_usage()["plan_type"] == "plus"
 
     # Invalid action raises typed ValidationError.

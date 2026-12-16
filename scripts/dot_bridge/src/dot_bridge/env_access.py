@@ -741,6 +741,11 @@ def lifecycle(started, state, mode, activity=None):
     }
 
 
+# A draft create call times out after 120 s. A lease with no receipt is judged only after this long, so a
+# late create cannot land after the lease was released (GitHub issue 54).
+DRAFT_SETTLE_S = 180.0
+
+
 class Environments:
     """Direct EnvironmentService leases. Never acquire a worker or submit a model turn."""
 
@@ -814,6 +819,7 @@ class Environments:
         if row["mode"] == "draft":
             service = ConfigService(self.asb)
             row["create_intent"] = True
+            row["create_at"] = time.time()
             save()
             res = service._call(
                 "CREATE_ONBOARDING",
@@ -956,7 +962,7 @@ class Environments:
         pool = WorkerPool(self.home, self.backend, self.asb, diagnostics_only=True, spares=0, fork_seed="off")
         try:
             with self._operation(worker):
-                done = False
+                failure = None
                 try:
                     with draft_mutex(root) if draft else nullcontext():
                         slot = self._launch(pool, worker, row, root, cancel)
@@ -972,18 +978,40 @@ class Environments:
                     slot.note_provisioned(row["created"])
                     row["state"] = "running"
                     self._store(worker, row)
-                    done = True
                     return {
                         **status,
                         "worker": worker,
                         "configuration": row.get("configuration", {"source": "owned:draft", "fallback": False}),
                         "lifecycle": lifecycle(row["created"], "running", row["mode"]),
                     }
-                finally:
-                    if not done and worker in self.records():
-                        self._stop(worker, row)
+                except BaseException as exc:
+                    failure = exc
+                    # The start's own error wins; a failed cleanup is attached to it (details.cleanup).
+                    self.settle(worker, row, failure)
+                    raise
         finally:
             pool.close()
+
+    def settle(self, worker, row, failure=None, run=None):
+        """Stop a lease that an operation created, once it ends. A cleanup failure never replaces the
+        operation's own error: it is attached to that error as details.cleanup, and the lease stays in
+        cleanup_pending for env gc. Without an operation error the cleanup failure is raised."""
+        if worker not in self.records():
+            return None
+        try:
+            return self._stop(worker, row) if run is None else run(self._stop, worker, row)
+        except BridgeError as exc:
+            if failure is None:
+                raise
+            if isinstance(failure, BridgeError):
+                failure.details = {
+                    **failure.details,
+                    "cleanup": {"worker": worker, "state": "cleanup_pending", "error_code": exc.code},
+                }
+            elif isinstance(failure, Exception):
+                # An untyped failure (a timeout) leaves the outcome unknown: the typed cleanup error says so.
+                raise exc from failure
+            return None
 
     def _discard(self, worker, row):
         from .cloud_worker_env import ConfigService, _field
@@ -1051,6 +1079,24 @@ class Environments:
         self._store(worker, row)
         service._call("DISCARD_ONBOARDING", {**request, "expected_revision": revision})
 
+    def _draft_never_created(self, row):
+        """True only when a draft lease has no receipt at all and its configuration, read now, holds no
+        draft: the create call never produced one. Any doubt (a draft present, a read failure) is False."""
+        if row["mode"] != "draft" or any(row.get(k) for k in ("draft_id", "environment_id")):
+            return False
+        if time.time() - float(row.get("create_at") or row["created"]) < DRAFT_SETTLE_S:
+            return False  # A create call that timed out may still be applied: wait until it cannot be.
+        config_id = row.get("environment_config_id")
+        if not isinstance(config_id, str) or not config_id:
+            return True  # The lease never got a configuration, so no create call was made.
+        from .cloud_worker_env import ConfigService, _field
+
+        try:
+            cfg = ConfigService(self.asb).read(config_id)
+        except (BridgeError, OSError):
+            return False
+        return isinstance(cfg, dict) and cfg.get("id") == config_id and not _field(cfg, "draft")
+
     def _stop(self, worker, row):
         from .errors import ThreadNotFoundError
 
@@ -1061,12 +1107,21 @@ class Environments:
             if slot.released(worker, worker):
                 self._store(worker, None)
                 return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
-            held = slot.holder()
-            if not held or held.get("session") != worker or held.get("worker") != worker:
-                raise BridgeError("Lease owner unverified.", code="cleanup_pending")
             provisioned = row.get("create_intent", True) or any(
                 row.get(k) for k in ("draft_id", "thread_id", "environment_id")
             )
+            if provisioned and not row.get("closed") and self._draft_never_created(row):
+                # CREATE_ONBOARDING returned no receipt and the configuration holds no draft: nothing was
+                # created, so there is nothing to discard or wait for (GitHub issue 54).
+                row["create_intent"] = provisioned = False
+                self._store(worker, row)
+            held = slot.holder()
+            if not held or held.get("session") != worker or held.get("worker") != worker:
+                if not provisioned:
+                    # Nothing was created and the reservation is not ours (any more): only the row is left.
+                    self._store(worker, None)
+                    return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
+                raise BridgeError("Lease owner unverified.", code="cleanup_pending")
             if provisioned and not row.get("closed"):
                 if row["mode"] == "draft":
                     self._discard(worker, row)

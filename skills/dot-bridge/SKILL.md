@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=2d697daab2ba47ba5c2b875ddcde454a2a68b18f6412c702e55a48fb45fe3a38 -->
+<!-- bridge-sha256: PinnedSha256=4dbf3afb8bd0b9e4f7715a168c1fa29ac95a28d3c95c7b651c8fbced370a0a8a -->
 
 # dot-bridge
 
@@ -13,7 +13,7 @@ Read this index before choosing a tool. Check tools/list and agent_capabilities 
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
-Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`. It needs Codex CLI 0.177.4 or newer (`codex --version`); `dot_bridge post-install` offers a verified private copy when the newest one found is older.
 
 ## Get the tool
 
@@ -33,10 +33,12 @@ Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_
 | `dots` (default) | Dot credits. One forked Dot worker for each assignment. | Check route and fallback. Read `settings.confirmed` when available |
 | `codex` | Codex credits. Refused with `codex_credits_disabled` unless the server was started with `--allow-codex-credits`. Refused with `out_of_credits` and `reset_at` when empty. Never a fallback. | Requested; `settings` has the same shape, `effort_evidence: requested` |
 
-Both backends take the same arguments (`prompt`, `assignments`, `model`, `effort`, `context_window`, `files`, `timeout_s`) and return the same result shape, `error_code` set and paging. Only `backend` changes. `environment`, `allow_writes`, `network` and `tailnet` are `dots` only; `workspace` and `service_tier` are `codex` only. HTTP workspace reads are confined to `--allowed-file-root`.
+Both backends take the same arguments (`prompt`, `assignments`, `model`, `effort`, `context_window`, `files`, `timeout_s`) and return the same result shape, `error_code` set and paging. Only `backend` changes. `environment`, `allow_writes`, `network` and `tailnet` are `dots` only; `workspace` and `service_tier` are `codex` only (a Dot worker accepts `service_tier=default`). A refusal names the backend rule first. HTTP workspace reads are confined to `--allowed-file-root`.
 Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.
 
-Defaults: model `gpt-6.3-astra`; omitted `effort` uses server default, then catalog default, else `medium`. Each Dot worker defaults to its model's catalog maximum window (872000 if unknown). Pass `context_window="default"` for the standard window. An unknown model or effort is refused at spawn with the valid values.
+Defaults: model `gpt-6.3-astra`; omitted `effort` uses server default, then catalog default, else `medium`. Each Dot worker defaults to its model's catalog maximum window (872000 if unknown). Pass `context_window="default"` for the standard window.
+
+An unknown model or effort is refused at spawn with the valid values. Dot workers refuse `ultra` and `persistent` with `unsupported_effort`: the server runs them as `xhigh` and `disabled` (`agent_capabilities.worker_unsupported_efforts`). If the server confirms a different model, effort or window, every receipt, wait page, result and list row carries `settings_mismatch`. For example: `{"effort": {"requested": "high", "confirmed": "medium"}}`. A batch keys it by assignment name.
 
 The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing `*` patterns to a catalog model, for example `{"claude-*":{"model":"gpt-6.3-astra","effort":"high","context_window":128000}}`. The longest matching prefix wins after exact names. Alias settings override defaults. See `agent_capabilities.models` for exact names and `alias_patterns` for prefixes. Check each worker's `settings.confirmed` for `model_alias`.
 
@@ -52,7 +54,7 @@ Waits in one session consume each helper completion once, across member, batch a
 
 Use `request_key` for retries. Unkeyed identical sends run twice. Pin `expected_generation_id` on send, result or close. Use `expected_completion_id` for one result. With newer work pending, exports require `turn`, a completion ID or explicit `last_completed=true`. Check the saved turn.
 
-Use the spawn name for the aggregate (`all=true`). A `partial_failure` lists `failed_members` with completion IDs. Use `allow_partial=true` to save drafts with successful answers or extract only successful members. Set `expected_files` to the exact list of paths before adding `dest`. A suspicious delimiter or manifest mismatch prevents all writes.
+Use the spawn name for the aggregate (`all=true`). A `partial_failure` (some members failed) or a batch `failed` (every member) lists `failed_members` with completion IDs, and `member_actions` gives each member's next call. Use `allow_partial=true` to save drafts with successful answers or extract only successful members. Set `expected_files` to the exact list of paths before adding `dest`. A suspicious delimiter or manifest mismatch prevents all writes.
 
 Close blocks new sends and drops queued turns. Collect unread results with `agent_wait` and repeat close, or explicitly set `discard_unread=true`. Repeat close in the same session for the cleanup receipt.
 
@@ -178,10 +180,10 @@ Add `tailnet=true` for an operator-managed join after turn 1. Invalid OAuth sett
 | Wait | Effective cap is the smaller of 30 s and the configured limit (`--max-wait-seconds` accepts 1 to 120). Check `capped_at_s`. |
 | Result page | 6000 characters by default |
 | Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to 1800 s. Default 240, or 900 for a managed worker; a follow-up without `timeout_s` inherits the spawn's. Timeouts report `turn_timeout`. Check `partial` for output. |
-| Context window | 56000 to the model's maximum for `dots` (the preamble alone is about 33842 tokens); smaller is refused with `context_window_too_small`. |
+| Context window | 56000 to the model's maximum for `dots`, which leaves room for the worker's preamble (see Overhead); smaller is refused with `context_window_too_small`. |
 | Managed tool output | Server-side: each tool output the worker sees is cut to about 4 KB, and many parallel calls come back as one summary. The preamble tells the worker to read in chunks under 4 KB and never claim unseen text. |
 | Input files | 32 per call; managed: 8 MiB each, 32 MiB in all; images, documents and inline text up to 256 KiB in all |
-| Overhead | About 33842 input tokens per forked worker turn, nearly all inherited from the Dot's worker thread (the bridge adds about 180); about 16512 of them are cached on a first turn and 33792 on a follow-up. 35000 to 60000 on a managed one. Batch small questions into one prompt, and prefer follow-ups on one worker to many fresh workers. |
+| Overhead | An estimate. Most input tokens of a forked worker turn come from the Dot's own worker thread, so the cost varies with the account and model. One measurement (one account, gpt-6.3-astra, effort low) saw 33842 on a first turn; the bridge adds about 180. A managed worker measured 35000 to 60000. Read `usage` and `context` in a `verbose=true` result of `agent_result` for your own figure. Batch small questions into one prompt, and prefer follow-ups on one worker to many fresh workers. |
 | Managed container | One fork per account and one draft per owned configuration. Account reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
 | Host timeout | Codex installs `tool_timeout_sec = 300`; Claude Code uses its own MCP tool timeout. Every tool returns well inside both. |
 <!-- agent_spec:end limits -->
@@ -215,11 +217,13 @@ Every failure has an `error_code` (refusals also carry `code`). A failed turn's 
 | `unsupported_service_tier` | Dot routes cannot confirm Fast. Omit service_tier or use default. |
 | `name_in_use` | That name is taken by a worker or an assignment. Pick another name, or agent_adopt it. |
 | `partial_failure` | Some assignments failed. Inspect failed_members and use allow_partial for partial exports. |
+| `batch_failed` | Every assignment failed, for different reasons. Inspect failed_members and follow next_call. |
+| `batch_aborted` | Not run: another assignment of the batch could not start, so the batch stopped before any turn. Retry with agent_send. |
 | `newer_turn_pending` | Newer work is pending. Specify turn, expected_completion_id or last_completed=true. |
 | `generation_mismatch` | The worker generation changed. Check agent_list. |
 | `completion_mismatch` | The completion does not match this worker and turn. Check agent_wait. |
 | `worker_closing` | Close was accepted. Collect outstanding results and repeat agent_close. |
-| `unknown_id` | No worker has that name. Check agent_list. |
+| `unknown_id` | No worker or resource has that name or id; the message names the argument. Check agent_list or the matching list tool. |
 | `not_owner` | Another session owns this worker. Only the owner controls it; agent_adopt after it exits. |
 | `closed` | This MCP session is shutting down. |
 | `busy` | Too many workers are running in this session, or a follow-up is already queued. Wait for a completion with agent_wait, then retry. |
@@ -234,6 +238,7 @@ Every failure has an `error_code` (refusals also carry `code`). A failed turn's 
 | `cloud_env_expired` | The worker's cloud container lease expired; it cannot be revived. Close this worker and spawn again. |
 | `cloud_env_connecting` | The cloud environment is connecting. Retry in 5 seconds. |
 | `cloud_env_config_error` | Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update`. |
+| `environment_unverified` | The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run `dot_bridge cloudenv verify`; `dot_bridge env gc` releases anything left. |
 | `environment_unsupported` | That environment is not available to workers. Use environment=managed or none. |
 | `network_isolation_unsupported` | The offline config could not be verified. The worker did not start. |
 | `input_upload_failed` | The input files could not be written into the container. Close and spawn again. |
@@ -260,6 +265,7 @@ Every failure has an `error_code` (refusals also carry `code`). A failed turn's 
 | `backend_error` | The Dot backend returned an error. Retry once; run `dot_bridge doctor` if it repeats. |
 | `asb_rpc_error` | The worker service returned an error (for example a model the server rejects). Retry once; run `dot_bridge doctor` if it repeats. |
 | `timeout_error` | The server did not answer in time. Retry. |
+| `upstream_unavailable` | The service was briefly unavailable. Retry after retry_after_ms. For a worker, follow next_call, and check agent_result first if remote_turn_created is true. |
 | `tool_not_advertised` | The worker called a tool it was not given; the call was refused. |
 | `room_busy` | Another Dot room turn is running. Retry shortly. |
 | `dots_declined` | The Dot room refused the fallback request. Retry once, then report. |
@@ -275,12 +281,12 @@ Every failure has an `error_code` (refusals also carry `code`). A failed turn's 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `cb518a1db43c`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `f79a39c013e6`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
 
-Allow `agent_list`, `agent_wait` and `agent_capabilities` as read tools. Review `agent_result` (can overwrite files), `agent_spawn`, `agent_send`, `agent_adopt` and `agent_close`.
+Allow `agent_list`, `agent_wait` and `agent_capabilities` as read tools. Review `agent_spawn`, `agent_send`, `agent_result`, `agent_adopt` and `agent_close`; `agent_result` can overwrite files.
 Claude Code names them `mcp__dot_bridge__agent_list` and so on. The installer leaves approval rules unchanged.
 
 Forked workers receive your prompts and any text you send. The Dot room fallback also keeps them in a persistent room that you cannot erase.
@@ -418,7 +424,7 @@ Check availability for `discard_unread, expected_generation_id, name`.
 
 ### agent_list
 
-`Roster and unread turns. compact=true omits previews.`
+`Roster and unread turns. compact=true omits previews. registry_incomplete: unreadable records skipped.`
 
 `agent_list({})`
 
@@ -448,11 +454,11 @@ Check availability for `expected_generation_id, files, interrupt, message, name,
 
 ### agent_spawn
 
-`Start on Dot credits. Reuse request_key for retries. Collect with agent_wait.`
+`Start on Dot credits. Reuse request_key for retries. Collect with agent_wait. Batch name: <first>-batch.`
 
 `agent_spawn({"name": "review", "prompt": "Review the parser"})`
 
-Required inputs are `name`.
+Required inputs are `none`.
 
 Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, files, model, name, network, outputs, prompt, request_key, root_index, service_tier, tailnet, timeout_s, workspace, workspace_root`.
 

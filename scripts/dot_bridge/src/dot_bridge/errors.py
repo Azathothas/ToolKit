@@ -599,3 +599,124 @@ class RegistryUnavailableError(BridgeError):
 
 class DelegationError(BridgeError):
     code = "delegation_error"
+
+
+# --- upstream status classification (GitHub issue 56) ---
+
+# Arguments that name a resource. A 404 names the ones the caller gave, so the message says which id is unknown.
+ID_ARGUMENTS = (
+    "dot",
+    "thread_id",
+    "environment_id",
+    "topic_id",
+    "message_id",
+    "automation_id",
+    "project_id",
+    "delegation_id",
+    "room_id",
+    "file_id",
+    "job_id",
+    "worker",
+    "id",
+)
+# gRPC and Connect status names an AsbRpcError can carry instead of an HTTP status.
+_RPC_STATUS = {
+    "3": 400,
+    "INVALID_ARGUMENT": 400,
+    "invalid_argument": 400,
+    "5": 404,
+    "NOT_FOUND": 404,
+    "not_found": 404,
+    "6": 409,
+    "ALREADY_EXISTS": 409,
+    "already_exists": 409,
+    "9": 409,
+    "FAILED_PRECONDITION": 409,
+    "failed_precondition": 409,
+}
+UPSTREAM_GENERIC_CODES = frozenset({"backend_error", "asb_rpc_error"})
+
+
+class UpstreamClientError(BackendError):
+    """A permanent refusal of the caller's request by the backend (HTTP 400, 404, 409 or 422). The bridge
+    writes the message and names the argument; retrying the same call cannot succeed."""
+
+    retryable = False
+
+    def __init__(
+        self, message: str, *, code: str, status_code: int | None, details: dict[str, Any] | None = None
+    ) -> None:
+        super().__init__(message, status_code=status_code, details=details)
+        self.code = code
+
+
+class WorkspaceOfflineError(BridgeError):
+    """The Dot's own workspace (target=dot-workspace) is offline: it must be woken before env_* can use it."""
+
+    code = "workspace_offline"
+    retryable = False
+
+
+def upstream_status(exc: BaseException) -> int | None:
+    """The HTTP status of an upstream failure, from the response or from its RPC status name."""
+    status = getattr(exc, "status_code", None)
+    if type(status) is int and 100 <= status <= 599:
+        return status
+    return _RPC_STATUS.get(str(getattr(exc, "rpc_code", "") or ""))
+
+
+def upstream_retryable(exc: BaseException) -> bool:
+    """Only 408, 429, 5xx and transport failures (no status) are worth repeating unchanged."""
+    explicit = getattr(exc, "retryable", None)
+    if isinstance(explicit, bool):
+        return explicit
+    status = upstream_status(exc)
+    return status is None or status in (408, 429) or status >= 500
+
+
+def classify_upstream(exc: BridgeError, arguments: dict[str, Any] | None = None) -> BridgeError:
+    """One mapping from an upstream status to a typed code, for every tool and command that reports a
+    backend failure. 404 is unknown_id (naming the id arguments given) or not_found; 400 and 422 are
+    validation_error with the server's field detail; 409 is conflict. Anything else (429, 5xx, transport)
+    keeps its generic, retryable code. Typed errors pass through unchanged."""
+    if exc.code not in UPSTREAM_GENERIC_CODES or not isinstance(exc, (BackendError, AsbRpcError)):
+        return exc
+    status = upstream_status(exc)
+    given = [
+        (key, value) for key in ID_ARGUMENTS if isinstance(value := (arguments or {}).get(key), str) and value.strip()
+    ]
+    named = " or ".join(f"{key}={value!r}" for key, value in given)
+    detail = exc.details.get("server_detail")
+    if status == 404 and given:
+        return UpstreamClientError(
+            f"Unknown {named}: the backend has no such resource (HTTP 404). Check the value with the matching "
+            "list tool; retrying will not help.",
+            code="unknown_id",
+            status_code=404,
+            details={"arguments": [key for key, _ in given]},
+        )
+    if status == 404:
+        return UpstreamClientError(
+            "The backend has no such resource or route (HTTP 404). Retrying will not help; run "
+            "`dot_bridge doctor` and report it if a documented call answers this.",
+            code="not_found",
+            status_code=404,
+        )
+    if status in (400, 422):
+        return UpstreamClientError(
+            f"The backend rejected the arguments (HTTP {status})"
+            + (f": {detail}" if isinstance(detail, str) and detail else ".")
+            + " Fix them; retrying the same call will not help.",
+            code="validation_error",
+            status_code=status,
+            details={"server_detail": detail} if detail else None,
+        )
+    if status == 409:
+        return UpstreamClientError(
+            "The backend refused the request as a conflict with the current state (HTTP 409)"
+            + (f" for {named}" if named else "")
+            + ". Check the resource's status before you retry.",
+            code="conflict",
+            status_code=409,
+        )
+    return exc

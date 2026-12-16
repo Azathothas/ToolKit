@@ -101,7 +101,7 @@ def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any) -> list[InputF
         roots = tuple(checked_root(Path(p).expanduser().absolute()) for p in folders)
         identities = {folder: folder.lstat() for folder in roots}
     except (OSError, RuntimeError, ResultFileError) as exc:
-        raise InputFileError("The result root does not exist.") from exc
+        raise InputFileError("The input root is unavailable. Check root_index and the client's roots.") from exc
     out: list[InputFile] = []
     seen: set[str] = set()
     total = 0

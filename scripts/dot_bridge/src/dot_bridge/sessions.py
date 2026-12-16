@@ -1002,7 +1002,7 @@ class ProjectSessionManager:
         with self._get_project_lock(pid):
             rec = self.registry.get(pid)
             if rec is None:
-                raise ValidationError(f"Unknown project_id: {pid!r}")
+                raise ValidationError(f"Unknown project_id: {pid!r}. Check dot_project_list.", code="unknown_id")
             tid = rec.get("thread_id")
             archived_remote = rec.get("status") == "archived" and bool(tid)
             if isinstance(tid, str) and tid and not archived_remote:

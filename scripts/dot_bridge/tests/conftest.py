@@ -109,6 +109,14 @@ def no_real_codex_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_host_claude_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never find the host's Claude desktop app CLI; a test that needs one passes --claude-cli or a stub."""
+    from dot_bridge import hosts
+
+    monkeypatch.setattr(hosts, "claude_desktop_cli", lambda environ=None: None)
+
+
+@pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Ensure tests never read the host user's real ~/.codex or ~/.cg_profiles.json."""
     # Discovery always adds Path.home()/.codex, even when the fixture omits "default".
