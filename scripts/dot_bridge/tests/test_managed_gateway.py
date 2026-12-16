@@ -298,6 +298,18 @@ def test_token_repairs_once_and_reuses_healthy_gateway(tmp_path, monkeypatch, ca
         gw.manage(home, "stop", "worker", port)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows pending lease deletion")
+def test_wait_inactive_retries_pending_lease_deletion(tmp_path, monkeypatch):
+    probe = MagicMock(side_effect=[PermissionError(), True, False])
+    monkeypatch.setattr(gw, "_active", probe)
+    assert gw._wait_inactive(tmp_path, 5)
+    assert probe.call_count == 3
+
+    probe.side_effect = PermissionError()
+    with pytest.raises(PermissionError):
+        gw._wait_inactive(tmp_path, 0)
+
+
 def test_busy_update_preserves_mcp_and_exits_only_after_idle(tmp_path, monkeypatch):
     port = _free_port()
     home = _wired_home(tmp_path, port)

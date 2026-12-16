@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b83e9767a8b124970faa09dfe030f0e154c3c647d622817601dd973a66a5c66b -->
+<!-- bridge-sha256: PinnedSha256=6e12c10c3b65c793bd78001f66f546d3790035ecf3782dde66318ae30b643c2a -->
 
 # dot-bridge-operator
 
@@ -79,7 +79,9 @@ Expect route echo and billing none. Never register an executable fixture action.
 
 ## Command reference
 
-Run on the operator host. Replace sample IDs, folders and filenames before use. Read the selected profile first.
+Run on the operator host.
+
+Replace sample IDs, folders and filenames before use. Read the selected profile first.
 
 Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
 
@@ -649,6 +651,37 @@ dot_bridge project gc
 | `--max-age-hours` | `max_age_hours Store/float arity 1, default 168.0` | `max age hours` |
 | `--no-archive-remote` | `no_archive_remote StoreTrue arity 0, default False` | `no archive remote` |
 
+### delegate
+
+`Delegate a task to the Dot room (Dot credits) or an aeon_child subagent (opt-in).`
+
+```sh
+dot_bridge delegate review
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `task` | `task Store arity 1, default None, required` | `Task text, list, or status/wait/cancel followed by a delegation ID.` |
+| `delegation_id` | `delegation_id Store arity ?, default None` | `delegation id` |
+| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Submit a pinned, ephemeral MCP job.` |
+| `--name` | `name Store arity 1, default None` | `Optional one-shot worker label.` |
+| `--queue-timeout` | `queue_timeout Store/float arity 1, default None` | `Maximum seconds to wait for a worker slot.` |
+| `--mode` | `mode Store arity 1, default 'room', choices room, subagent` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `--model` | `model Store arity 1, default None` | `model` |
+| `--effort` | `effort Store arity 1, default None` | `Reasoning effort override.` |
+| `--context-window` | `context_window Store arity 1, default None` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--service-tier` | `service_tier Store arity 1, default None` | `Optional service tier (e.g. fast).` |
+| `--timeout` | `timeout Store/float arity 1, default 240.0` | `timeout` |
+| `--sandbox-mode` | `sandbox_mode Store arity 1, default 'SANDBOX_MODE_READ_ONLY'` | `sandbox mode` |
+| `--approval-policy` | `approval_policy Store arity 1, default 'ASK_FOR_APPROVAL_STRING_ON_REQUEST'` | `approval policy` |
+| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `allow danger sandbox` |
+
+The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
+
+Use `dot_bridge delegate list`, `dot_bridge delegate status JOB_ID`, `dot_bridge delegate wait JOB_ID` or `dot_bridge delegate cancel JOB_ID`.
+
 ### watch
 
 `Watch real-time Dot WebSocket events.`
@@ -909,7 +942,7 @@ dot_bridge exec-recorder
 
 
 
-Use tools/list before calling. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
+On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
 HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
 
@@ -962,6 +995,8 @@ Check availability for `cursor, dot, include_personal, limit, profile`.
 ### dot_computer_action
 
 `Connect, replace, or disconnect a computer environment on a Dot.`
+
+For `connect`, the bridge reads the Dot's computer list. It passes `thread_id` as `expected_thread_id` in the query. The JSON body is empty. If the list lacks `thread_id`, check the Dot thread.
 
 `dot_computer_action({"action": "connect", "environment_id": "ENV_ID"})`
 
@@ -1371,6 +1406,9 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `POST` | `auth.openai.com/oauth/token` | `auth.py` |
 | `POST` | `codex-cloud-backend.chatgpt.com/grpc` | `wire.py asb.py` |
 | `POST` | `api.tailscale.com/api/v2/oauth/token` | `tailnet_worker.py` |
+| `GET` | `api.tailscale.com/api/v2/tailnet/-/acl` | `tailnet_worker.py` |
+| `POST` | `api.tailscale.com/api/v2/tailnet/-/acl/validate` | `tailnet_worker.py` |
+| `POST` | `api.tailscale.com/api/v2/tailnet/-/acl` | `tailnet_worker.py` |
 | `POST` | `api.tailscale.com/api/v2/tailnet/-/keys` | `tailnet_worker.py` |
 | `DELETE` | `api.tailscale.com/api/v2/tailnet/-/keys/{id}` | `tailnet_worker.py` |
 | `GET` | `api.tailscale.com/api/v2/device/{id}` | `tailnet_worker.py` |
@@ -1538,6 +1576,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `Managed cloud and tailnet` | `PC status and info only` | `env_access` |
 | `Managed cloud and tailnet` | `Split file transfers and explicit replacement` | `env_access cli` |
 | `Managed cloud and tailnet` | `Tailnet at spawn` | `agents` |
+| `Managed cloud and tailnet` | `Preview, validate and apply a missing worker tag` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Manual tailnet join` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Live tailnet health` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Tailnet SSH` | `tailnet_worker` |
@@ -1706,8 +1745,9 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_TAILSCALE_CLI` | `tailnet_worker` | `PC client path` | `False` |
 | `DOT_BRIDGE_TASKS_ROOT` | `workspace_exec` | `Podman store, ~/.local/share/dot-tasks` | `False` |
 | `DOT_BRIDGE_TS_CONTROL_RELAY` | `tailnet_worker, userland.sh` | `Relay override or off` | `False` |
+| `DOT_BRIDGE_TS_CREDENTIAL_FILE` | `tailnet_worker` | `Local API token or OAuth file. CLI wins.` | `True` |
 | `DOT_BRIDGE_TS_DERP_WS_STOCK` | `tailnet_worker` | `Stock relay mode, on` | `False` |
-| `DOT_BRIDGE_TS_OAUTH_FILE` | `tailnet_worker` | `OAuth file location, explicit CLI wins` | `True` |
+| `DOT_BRIDGE_TS_OAUTH_FILE` | `tailnet_worker` | `Fallback for DOT_BRIDGE_TS_CREDENTIAL_FILE` | `True` |
 | `DOT_BRIDGE_TS_TAG` | `tailnet_worker` | `Tag selection, tag:dot-cloud-workers` | `False` |
 | `DOT_BRIDGE_UV_ARGS` | `dot_bridge.ps1` | `Internal argument channel for the launcher` | `False` |
 | `DOT_BRIDGE_WIRE_FILE` | `wire` | `Wire override path` | `False` |
@@ -1788,7 +1828,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock` | `Install` | `post_install` | `Serialize private Windows CLI replacement and removal` |
 | `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `Desktop logs` |
-| `--tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE` | `Tailnet` | `tailnet_worker` | `User-selected OAuth file` |
+| `--tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE` | `Tailnet` | `tailnet_worker` | `Local API token or OAuth file. Also accepts --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--token-file or probe file` | `Managed gateway, remote plan and logs` | `cli` | `Server or probe credential input` |
 | `/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}` | `Worker installation` | `install.sh` | `Root branch` |
 | `/etc/profile.d/dot-bridge-cloud-worker.sh` | `Worker installation` | `install.sh` | `Root branch` |
@@ -1997,22 +2037,23 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | --- | --- | --- |
 | `account_restricted` | `agent_spec` | `Check plan, subscription and regional eligibility.` |
 | `admission_denied` | `asb` | `Verify the selected profile and its permissions.` |
-| `admission_refused` | `agent_spec` | `The server refused to start the turn. Retry shortly.` |
+| `admission_refused` | `agent_spec` | `The server refused to start the turn. Check agent_list before retrying.` |
 | `admission_rejected` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `admission_unknown` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `artifacts_not_negotiated` | `responses` | `Set x-dot-bridge-artifacts to references for Chat.` |
-| `asb_rpc_error` | `agent_spec` | `The worker service returned an error (for example a model the server rejects). Retry once; run dot_bridge doctor if it repeats.` |
+| `asb_rpc_error` | `agent_spec` | `The worker service returned an error. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
 | `auth_error` | `agent_spec` | `Authentication failed. Run dot_bridge doctor and sign in again.` |
-| `backend_error` | `agent_spec` | `The Dot backend returned an error. Retry once; run dot_bridge doctor if it repeats.` |
+| `backend_error` | `agent_spec` | `The Dot backend returned an error. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
 | `batch_aborted` | `agent_spec` | `A sibling could not start. Check member_actions with agent_result on the batch.` |
 | `batch_failed` | `agent_spec` | `Every assignment failed. Causes differ. Inspect failed_members. Follow next_call.` |
 | `bridge_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
-| `busy` | `agent_spec` | `Too many workers are running in this session, or a follow-up is already queued. Wait for a completion with agent_wait, then retry.` |
+| `busy` | `agent_spec` | `The session has no free worker slots or a follow-up already occupies the queue. Call agent_wait before retrying.` |
 | `cancelled` | `agent_spec` | `The request was cancelled. Check delivery before starting another request.` |
 | `catalog_busy` | `catalog` | `Check pending work and retry only after the indicated delay.` |
 | `cleanup_pending` | `agent_spec` | `Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry agent_close or use env gc for standalone leases.` |
 | `client_disconnected` | `provider_bridge` | `Inspect worker status before starting another turn.` |
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
+| `closed_generation` | `agent_spec` | `This worker closed. The bridge reserves its keys for seven days. Check key_expires_at. Call agent_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The account's one cloud container is in use (another managed worker is open, or one closed moments ago). Close the other managed worker with agent_close and retry after retry_after_s seconds.` |
 | `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update.` |
 | `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
@@ -2050,7 +2091,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `exec_control_error` | `exec_proxy` | `Inspect the redacted cause and operation status before retrying.` |
 | `exec_control_missing_target` | `exec_proxy` | `Correct the input or enable the required server feature.` |
 | `exec_control_unknown_method` | `exec_proxy` | `Inspect the redacted cause and operation status before retrying.` |
-| `execution_deadline` | `agent_spec` | `The turn ran past the spawn timeout and was stopped. Raise timeout_s (at most 1800 s) or split the task.` |
+| `execution_deadline` | `agent_spec` | `The worker reached its deadline. Call agent_result to check for a draft.` |
 | `exit_code_missing` | `env_access tailnet_worker` | `Correct the input or enable the required server feature.` |
 | `expired` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
 | `failed` | `sessions` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2059,6 +2100,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `file_output_disabled` | `agent_spec` | `save_to and export_artifacts require serve --mcp-result-root DIR. Use extract_files for client-side files.` |
 | `file_purpose` | `artifacts` | `Use user_data or vision for images.` |
 | `file_store_full` | `artifacts` | `Delete unused files or wait for expiry.` |
+| `file_type_mismatch` | `agent_spec` | `The bytes do not match the file extension. Call agent_send to request the correct file in a base64 FILE block.` |
 | `forbidden` | `agent_spec` | `Access denied. Check permissions and workspace sharing.` |
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |
 | `forbidden_origin` | `http_server` | `Use an authorized native client for the loopback endpoint.` |
@@ -2114,7 +2156,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `not_owner` | `agent_spec` | `Another session owns this worker. After the owner exits, call agent_adopt.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check agent_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
-| `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial.` |
+| `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial=true.` |
 | `payload_too_large` | `http_server` | `Reduce the encoded and decoded body sizes before retrying.` |
 | `pc_ambiguous` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `pc_root_refused` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2137,9 +2179,9 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `refresh_unavailable` | `auth runtime_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `registry_busy` | `agent_spec` | `Another process holds the worker registry. Retry shortly.` |
 | `registry_unavailable` | `agent_spec` | `The local worker registry could not be written. Retry shortly.` |
-| `request_key_conflict` | `agent_spec` | `Check the original request. Use a fresh key for a changed submission.` |
+| `request_key_conflict` | `agent_spec` | `This key identifies another request. Close reserves keys for seven days. Use a new request_key for new work with agent_spawn or agent_send.` |
 | `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |
-| `result_file_refused` | `agent_spec` | `The bridge refused a file operation. Check paths, existing files, strip_prefix, FILE markers and limits.` |
+| `result_file_refused` | `agent_spec` | `The bridge refused a file operation. Check paths, FILE markers and limits. Retry agent_result with corrected arguments.` |
 | `room_busy` | `agent_spec` | `Another Dot room turn is running. Retry shortly.` |
 | `room_conflict` | `backend` | `Wait for the active room turn. Check its outcome before retrying.` |
 | `room_delivery_rejected` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2161,22 +2203,23 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
-| `stream_lost` | `agent_spec` | `The worker's final answer could not be verified. If partial is true, use save_to for the draft.` |
+| `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
+| `tailnet_credential_auth_key` | `tailnet_worker` | `A join key cannot list or delete devices. Use an API token or OAuth client. Run dot_bridge tailnet setup.` |
 | `tailnet_join_failed` | `agent_spec` | `The container could not join the tailnet; the turn itself is unaffected.` |
 | `tailnet_leave_unverified` | `agent_spec` | `The tailnet node may still be listed; the operator should check it.` |
 | `tailnet_unavailable` | `agent_spec` | `The tailnet join is not configured on this server. Leave tailnet out.` |
 | `thread_not_found` | `agent_spec` | `The worker's remote thread is gone. Close this worker and spawn again.` |
 | `thread_prefix_ambiguous` | `exec_store` | `Select the complete thread ID from the current roster.` |
 | `timeout` | `agent_spec delegate sessions ws` | `Check pending work and retry only after the indicated delay.` |
-| `timeout_error` | `agent_spec` | `The server did not answer in time. Retry.` |
+| `timeout_error` | `agent_spec` | `The server did not answer in time. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
 | `tool_not_advertised` | `agent_spec` | `The worker called a tool it was not given; the call was refused.` |
 | `tool_refusal_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `tool_timeout` | `asb` | `Check pending work and retry only after the indicated delay.` |
 | `turn_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_finished` | `asb provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_stalled` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
-| `turn_timeout` | `agent_spec` | `The connection or turn reached its deadline. Check partial for available text. Follow up, or pass a longer timeout_s (at most 1800 s) to agent_send or agent_spawn.` |
+| `turn_timeout` | `agent_spec` | `Startup or execution timed out. Check submission and next_call before retrying. The Dot turn timeout starts at admission (turn creation). For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `unconfirmed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected` | `contract` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected_error` | `cli` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2197,8 +2240,8 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `validation_error` | `agent_spec` | `An argument or combination is invalid. Check the named fields and retry.` |
 | `wait_deadline` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
 | `worker_closing` | `agent_spec` | `The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close.` |
-| `worker_failed` | `agent_spec` | `The worker failed without a typed reason. Check agent_list and retry once.` |
-| `worker_lost` | `agent_spec` | `The worker lost its thread, container or history. Close and spawn again.` |
+| `worker_failed` | `agent_spec` | `The worker gave no reason for the failure. Check agent_list before retrying.` |
+| `worker_lost` | `agent_spec` | `The worker cannot continue its history. Follow next_call. Check agent_list before repeating work.` |
 | `worker_released` | `agent_spec` | `The worker was released while the turn started. Spawn again.` |
 | `worker_unavailable` | `agent_spec` | `No Dot worker could be forked. Tell the user; do not switch backend silently.` |
 | `workspace_missing` | `mcp_stdio` | `Correct the input or enable the required server feature.` |

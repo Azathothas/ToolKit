@@ -152,6 +152,9 @@ class ExecWsProxy:
         self._thread: threading.Thread | None = None
         self._ready_ev = threading.Event()
         self._start_err: BaseException | None = None
+        self._stop_requested = threading.Event()
+        self.stopped = threading.Event()
+        self.failure_category: str | None = None
         # Loop-thread-only state: live upstream legs and injected control requests awaiting replies.
         self._upstreams: dict[int, ClientConnection] = {}
         self._injected: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -572,7 +575,8 @@ class ExecWsProxy:
                 start_ev.setdefault(key, val)
             self.writer.write(start_ev)
             self._ready_ev.set()
-            await self._stop_future
+            if not self._stop_requested.is_set():
+                await self._stop_future
         finally:
             for fut in list(self._injected.values()):
                 if not fut.done():
@@ -584,15 +588,31 @@ class ExecWsProxy:
             self.writer.write({"ts": utc_now_ms_iso(), "kind": "stop", "listen": self.listen_url})
 
     def start_background(self, *, timeout: float = 10.0) -> str:
-        """Start the proxy on a background thread and return its bound `ws://127.0.0.1:<port>` URL."""
+        """Return the bound URL. Read failure_category after stopped signals thread completion."""
         self._ready_ev.clear()
+        self._stop_requested.clear()
+        self.stopped.clear()
+        self.failure_category = None
         self._start_err = None
 
         def _runner() -> None:
             try:
                 asyncio.run(self._serve_async())
             except BaseException as exc:
-                self._start_err = exc
+                if not self._ready_ev.is_set():
+                    self._start_err = exc
+                elif not self._stop_requested.is_set():
+                    self.failure_category = "runtime_error"
+            finally:
+                if not self._ready_ev.is_set():
+                    self.failure_category = "startup_error"
+                    if self._start_err is None:
+                        self._start_err = RuntimeError(
+                            "The exec proxy stopped before startup. Run dot_bridge exec wrap again."
+                        )
+                elif not self._stop_requested.is_set() and self.failure_category is None:
+                    self.failure_category = "unexpected_exit"
+                self.stopped.set()
                 self._ready_ev.set()
 
         self._thread = threading.Thread(target=_runner, name="dot-bridge-exec-proxy", daemon=True)
@@ -604,10 +624,18 @@ class ExecWsProxy:
         return self.listen_url
 
     def stop(self, *, timeout: float = 5.0) -> None:
+        self._stop_requested.set()
         loop = self._loop
         fut = self._stop_future
-        if loop is not None and fut is not None and not fut.done():
-            loop.call_soon_threadsafe(fut.set_result, None)
+        if loop is not None and fut is not None and not self.stopped.is_set():
+
+            def request_stop() -> None:
+                if not fut.done():
+                    fut.set_result(None)
+
+            # The runner may close its event loop between the check and the callback.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(request_stop)
         if self._thread is not None:
             self._thread.join(timeout=timeout)
             self._thread = None

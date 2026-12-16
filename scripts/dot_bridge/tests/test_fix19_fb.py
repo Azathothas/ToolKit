@@ -79,10 +79,10 @@ def test_member_failure_replay(tmp_path, bundle, monkeypatch):
     args = dict(name="team", backend="dots", assignments=tasks, request_key="once", prompt="common")
     assert not call(a, "spawn", **args)["isError"]
     notice = _wait(a, ("fast",))
-    assert notice["isError"]
+    assert not notice["isError"] and notice["structuredContent"]["outcome"] == "worker_failure"
     assert not call(a, "wait", names=["fast"], timeout=0)["structuredContent"]["ready"]
     member = call(a, "result", name="fast")
-    assert member["isError"]
+    assert not member["isError"] and member["structuredContent"]["outcome"] == "worker_failure"
     page = member["structuredContent"]
     assert page["next_call"]["arguments"]["name"] == "fast" and page["next_call"]["tool"] == "agent_send"
     assert page["next_call"]["required"] == ["message"]
@@ -91,7 +91,7 @@ def test_member_failure_replay(tmp_path, bundle, monkeypatch):
     assert not batch["partial"]
     assert {m["error_code"] for m in batch["failed_members"]} == {"worker_unavailable", "validation_error"}
     replay = call(a, "spawn", **args)
-    assert replay["isError"] and replay["structuredContent"]["member_actions"] == batch["member_actions"]
+    assert not replay["isError"] and replay["structuredContent"]["member_actions"] == batch["member_actions"]
     a.close()
 
 
@@ -111,8 +111,9 @@ def test_partial_write_success(dispatcher, tmp_path):
 
 def test_partial_flags():
     page = {"status": "failed"}
-    assert _reports_failure("agent_result", page)
-    assert _reports_failure("agent_send", dict(page, replayed=True))
+    assert not _reports_failure("agent_result", page)
+    assert page["outcome"] == "worker_failure"
+    assert not _reports_failure("agent_send", dict(page, replayed=True))
     assert not _reports_failure("agent_wait", dict(ready=[page], pending=[{}]))
     assert not _reports_failure("agent_wait", dict(ready=[page, {"status": "completed"}]))
 
@@ -259,10 +260,10 @@ def test_actions():
     assert page["next_call"]["arguments"] == {"name": "a"} and "fresh" in page["suggested_action"]
     row["turns"] = [dict(turn=4, parts={"a": "ok"})]
     assert agents.AgentTeam._turn_advice(row, t)["next_call"] == dict(
-        tool="agent_result", arguments=dict(name="a", turn=4)
+        tool="agent_result", arguments=dict(name="a", turn=2, verbose=True)
     )
     row["inflight"] = {"5": ["a"]}
-    assert agents.AgentTeam._turn_advice(row, t)["next_call"]["tool"] == "agent_wait"
+    assert agents.AgentTeam._turn_advice(row, t)["later_turns"] == [4, 5]
     managed = dict(name="batch", helpers=["a", "b"], environment={"mode": "managed"})
     for state in [info, dict(status="needs_input")]:
         assert agents._member_action(managed, t, "a", state)["next_call"]["tool"] == "agent_spawn"
@@ -346,7 +347,7 @@ def test_worker_defaults(tmp_path, bundle, value):
     with pytest.raises(BridgeError, match="effort|Effort"):
         agents.AgentTeam(tmp_path, lambda: bundle, default_effort=value)
     a = client(tmp_path, "host", bundle)
-    assert call(a, "capabilities")["structuredContent"]["models"][0]["catalog_default_effort"] == "low"
+    assert call(a, "capabilities")["structuredContent"]["models"][0]["catalog_effort_hint"] == "low"
     assert not call(a, "spawn", name="w", backend="dots", prompt="hi", workspace="off", service_tier="auto")["isError"]
     _wait(a, ("w",))
     a.close()
@@ -397,7 +398,7 @@ def test_broadcast_refusal_only_retries_one(tmp_path, bundle):
     assert "retry_after_ms=7000" in out["content"][-1]["text"] and "fresh" in out["content"][-1]["text"]
     result = call(a, "result", name="tests")
     page = result["structuredContent"]
-    assert result["isError"] and page["submission"] == "rejected"
+    assert not result["isError"] and page["submission"] == "rejected"
     assert page["remote_archive"] == "not_needed" and page["retry_safe"]
     assert page["next_call"]["arguments"] == {"name": "tests"}
     bundle.asb.add_user_message = real
@@ -406,7 +407,9 @@ def test_broadcast_refusal_only_retries_one(tmp_path, bundle):
     earlier = call(a, "result", name="team", turn=2)["structuredContent"]
     assert next(m for m in earlier["member_actions"] if m["name"] == "tests")["next_call"]["arguments"] == {
         "name": "tests",
-        "turn": 3,
+        "turn": 2,
+        "verbose": True,
+        "expected_generation_id": earlier["generation_id"],
     }
     a.close()
 
@@ -430,7 +433,7 @@ def test_refuse_uncertain_member():
     with pytest.raises(BridgeError, match="worker") as failure:
         dw.refuse_missing_history(row, "a")
     assert failure.value.code == "worker_lost"
-    assert "agent_spawn" in str(failure.value) and failure.value.details["next_call"]["arguments"]["name"] == "a"
+    assert "agent_spawn" not in str(failure.value) and failure.value.details["next_call"]["tool"] == "agent_list"
     dw.refuse_missing_history(row, "b")
 
 

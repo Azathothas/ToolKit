@@ -211,10 +211,11 @@ def test_failed_solo_delivery_and_replay(dispatcher):
     tool(d, "spawn", **args)
     failed = tool(d, "wait", names=["solo"], timeout=2)
     assert failed["structuredContent"]["ready"][0]["status"] == "failed"
-    assert failed["isError"] and mcp_stdio.delivers(failed)
+    assert not failed["isError"] and mcp_stdio.delivers(failed)
+    assert failed["structuredContent"]["outcome"] == "worker_failure"
     assert not tool(d, "wait", names=["solo"], timeout=0)["structuredContent"]["ready"]
-    assert tool(d, "result", name="solo")["isError"]
-    assert tool(d, "spawn", **args)["isError"]
+    assert not tool(d, "result", name="solo")["isError"]
+    assert not tool(d, "spawn", **args)["isError"]
     assert not tool(d, "list")["isError"]
 
 
@@ -229,7 +230,7 @@ def test_mixed_answer_and_exports(dispatcher, tmp_path):
     wait = tool(d, "wait", names=["pair"], timeout=2, all=True)
     assert wait["structuredContent"]["ready"][0]["status"] == "partial_failure"
     assert not wait["isError"]
-    assert tool(d, "result", name="bad")["isError"]
+    assert not tool(d, "result", name="bad")["isError"]
     refused = tool(d, "result", name="pair", save_to="blocked")
     assert refused["isError"] and not mcp_stdio.delivers(refused)
     for args, path in [({"save_to": "draft"}, "draft"), ({"extract_files": True}, "ok.txt")]:
@@ -240,7 +241,7 @@ def test_mixed_answer_and_exports(dispatcher, tmp_path):
 
 def test_failure_rule():
     failure = {"status": "failed", "error_code": "worker_failed", "error": "failed", "text": "failed"}
-    assert mcp_stdio._reports_failure("agent_send", dict(failure, replayed=True))
+    assert not mcp_stdio._reports_failure("agent_send", dict(failure, replayed=True))
     assert not mcp_stdio._reports_failure("agent_wait", {"ready": [failure], "pending": [{}]})
     assert not mcp_stdio._reports_failure("agent_wait", {"ready": [failure, {"status": "completed"}]})
     assert not mcp_stdio._reports_failure("agent_result", dict(failure, partial=True, text="draft"))
@@ -305,7 +306,7 @@ def test_refusal_and_partial_content():
     assert not mcp_stdio._reports_failure(
         "agent_result", {"status": "failed", "text": "draft", "error": "draft unavailable"}
     )
-    assert mcp_stdio._reports_failure("agent_result", {"status": "failed", "text": "  "})
+    assert not mcp_stdio._reports_failure("agent_result", {"status": "failed", "text": "  "})
 
 
 def test_unknown_wait_refusal(dispatcher):
@@ -440,7 +441,7 @@ def test_worker_quota_delivery(dispatcher, tmp_path, limit_clock):
     tool(d, "spawn", name="limited", prompt="check")
     wait = tool(d, "wait", names=["limited"], timeout=2)
     page = wait["structuredContent"]["ready"][0]
-    assert wait["isError"] and page["error_code"] == dot_limits.WORKER
+    assert not wait["isError"] and page["error_code"] == dot_limits.WORKER
     assert page["retry_after"] == "2026-12-17T00:01:00+00:00" and page["retry_after_source"] == "ListTurns"
     assert "unknown" not in page["error"] and page["retry_after"] in wait["content"][0]["text"]
     limit_clock.return_value += 9
@@ -515,7 +516,7 @@ def test_daily_coordinator(dispatcher, tmp_path, monkeypatch):
     tool(d, "spawn", name="limited", prompt="check")
     wait = tool(d, "wait", names=["limited"], timeout=2)
     page = wait["structuredContent"]["ready"][0]
-    assert wait["isError"] and page["error_code"] == dot_limits.DAILY
+    assert not wait["isError"] and page["error_code"] == dot_limits.DAILY
     assert "agent_capabilities" in page["error"] and "retry_after" not in page
     assert tool(d, "capabilities")["structuredContent"]["quota"]["limits"]["room"]["source"] == "server_notice"
 
@@ -538,7 +539,7 @@ def test_daily_worker_notice(dispatcher, tmp_path, recovered):
     tool(d, "spawn", name="daily", prompt="check")
     wait = tool(d, "wait", names=["daily"], timeout=2)
     page = wait["structuredContent"]["ready"][0]
-    assert wait["isError"] and page["error_code"] == dot_limits.DAILY
+    assert not wait["isError"] and page["error_code"] == dot_limits.DAILY
     assert "agent_capabilities" in page["error"] and "retry_after" not in page
     assert dot_limits.quota(tmp_path / "home")["limits"]["room"]["limit_type"] == dot_limits.DAILY
 

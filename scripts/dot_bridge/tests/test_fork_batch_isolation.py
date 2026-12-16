@@ -253,7 +253,7 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     done_members = [n for n in QUAD if n != failed["name"]]
     assert all(f"answer to: {QUAD[n]}" in page["text"] for n in done_members)
     actions = {m["name"]: m for m in page["member_actions"]}
-    assert actions[failed["name"]]["action"] == "inspect"
+    assert actions[failed["name"]]["action"] == "reconcile"
     assert {actions[n]["action"] for n in done_members} == {"collect"}
     assert page["next_call"]["tool"] != "agent_close" or page["next_call"]["arguments"]["name"] != "team"
     assert out["isError"] is False  # other members returned usable answers
@@ -263,7 +263,7 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     monkeypatch.setattr(worker_plane, "FORK_SETTLE_S", 3600.0)
     first = call(a, "close", name="team")["structuredContent"]
     assert first["status"] == "cleanup_pending" and first["remote_archive"] == "pending"
-    assert first["next_call"] == {"tool": "agent_close", "arguments": {"name": "team"}}
+    assert first["next_call"] == {"tool": "agent_list", "arguments": {}}
     assert "reconciliation_required" not in first
     listed = call(a, "list")["structuredContent"]["agents"][0]
     assert listed["status"] == "cleanup_pending" and listed["next_call"]["tool"] == "agent_close"
@@ -503,9 +503,9 @@ def test_all_members_failing_is_failed_with_the_shared_code_on_every_view(tmp_pa
     page = out["structuredContent"]["ready"][0]
     assert page["status"] == "failed" and page["error_code"] not in ("partial_failure", None), page
     assert {m["name"] for m in page["failed_members"]} == {"a1", "a2", "a3"}
-    assert out["isError"] is True
+    assert not out["isError"] and page["outcome"] == "worker_failure"
     result = call(a, "result", name="team")
-    assert result["isError"] is True
+    assert not result["isError"] and result["structuredContent"]["outcome"] == "worker_failure"
     assert result["structuredContent"]["status"] == "failed"
     assert result["structuredContent"]["error_code"] == page["error_code"]
     listed = call(a, "list")["structuredContent"]["agents"][0]
@@ -529,7 +529,7 @@ def test_mixed_batch_stays_partial_failure_and_advises_each_member(tmp_path, bun
     assert page["status"] == page["error_code"] == "partial_failure", page
     assert [m["name"] for m in page["failed_members"]] == ["bad"]
     actions = {m["name"]: m["action"] for m in page["member_actions"]}
-    assert actions == {"ok1": "collect", "bad": "inspect", "asker": "answer"}
+    assert actions == {"ok1": "collect", "bad": "wait", "asker": "answer"}
     # A question is live: never close the batch, answer it first.
     assert page["next_call"] == {
         "tool": "agent_send",

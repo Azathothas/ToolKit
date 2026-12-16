@@ -173,7 +173,8 @@ def test_failed_turns_carry_the_same_error_code_field_and_no_server_text(tmp_pat
     assert not tool(d, "spawn", name="bad", backend=backend, prompt="FAIL now")["isError"]
     page = wait_ready(d, ["bad"])[0]
     assert page["status"] == "failed" and page["error_code"] == "asb_rpc_error"
-    assert "oaiproto" not in page["text"] and page["error"] == spec_mod.ERROR_CODES["asb_rpc_error"]
+    assert "oaiproto" not in page["text"] and "oaiproto" not in page["error"]
+    assert "asb_rpc_error" in page["error"] and page["suggested_action"] in page["error"]
     d.close()
 
 
@@ -261,7 +262,7 @@ def test_capabilities_reports_backends_models_limits_and_slot_without_network(tm
         {
             "model": "gpt-6.3-astra",
             "efforts": ["low", "high"],
-            "catalog_default_effort": "low",
+            "catalog_effort_hint": "low",
             "dots_default_context_window": spec_mod.CONTEXT_WINDOW_FALLBACK,
         },
     ]
@@ -549,7 +550,7 @@ def test_interrupt_replaces_the_queued_follow_up_and_close_confirms_the_archive(
     closed = tool(d, "close", name="w")["structuredContent"]
     assert closed["remote_archive"] == "confirmed"
     again = tool(d, "send", name="w", message="hi")["structuredContent"]
-    assert again["code"] == "unknown_id" and "was closed" in again["error"]
+    assert again["code"] == "closed_generation" and "was closed" in again["error"]
     d.close()
 
 

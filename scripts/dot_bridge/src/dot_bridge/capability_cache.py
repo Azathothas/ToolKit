@@ -38,6 +38,7 @@ class _Cache:
         self.lock = threading.Condition()
         self.updated = 0.0
         self.data = None
+        self.last_cloud = {}
         self.running = False
         self.forced = False
 
@@ -54,6 +55,10 @@ class _Cache:
         with self.lock:
             self.data = data
             self.updated = time.monotonic()
+            for name in ("managed", "offline"):
+                value = data["cloud_configs"].get(name)
+                if isinstance(value, bool):
+                    self.last_cloud[name] = (value, self.updated)
             self.running = False
             self.lock.notify_all()
 
@@ -76,7 +81,12 @@ class _Cache:
                 self.forced = refresh
             if refresh or cold:
                 self.lock.wait_for(lambda: not self.running, timeout=None if refresh else COLD_WAIT_S)
-            age = time.monotonic() - self.updated
+            now = time.monotonic()
+            age = now - self.updated
+            history = {
+                name: {"state": "ready" if value else "unavailable", "age_s": round(now - observed, 2)}
+                for name, (value, observed) in self.last_cloud.items()
+            }
             cache = {"refreshing": self.running, "age_s": None}
             if self.data is None or age >= MAX_STALE_S:
                 return {
@@ -84,9 +94,10 @@ class _Cache:
                     "fork_sources": None,
                     "cloud_configs": {"managed": None, "offline": None},
                     "cache": cache,
+                    "cloud_config_last_known": history,
                 }
             cache["age_s"] = round(age, 2)
-            return {**self.data, "cache": cache}
+            return {**self.data, "cache": cache, "cloud_config_last_known": history}
 
 
 def capability_snapshot(bundle, pool, home: Path, *, refresh: bool) -> dict[str, Any]:

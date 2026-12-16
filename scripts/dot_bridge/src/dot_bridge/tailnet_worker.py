@@ -13,8 +13,7 @@ Lifecycle, all driven from this PC through agent-free EnvironmentService calls (
 3. rootless Tailscale SSH: the sandbox gives the process an empty supplementary group list while the
    account database lists the primary group, and an unprivileged incubator may not call setgroups; an
    `id -Gz` helper reports the real process groups (tailbridge does this itself when the pin has it).
-4. mint: a single-use, ephemeral, pre-authorized key for one tag, from an OAuth client whose secret file
-   is configured explicitly (`--tailscale-oauth-file` / `DOT_BRIDGE_TS_OAUTH_FILE`; there is no default).
+4. mint: use a local API token or OAuth client to mint one ephemeral, pre-authorized, single-use tagged key.
 5. inject + join: EnvironmentService/WriteFile into a private directory, `tailscale up --auth-key=file:`,
    the key file is removed in the same command (and by a detached timer if that command is cut short).
 6. health: the node reports Running with exactly the tag; this PC sees it online.
@@ -29,9 +28,12 @@ name, address, node id or hostname is printed, logged or stored.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
+import http.client
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -40,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +114,58 @@ class TailnetLeaveUnverified(BridgeError):
     code = "tailnet_leave_unverified"
 
 
+class TailnetCredentialError(TailnetUnavailable):
+    """File errors already include the detected kind and the recovery call."""
+
+    _tailnet_explained = True
+
+
+class TailnetAuthKey(TailnetCredentialError):
+    code = "tailnet_credential_auth_key"
+
+    def __init__(self) -> None:
+        super().__init__(
+            self.code,
+            "An auth key can only join devices. It cannot list or delete devices, so we cannot verify teardown. "
+            "Open Tailscale Settings, then Keys, then Generate access token. "
+            "For OAuth, open Trust credentials, then Credential, then OAuth, then Generate credential. "
+            "Run dot_bridge tailnet setup --tailscale-credential-file FILE.",
+        )
+
+
+_KINDS = {
+    "api_key": "API access token",
+    "oauth": "OAuth client",
+    "auth_key": "Auth key",
+    "none": "No credential",
+    "unknown": "Unknown credential",
+    "unreadable": "Unreadable credential",
+}
+_SETUP = "Run dot_bridge tailnet setup --tailscale-credential-file FILE."
+
+
+def explain_error(
+    exc: BridgeError, source: TailnetConfig | str, next_step: str = "Run dot_bridge tailnet status."
+) -> None:
+    """Keep the original exception type, reason and step for lifecycle consumers."""
+    if not getattr(exc, "_tailnet_explained", False):
+        kind = source if isinstance(source, str) else source.credential_kind()
+        exc.args = (f"{_KINDS[kind]}. {exc} {next_step}",)
+        exc._tailnet_explained = True
+
+
+def _worker_errors(method):
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except BridgeError as exc:
+            explain_error(exc, self._api_kind or self.config)
+            raise
+
+    return call
+
+
 def sha(value: str, n: int = HASH_LEN) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:n]
 
@@ -134,7 +188,7 @@ def _parse_iso(value: Any) -> float | None:
 
 @dataclass(frozen=True)
 class TailnetConfig:
-    oauth_file: Path | None = None
+    oauth_file: Path | None = field(default=None, repr=False)
     tag: str = TAG_DEFAULT
     tailbridge_commit: str = TAILBRIDGE_PINNED_REF
     tailbridge_sha256: str = TAILBRIDGE_PINNED_SHA256
@@ -148,7 +202,7 @@ class TailnetConfig:
     key_expiry_s: int = KEY_EXPIRY_S
 
     def __post_init__(self) -> None:
-        if not self.tag.startswith("tag:") or not all(c.isalnum() or c == "-" for c in self.tag[4:]):
+        if not re.fullmatch(r"tag:[a-zA-Z][a-zA-Z0-9-]*", self.tag):
             raise ValidationError("The tailnet tag must look like tag:name.")
         if len(self.tailbridge_commit) != 40 or not all(c in "0123456789abcdef" for c in self.tailbridge_commit):
             raise ValidationError("DOT_BRIDGE_TAILBRIDGE_COMMIT must be a full 40-hex commit.")
@@ -168,6 +222,12 @@ class TailnetConfig:
         if not 60 <= int(self.key_expiry_s) <= 600:
             raise ValidationError("The key expiry must be 60..600 seconds.")
 
+    @staticmethod
+    def credential_path(oauth_file=None, environ=None) -> Path | None:
+        env = bridge_env if environ is None else environ
+        source = oauth_file or env.get("DOT_BRIDGE_TS_CREDENTIAL_FILE") or env.get("DOT_BRIDGE_TS_OAUTH_FILE")
+        return Path(source).expanduser() if source else None
+
     @classmethod
     def from_env(cls, oauth_file: str | Path | None = None, environ: dict[str, str] | None = None) -> TailnetConfig:
         env = bridge_env if environ is None else environ
@@ -184,9 +244,8 @@ class TailnetConfig:
             except OSError as exc:
                 raise ValidationError("Cannot read the configured tailnet control relay.") from exc
         relay = (relay or "").strip()
-        source = oauth_file or env.get("DOT_BRIDGE_TS_OAUTH_FILE") or None
         return cls(
-            oauth_file=Path(source).expanduser() if source else None,
+            oauth_file=cls.credential_path(oauth_file, environ),
             tag=env.get("DOT_BRIDGE_TS_TAG") or TAG_DEFAULT,
             tailbridge_commit=(commit or TAILBRIDGE_PINNED_REF).lower(),
             tailbridge_sha256=(digest or TAILBRIDGE_PINNED_SHA256).lower(),
@@ -207,36 +266,74 @@ class TailnetConfig:
             return None
         return self.fallback_commit, TAILBRIDGE_URL.format(commit=self.fallback_commit), self.fallback_sha256
 
-    def credentials(self) -> tuple[str, str]:
-        """(client_id, client_secret) from `key=value` lines. Never echoed; reasons only."""
+    def credentials(self) -> tuple[str | None, str]:
+        """Return the OAuth pair or (None, API token). Never guess between mixed credentials."""
         if self.oauth_file is None:
-            raise TailnetUnavailable(
+            raise TailnetCredentialError(
                 "oauth_file_not_configured",
-                "Tailnet unavailable: no OAuth client file. Pass --tailscale-oauth-file or set "
-                "DOT_BRIDGE_TS_OAUTH_FILE (client_id= and client_secret= lines).",
+                "No credential file. Set DOT_BRIDGE_TS_CREDENTIAL_FILE. " + _SETUP,
             )
         try:
-            raw = self.oauth_file.read_bytes()
-        except OSError:
-            raise TailnetUnavailable("oauth_file_unreadable") from None
-        try:
-            text = raw.decode("utf-8-sig")  # a BOM from Notepad is fine
+            text = self.oauth_file.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:
-            raise TailnetUnavailable(
-                "oauth_file_not_utf8", "Tailnet unavailable: the OAuth client file must be UTF-8 text."
+            raise TailnetCredentialError(
+                "oauth_file_not_utf8", "Unknown credential. Save the file as UTF-8. " + _SETUP
             ) from None
-        pairs = {
-            k.strip(): v
-            for k, v in (line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#"))
-        }
-        cid, secret = pairs.get("client_id", "").strip(), pairs.get("client_secret", "").strip()
-        if not cid or not secret:
-            raise TailnetUnavailable("oauth_file_invalid")
-        return cid, secret
+        except (OSError, ValueError):
+            raise TailnetCredentialError(
+                "oauth_file_unreadable", "Unreadable credential file. Check the path and permissions. " + _SETUP
+            ) from None
+        pairs = {}
+        invalid = False
+        for line in map(str.strip, text.splitlines()):
+            if not line or line.startswith("#"):
+                continue
+            name, _, value = line.partition("=")
+            name, value = name.strip(), value.strip()
+            if line.startswith("tskey-"):
+                name, value = "api_key", line
+                invalid |= not line.startswith("tskey-api-")
+            if value.startswith("tskey-auth-"):
+                raise TailnetAuthKey()
+            if name in ("api_key", "client_id", "client_secret"):
+                invalid |= name in pairs or not value or any(c.isspace() for c in value)
+                pairs[name] = value
+        if (
+            not invalid
+            and pairs.keys() == {"client_id", "client_secret"}
+            and not any(v.startswith("tskey-api-") for v in pairs.values())
+        ):
+            return pairs["client_id"], pairs["client_secret"]
+        if not invalid and pairs.keys() == {"api_key"}:
+            token = pairs["api_key"]
+            if (
+                token.isascii()
+                and token.isprintable()
+                and not token.startswith("tskey-client-")
+                and token != "tskey-api-"
+            ):
+                return None, token
+        raise TailnetCredentialError(
+            "oauth_file_invalid",
+            "Unknown or mixed credentials. Save one API access token alone or on an api_key= line. "
+            "For OAuth, include both client_id= and client_secret= lines. " + _SETUP,
+        )
+
+    def credential_kind(self) -> str:
+        try:
+            client_id, _ = self.credentials()
+        except TailnetAuthKey:
+            return "auth_key"
+        except TailnetUnavailable as exc:
+            return {"oauth_file_not_configured": "none", "oauth_file_unreadable": "unreadable"}.get(
+                exc.reason, "unknown"
+            )
+        return "oauth" if client_id is not None else "api_key"
 
     def public(self) -> dict[str, Any]:
         return {
             "oauth_file_configured": self.oauth_file is not None,
+            "credential_kind": self.credential_kind(),
             "tag": self.tag,
             "tailbridge": {
                 "commit": self.tailbridge_commit[:12],
@@ -250,9 +347,70 @@ class TailnetConfig:
         }
 
 
-# --- Tailscale API (OAuth client) ---
+# --- Tailscale API ---
 
 Opener = Callable[..., Any]
+_HUJSON = "application/hujson"
+_ACL = "/tailnet/-/acl"
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate policy key")
+    return obj
+
+
+# Mask comments and trailing commas only in a parsing copy. Keep string literals intact
+# and retain every offset so the edit can be a single insertion into the original.
+_LEXEME = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\r\n]*|/\*.*?\*/|\S', re.S)
+
+
+def _tag_change(source: str, tag: str) -> tuple[int, str] | None:
+    clean = list(source)
+    depth = 0
+    previous = ""
+    comma = owners_at = root = None
+    for match in _LEXEME.finditer(source):
+        token = match[0]
+        if token.startswith(("//", "/*")):
+            clean[match.start() : match.end()] = " " * len(token)
+            continue
+        if token in ("}", "]"):
+            depth -= 1
+            if comma is not None:
+                clean[comma] = " "
+        elif token in ("{", "["):
+            if depth == 0:
+                root = match.end()
+            elif depth == 1 and token == "{" and previous == "tagOwners":
+                owners_at = match.end()
+            depth += 1
+        elif depth == 1 and token.startswith('"'):
+            previous = json.loads(token)
+        comma = match.start() if token == "," else None
+    policy = json.loads("".join(clean), object_pairs_hook=_unique_object)
+    if not isinstance(policy, dict) or root is None:
+        raise ValueError("Expected policy object")
+    owners = policy.get("tagOwners", {})
+    if not isinstance(owners, dict) or ("tagOwners" in policy and owners_at is None):
+        raise ValueError("Expected tagOwners object")
+    if tag in owners:
+        if not isinstance(owners[tag], list):
+            raise ValueError("Expected owner list")
+        return None
+    line = f'"{tag}": []'
+    if owners_at is None:
+        line = '"tagOwners": {' + line + "}"
+        pos, populated = root, bool(policy)
+    else:
+        pos, populated = owners_at, bool(owners)
+    if populated:
+        line += ","
+    whitespace = re.match(r"[ \t]*(\r?\n[ \t]*)", source[pos:])
+    if whitespace:
+        line = whitespace[1] + line
+    return pos, line
 
 
 class TailscaleApi:
@@ -261,7 +419,7 @@ class TailscaleApi:
 
     def __init__(
         self,
-        client_id: str,
+        client_id: str | None,
         client_secret: str,
         *,
         opener: Opener | None = None,
@@ -269,33 +427,58 @@ class TailscaleApi:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._cid, self._secret = client_id, client_secret
+        self.kind = "api_key" if client_id is None else "oauth"
         self._open = opener or urllib.request.urlopen
         self.base = base.rstrip("/")
         self.clock = clock
         self._bearer: str | None = None
         self._bearer_until = 0.0
 
+    def _failure(self, reason: str, message: str, step: str = _SETUP) -> TailnetUnavailable:
+        error = TailnetUnavailable(reason, message)
+        explain_error(error, self.kind, step)
+        return error
+
+    def _send(self, method: str, path: str, route: str, headers: dict[str, str], data: bytes | None, *, auth=True):
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
+        if auth:
+            # Never forward the local credential across redirects.
+            req.add_unredirected_header("Authorization", "Bearer " + self._token())
+        try:
+            with self._open(req, timeout=30) as res:
+                status = int(getattr(res, "status", 200))
+                fields = {k.lower(): v for k, v in getattr(res, "headers", {}).items()}
+                body = res.read() if 200 <= status < 300 else b""
+        except urllib.error.HTTPError as exc:
+            status, fields, body = int(exc.code), {}, b""
+            exc.close()
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise self._failure(
+                "api_unreachable", f"Tailscale {method} {route} failed ({type(exc).__name__})."
+            ) from None
+        if status == 401 and self.kind == "api_key":
+            raise self._failure(
+                "api_unauthorized",
+                "Tailscale rejected the token (HTTP 401). It may have expired. "
+                "Open Settings, then Keys, then Generate access token. Replace the local token.",
+            )
+        return status, fields, body
+
     def _request(self, method: str, path: str, route: str, *, body: Any = None, form: bool = False, auth=True):
-        headers: dict[str, str] = {"Accept": "application/json"}
+        headers = {"Accept": "application/json"}
         data = None
         if body is not None:
             data = urllib.parse.urlencode(body).encode() if form else json.dumps(body).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
-        if auth:
-            headers["Authorization"] = "Bearer " + self._token()
-        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
+        status, _, raw = self._send(method, path, route, headers, data, auth=auth)
         try:
-            with self._open(req, timeout=30) as res:
-                raw = res.read() or b"{}"
-                return int(getattr(res, "status", 200)), json.loads(raw)
-        except urllib.error.HTTPError as exc:
-            return int(exc.code), {}
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise TailnetUnavailable(
-                "api_unreachable", f"Tailscale API {method} {route}: {type(exc).__name__}."
-            ) from None
+            return status, json.loads(raw or b"{}")
+        except (ValueError, RecursionError):
+            raise self._failure("api_response", f"Tailscale {method} {route} returned invalid JSON.") from None
 
     def _token(self) -> str:
+        if self._cid is None:
+            return self._secret
         if self._bearer and self.clock() < self._bearer_until:
             return self._bearer
         status, data = self._request(
@@ -308,9 +491,15 @@ class TailscaleApi:
         )
         token = data.get("access_token") if isinstance(data, dict) else None
         if status != 200 or not isinstance(token, str) or not token:
-            raise TailnetUnavailable("oauth_rejected", f"Tailscale OAuth token exchange returned {status}.")
+            raise self._failure(
+                "oauth_rejected", f"Tailscale rejected the OAuth exchange (HTTP {status}). Check the client file."
+            )
+        try:
+            lifetime = float(data.get("expires_in") or 3600)
+        except (ValueError, TypeError, OverflowError):
+            raise self._failure("oauth_rejected", "Tailscale returned an invalid OAuth lifetime.") from None
         self._bearer = token
-        self._bearer_until = self.clock() + max(60.0, float(data.get("expires_in") or 3600) - 120.0)
+        self._bearer_until = self.clock() + max(60.0, lifetime - 120.0)
         return token
 
     def mint_key(self, tag: str, *, expiry_s: int, description: str) -> tuple[str, str]:
@@ -324,8 +513,20 @@ class TailscaleApi:
         }
         status, data = self._request("POST", "/tailnet/-/keys", "/tailnet/-/keys", body=body)
         key, kid = (data.get("key"), data.get("id")) if isinstance(data, dict) else (None, None)
-        if status != 200 or not isinstance(key, str) or not key.startswith("tskey-"):
-            raise TailnetJoinFailed("mint", f"Tailscale key mint returned {status}.")
+        if (
+            status != 200
+            or not isinstance(key, str)
+            or not key.startswith("tskey-auth-")
+            or not key.isascii()
+            or not key.isprintable()
+            or (self._cid is None and self._secret in key)
+        ):
+            error = TailnetJoinFailed(
+                "mint",
+                f"Tailscale did not issue an auth key (HTTP {status}). Check tag ownership and auth_keys write access.",
+            )
+            explain_error(error, self.kind, _SETUP)
+            raise error
         return str(kid or ""), key
 
     def revoke_key(self, key_id: str) -> int:
@@ -342,9 +543,81 @@ class TailscaleApi:
     def tagged_devices(self, tag: str) -> list[dict[str, Any]]:
         status, data = self._request("GET", "/tailnet/-/devices?fields=all", "/tailnet/-/devices")
         if status != 200:
-            raise TailnetUnavailable("api_devices", f"Tailscale device listing returned {status}.")
+            raise self._failure(
+                "api_devices", f"Tailscale device listing returned HTTP {status}. Check devices:core access."
+            )
         rows = data.get("devices") if isinstance(data, dict) else None
-        return [d for d in rows or [] if isinstance(d, dict) and tag in (d.get("tags") or [])]
+        if not isinstance(rows, list) or any(
+            not isinstance(d, dict) or not isinstance(d.get("tags") or [], list) for d in rows
+        ):
+            raise self._failure("api_devices", "Tailscale returned an invalid device list.")
+        return [d for d in rows if tag in (d.get("tags") or [])]
+
+    def setup(self, tag: str, *, yes: bool = False) -> dict[str, Any]:
+        """Check policy access and tag definition without minting any keys."""
+        status, fields, raw = self._send("GET", _ACL, _ACL, {"Accept": _HUJSON}, None)
+        if status != 200:
+            raise self._failure(
+                "policy_read",
+                f"Policy read returned HTTP {status}. Check policy_file read access or use an admin API token.",
+            )
+        try:
+            source = raw.decode("utf-8")
+            edit = _tag_change(source, tag)
+        except (ValueError, RecursionError):
+            raise self._failure(
+                "policy_invalid", f'Cannot parse the policy safely. Check "{tag}": [] under tagOwners.'
+            ) from None
+        report = {"credential_kind": self.kind, "tag": tag, "ready": edit is None, "applied": False}
+        if edit is None:
+            return report
+        pos, addition = edit
+        change = addition.strip()
+        target = "the policy root" if change.startswith('"tagOwners"') else "tagOwners"
+        manual = f"Add this line first in {target}. {change} " + _SETUP
+        if fields.get("content-type", "").partition(";")[0].strip().lower() != _HUJSON:
+            raise self._failure(
+                "policy_format", "Tailscale did not return HuJSON. A rewrite could lose comments.", manual
+            )
+        etag = fields.get("etag", "").strip()
+        if not re.fullmatch(r'"[!#-~]+"', etag):
+            raise self._failure(
+                "policy_etag", "Tailscale returned no strong ETag. The bridge cannot detect concurrent edits.", manual
+            )
+        candidate = (source[:pos] + addition + source[pos:]).encode()
+        headers = {"Content-Type": _HUJSON, "Accept": "application/json"}
+        validate = _ACL + "/validate"
+        status, _, body = self._send("POST", validate, validate, headers, candidate)
+        try:
+            result = json.loads(body or b"{}")
+        except (ValueError, RecursionError):
+            result = None
+        if (
+            status not in (200, 204)
+            or not isinstance(result, dict)
+            or result.get("valid", True) is not True
+            or any(result.get(k) for k in ("errors", "error", "message"))
+        ):
+            raise self._failure(
+                "policy_validation",
+                f"Tailscale did not confirm policy validation (HTTP {status}). Check policy_file access.",
+                manual,
+            )
+        report.update(change=change, validated=True)
+        if not yes:
+            return {**report, "next_call": "dot_bridge tailnet setup --tailscale-credential-file FILE --yes"}
+        status, _, _ = self._send("POST", _ACL, _ACL, {**headers, "If-Match": etag}, candidate)
+        if status in (409, 412):
+            raise self._failure(
+                "policy_changed", f"The policy changed during setup (HTTP {status}). Review a fresh preview."
+            )
+        if status not in (200, 204):
+            raise self._failure(
+                "policy_write",
+                f"Tailscale refused the policy update (HTTP {status}). Check policy_file write access.",
+                manual,
+            )
+        return {**report, "ready": True, "applied": True}
 
 
 # --- this PC's Tailscale client ---
@@ -702,17 +975,22 @@ class TailnetWorkers:
         self.config = config
         self.env = EnvService(asb)
         self.registry = WorkerRegistry(home / ".dot_bridge" / "workers")
-        self._api_factory = api_factory or (lambda cfg: TailscaleApi(*cfg.credentials()))
+        self._api_factory = api_factory
         self._api: TailscaleApi | None = None
+        self._api_kind: str | None = None
         self.pc = pc or PcTailscale(config.tailscale_cli)
         self.sleep = sleep
         self.clock = clock
 
-    @property
-    def api(self) -> TailscaleApi:
+    def require_api(self) -> TailscaleApi:
+        """Read one credential snapshot per operation, before the first worker side effect."""
         if self._api is None:
-            self._api = self._api_factory(self.config)
+            client_id, secret = self.config.credentials()
+            self._api_kind = "api_key" if client_id is None else "oauth"
+            self._api = self._api_factory(self.config) if self._api_factory else TailscaleApi(client_id, secret)
         return self._api
+
+    api = property(require_api)
 
     # registry
 
@@ -761,6 +1039,7 @@ class TailnetWorkers:
         except (OSError, BridgeError):
             pass
 
+    @_worker_errors
     def env_for(self, khash: str) -> str:
         row = self._row(khash)
         if row is None:
@@ -782,9 +1061,10 @@ class TailnetWorkers:
 
     # join
 
+    @_worker_errors
     def join(self, khash: str, env_id: str | None = None) -> dict[str, Any]:
         """Install, mint, inject, join and check. Idempotent for a healthy node."""
-        self.config.credentials()
+        self.require_api()
         lock = self._worker_lock(khash)
         try:
             lock.acquire(timeout=JOIN_LOCK_WAIT_S)
@@ -997,6 +1277,25 @@ class TailnetWorkers:
 
     # leave
 
+    def _can_manage_tag(self, tag: str) -> bool:
+        # A full-role token must not expand its scope based on an older registry row.
+        self.require_api()
+        return tag == self.config.tag or self._api_kind == "oauth"
+
+    def _remove_device(self, node_id: str) -> tuple[bool, bool]:
+        """Return whether we deleted the device and whether the API confirms absence."""
+        status = self.api.delete_device(node_id)
+        if status not in (200, 204, 404):
+            raise TailnetUnavailable(
+                "api_delete", f"Tailscale refused device deletion (HTTP {status}). Check devices:core write access."
+            )
+        check = self.api.device_status(node_id)
+        if check not in (200, 404):
+            raise TailnetUnavailable(
+                "api_verify", f"Tailscale could not verify removal (HTTP {check}). Check devices:core read access."
+            )
+        return status != 404, check == 404
+
     def _delete_node(self, record: dict[str, Any]) -> dict[str, Any]:
         """Delete the tagged devices that are this record's node (see `_owned`), under the tag stored on
         the record; verify a 404 and absence. `verified_gone` is None when nothing identifies the node."""
@@ -1004,6 +1303,10 @@ class TailnetWorkers:
         if not node_sha and not host_sha:
             return {"deleted": 0, "verified_gone": None}
         tag = record.get("tag") or self.config.tag
+        if not self._can_manage_tag(tag):
+            raise TailnetUnavailable(
+                "tag_mismatch", "The recorded worker tag differs from DOT_BRIDGE_TS_TAG. Restore the original tag."
+            )
         deleted, gone = 0, True
         for dev in self.api.tagged_devices(tag):
             if not _owned(dev, node_sha, host_sha):
@@ -1012,9 +1315,9 @@ class TailnetWorkers:
             if node_id is None:
                 gone = False
                 continue
-            status = self.api.delete_device(node_id)
-            deleted += status in (200, 204)
-            gone = gone and self.api.device_status(node_id) == 404
+            removed, verified = self._remove_device(node_id)
+            deleted += removed
+            gone = gone and verified
         still = [d for d in self.api.tagged_devices(tag) if _owned(d, node_sha, host_sha)]
         return {"deleted": deleted, "verified_gone": gone and not still}
 
@@ -1035,6 +1338,7 @@ class TailnetWorkers:
                 return "present"
         return "absent"
 
+    @_worker_errors
     def leave(self, khash: str, env_id: str | None = None, *, strict: bool = True) -> dict[str, Any]:
         """Logout and stop in the container (if reachable), then delete through the API and verify."""
         lock = self._worker_lock(khash)
@@ -1046,7 +1350,7 @@ class TailnetWorkers:
             view = self._set(khash, leave_requested=True)
             if strict:
                 raise TailnetLeaveUnverified(
-                    "A tailnet join for this worker is still running; it leaves the tailnet when it ends.",
+                    "This worker will leave after its current join finishes.",
                     details={"reason": "join_in_progress"},
                 ) from None
             return {"tailnet": safe_view(view), "left": False, "verified_gone": False, "reason": "join_in_progress"}
@@ -1071,6 +1375,7 @@ class TailnetWorkers:
             except BridgeError:
                 in_container = False
         verified, reason, pc_check = False, None, None
+        failure = None
         try:
             api = self._delete_node(t)
             if api["verified_gone"] is None:
@@ -1087,6 +1392,7 @@ class TailnetWorkers:
                     verified = True
         except TailnetUnavailable as exc:
             reason = exc.reason
+            failure = exc
         status = "left" if verified else "leave_unverified"
         view = self._set(
             khash,
@@ -1101,10 +1407,17 @@ class TailnetWorkers:
         if env_id:
             self._audit("tailnet_leave", env_id, t0, verified, None if verified else "tailnet_leave_unverified")
         if not verified and strict:
-            raise TailnetLeaveUnverified(
-                f"Tailnet node removal is unverified ({reason or 'api'}); `dot_bridge tailnet reap` retries.",
+            if isinstance(failure, TailnetCredentialError):
+                raise failure
+            error = TailnetLeaveUnverified(
+                str(failure) if failure else f"Cannot verify node removal ({reason or 'api'}).",
                 details={"reason": reason or "api"},
             )
+            if getattr(failure, "_tailnet_explained", False):
+                error._tailnet_explained = True
+            else:
+                explain_error(error, self._api_kind or self.config, "Run dot_bridge tailnet reap --dry-run.")
+            raise error
         return {"tailnet": safe_view(view), "left": in_container, "verified_gone": verified}
 
     # status
@@ -1150,6 +1463,7 @@ class TailnetWorkers:
 
     # reaper
 
+    @_worker_errors
     def reap(self, *, dry_run: bool = False) -> dict[str, Any]:
         """Delete tagged devices that no live worker of this profile holds and that have been offline
         for REAP_GRACE_S; retry unverified leaves. Counts only, no identifiers."""
@@ -1165,7 +1479,14 @@ class TailnetWorkers:
                 if t.get("host_sha"):
                     held_hosts.add(t["host_sha"])
         now = self.clock()
-        out = {"tagged": 0, "held": 0, "recent_or_online": 0, "deleted": 0, "failed": 0, "dry_run": dry_run}
+        out: dict[str, Any] = {
+            "tagged": 0,
+            "held": 0,
+            "recent_or_online": 0,
+            "deleted": 0,
+            "failed": 0,
+            "dry_run": dry_run,
+        }
         for dev in self.api.tagged_devices(self.config.tag):
             out["tagged"] += 1
             node_id = _device_id(dev)
@@ -1183,9 +1504,15 @@ class TailnetWorkers:
             if dry_run:
                 out["deleted"] += 1
                 continue
-            status = self.api.delete_device(node_id)
-            ok = status in (200, 204, 404) and self.api.device_status(node_id) == 404
-            out["deleted" if ok else "failed"] += 1
+            try:
+                _, gone = self._remove_device(node_id)
+                if not gone:
+                    raise TailnetUnavailable("api_still_lists_node", "Tailscale still lists a device after deletion.")
+                out["deleted"] += 1
+            except TailnetUnavailable as exc:
+                explain_error(exc, self._api_kind or self.config, "Run dot_bridge tailnet reap --dry-run.")
+                out["failed"] += 1
+                out.setdefault("error", str(exc))
         # Rows whose node left the tailnet (closed workers, verified absent under the row's own tag) are
         # marked, but only if the row is still the one that was read: a concurrent re-join wins.
         if not dry_run:
@@ -1195,6 +1522,8 @@ class TailnetWorkers:
                 if not t or t.get("status") != "leave_unverified" or not (t.get("node_sha") or t.get("host_sha")):
                     continue
                 tag = t.get("tag") or self.config.tag
+                if not self._can_manage_tag(tag):
+                    continue
                 if tag not in listings:
                     listings[tag] = self.api.tagged_devices(tag)
                 if any(_owned(d, t.get("node_sha"), t.get("host_sha")) for d in listings[tag]):

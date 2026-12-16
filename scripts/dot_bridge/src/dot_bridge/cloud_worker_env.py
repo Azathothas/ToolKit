@@ -462,7 +462,10 @@ def _check_cancelled():
         raise CancelledError
     end = current_deadline()
     if end is not None and time.monotonic() >= end:
-        raise BridgeError("Cloud preparation exceeded the turn deadline.", code="turn_timeout")
+        raise BridgeError(
+            "Cloud setup reached the startup deadline before admission. Check agent_result with verbose=true.",
+            code="turn_timeout",
+        )
 
 
 def _preparation_wait(seconds):

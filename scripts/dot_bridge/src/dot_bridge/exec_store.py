@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import BridgeError, ValidationError, redact_text
-from .exec_recorder import EXEC_LOG_PREFIX, EXEC_LOG_SUFFIX, decode_file_uri
+from .exec_recorder import EXEC_LOG_PREFIX, EXEC_LOG_SUFFIX, MAX_TEXT_PREVIEW_BYTES, decode_file_uri
 from .runtime_env import terminate_process_tree
 
 MAX_EVENTS_PER_READ = 25_000
@@ -289,12 +289,15 @@ def get_command_output(
     *,
     days: int = 3,
     max_chars: int = MAX_COMMAND_OUTPUT_CHARS,
+    tail: bool = False,
 ) -> dict[str, Any]:
     """Reconstruct bounded redacted output and exit status for one command.
 
     `tool_call_id` selects the LAST command started with that tool call id (or, failing that,
     the last command with that process id). Only output of that command's (session, process)
     is returned, so a process id reused in another session never mixes in.
+    With tail=True, keep the last max_chars across both streams in log order.
+    omitted_chars counts only recorded text. The recorder can discard bytes before logging.
     """
     target = (tool_call_id or "").strip()
     if not target:
@@ -319,11 +322,11 @@ def get_command_output(
     thread_id: str | None = None
     exit_code: int | None = None
     exited = False
-    stdout_buf: list[str] = []
-    stderr_buf: list[str] = []
+    chunks: collections.deque[tuple[str, str]] = collections.deque()
     out_chars = 0
-    truncated = False
-    cap = max(256, min(int(max_chars), 256 * 1024))
+    omitted_chars = 0
+    recorder_truncated = False
+    cap = max(1 if tail else 256, min(int(max_chars), 256 * 1024))
 
     if selected is not None:
         for ev in events[selected_idx:]:
@@ -339,18 +342,23 @@ def get_command_output(
                 thread_id = str(ev.get("thread") or "") or None
             elif kind == "output":
                 text = str(ev.get("text") or "")
-                if not text:
-                    continue
-                if out_chars + len(text) > cap:
-                    rem = max(0, cap - out_chars)
-                    text = text[:rem]
-                    truncated = True
+                size = ev.get("bytes")
+                if isinstance(size, int) and (size > MAX_TEXT_PREVIEW_BYTES or (size > 0 and not text)):
+                    recorder_truncated = True
+                stream = "stderr" if ev.get("stream") == "stderr" else "stdout"
+                if not tail:
+                    omitted_chars += max(0, out_chars + len(text) - cap)
+                    text = text[: cap - out_chars]
                 if text:
-                    if str(ev.get("stream") or "stdout") == "stderr":
-                        stderr_buf.append(text)
-                    else:
-                        stdout_buf.append(text)
+                    chunks.append((stream, text))
                     out_chars += len(text)
+                while out_chars > cap:
+                    source, oldest = chunks.popleft()
+                    drop = min(out_chars - cap, len(oldest))
+                    if drop < len(oldest):
+                        chunks.appendleft((source, oldest[drop:]))
+                    out_chars -= drop
+                    omitted_chars += drop
             elif kind == "exit":
                 exited = True
                 exit_code = ev.get("exit_code")
@@ -364,9 +372,10 @@ def get_command_output(
         "cwd": cwd,
         "exited": exited,
         "exit_code": exit_code,
-        "stdout": "".join(stdout_buf),
-        "stderr": "".join(stderr_buf),
-        "truncated": truncated,
+        "stdout": "".join(text for source, text in chunks if source == "stdout"),
+        "stderr": "".join(text for source, text in chunks if source == "stderr"),
+        "truncated": omitted_chars > 0 or recorder_truncated,
+        **({"omitted_chars": omitted_chars, "recorder_truncated": recorder_truncated} if tail else {}),
     }
 
 
@@ -438,17 +447,24 @@ def watch_exec_events(
             kind = str(ev.get("kind") or "")
             if kind == "output" and not show_output:
                 continue
+            if kind == "denied":
+                # Reasons may include a private regex or an unrecognised method.
+                category = str(ev.get("deny_reason") or "").partition(":")[0]
+                if category not in {"deny_cmd_regex", "read_only_fs", "read_only_fs(strict)"}:
+                    category = "policy"
+                ev["deny_reason"] = category
             if as_json:
                 stream.write(json.dumps(ev, ensure_ascii=False) + "\n")
             else:
                 ts = str(ev.get("ts") or "")
-                summary = (
-                    render_argv(ev.get("argv"))
-                    if kind == "exec"
-                    else str(
-                        ev.get("summary_redacted") or ev.get("text") or ev.get("error") or ev.get("exit_code") or ""
-                    )
-                )
+                if kind == "exec":
+                    summary = render_argv(ev.get("argv"))
+                elif kind == "exit" and ev.get("exit_code") is not None:
+                    summary = f"exit_code={ev['exit_code']}"
+                elif kind == "denied":
+                    summary = f"{ev['deny_reason']} {ev.get('summary_redacted') or ''}".rstrip()
+                else:
+                    summary = str(ev.get("summary_redacted") or ev.get("text") or ev.get("error") or "")
                 stream.write(f"[{ts}] {kind} thread={ev.get('thread') or '-'} {summary[:200]}\n")
             stream.flush()
             emitted += 1

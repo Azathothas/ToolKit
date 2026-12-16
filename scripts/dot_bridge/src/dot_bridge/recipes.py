@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Explicit ownership and offline argument fixtures. New surfaces require a recipe."""
 
+from .agent_spec import DOTS_CONTEXT_WINDOW_MIN
 from .reference import MUTATION_POLICY
 
 OWNERS = {
@@ -24,7 +25,7 @@ OWNERS = {
             "dot_delegate_cancel",
             "dot_delegate_list",
         ],
-        "examples": {"delegate": "delegate review", "mcp": "mcp"},
+        "examples": {"mcp": "mcp"},
     },
     "dot-bridge-operator": {
         "description": (
@@ -70,6 +71,7 @@ OWNERS = {
         ],
         "examples": {
             "version": "version",
+            "delegate": "delegate review",
             "profiles": "profiles",
             "watch-codex": "watch-codex events.jsonl --once",
             "logs": "logs review",
@@ -147,6 +149,7 @@ OWNERS = {
             "env history": "env history",
             "workers": "workers list",
             "tailnet": "tailnet --help",
+            "tailnet setup": "tailnet setup --tailscale-credential-file FILE --dry-run --json",
             "tailnet status": "tailnet status --worker NAME --live",
             "tailnet join": "tailnet join --worker NAME --tailscale-oauth-file FILE",
             "tailnet leave": "tailnet leave --worker NAME --tailscale-oauth-file FILE",
@@ -196,7 +199,7 @@ OWNERS = {
 
 # These calls are parsed, never dispatched. Supply real IDs only at the client.
 ARGUMENTS = {
-    "agent_spawn": dict(name="review", prompt="Review the parser"),
+    "agent_spawn": dict(name="review", prompt="Review the parser", context_window=DOTS_CONTEXT_WINDOW_MIN),
     "agent_send": dict(name="review", message="Check the empty case"),
     "agent_wait": dict(names=["review"], timeout=25),
     "agent_result": dict(name="review", offset=0),
@@ -274,8 +277,20 @@ Inspect the selected configuration before building a snapshot. A failed fresh lo
 
 ## Tailnet on the operator PC
 
-Select a connected managed worker. Use a scoped OAuth file on the operator PC.
+Select a connected managed worker. Keep the credential file on the operator PC.
+Set DOT_BRIDGE_TS_CREDENTIAL_FILE in the MCP server process for automatic joins and cleanup.
+A managed gateway removes this variable. Start the MCP server directly for automatic joins.
+
+The bridge uses the credential locally. Only a single-use, ephemeral, preauthorized key reaches the worker.
+
+Reserve the worker tag for this bridge. Reap can delete offline devices with that tag.
 Bad credentials can block spawn. A later join error can leave the turn intact.
+
+Preview the tagOwners change with `dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json`.
+Review the proposed line. Repeat with `--yes` instead of `--dry-run` to apply it.
+An empty owner list lets Tailscale administrators apply the tag.
+After setup, you may replace the API token with scoped OAuth credentials and revoke the token.
+An auth key alone cannot list or delete devices for verified teardown.
 
 Only the operator manages membership. Verify the joined peer before SSH or SCP.
 

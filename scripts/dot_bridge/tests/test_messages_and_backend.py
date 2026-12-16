@@ -141,7 +141,30 @@ def test_backend_retries_on_429_with_retry_after_and_caches_dots(tmp_path: Path)
     client.close()
 
 
-def test_backend_full_messaging_files_elicitations_and_orchestration(tmp_path: Path) -> None:
+@pytest.fixture
+def computer_inventory():
+    # Recorded list shape from the attach experiment, with synthetic identifiers.
+    return {
+        "dot": "Intern",
+        "dot_id": "dot-1",
+        "thread_id": "thread-current",
+        "next_cursor": None,
+        "computers": [
+            {
+                "environment_id": "env-1",
+                "computer_type": "app_connection",
+                "kind": "user",
+                "status": "connected",
+                "is_attached": False,
+                "can_connect": True,
+                "can_use_for_tasks": False,
+                "selected_capability_roots": [],
+            }
+        ],
+    }
+
+
+def test_backend_full_messaging_files_elicitations_and_orchestration(tmp_path: Path, computer_inventory) -> None:
     home = tmp_path / "codex"
     write_auth_json(home, account_id="acct-1")
     calls: list[tuple[str, str]] = []
@@ -193,9 +216,14 @@ def test_backend_full_messaging_files_elicitations_and_orchestration(tmp_path: P
         if path == "/backend-api/tbo/start_dot_thread/dot-1":
             return httpx.Response(200, json={"thread_id": "thr-new"})
         if path == "/backend-api/tbo/dot-1/computers":
-            return httpx.Response(200, json={"items": [{"environment_id": "env-1"}]})
+            assert request.method == "GET"
+            assert request.url.params["include_shareable_computers"] == "true"
+            return httpx.Response(200, json=computer_inventory)
         if path == "/backend-api/tbo/dot-1/computers/env-1/connect":
-            return httpx.Response(200, json={"connected": True})
+            assert request.method == "POST"
+            assert dict(request.url.params) == {"expected_thread_id": "thread-current"}
+            assert json.loads(request.content) == {}
+            return httpx.Response(204)
         if path == "/backend-api/tbo/dot-1/environment/status":
             return httpx.Response(200, json={"status": "running"})
         if path == "/backend-api/tbo/dot-1/environment/wake":
@@ -255,8 +283,13 @@ def test_backend_full_messaging_files_elicitations_and_orchestration(tmp_path: P
     assert backend.respond_elicitation("msg-1", {"approve": True})["result"]["accepted"] is True
     assert backend.list_threads()["items"][0]["id"] == "thr-1"
     assert backend.start_dot_thread()["thread_id"] == "thr-new"
-    assert backend.list_computers()["items"][0]["environment_id"] == "env-1"
-    assert backend.computer_action("env-1", "connect")["result"]["connected"] is True
+    assert backend.list_computers()["computers"][0]["environment_id"] == "env-1"
+    thread_id = computer_inventory.pop("thread_id")
+    with pytest.raises(BackendError, match="thread_id"):
+        backend.computer_action("env-1", "connect")
+    assert calls[-1] == ("GET", "/backend-api/tbo/dot-1/computers")
+    computer_inventory["thread_id"] = thread_id
+    assert backend.computer_action("env-1", "connect")["result"] == {}
     assert backend.environment_status()["status"] == "running"
     assert backend.environment_action("wake")["result"]["waking"] is True
     assert backend.runtime_action("pause")["result"]["paused"] is True

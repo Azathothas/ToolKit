@@ -161,8 +161,9 @@ ENVIRONMENT = {
     "DOT_BRIDGE_TAILSCALE_CLI": Environment("tailnet_worker", "PC client path", False),
     "DOT_BRIDGE_TASKS_ROOT": Environment("workspace_exec", "Podman store, ~/.local/share/dot-tasks", False),
     "DOT_BRIDGE_TS_CONTROL_RELAY": Environment("tailnet_worker, userland.sh", "Relay override or off", False),
+    "DOT_BRIDGE_TS_CREDENTIAL_FILE": Environment("tailnet_worker", "Local API token or OAuth file. CLI wins.", True),
     "DOT_BRIDGE_TS_DERP_WS_STOCK": Environment("tailnet_worker", "Stock relay mode, on", False),
-    "DOT_BRIDGE_TS_OAUTH_FILE": Environment("tailnet_worker", "OAuth file location, explicit CLI wins", True),
+    "DOT_BRIDGE_TS_OAUTH_FILE": Environment("tailnet_worker", "Fallback for DOT_BRIDGE_TS_CREDENTIAL_FILE", True),
     "DOT_BRIDGE_TS_TAG": Environment("tailnet_worker", "Tag selection, tag:dot-cloud-workers", False),
     "DOT_BRIDGE_UV_ARGS": Environment("dot_bridge.ps1", "Internal argument channel for the launcher", False),
     "DOT_BRIDGE_WIRE_FILE": Environment("wire", "Wire override path", False),
@@ -751,8 +752,11 @@ FILES = {
     "~/.config/dot_bridge/control-relay": FileFamily(
         "~/.config/dot_bridge/control-relay", "Tailnet", "tailnet_worker", "Relay fallback"
     ),
-    "--tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE": FileFamily(
-        "--tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE", "Tailnet", "tailnet_worker", "User-selected OAuth file"
+    "--tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE": FileFamily(
+        "--tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE",
+        "Tailnet",
+        "tailnet_worker",
+        "Local API token or OAuth file. Also accepts --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.",
     ),
     "D/tailnet/locks/{hash}.lock": FileFamily(
         "D/tailnet/locks/{hash}.lock", "Tailnet", "tailnet_worker", "Membership lock"
@@ -1153,6 +1157,11 @@ FAILURES = {
     "stream_lost": Failure("other", "asb", "Inspect the existing turn before starting another request."),
     "submission_error": Failure(
         "other", "async_cli", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "tailnet_credential_auth_key": Failure(
+        "other",
+        "tailnet_worker",
+        "A join key cannot list or delete devices. Use an API token or OAuth client. Run dot_bridge tailnet setup.",
     ),
     "thread_prefix_ambiguous": Failure("other", "exec_store", "Select the complete thread ID from the current roster."),
     "timeout": Failure(

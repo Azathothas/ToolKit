@@ -380,13 +380,23 @@ def summarize_quota(raw: dict[str, Any], *, now: float | None = None) -> dict[st
                 out["allowed"] = bool(rl["allowed"])
             if isinstance(rl.get("limit_reached"), bool):
                 out["limit_reached"] = bool(rl["limit_reached"])
-        for wkey in ("primary_window", "secondary_window"):
-            win = rl.get(wkey)
-            parsed = _parse_window_entry(win, now=now) if isinstance(win, dict) else None
+        for position in ("primary", "secondary"):
+            win = rl.get(f"{position}_window")
+            parsed = _parse_window_entry(win, position=None if prefix else position, now=now)
             if parsed is None:
                 continue
             slot, info = parsed
-            name = "5-hour" if slot == "five_hour" else "Weekly"
+            if prefix:
+                # Additional meters need not follow the standard Codex schedule.
+                seconds = info["window_seconds"]
+                name = position.title()
+                if seconds is not None:
+                    for unit, suffix in ((86400, "d"), (3600, "h"), (60, "m"), (1, "s")):
+                        if seconds % unit == 0:
+                            name = f"{seconds // unit}{suffix}"
+                            break
+            else:
+                name = "5-hour" if slot == "five_hour" else "Weekly"
             out["windows"].append({"name": f"{prefix}{name}", **info})
 
     windows_of(raw.get("rate_limit"), "")

@@ -711,7 +711,7 @@ def test_partial_stream_requires_explicit_save(tmp_path, monkeypatch):
         page = tool(d, "wait", timeout=2)["structuredContent"]["ready"][0]
         assert page["text"] == "draft" and page["partial"]
         assert tool(d, "result", name="job", extract_files=True)["isError"]
-        assert not tool(d, "result", name="job", save_to="draft.txt")["isError"]
+        assert not tool(d, "result", name="job", save_to="draft.txt", allow_partial=True)["isError"]
         assert (tmp_path / "draft.txt").read_text() == "draft"
     finally:
         d.close()

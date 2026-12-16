@@ -54,7 +54,7 @@ MAX_MARKER_CHARS = MAX_PATH_CHARS + 64
 FENCE_OPEN = re.compile(r"^(?P<fence>`{3,}+|~{3,}+)(?P<info>.*)$")
 FENCE_LABEL = re.compile(r"(?:^|\s)(?:path|file|filename)\s*=")
 FENCE_PATH = re.compile(
-    r"""(?:[^\s='"`]+\s+)?(?:path|file|filename)\s*=\s*"""
+    r"""(?:(?P<tag>[^\s='"`]+)\s+)?(?:path|file|filename)\s*=\s*"""
     r"""(?:"([^"]+)"|'([^']+)'|((?!(?:path|file|filename)=)[^\s'"`]+))"""
 )
 # The shape of a DOS 8.3 short name (`GIT~1`, `PROGRA~2.TXT`): such a component can alias any long name.
@@ -138,19 +138,60 @@ def _validated_names(files: list[tuple[str, str | bytes]], base: str | None) -> 
     if len(files) > MAX_FILES:
         raise ResultFileError(f"At most {MAX_FILES} files per call.")
     names = ["/".join(_parts(rel, base)) for rel, _ in files]
+    _check_conflicts([(name, f"files[{i}]") for i, name in enumerate(names)])
+    return names
+
+
+def _check_conflicts(entries: list[tuple[str, str]], *, argument: str = "files") -> None:
+    """Check normalised paths while both sources are still available."""
+
+    def conflict(first: tuple[str, str], second: tuple[str, str], reason: str) -> None:
+        (path, source), (other, origin) = first, second
+        if "save_to" in (source, origin):
+            advice = "Call agent_result with a separate save_to path."
+        elif argument == "extract_files":
+            if source == origin:
+                advice = "Call agent_send to request distinct paths."
+            else:
+                advice = "Call agent_result separately for each assignment."
+        elif argument == "export_artifacts":
+            advice = "Call agent_result without export_artifacts to inspect the original paths."
+        else:
+            advice = f"Call agent_result with distinct {argument} paths."
+        raise ResultFileError(f"{reason}. {source} {path!r} conflicts with {origin} {other!r}. {advice}")
+
     seen = {}
-    for name in names:
-        key = name.casefold()
+    for path, source in entries:
+        key = path.casefold()
         if key in seen:
-            raise ResultFileError(f"The answer names a path twice (case-insensitive): {seen[key]!r} and {name!r}.")
-        seen[key] = name
-    for key in seen:
+            reason = "A path appears twice" if argument == "files" else "Duplicate path"
+            conflict(seen[key], (path, source), reason)
+        seen[key] = path, source
+    for key, entry in seen.items():
         parts = key.split("/")
         for i in range(1, len(parts)):
             prefix = "/".join(parts[:i])
             if prefix in seen:
-                raise ResultFileError(f"{prefix!r} is both a file and a folder in this answer.")
+                conflict(seen[prefix], entry, "A path serves as both a file and a folder")
+
+
+def _expected_paths(paths: list[str]) -> list[str]:
+    names = ["/".join(check_relative(path)) for path in paths]
+    _check_conflicts([(path, f"expected_files[{i}]") for i, path in enumerate(names)], argument="expected_files")
     return names
+
+
+def check_extraction_paths(files, spans, args) -> None:
+    """Keep the caller's paths distinct from each assignment's emitted paths."""
+    entries = [
+        ("/".join(_parts(path, args.get("dest"))), f"extract_files from assignment {span['name']!r}")
+        for (path, _), span in zip(files, spans, strict=True)
+    ]
+    if save := args.get("save_to"):
+        entries.append(("/".join(check_relative(save)), "save_to"))
+    _check_conflicts(entries, argument="extract_files")
+    if expected := args.get("expected_files"):
+        _expected_paths(expected)
 
 
 def _metadata(name: str, data: bytes) -> dict[str, Any]:
@@ -545,11 +586,69 @@ class FileBlock:
     end: int
 
 
+# Only formats with a stable header. This checks the container, not its contents.
+_SIGNATURES = {
+    "png": (b"\x89PNG\r\n\x1a\n",),
+    "jpg": (b"\xff\xd8\xff",),
+    "gif": (b"GIF87a", b"GIF89a"),
+    "webp": (b"RIFF",),
+    "bmp": (b"BM",),
+    "ico": (b"\0\0\1\0",),
+    "tiff": (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"),
+    "pdf": (b"%PDF-",),
+    "zip": (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"),
+    "gz": (b"\x1f\x8b",),
+    "7z": (b"7z\xbc\xaf\x27\x1c",),
+    "bz2": (b"BZh",),
+    "xz": (b"\xfd7zXZ\0",),
+    "zst": (b"\x28\xb5\x2f\xfd",),
+    "rar": (b"Rar!\x1a\x07\0", b"Rar!\x1a\x07\x01\0"),
+    "wasm": (b"\0asm",),
+    "wav": (b"RIFF", b"RF64", b"RIFX"),
+    "mp3": (b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xe3", b"\xff\xfa", b"\xff\xf2", b"\xff\xe2"),
+    "mp4": (b"ftyp",),
+    "webm": (b"\x1aE\xdf\xa3",),
+    "ogg": (b"OggS",),
+    "flac": (b"fLaC",),
+}
+_ALIASES = {
+    "apng": "png",
+    "jpeg": "jpg",
+    "jpe": "jpg",
+    "jfif": "jpg",
+    "tif": "tiff",
+    "tgz": "gz",
+    "m4a": "mp4",
+    **dict.fromkeys(("docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "jar", "whl"), "zip"),
+}
+
+
+def _check_signature(path: str, body: str | bytes) -> None:
+    suffix = Path(path).suffix[1:].lower()
+    kind = _ALIASES.get(suffix, suffix)
+    if kind not in _SIGNATURES:
+        return
+    header = body[:12] if isinstance(body, bytes) else body[:12].encode("utf-8")
+    offset = 4 if kind == "mp4" else 0
+    subtype = {"webp": b"WEBP", "wav": b"WAVE"}.get(kind)
+    if header.startswith(_SIGNATURES[kind], offset) and (subtype is None or header[8:12] == subtype):
+        return
+    raise ResultFileError(
+        f"{path!r} lacks the {kind.upper()} signature. "
+        f"Call agent_send to request valid bytes in '=== FILE: {path} (base64) ==='.",
+        code="file_type_mismatch",
+    )
+
+
+def _literal_help(path: str | None) -> str:
+    return f"For literal examples, call agent_send to request base64 under '=== FILE: {path or 'x'} (base64) ==='."
+
+
 def file_blocks(text: str) -> list[FileBlock]:
     """Parse complete blocks, slicing the original answer between delimiter lines.
 
-    FILE bodies are literal (including Markdown fences). A path-labelled fence
-    is also a block in its own right. Only LF terminates a line.
+    Path-labelled fences treat FILE markers as content. FILE blocks treat fences
+    as content. Only an explicit base64 tag enables decoding. Only LF ends a line.
     """
     if len(text) > MAX_PARSE_CHARS:
         raise ResultFileError(f"The answer is over {MAX_PARSE_CHARS} characters. Request a smaller answer or page it.")
@@ -571,7 +670,9 @@ def file_blocks(text: str) -> list[FileBlock]:
             marker = _marker_body(line)
             if marker is not None and marker.startswith("FILE:"):
                 if path is not None:
-                    raise ResultFileError(f"Missing END FILE for {path!r} before the next FILE marker.")
+                    raise ResultFileError(
+                        f"Missing END FILE for {path!r} before the next FILE marker. " + _literal_help(path)
+                    )
                 path = file_marker(line)
                 binary = bool(path and path.endswith(" (base64)"))
                 if binary:
@@ -583,19 +684,20 @@ def file_blocks(text: str) -> list[FileBlock]:
             closing = None if marker is None else _end_parts(marker)
             if closing is not None:
                 if path is None:
-                    raise ResultFileError("Unexpected END FILE without a FILE marker.")
+                    raise ResultFileError("Unexpected END FILE without a FILE marker. " + _literal_help(None))
                 named, no_eol = closing
                 if named is not None and _marker_path(named) != path:
                     # A path that itself ends with the suffix keeps its plain meaning.
                     if not no_eol or _marker_path(marker.split(":", 1)[1]) != path:
-                        raise ResultFileError(f"END FILE does not match {path!r}.")
+                        raise ResultFileError(f"END FILE does not match {path!r}. " + _literal_help(path))
                     no_eol = False
             else:
                 bare = _bare(line)
                 if re.match(r"^={2,}\s*(?:file\b|end\s*file\b|end\s*=)", bare, re.IGNORECASE):
                     raise ResultFileError(
-                        f"Malformed or overlong FILE marker on line {lineno}: {line[:80]!r}. Use "
-                        "'=== FILE: relative/path ===' and '=== END FILE ===' on lines of their own."
+                        f"Malformed or overlong FILE marker on line {lineno}: {line[:80]!r}. "
+                        "Use '=== FILE: relative/path ===' and '=== END FILE ===' on separate lines. "
+                        + _literal_help(path)
                     )
                 if path is None and (opened := FENCE_OPEN.match(bare)):
                     info = opened.group("info").strip()
@@ -603,7 +705,8 @@ def file_blocks(text: str) -> list[FileBlock]:
                         found = FENCE_PATH.fullmatch(info)
                         if not found:
                             raise ResultFileError("A file fence needs exactly one complete, nonempty path label.")
-                        path = next(g for g in found.groups() if g)
+                        binary = (found["tag"] or "").casefold() == "base64"
+                        path = next(g for g in found.groups()[1:] if g)
                         if not path.strip():
                             raise ResultFileError("A file fence needs a non-blank path.")
                         fence = opened.group("fence")
@@ -617,15 +720,20 @@ def file_blocks(text: str) -> list[FileBlock]:
             try:
                 body = base64.b64decode(body.replace("\r", "").replace("\n", ""), validate=True)
             except ValueError as exc:
-                raise ResultFileError(f"Invalid base64 for {path!r}. Request the complete encoded file again.") from exc
+                raise ResultFileError(
+                    f"Invalid base64 for {path!r}. Call agent_send to request the complete encoded file."
+                ) from exc
             binary = False
+        _check_signature(path, body)
         blocks.append(FileBlock(path, body, start, stop))
         path = fence = None
         no_eol = False
-    if fence:
-        raise ResultFileError("Unterminated file fence. Request the complete file again.")
     if path is not None:
-        raise ResultFileError(f"Missing END FILE for {path!r}. Request the complete file again.")
+        reason = "Unterminated file fence" if fence else "Missing END FILE"
+        raise ResultFileError(
+            f"{reason} for {path!r}. Extraction requires complete blocks. "
+            "Call agent_result with save_to alone to inspect the answer."
+        )
     return blocks
 
 
@@ -785,7 +893,10 @@ class TurnArtifacts:
                 or found[1:4] != (page["generation_id"], page["turn"], item)
                 or hashlib.sha256(found[-1]).hexdigest() != item["sha256"]
             ):
-                raise ResultFileError("Artifact unavailable in this session or expired.")
+                raise ResultFileError(
+                    "Artifact unavailable in this session or expired. "
+                    "Call agent_result in the original session or ask the worker to recreate the file with agent_send."
+                )
             return found[-1]
 
     def drop(self, generation=None):
@@ -794,7 +905,7 @@ class TurnArtifacts:
         if not generation:
             self.store.close()
 
-    def export(self, page, writer, base, overwrite, *, strip_prefix=None):
+    def export(self, page, writer, base, overwrite, *, strip_prefix=None, expected_files=None):
         files = []
         batch = bool(page.get("assignments"))
         prefix = "/".join(check_relative(strip_prefix)) + "/" if strip_prefix is not None else None
@@ -807,6 +918,22 @@ class TurnArtifacts:
             if batch:
                 path = item["assignment"] + "/" + path
             files.append((path, self.read(page, item)))
+        found = [path for path, _ in files]
+        _check_conflicts(
+            [(path, f"export_artifacts[{i}]") for i, path in enumerate(found)], argument="export_artifacts"
+        )
+        if expected_files is not None:
+            # Compare the names the caller will receive, before applying the destination.
+            expected = _expected_paths(expected_files)
+            absent = page.get("missing_outputs") or []
+            if absent or sorted(expected) != sorted(found):
+                missing = sorted(set(expected) - set(found))[:20]
+                extra = sorted(set(found) - set(expected))[:20]
+                raise ResultFileError(
+                    f"Artifacts do not match expected_files (missing {missing}, extra {extra}, "
+                    f"missing outputs {absent[:20]}). The bridge wrote nothing. "
+                    "Call agent_result without export_artifacts to inspect the available paths."
+                )
         if not files:
             raise ResultFileError(
                 "This turn has no artifacts to export. export_artifacts writes managed /workspace checkpoints "

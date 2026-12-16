@@ -17,6 +17,70 @@ MUTATION_POLICY = (
 def manual_prose(text):
     replacements = (
         (
+            "- A Tailscale OAuth client limited to that tag (scopes `auth_keys` and `devices:core`). "
+            "Put its `client_id=` and `client_secret=` lines in a file and pass it with `--tailscale-oauth-file` "
+            "or `DOT_BRIDGE_TS_OAUTH_FILE`. There is no default path.\n"
+            "- The `agent_spawn tailnet=true` path reads `DOT_BRIDGE_TS_OAUTH_FILE` from the MCP server's environment.",
+            "- Keep one UTF-8 credential file on the operator PC. The bridge uses it only locally. "
+            "Use `--tailscale-credential-file FILE` or the existing `--tailscale-oauth-file FILE`.\n"
+            "- For an API token, open Tailscale Settings, then Keys, then Generate access token. "
+            "Choose 1 to 90 days. Save the token alone or on an `api_key=` line. "
+            "It grants your role's full API rights.\n"
+            "- Run `dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json`. "
+            "Review the proposed `tagOwners` entry. Replace `--dry-run` with `--yes` to apply it. "
+            "Setup needs policy access. If setup cannot preserve HuJSON or check the policy version, "
+            "add the suggested line by hand.\n"
+            "- For least privilege, open Trust credentials, then Credential, then OAuth, then Generate credential. "
+            "Grant `auth_keys` and `devices:core` write access only for `tag:dot-cloud-workers`. "
+            "Save `client_id=` and `client_secret=` on separate lines. "
+            "You may revoke the API token after setup. Keep a valid credential for join, leave and reap.\n"
+            "- For `agent_spawn tailnet=true`, set `DOT_BRIDGE_TS_CREDENTIAL_FILE` on the MCP server. "
+            "The bridge also accepts `DOT_BRIDGE_TS_OAUTH_FILE` as a fallback."
+            "\n- A managed gateway removes both variables from its child environment. "
+            "For automatic joins, start the MCP server directly with the variable set.",
+        ),
+        (
+            "Check `settings.requested`, `settings.confirmed` and `settings.route` on the first answer.",
+            "Use `verbose=true` with `agent_wait` or `agent_result` to check "
+            "`settings.requested`, `settings.confirmed` and `settings.route`.",
+        ),
+        (
+            " Use `verbose=true` with `agent_wait` or `agent_result` to see full settings again.",
+            "",
+        ),
+        (
+            "Later answers include `confirmed`, `duration_ms` and `completed_at`.",
+            "Compact answers include `confirmed`, `duration_ms` and `completed_at`.",
+        ),
+        (
+            "The combined UTF-8 content limit is <!--fact:agents.http_extract_mib-->",
+            "Decode `content` when `encoding` is `base64`.\n\nThe combined limit before base64 encoding is "
+            "<!--fact:agents.http_extract_mib-->",
+        ),
+        (
+            "In `agent_capabilities`, the server's `defaults.effort.value` overrides each model's "
+            "`catalog_default_effort` unless you specify an effort.",
+            "In `agent_capabilities`, `defaults.effort.value` overrides `catalog_effort_hint` "
+            "unless you specify an effort.",
+        ),
+        (
+            "`agent_send timeout_s` sets one follow-up's limit; without it a follow-up inherits the spawn's. "
+            "A turn that runs out ends with `turn_timeout` and keeps its partial text.",
+            "A follow-up inherits the spawn timeout unless you set `timeout_s` on `agent_send`. "
+            "<!--fact:agents.turn_clock--><!--/fact--> <!--fact:agents.startup_rule--><!--/fact-->",
+        ),
+        (
+            "With `offset` or `limit`, it writes the selected page. "
+            "You can save partial timeout text when `partial=true`.",
+            "A positive `offset` or a `limit` selects one page. "
+            "To save a draft after a timeout, call `agent_result` with `save_to` and `allow_partial=true`.",
+        ),
+        (
+            "Incomplete blocks prevent all writes.",
+            "An incomplete block prevents extraction even with `allow_partial=true`. "
+            "Use base64 for binary files and literal FILE markers.",
+        ),
+        (
             "The installer passes through `UV_PYTHON_INSTALL_DIR` and `UV_OFFLINE` if set. It backs up",
             "The installer backs up",
         ),
@@ -173,6 +237,25 @@ INPUT_ROWS = (
 
 
 MANUAL_ROWS = (
+    (
+        "| `worker_lost`, `worker_released` |",
+        "| `worker_lost` | Worker history is unavailable. Check `next_call` and `agent_list` before retrying. |\n"
+        "| `worker_released` | The worker closed during startup. Spawn again. |\n"
+        "| `closed_generation` | The worker closed. Check `key_expires_at`. Spawn with a fresh `request_key`. |\n"
+        "| `file_type_mismatch` | The file header does not match its extension. "
+        "Use `agent_send` to request valid bytes in a base64 block. |\n"
+        "| `tailnet_credential_auth_key` | A join key cannot list or delete devices. "
+        "Run `dot_bridge tailnet setup` with an API token or OAuth client. |",
+    ),
+    (
+        "| `agent_adopt` | Take ownership after the previous owner disconnected",
+        "| `agent_adopt` | Take ownership after the owner process exits. Use the batch name for a batch. |",
+    ),
+    (
+        "| `agent_send` | Follow up with a worker or a single assignment.",
+        "| `agent_send` | Follow up with a worker or a single assignment. <!--fact:agents.turn_rule--><!--/fact--> "
+        "Use `interrupt=true` for one member only when the backend supports separate cancellation. |",
+    ),
     (
         "| `request_key` | Spawn and send share keys until close.",
         "| `request_key` | Spawn and send share keys. Repeat an identical request to check delivery. "
@@ -334,6 +417,9 @@ OUTBOUND = [
     ("POST", "auth.openai.com/oauth/token", "auth.py"),
     ("POST", "codex-cloud-backend.chatgpt.com/grpc", "wire.py asb.py"),
     ("POST", "api.tailscale.com/api/v2/oauth/token", "tailnet_worker.py"),
+    ("GET", "api.tailscale.com/api/v2/tailnet/-/acl", "tailnet_worker.py"),
+    ("POST", "api.tailscale.com/api/v2/tailnet/-/acl/validate", "tailnet_worker.py"),
+    ("POST", "api.tailscale.com/api/v2/tailnet/-/acl", "tailnet_worker.py"),
     ("POST", "api.tailscale.com/api/v2/tailnet/-/keys", "tailnet_worker.py"),
     ("DELETE", "api.tailscale.com/api/v2/tailnet/-/keys/{id}", "tailnet_worker.py"),
     ("GET", "api.tailscale.com/api/v2/device/{id}", "tailnet_worker.py"),
@@ -421,6 +507,7 @@ FEATURES = [
     ("Managed cloud and tailnet", "PC status and info only", "env_access"),
     ("Managed cloud and tailnet", "Split file transfers and explicit replacement", "env_access cli"),
     ("Managed cloud and tailnet", "Tailnet at spawn", "agents"),
+    ("Managed cloud and tailnet", "Preview, validate and apply a missing worker tag", "tailnet_worker"),
     ("Managed cloud and tailnet", "Manual tailnet join", "tailnet_worker"),
     ("Managed cloud and tailnet", "Live tailnet health", "tailnet_worker"),
     ("Managed cloud and tailnet", "Tailnet SSH", "tailnet_worker"),

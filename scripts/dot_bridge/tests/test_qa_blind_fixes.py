@@ -934,7 +934,7 @@ def test_batch_assignments_are_addressable_on_their_own(tmp_path, dots):
     tasks = [dict(name=n, prompt="task " + n) for n in ("r2-a", "r2-b")]
     assert not call(a, "spawn", name="batch", prompt="common", backend="dots", assignments=tasks)["isError"]
     page = call(a, "wait", timeout=2, all=True)["structuredContent"]["ready"][0]
-    assert [(r["name"], r["chars"], r["status"]) for r in page["assignments"]] == [
+    assert [(r["name"], r["total_chars"], r["status"]) for r in page["assignments"]] == [
         ("r2-a", 20, "completed"),
         ("r2-b", 20, "completed"),
     ]
@@ -986,7 +986,7 @@ def test_the_running_limit_counts_workers_not_spawns(tmp_path, dots):
         assignments=[dict(name="u0", prompt="p"), dict(name="u1", prompt="p")],
     )
     assert over["isError"] and over["structuredContent"]["code"] == "busy"
-    assert "7 workers are running" in over["structuredContent"]["error"]
+    assert "reserved 7 of 8 slots" in over["structuredContent"]["error"]
     assert not call(a, "spawn", name="b4", prompt="x", backend="dots")["isError"]
     gate.set()
     for _ in range(20):

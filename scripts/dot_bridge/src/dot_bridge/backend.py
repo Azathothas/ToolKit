@@ -307,6 +307,18 @@ _SENSITIVE_FILE_NAMES = frozenset(
 _SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".kdbx"})
 
 
+def room_message_time(value: Any) -> float:
+    """Order room timestamps across UTC offsets and optional fractional seconds."""
+    raw = str(value or "")
+    if raw.isdecimal():
+        return float(raw)
+    try:
+        parsed = dt.datetime.fromisoformat(raw)
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.UTC)).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return 0.0
+
+
 def dot_display_label(dot: dict[str, Any]) -> str:
     """Return a non-empty human label for a Dot (handles real primary Dots with display_name=='')."""
     raw = str(dot.get("display_name") or "").strip()
@@ -989,20 +1001,29 @@ class DotsBackendClient:
         found: list[dict[str, Any]] = []
         cursor: str | None = after
         seen_cursors: set[str] = {after}
-        seen_ids: set[str] = set()
+        positions: dict[str, int] = {}
 
         for _ in range(max_pages):
             page = self.read_messages_raw(
                 room_id, limit=page_limit, after=cursor, reply_root_message_id=reply_root_message_id, deadline=deadline
             )
             raw_items = page.get("items") if isinstance(page.get("items"), list) else []
-            for vis in visible_messages(page):
-                mid = vis.get("id")
-                if isinstance(mid, str) and mid in seen_ids:
+            # Resolve overlapping pages before filtering. A deletion supersedes any visible copy.
+            for row in raw_items:
+                if not isinstance(row, dict):
                     continue
+                mid = row.get("id")
                 if isinstance(mid, str):
-                    seen_ids.add(mid)
-                found.append(vis)
+                    if mid in positions:
+                        index = positions[mid]
+                        old = found[index]
+                        updated = ROOM_MESSAGE_FIELDS["updated_at"]
+                        newer = room_message_time(row.get(updated)) > room_message_time(old.get(updated))
+                        if row.get("deleted_at") or (newer and not old.get("deleted_at")):
+                            found[index] = row
+                        continue
+                    positions[mid] = len(found)
+                found.append(row)
 
             next_cursor = page.get("next_cursor")
             if isinstance(next_cursor, str) and next_cursor:
@@ -1022,7 +1043,7 @@ class DotsBackendClient:
             seen_cursors.add(last_id)
             cursor = last_id
 
-        return found
+        return visible_messages({"items": found})
 
     def prepare_room(self, room_id: str) -> str | None:
         """Warm the Dot's thread (aeon/prepare) and return the route header to echo; None when unavailable."""
@@ -1544,7 +1565,13 @@ class DotsBackendClient:
     ) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        res = self.request_json(
+        res = self._computer_inventory(dot_id, include_cloud, include_shareable_computers)
+        return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
+
+    def _computer_inventory(
+        self, dot_id: str, include_cloud: bool, include_shareable_computers: bool
+    ) -> dict[str, Any]:
+        return self.request_json(
             "GET",
             BACKEND_PATHS["dot_computers"].format(dot=dot_id),
             params={
@@ -1552,7 +1579,6 @@ class DotsBackendClient:
                 "include_shareable_computers": "true" if include_shareable_computers else "false",
             },
         )
-        return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
 
     def computer_action(
         self,
@@ -1570,9 +1596,17 @@ class DotsBackendClient:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         env_q = urllib.parse.quote(environment_id, safe="")
+        params = None
+        if action == "connect":
+            inventory = self._computer_inventory(dot_id, include_cloud=True, include_shareable_computers=True)
+            thread_id = inventory.get("thread_id") if isinstance(inventory, dict) else None
+            if not isinstance(thread_id, str) or not thread_id.strip():
+                raise BackendError("Computer list lacks a thread_id. Check the Dot thread before connecting.")
+            params = {"expected_thread_id": thread_id}
         res = self.request_json(
             "POST",
             BACKEND_PATHS["dot_computer_action"].format(dot=dot_id, environment=env_q, action=action),
+            params=params,
             json_body=body or {},
         )
         return {"dot": dot.get("display_name"), "environment_id": environment_id, "action": action, "result": res}

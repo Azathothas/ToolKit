@@ -530,15 +530,32 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     # --- tailnet (opt-in nodes for managed-container workers) ---
     p_tn = _add(
         "tailnet",
-        "Opt-in tailnet nodes for managed-container workers (single-use tagged keys, rootless Tailscale SSH as "
-        "agent, verified teardown). Needs --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.",
+        "Manage tagged Tailscale nodes for managed workers. Keep the API token or OAuth client on the operator PC.",
     )
     tnsub = p_tn.add_subparsers(dest="tailnet_verb", required=True)
     tn_cfg = argparse.ArgumentParser(add_help=False)
     tn_cfg.add_argument(
         "--tailscale-oauth-file",
-        help="OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.",
+        "--tailscale-credential-file",
+        metavar="FILE",
+        help="Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. "
+        "Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.",
     )
+    setup_help = (
+        "Check the local credential and preview the tagOwners entry. "
+        "In Tailscale Settings, open Keys, then Generate access token. Choose 1 to 90 days. "
+        "The token grants your role's full API permissions. You may revoke it after setup. "
+        "Keep a valid credential for join, leave and reap. "
+        "For least privilege, open Trust credentials, then Credential, then OAuth, then Generate credential. "
+        "Grant auth_keys and devices:core write access only for tag:dot-cloud-workers. "
+        "OAuth setup needs policy_file access to inspect or edit policy. "
+        "Ready confirms policy access and the tag definition. Join and cleanup still need the worker scopes. "
+        "The bridge uses either credential locally. Workers receive only single-use, ephemeral, preauthorized keys."
+    )
+    setup = tnsub.add_parser("setup", help=setup_help, description=setup_help, parents=[sub_globals, tn_cfg])
+    mode = setup.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Validate without saving changes (default).")
+    mode.add_argument("--yes", action="store_true", help="Apply the validated change if the policy still matches.")
     tn_worker = argparse.ArgumentParser(add_help=False)
     tn_worker.add_argument("--worker", required=True, help="An agent_spawn name, a worker key, or a key-hash prefix.")
     p_tnst = tnsub.add_parser("status", help="Safe tailnet fields per worker.", parents=[sub_globals, tn_cfg])
@@ -1402,6 +1419,9 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     if discovery["severity"] == "warning" and discovery["source"] == "cache":
         advisories.append(f"Dot worker source cache is {discovery['state']}. Run doctor --live to check discovery.")
     from .env_access import doctor_cleanup
+    from .tailnet_worker import TailnetConfig
+
+    checks["tailnet"] = {"credential_kind": TailnetConfig(TailnetConfig.credential_path()).credential_kind()}
 
     if getattr(args, "local_only", False):
         from .env_access import Environments
@@ -1485,14 +1505,34 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
     return 0
 
 
-def _run_tailnet(args: argparse.Namespace, pctx: ProfileContext, asb: Any, backend: Any = None) -> int:
+def _run_tailnet(args: argparse.Namespace, pctx: ProfileContext | None, asb: Any, backend: Any = None) -> int:
+    from .tailnet_worker import TailnetConfig, TailnetWorkers, explain_error
+
+    try:
+        config = TailnetConfig.from_env(args.tailscale_oauth_file)
+        if args.tailnet_verb == "setup":
+            from .tailnet_worker import TailscaleApi
+
+            result = TailscaleApi(*config.credentials()).setup(config.tag, yes=args.yes)
+            _emit(result, as_json=args.as_json)
+            return 0
+        assert pctx is not None
+        workers = TailnetWorkers(pctx.codex_home, asb, config, backend=backend)
+        return _tailnet_action(args, pctx, workers)
+    except BridgeError as exc:
+        explain_error(exc, TailnetConfig(TailnetConfig.credential_path(args.tailscale_oauth_file)))
+        raise
+
+
+def _tailnet_action(args, pctx, workers) -> int:
     import subprocess
 
     from .env_access import resolve_worker_row
-    from .tailnet_worker import TailnetConfig, TailnetWorkers
 
-    workers = TailnetWorkers(pctx.codex_home, asb, TailnetConfig.from_env(args.tailscale_oauth_file), backend=backend)
     verb = args.tailnet_verb
+    if verb in ("join", "leave"):
+        # Reject unusable files before looking up a worker or contacting its container.
+        workers.require_api()
     khash = resolve_worker_row(pctx.codex_home, args.worker)[0] if getattr(args, "worker", None) else None
     if verb == "status":
         res = workers.status(khash, live=args.live)
@@ -1515,7 +1555,7 @@ def _run_tailnet(args: argparse.Namespace, pctx: ProfileContext, asb: Any, backe
     else:
         raise ValidationError(f"Unknown tailnet verb {verb!r}.")
     _emit(res, as_json=args.as_json)
-    return 0
+    return int(verb == "reap" and bool(res["failed"]))
 
 
 def _parse_listen_host_port(spec: str) -> tuple[str, int]:
@@ -1578,6 +1618,9 @@ def main(argv: list[str] | None = None) -> int:
             report = run_wire_test()
             _emit(report, as_json=args.as_json)
             return 0 if report["ok"] else 1
+        if args.command == "tailnet" and args.tailnet_verb == "setup":
+            # Policy setup needs only Tailscale. It can precede Dot profile creation.
+            return _run_tailnet(args, None, None)
         if args.command == "version":
             from .distribution import version_info
 
@@ -2146,6 +2189,11 @@ def main(argv: list[str] | None = None) -> int:
                 as_json=True,
             )
             return 0
+
+        if args.command == "tailnet" and (
+            args.tailnet_verb in ("reap", "ssh", "scp") or (args.tailnet_verb == "status" and not args.live)
+        ):
+            return _run_tailnet(args, pctx, None)
 
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)

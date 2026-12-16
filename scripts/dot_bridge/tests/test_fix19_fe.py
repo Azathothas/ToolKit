@@ -194,7 +194,7 @@ def test_guidance(guide):
     for phrase in re.split(r"(?<=[.!?])\s+|[|\n]", guide):
         assert len(phrase.split()) <= 25, phrase
     assert "default guidance" in guide and "the worker supports" in guide
-    assert "`catalog_default_effort`" in guide
+    assert "`catalog_effort_hint`" in guide
     assert "Inspect failed_members and" not in guide and "follow next_call, and" not in guide
     assert "repeat close, or" not in guide and "wait for the turn to finish and repeat" not in guide
     for label in ("Staging connection", "Staging step", "Staging total", "Compaction", "Recap"):

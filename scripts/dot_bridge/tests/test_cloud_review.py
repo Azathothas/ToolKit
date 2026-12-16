@@ -122,8 +122,10 @@ def test_turn_timeout_wins_during_write(client, managed, monkeypatch):
 def test_interrupt_reaps_transfer_before_close(client, managed, monkeypatch, method):
     entered, release = block_rpc(monkeypatch, managed.asb, method)
     try:
-        spawn(client, files=FILES)
-        assert entered.wait(3)
+        # The fake sends no terminal event. Bound teardown even if setup fails
+        # before the interrupt, and allow the upload to start on a busy host.
+        spawn(client, files=FILES, timeout_s=15)
+        assert entered.wait(10)
         tool(client, "send", name="ci", message="next", interrupt=True)
         inbox = tool(client, "wait", names=["ci"], timeout=2)["structuredContent"]
         assert inbox["ready"] and inbox["ready"][0]["error_code"] == "cancelled"
@@ -530,7 +532,9 @@ def test_driver_timeout_preserves_delta(client, managed, monkeypatch, tmp_path, 
     assert page["error_code"] == "turn_timeout" and page["text"] == draft
     assert page["partial"] is bool(draft)
     result = tool(client, "result", name="ci", save_to="saved.txt")
-    assert result["isError"] is (not draft)
+    assert result["isError"] and not (tmp_path / "saved.txt").exists()
+    explicit = tool(client, "result", name="ci", save_to="saved.txt", allow_partial=True)
+    assert explicit["isError"] is (not draft)
     if draft:
         assert (tmp_path / "saved.txt").read_text() == draft
 
@@ -543,7 +547,8 @@ def test_preparation_uses_slot_deadline(client, managed, monkeypatch):
         return {}
 
     monkeypatch.setattr(WorkerPool, "prepare_managed", delayed)
-    spawn(client, timeout_s=1)
+    monkeypatch.setattr("dot_bridge.agent_spec.MANAGED_TIMEOUT_DEFAULT_S", 1)
+    spawn(client, timeout_s=15)
     page = wait(client)
     assert not managed.asb.forks and not managed.asb.added
     assert page["error_code"] == "turn_timeout"
@@ -677,7 +682,9 @@ def test_recovered_draft_can_only_be_saved_explicitly(client, managed, tmp_path,
     confirmed = page["settings"]["confirmed"]["ci"]
     assert confirmed["remote_status"] == "completed" and confirmed["text_complete"] is False
     assert tool(client, "result", name="ci", extract_files=".")["isError"]
-    assert not tool(client, "result", name="ci", save_to="draft.txt")["isError"]
+    assert tool(client, "result", name="ci", save_to="draft.txt")["isError"]
+    assert not (tmp_path / "draft.txt").exists()
+    assert not tool(client, "result", name="ci", save_to="draft.txt", allow_partial=True)["isError"]
     assert (tmp_path / "draft.txt").read_text() == "draft answer"
 
 

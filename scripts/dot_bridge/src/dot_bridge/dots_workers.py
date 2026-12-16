@@ -16,6 +16,7 @@ from . import agent_spec as spec
 from . import dot_limits
 from .activity import preview
 from .analytics import _ensure_private_dir, action_for, diagnosis, estimate_tokens, model_hidden, worker_label
+from .arguments import assignment_setting, check_assignment_names
 from .asb import WorkerStartup, _validate_context_window, known_efforts, register_catalog_limits, retry_rpc
 from .errors import BridgeError, ValidationError
 from .sessions import _utc_now_iso
@@ -214,8 +215,7 @@ def validate_dots(args: dict, home: Path | None = None, catalog=None) -> tuple[s
     if args.get("ephemeral") is False:
         raise ValidationError(EPHEMERAL_REFUSAL)
     assignments = args.get("assignments", [])
-    if len({a["name"] for a in assignments}) != len(assignments):
-        raise ValidationError("Use a distinct name for each assignment.")
+    check_assignment_names(args.get("name"), (a["name"] for a in assignments))
     from .catalog import base_rows
     from .model_aliases import alias_eligible, choices, profile_aliases, resolve_model
 
@@ -244,11 +244,11 @@ def validate_dots(args: dict, home: Path | None = None, catalog=None) -> tuple[s
 
     model, effort, window, alias = setting({})
     per: dict[str, dict] = {}
-    for a in assignments or [{"name": args.get("name")}]:
+    for index, a in enumerate(assignments or [{"name": args.get("name")}]):
         if a.get("ephemeral") is False:
             raise ValidationError(f"Assignment {a['name']}: {EPHEMERAL_REFUSAL}")
         if any(k in a for k in ("model", "effort", "context_window")):
-            a_model, a_effort, a_window, mapping = setting(a)
+            a_model, a_effort, a_window, mapping = assignment_setting(index, a, setting)
         else:
             a_model, a_effort, a_window, mapping = model, effort, window, alias
         if mapping or (a_model, a_effort, a_window) != (model, effort, window):
@@ -311,18 +311,38 @@ def parse_report(text: str, run: str, names: list[str]) -> list[dict] | None:
     return [found[name] for name in names]
 
 
-def _turn_deadline(row):
-    if "_deadline" not in row:
+# Bound discovery and fork together, even when managed setup has a longer window.
+ACQUIRE_TIMEOUT_S = 90.0
+
+
+def _startup_deadline(row):
+    """Share one spawn budget across preparation, acquisition, retries and fallback."""
+    if "_startup_deadline" not in row:
         start = row.get("_admitted_at", time.monotonic())
-        row["_deadline"] = start + float(row.get("turn_timeout_s") or row["timeout"])
-    return row["_deadline"]
+        managed = (row.get("environment") or {}).get("mode") == "managed"
+        budget = spec.MANAGED_TIMEOUT_DEFAULT_S if managed else spec.SPAWN_TIMEOUT_DEFAULT_S
+        row["_startup_deadline"] = min(start + budget, row.get("_deadline", float("inf")))
+    return row["_startup_deadline"]
+
+
+def _acquire_deadline(row):
+    """A capacity refusal must not reset the acquisition window on a fresh fork."""
+    if "_acquire_deadline" not in row:
+        row["_acquire_deadline"] = min(_startup_deadline(row), time.monotonic() + ACQUIRE_TIMEOUT_S)
+    return row["_acquire_deadline"]
+
+
+def _turn_seconds(row):
+    return float(row.get("turn_timeout_s") or row["timeout"])
 
 
 def _check_submission(deadline, stop):
     if stop.is_set():
         raise CancelledError
     if time.monotonic() >= deadline:
-        raise BridgeError("Turn deadline expired before submission.", code="turn_timeout")
+        raise BridgeError(
+            "Startup reached its deadline before submission. Check agent_result with verbose=true.", code="turn_timeout"
+        )
 
 
 def run_dots(bundle, home, row, prompt, assignments, stop, progress):
@@ -372,7 +392,7 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
         'On refusal return {"run":"...","error":"declined"}.\n'
         + json.dumps(request, ensure_ascii=False, separators=(",", ":"))
     )
-    deadline = _turn_deadline(row)
+    deadline = _startup_deadline(row)
     _check_submission(deadline, stop)
     lock = room_lock(home, 0)
     while True:
@@ -404,6 +424,7 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
                     "Dot submission not confirmed. Inspect the room before retrying.", code="dots_unconfirmed"
                 )
             receipt = {"room": room, "after": cursor, "run": run, "input_tokens": estimate_tokens(task)}
+        deadline = time.monotonic() + _turn_seconds(row)
         progress("waiting for Dot helpers", receipt)
         while not stop.is_set():
             left = deadline - time.monotonic()
@@ -539,6 +560,42 @@ def send_template(name):
     return {"tool": "agent_send", "arguments": {"name": name}, "template": True, "required": ["message"]}
 
 
+def read_call(row, member, turn, **options):
+    args = {"name": member, "turn": turn, **options}
+    if row.get("id"):
+        args["expected_generation_id"] = row["id"]
+    return {"tool": "agent_result", "arguments": args}
+
+
+def admission_action(data):
+    """Evidence outranks cached advice, including flags persisted by older bridges."""
+    submission = data.get("submission")
+    if submission == "unknown" or ("remote_turn_created" in data and data["remote_turn_created"] is None):
+        return "reconcile"
+    if submission in ("admitted", "started") or data.get("remote_turn_created"):
+        return "wait"
+    if (
+        submission in ("rejected", None)
+        and data.get("retry_safe")
+        and data.get("retryable")
+        and data.get("remote_archive") not in ("failed", "unknown")
+    ):
+        return "retry"
+    return "inspect"
+
+
+def admission_guidance(action, name):
+    if action == "reconcile":
+        return (
+            {"tool": "agent_list", "arguments": {}},
+            f"Admission for {name!r} remains uncertain. Check agent_list. Do not resend this work.",
+        )
+    return (
+        {"tool": "agent_wait", "arguments": {"names": [name]}},
+        f"Call agent_wait for {name!r}. Do not resend this work.",
+    )
+
+
 def _receipt(row, name, startup, code=None, exc=None):
     data = dict(
         worker=worker_label(name),
@@ -564,20 +621,18 @@ def _receipt(row, name, startup, code=None, exc=None):
             retry_safe=safe,
             retryable=retryable,
         )
-        if startup.stage == "run" or (not retryable and name != row["name"]):
-            data["next_call"] = {
-                "tool": "agent_result",
-                "arguments": {"name": name, "turn": row["turn"], "verbose": True},
-            }
-        elif retryable and (row["turn"] > 1 or name != row["name"]):
-            # A follow-up the bridge refused before any remote turn existed: the worker and its history
-            # are intact. The commit step checks whether the entire submission can reuse its key.
+        action = admission_action(data)
+        if action in ("reconcile", "wait"):
+            data["next_call"], data["suggested_action"] = admission_guidance(action, name)
+        elif action == "retry" and (row["turn"] > 1 or name != row["name"]):
             data["next_call"] = send_template(name)
+            data["suggested_action"] = action_for(data)
+        elif name != row["name"]:
+            data["next_call"] = read_call(row, name, row["turn"], verbose=True)
+            data["suggested_action"] = f"Inspect turn {row['turn']} for {name!r} with agent_result."
         else:
             data["next_call"] = {"tool": "agent_close", "arguments": {"name": row["name"]}}
-        data["suggested_action"] = action_for(data)
-        if name != row["name"] and not retryable:
-            data["suggested_action"] = f"Inspect agent_result(name={name!r}, verbose=true) before repeating this work."
+            data["suggested_action"] = action_for(data)
     previous = row.get("_diagnostics", {}).get(name)
     if previous and previous.get("error_code") == "cloud_env_busy":
         prior = [*previous.get("prior_attempts", []), {k: v for k, v in previous.items() if k != "prior_attempts"}]
@@ -588,7 +643,7 @@ def _receipt(row, name, startup, code=None, exc=None):
 
 def record_preparation_failure(row, helper, exc, stop):
     # The managed scheduler can fail before calling run_dot_workers.
-    startup = WorkerStartup(_turn_deadline(row), stop, lambda *_: None)
+    startup = WorkerStartup(_startup_deadline(row), stop, lambda *_: None)
     row["_diagnostics"][helper] = _receipt(row, helper, startup, exc.code, exc)
 
 
@@ -600,7 +655,7 @@ def managed_retry_allowed(row, helper, delay):
     return (
         receipt.get("submission") == "rejected"
         and not (row.get("workers") or {}).get(helper)
-        and time.monotonic() + delay < _turn_deadline(row)
+        and time.monotonic() + delay < _acquire_deadline(row)
     )
 
 
@@ -622,10 +677,7 @@ def turn_diagnostics(row, status, code, exc, retry_after, coordinator):
                 )
                 if data.get("next_call", {}).get("tool") == "agent_send":
                     # One member's retry advice must not repeat the send of members that ran.
-                    data["next_call"] = {
-                        "tool": "agent_result",
-                        "arguments": {"name": row["name"], "turn": row["turn"], "verbose": True},
-                    }
+                    data["next_call"] = read_call(row, row["name"], row["turn"], verbose=True)
         if retry_after:
             data["retry_after_ms"] = int(retry_after * 1000)
         return data
@@ -647,15 +699,47 @@ def turn_diagnostics(row, status, code, exc, retry_after, coordinator):
     return data
 
 
-def result_diagnostics(turn):
+def receipt_evidence(receipt):
+    """Embedded receipts describe past events. Only the current selector can supply the next call."""
+    data = {k: v for k, v in receipt.items() if k not in ("next_call", "suggested_action")}
+    for field in ("prior_attempts", "helper_diagnostics"):
+        if data.get(field):
+            data[field] = [receipt_evidence(item) for item in data[field]]
+    return data
+
+
+def result_diagnostics(turn, *, verbose=False, compact=False):
     data = turn.get("diagnostics") or {}
     if turn.get("route") == ROUTE_COORDINATOR:
         data = {key: value for key, value in data.items() if key != "helper_diagnostics"}
     elif turn.get("assignment"):
         own = (turn.get("settings") or {}).get("confirmed", {}).get(turn["assignment"], {})
-        # Labels in the ledger may collide. Old rows without a binding retain the conservative batch result.
-        data = own.get("diagnostics") or data
-    return dot_limits.refresh_age({k: v for k, v in data.items() if k != "error_code"})
+        # Only inherit the primary receipt if this worker was the sole target.
+        data = own.get("diagnostics") or (data if turn.get("helpers") == [turn["assignment"]] else {})
+    hidden = {"error_code"}
+    if not verbose:
+        hidden.update(("helper_diagnostics", "latency", "timing_scope"))
+        if compact:
+            hidden.add("prior_attempts")
+            if turn.get("status") == "completed":
+                hidden.update(k for k in data if k.endswith("_ms"))
+        elif data.get("prior_attempts"):
+            data = dict(
+                data,
+                prior_attempts=[
+                    {k: v for k, v in attempt.items() if k not in hidden} for attempt in data["prior_attempts"]
+                ],
+            )
+    if not turn.get("assignment") and (
+        len(turn.get("parts") or {}) > 1 or len(turn.get("helpers") or ()) > 1 or data.get("helper_diagnostics")
+    ):
+        # The primary diagnostic describes one member, not the author of the whole answer.
+        hidden.add("worker")
+    result = {k: v for k, v in data.items() if k not in hidden}
+    for field in ("helper_diagnostics", "prior_attempts"):
+        if result.get(field):
+            result[field] = [receipt_evidence(item) for item in result[field]]
+    return dot_limits.refresh_age(result)
 
 
 def _helper_history(row, name):
@@ -701,9 +785,23 @@ def refuse_missing_history(row, helper):
         return
     receipts = [next(_helper_history(row, h), ({}, {}))[1] for h in missing]
     previous = next((d for d in receipts if d.get("remote_archive") in ("unknown", "failed")), receipts[0])
+    for member, receipt in zip(missing, receipts, strict=True):
+        action = admission_action(receipt)
+        if action in ("reconcile", "wait"):
+            call, advice = admission_guidance(action, member)
+            raise BridgeError(
+                f"Assignment {member!r} has no usable worker. {advice}",
+                code="worker_lost",
+                details={"next_call": call, "acquisition": receipt},
+            )
     if row["helpers"] != [row["name"]]:
         member = missing[0]
-        call = {"tool": "agent_result", "arguments": {"name": member, "verbose": True}}
+        turn, _ = next(_helper_history(row, member), (row, {}))
+        call = (
+            read_call(row, member, turn["turn"], verbose=True)
+            if turn.get("turn")
+            else {"tool": "agent_list", "arguments": {}}
+        )
         raise BridgeError(
             f"Assignment {member!r} has no usable worker. Check its last agent_result before repeating work. "
             "Call agent_spawn with a new name to retry that assignment alone.",
@@ -800,13 +898,19 @@ def settings_warning(requested: dict, ev) -> dict | None:
 
 
 def latency(mark: dict[str, float], start: float, finished: float) -> dict[str, int]:
-    """End-to-end time of one member split into parts that add up to e2e_ms: queue, acquire, start (turn
-    admission), run, and sibling_wait (waiting for other members to be acquired before its start, and for
-    them to finish after it). other_ms is the remainder (bookkeeping)."""
+    """Measure wall time once, even when the first managed upload overlaps execution."""
 
     def ms(a, b):
         return max(0, int((b - a) * 1000)) if a is not None and b is not None else 0
 
+    admitted = mark.get("admitted")
+    upload = mark.get("upload")
+    run_ms = mark.get("run_ms", ms(admitted, mark.get("end")))
+    before_start = mark.get("upload", mark.get("drive"))
+    overlap = 0
+    if admitted is not None and upload is not None and upload >= admitted:
+        before_start = mark.get("drive")
+        overlap = min(mark.get("upload_ms", 0), max(0, run_ms - ms(admitted, upload)))
     parts = {
         "admission_queue_ms": ms(start, mark.get("slot_admitted", mark.get("acquire"))),
         "setup_ms": ms(mark.get("slot_admitted"), mark.get("acquire")),
@@ -816,14 +920,16 @@ def latency(mark: dict[str, float], start: float, finished: float) -> dict[str, 
         "acquire_ms": max(
             0, ms(mark.get("acquire"), mark.get("acquired")) - mark.get("fork_queue_ms", 0) - mark.get("close_ms", 0)
         ),
-        "start_ms": ms(mark.get("drive"), mark.get("admitted") or mark.get("end")),
-        "run_ms": ms(mark.get("admitted"), mark.get("end")),
+        "start_ms": ms(mark.get("drive"), admitted if admitted is not None else mark.get("end")),
+        "run_ms": run_ms,
+        "capture_ms": mark.get("capture_ms", 0),
         "sibling_wait_ms": 0
         if mark.get("single")
-        else (ms(mark.get("acquired"), mark.get("upload", mark.get("drive"))) + ms(mark.get("end"), finished)),
+        else (ms(mark.get("acquired"), before_start) + ms(mark.get("end"), finished)),
     }
     total = ms(start, finished)
-    return {"e2e_ms": total, **parts, "other_ms": max(0, total - sum(parts.values()))}
+    other = max(0, total - sum(parts.values()) + overlap)
+    return {"e2e_ms": total, **parts, "other_ms": other, **({"upload_overlap_ms": overlap} if overlap else {})}
 
 
 def run_dot_workers(
@@ -860,7 +966,8 @@ def run_dot_workers(
     per = {name: helper_settings(row, name) for name in helpers}
 
     started_acquire = time.monotonic()
-    deadline = _turn_deadline(row)
+    spawn_deadline = _startup_deadline(row)
+    acquire_deadline = _acquire_deadline(row)
     diagnostics = row.setdefault("_diagnostics", {})
 
     # Each member's own stage, so the batch phase summarises every member instead of naming the last to report.
@@ -888,7 +995,7 @@ def run_dot_workers(
             progress(label, None, helper_phase=(name, phase, attempt))
 
     startups = {
-        name: WorkerStartup(deadline, stop, lambda phase, attempt, h=name: report(h, phase, attempt))
+        name: WorkerStartup(acquire_deadline, stop, lambda phase, attempt, h=name: report(h, phase, attempt))
         for name in helpers
     }
 
@@ -911,6 +1018,7 @@ def run_dot_workers(
         try:
             with startup.activate():
                 startup.phase("acquire")
+                startup.remaining(ACQUIRE_TIMEOUT_S)
                 session = acquire_session(name)
                 startup.thread_created = not bool(known.get(name))
                 startup.archive = "pending" if startup.thread_created else "not_needed"
@@ -1030,7 +1138,9 @@ def run_dot_workers(
     turn_usage: dict[str, dict] = {}
     fresh: dict[str, dict] = {}
 
-    def upload(name: str, cancel: threading.Event) -> None:
+    def upload(name: str, cancel: threading.Event, deadline: float) -> None:
+        mark = marks[name]
+        mark["upload"] = time.monotonic()
         try:
             result = sessions[name].upload_files(
                 files, timeout_s=deadline - time.monotonic(), marker=True, cancel_event=cancel
@@ -1057,20 +1167,24 @@ def run_dot_workers(
                     "write_access_lost": True,
                 }
                 return
+        finally:
+            elapsed = _elapsed_ms(mark["upload"])
+            startups[name].timings["upload_ms"] = mark["upload_ms"] = elapsed
         uploads[name] = {"delivery": "managed_upload", "error_code": "input_upload_failed"}
 
     def drive(name: str, cancel_upload: threading.Event, uploaders: list[threading.Thread]) -> None:
         session = sessions[name]
         startup = startups[name]
+        # A late acquisition still publishes the binding above so cleanup can find it.
+        if marks[name]["acquired"] >= acquire_deadline:
+            raise BridgeError("Acquisition timed out before admission. Check agent_result.", code="turn_timeout")
+        startup.deadline = spawn_deadline
+        startup.turn_timeout_s = _turn_seconds(row)
+        _check_submission(spawn_deadline, stop)
         startup.phase("start")
         if files and env_mode == "managed" and known.get(name):
             # The container exists after the first turn: the files land before the turn starts.
-            marks[name]["upload"] = time.monotonic()
-            try:
-                upload(name, stop)
-            finally:
-                elapsed = _elapsed_ms(marks[name]["upload"])
-                startup.timings["upload_ms"] = marks[name]["upload_ms"] = elapsed
+            upload(name, stop, spawn_deadline)
             if uploads[name].get("error_code"):
                 outcomes[name] = {"status": "failed", "error_code": uploads[name]["error_code"], "text": ""}
                 return
@@ -1092,8 +1206,9 @@ def run_dot_workers(
             startup.cause = exc
             outcomes[name] = {"status": "failed", "error_code": exc.code, "text": ""}
             return
-        started = marks[name]["admitted"] = time.monotonic()
-        startup.timings["start_ms"] = _elapsed_ms(marks[name]["drive"])
+        started = marks[name]["admitted"] = startup.admitted_at if startup.admitted_at is not None else time.monotonic()
+        deadline = started + startup.turn_timeout_s
+        startup.timings["start_ms"] = max(0, int((started - marks[name]["drive"]) * 1000))
         startup.turn_created = True
         control = row.get("_controls", {}).get(name)
         if control:
@@ -1104,7 +1219,7 @@ def run_dot_workers(
         if files and env_mode == "managed" and not known.get(name):
             # The first turn creates the container; the worker waits for the ready marker.
             uploader = threading.Thread(
-                target=upload, args=(name, cancel_upload), name="dot-upload-" + name, daemon=True
+                target=upload, args=(name, cancel_upload, deadline), name="dot-upload-" + name, daemon=True
             )
             uploader.start()
             uploaders.append(uploader)
@@ -1178,6 +1293,7 @@ def run_dot_workers(
                 _publish_activity(activity, name, ev)
         elapsed = getattr(handle, "run_ms", None)
         startup.timings["run_ms"] = elapsed if isinstance(elapsed, int) else _elapsed_ms(started)
+        marks[name]["run_ms"] = startup.timings["run_ms"]
         startup.cause = getattr(handle, "upstream_error", None) or startup.cause
         if isinstance(getattr(handle, "first_event_ms", None), int):
             startup.timings["first_event_ms"] = handle.first_event_ms
@@ -1185,7 +1301,6 @@ def run_dot_workers(
             fresh[name] = session.confirmed
         if steered_at_boundary and handle.status == "interrupted":
             outcomes[name] = {
-                "duration_ms": startup.timings["run_ms"],
                 "status": "cancelled",
                 "error_code": "cancelled",
                 "text": "",
@@ -1194,7 +1309,6 @@ def run_dot_workers(
         if timed_out or handle.error_code == "turn_timeout":
             # The turn ran out of time: say so (never the generic interrupted) and keep what it wrote.
             outcomes[name] = {
-                "duration_ms": startup.timings["run_ms"],
                 "status": "failed",
                 "error_code": "turn_timeout",
                 "remote_status": handle.status,
@@ -1203,7 +1317,6 @@ def run_dot_workers(
             }
             return
         outcomes[name] = {
-            "duration_ms": startup.timings["run_ms"],
             "status": handle.status,
             "error_code": handle.error_code
             or (None if handle.status == "completed" else "execution_deadline" if not stop.is_set() else "cancelled"),
@@ -1219,8 +1332,12 @@ def run_dot_workers(
             images = getattr(handle, "images", None) or ()
             if outputs or images:
                 missing = []
-                captured = capture_outputs(session, outputs, missing=missing) if outputs else ()
-                outcomes[name]["artifacts"] = artifacts.collect(row, name, images, captured)
+                capture_start = time.monotonic()
+                try:
+                    captured = capture_outputs(session, outputs, missing=missing) if outputs else ()
+                    outcomes[name]["artifacts"] = artifacts.collect(row, name, images, captured)
+                finally:
+                    marks[name]["capture_ms"] = _elapsed_ms(capture_start)
                 if missing:
                     outcomes[name]["missing_outputs"] = missing
 
@@ -1228,6 +1345,8 @@ def run_dot_workers(
         outcome = outcomes[name]
 
         info = {k: v for k, v in fresh.get(name, {}).items() if k != "usage"}
+        if "run_ms" in marks[name]:
+            info["duration_ms"] = marks[name]["run_ms"]
         if outcome.get("missing_outputs"):
             info["missing_outputs"] = outcome["missing_outputs"]
         if outcome.get("artifacts"):
@@ -1238,7 +1357,7 @@ def run_dot_workers(
         info.update(
             {
                 k: outcome[k]
-                for k in ("status", "error_code", "duration_ms", "completed_at", "remote_status", "text_complete")
+                for k in ("status", "error_code", "completed_at", "remote_status", "text_complete")
                 if outcome.get(k) is not None
             }
         )
@@ -1264,6 +1383,10 @@ def run_dot_workers(
             startups[name].cause = exc
             outcomes[name] = {"status": "failed", "error_code": getattr(exc, "code", "worker_failed"), "text": ""}
         finally:
+            # A transport failure can end the drive before a terminal event arrives.
+            mark = marks[name]
+            if "admitted" in mark and "run_ms" not in mark:
+                mark["run_ms"] = startups[name].timings["run_ms"] = _elapsed_ms(mark["admitted"])
             if control := row.get("_controls", {}).get(name):
                 control.bind(None)
             for uploader in uploaders:
@@ -1343,10 +1466,14 @@ def run_dot_workers(
                 latency=split,
                 fork_queue_ms=split["fork_queue_ms"],
                 admission_queue_ms=split["admission_queue_ms"],
-                timing_scope="queue_ms aliases admission_queue_ms. fork_queue_ms measures fork waits. "
-                "setup_ms covers preparation after slot admission. "
-                "e2e_ms includes input transfer. It excludes later cleanup and result export. "
-                "Member duration_ms measures execution. Turn duration_ms includes setup and synchronous cleanup.",
+                timing_scope="queue_ms aliases admission_queue_ms. setup_ms covers preparation after slot admission. "
+                "run_ms and member duration_ms measure admission through the terminal event. "
+                "upload_ms covers staging and transfer. First uploads can overlap execution by upload_overlap_ms. "
+                "Follow-up uploads precede admission. capture_ms covers output collection. "
+                "sibling_wait_ms includes waits before and after execution. "
+                "e2e_ms spans queue entry through worker collection, counting overlap once. "
+                "Turn duration_ms excludes the initial queue and includes synchronous cleanup after collection. "
+                "Both exclude later result export.",
             )
     # Every request of the turn (a tool loop sends one per call), not only the last one.
     usage = {k: sum(int(usage.get(k) or 0) for usage in turn_usage.values()) for k in TOKEN_KEYS}
@@ -1377,9 +1504,15 @@ def run_dot_workers(
         if first["error_code"] == "cancelled":
             raise CancelledError
         if first["error_code"] == "turn_timeout":
+            if not startups[helpers[0]].turn_created:
+                failure = BridgeError(
+                    "Worker startup timed out before confirmed admission. Check agent_result with verbose=true.",
+                    code="turn_timeout",
+                )
+                failure.settings = settings
+                raise failure
             raise TurnTimeoutError(
-                f"The turn ran past its {int(float(row.get('turn_timeout_s') or row['timeout']))} s timeout and "
-                "was stopped; its partial answer is in text.",
+                spec.turn_timeout_text(_turn_seconds(row)),
                 partial=first["text"] or "",
                 settings=settings,
             )

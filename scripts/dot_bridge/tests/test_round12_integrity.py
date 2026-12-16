@@ -169,7 +169,13 @@ def test_early_delivery_shared_cursor(dispatcher, selector):
         assert tool(d, "send", **dict(queued, name="fast"))["structuredContent"]["code"] == "request_key_conflict"
     finally:
         gate.set()
-    later = tool(d, "wait", names=["batch"], timeout=2, all=True)["structuredContent"]["ready"]
+    # A busy registry leaves the inbox untouched while both turns finish.
+    for _ in range(3):
+        delivery = tool(d, "wait", names=["batch"], timeout=2, all=True)["structuredContent"]
+        if delivery.get("code") != "busy":
+            break
+    assert "ready" in delivery, delivery
+    later = delivery["ready"]
     assert [(row["name"], row["turn"]) for row in later] == [("slow", 1), ("slow", 2)]
     assert later[1]["batch"] == "batch" and later[1]["completion_id"].endswith(":slow")
     assert early["turn_id"] == later[0]["turn_id"]
@@ -191,11 +197,13 @@ def test_timeout_saves_only_real_output(dispatcher, tmp_path, text):
     reply = wait_ready(d, ["one"])[0]
     assert reply["text"] == text and reply["partial"] is bool(text)
     assert "partial answer" not in reply["error"]
-    result = tool(d, "result", name="one", save_to="partial")
+    result = tool(d, "result", name="one", save_to="partial", allow_partial=True)
     if text:
         assert result["structuredContent"]["partial"]
         assert (tmp_path / "partial").read_bytes() == text.encode()
-        sliced = tool(d, "result", name="one", save_to="excerpt", offset=3, limit=1)["structuredContent"]
+        sliced = tool(d, "result", name="one", save_to="excerpt", offset=3, limit=1, allow_partial=True)[
+            "structuredContent"
+        ]
         assert sliced["partial"] and sliced["next_offset"] == 4
         assert (tmp_path / "excerpt").read_bytes() == text[3:4].encode()
     else:

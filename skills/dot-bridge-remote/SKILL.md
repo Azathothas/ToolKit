@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=e079dffca59e65ad3246d8eaaf9527cb0d7f52a6e80937c2d33330dd905faf59 -->
+<!-- bridge-sha256: PinnedSha256=9ad405a91d1ff6bc51ffe91945bda209eab89c58a5bed858df2b0336bfcbb8f8 -->
 
 # dot-bridge-remote
 
@@ -63,7 +63,9 @@ Use /v1/messages for images and tool replies. Test the wire offline before sendi
 
 ## Command reference
 
-Run on the operator host. Replace sample IDs, folders and filenames before use. Read the selected profile first.
+Run on the operator host.
+
+Replace sample IDs, folders and filenames before use. Read the selected profile first.
 
 Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
 

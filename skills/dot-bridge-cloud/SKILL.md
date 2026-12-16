@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=5eaf73d00db7b31710bd66e50416aa3b7fca628ffa623c688de09386cd136c35 -->
+<!-- bridge-sha256: PinnedSha256=c81116e4085a2cae6177c7703fc3610faeec8048da1603d36f4d49fc5b11d353 -->
 
 # dot-bridge-cloud
 
@@ -45,8 +45,20 @@ Inspect the selected configuration before building a snapshot. A failed fresh lo
 
 ## Tailnet on the operator PC
 
-Select a connected managed worker. Use a scoped OAuth file on the operator PC.
+Select a connected managed worker. Keep the credential file on the operator PC.
+Set DOT_BRIDGE_TS_CREDENTIAL_FILE in the MCP server process for automatic joins and cleanup.
+A managed gateway removes this variable. Start the MCP server directly for automatic joins.
+
+The bridge uses the credential locally. Only a single-use, ephemeral, preauthorized key reaches the worker.
+
+Reserve the worker tag for this bridge. Reap can delete offline devices with that tag.
 Bad credentials can block spawn. A later join error can leave the turn intact.
+
+Preview the tagOwners change with `dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json`.
+Review the proposed line. Repeat with `--yes` instead of `--dry-run` to apply it.
+An empty owner list lets Tailscale administrators apply the tag.
+After setup, you may replace the API token with scoped OAuth credentials and revoke the token.
+An auth key alone cannot list or delete devices for verified teardown.
 
 Only the operator manages membership. Verify the joined peer before SSH or SCP.
 
@@ -82,7 +94,9 @@ Export named outputs before release. Check the SHA-256 digest. Restore via files
 
 ## Command reference
 
-Run on the operator host. Replace sample IDs, folders and filenames before use. Read the selected profile first.
+Run on the operator host.
+
+Replace sample IDs, folders and filenames before use. Read the selected profile first.
 
 Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
 
@@ -323,11 +337,25 @@ Use `dot_bridge workers probe` to test a fork. Review idle entries before `dot_b
 
 ### tailnet
 
-`Opt-in tailnet nodes for managed-container workers (single-use tagged keys, rootless Tailscale SSH as agent, verified teardown). Needs --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.`
+`Manage tagged Tailscale nodes for managed workers. Keep the API token or OAuth client on the operator PC.`
 
 ```sh
 dot_bridge tailnet --help
 ```
+
+### tailnet setup
+
+`Check the local credential and preview the tagOwners entry. In Tailscale Settings, open Keys, then Generate access token. Choose 1 to 90 days. The token grants your role's full API permissions. You may revoke it after setup. Keep a valid credential for join, leave and reap. For least privilege, open Trust credentials, then Credential, then OAuth, then Generate credential. Grant auth_keys and devices:core write access only for tag:dot-cloud-workers. OAuth setup needs policy_file access to inspect or edit policy. Ready confirms policy access and the tag definition. Join and cleanup still need the worker scopes. The bridge uses either credential locally. Workers receive only single-use, ephemeral, preauthorized keys.`
+
+```sh
+dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
+| `--dry-run` | `dry_run StoreTrue arity 0, default False, group 1 optional` | `Validate without saving changes (default).` |
+| `--yes` | `yes StoreTrue arity 0, default False, group 1 optional` | `Apply the validated change if the policy still matches.` |
 
 ### tailnet status
 
@@ -339,7 +367,7 @@ dot_bridge tailnet status --worker NAME --live
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None` | `Only this worker.` |
 | `--live` | `live StoreTrue arity 0, default False` | `Also check the node, this PC's view and a ping.` |
 
@@ -353,7 +381,7 @@ dot_bridge tailnet join --worker NAME --tailscale-oauth-file FILE
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
 
 ### tailnet leave
@@ -366,7 +394,7 @@ dot_bridge tailnet leave --worker NAME --tailscale-oauth-file FILE
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
 
 ### tailnet reap
@@ -379,7 +407,7 @@ dot_bridge tailnet reap --tailscale-oauth-file FILE --dry-run
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--dry-run` | `dry_run StoreTrue arity 0, default False` | `Count only.` |
 
 ### tailnet ssh
@@ -392,7 +420,7 @@ dot_bridge tailnet ssh --worker NAME -- hostname
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
 | `argv` | `argv Store arity ..., default None` | `-- [SSH OPTIONS] [COMMAND]` |
 
@@ -406,7 +434,7 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
-| `--tailscale-oauth-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `OAuth client file (client_id= and client_secret= lines) that mints keys for the tag only.` |
+| `--tailscale-oauth-file --tailscale-credential-file` | `tailscale_oauth_file Store arity 1, default None, local path` | `Local UTF-8 file with one API token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--worker` | `worker Store arity 1, default None, required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
 | `argv` | `argv Store arity ..., default None` | `-- SRC DST (remote side as :/path)` |
 
@@ -530,7 +558,7 @@ dot_bridge cloudenv select base
 
 Replace HANDLE with the worker value from env_start.
 
-Use tools/list before calling. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
+On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
 HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
 

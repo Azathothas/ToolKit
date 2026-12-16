@@ -44,6 +44,7 @@ from .backend import (
     DotsBackendClient,
     RoomSendUncertainError,
     dot_display_label,
+    room_message_time,
 )
 from .errors import BackendError, BridgeError, ValidationError, redact_text
 from .messages import is_from_dot, normalize_message
@@ -657,6 +658,78 @@ class DotsWsClient:
             flush_room_drift(getattr(self.backend.auth, "codex_home", None))
 
 
+def _matches_turn(
+    message: dict[str, Any],
+    root: str,
+    accepted: set[str],
+    *,
+    scoped: bool,
+    legacy_direct: bool,
+) -> bool:
+    target = message.get("reply_to")
+    parents = [message.get("reply_to_message_id")]
+    roots = [message.get("reply_root_message_id"), message.get("root_message_id")]
+    if isinstance(target, dict):
+        parents.extend((target.get("message_id"), target.get("id")))
+        roots.extend((target.get("reply_root_message_id"), target.get("root_message_id")))
+    else:
+        parents.append(target)
+    # Never let one spelling silently override a contradictory reference.
+    parent = next((p for p in parents if p), None)
+    named_root = next((r for r in roots if r), None)
+    if any(p and p != parent for p in parents) or any(r and r != named_root for r in roots):
+        return False
+    if parent is None:
+        return named_root == root or (not scoped and named_root is None)
+    if parent == root:
+        # Legacy callers may send a direct reply inside an older thread.
+        return named_root in (None, root) or legacy_direct
+    return isinstance(parent, str) and parent in accepted and named_root == root
+
+
+def _turn_messages(
+    rows: list[dict[str, Any]],
+    after: str,
+    author_map: dict[str, str],
+    dot_name: str,
+    *,
+    waiting: bool = False,
+    reply_root_message_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve the chain anew on each read, in creation order across all pages."""
+    created = ROOM_MESSAGE_FIELDS["created_at"]
+    accepted: set[str] = set()
+    kept = []
+    started = False
+    scoped = reply_root_message_id is not None
+    for row in sorted((m for m in rows if isinstance(m, dict)), key=lambda m: room_message_time(m.get(created))):
+        if row.get("deleted_at"):
+            continue
+        from_dot = is_from_dot(row, author_map, dot_name)
+        if not from_dot and row.get("role") != "system":
+            break
+        if not from_dot and not waiting:
+            continue
+        if not _matches_turn(
+            row,
+            reply_root_message_id or after,
+            accepted,
+            scoped=scoped,
+            legacy_direct=waiting and not scoped and not started,
+        ):
+            # A scoped search can encounter another thread before its first reply.
+            if not from_dot or (waiting and not started):
+                continue
+            break
+        kept.append(row)
+        if from_dot:
+            started = True
+            mid = row.get("id")
+            if isinstance(mid, str) and mid.strip():
+                accepted.add(mid)
+    return kept
+
+
 def wait_for_dot_reply(
     backend: DotsBackendClient,
     *,
@@ -691,18 +764,6 @@ def wait_for_dot_reply(
         if server_notice:
             telemetry_out["server_notice"] = server_notice
 
-    def _matches_reply(m: dict[str, Any]) -> bool:
-        target = m.get("reply_to")
-        root = m.get("reply_root_message_id")
-        if isinstance(target, dict):
-            root = root or target.get("reply_root_message_id") or target.get("root_message_id")
-            target = target.get("message_id") or target.get("id")
-        parent = m.get("reply_to_message_id") or target
-        if reply_root_message_id is not None:
-            return (root or parent) == reply_root_message_id
-        # Legacy callers may have sent a message inside an existing thread.
-        return not (root or parent) or root == after or parent == after
-
     current: list[dict[str, Any]] = []
 
     def _check_messages(*, initial=False) -> tuple[bool, list[dict[str, Any]]]:
@@ -714,7 +775,9 @@ def wait_for_dot_reply(
         if reply_root_message_id is not None:
             options["reply_root_message_id"] = reply_root_message_id
         raw_items = backend.read_all_after(room_id, after, **options)
-        raw_items = [m for m in raw_items if _matches_reply(m)]
+        raw_items = _turn_messages(
+            raw_items, after, author_map, dot_name, waiting=True, reply_root_message_id=reply_root_message_id
+        )
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
         normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
         for nm in normalized:
@@ -1039,26 +1102,14 @@ def collect_dot_replies(
     """Dot messages after our message, in creation order, plus how many carried an unrecognised trigger."""
     raw_items = backend.read_all_after(room_id, after, deadline=deadline)
     meta_key, trigger_key = ROOM_MESSAGE_FIELDS["metadata"], ROOM_MESSAGE_FIELDS["turn_trigger"]
-    kept: list[dict[str, Any]] = []
+    kept = _turn_messages(raw_items, after, author_map, dot_name)
     unknown = 0
-    created = ROOM_MESSAGE_FIELDS["created_at"]
-    for m in sorted((row for row in raw_items if isinstance(row, dict)), key=lambda row: str(row.get(created) or "")):
-        if not is_from_dot(m, author_map, dot_name):
-            if m.get("role") != "system":
-                break
-            continue
-        target = m.get("reply_to")
-        if isinstance(target, dict):
-            target = target.get("message_id") or target.get("id")
-        parent = m.get("reply_to_message_id") or target or m.get("reply_root_message_id")
-        if parent and parent != after:
-            break
+    for m in kept:
         meta = m.get(meta_key) if isinstance(m.get(meta_key), dict) else {}
         trigger = meta.get(trigger_key)
         if trigger is not None and trigger not in REPLY_TURN_TRIGGERS:
             note_unknown("turn_trigger", trigger, backend)
             unknown += 1
-        kept.append(m)
     return kept, unknown
 
 

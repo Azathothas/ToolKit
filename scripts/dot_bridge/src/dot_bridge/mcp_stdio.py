@@ -1037,10 +1037,11 @@ class McpDispatcher:
                 setup = page.get("environment_setup") or {}
                 if (setup.get("bootstrap") or {}).get("state") == "no_install_script":
                     setup["bootstrap"] = {"state": "skipped", "reason": "no_install_script"}
+            failed = _reports_failure(name, structured)
             content = _answer_content(name, structured)
             if arguments.get("export_artifacts") is True and any(page.get("artifacts") for page in pages):
                 content.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
-            return {"content": content, "structuredContent": structured, "isError": _reports_failure(name, structured)}
+            return {"content": content, "structuredContent": structured, "isError": failed}
         except BridgeError as exc:
             # `error_code` mirrors `code` so refusals and failed turns share one field across backends.
             if (
@@ -1056,8 +1057,22 @@ class McpDispatcher:
             err_payload = tool_error(name, exc)
             err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
             if name.startswith("agent_"):
+                guidance = (
+                    "key_expires_at",
+                    "next_call",
+                    "suggested_action",
+                    "retry_safe",
+                    "retryable",
+                    "request_key_reusable",
+                    "retry_after_ms",
+                )
+                err_payload.update({k: exc.details[k] for k in guidance if k in exc.details})
                 err_payload.update(
-                    {k: exc.details[k] for k in ("changed_fields", "total_chars", "total_bytes") if k in exc.details}
+                    {
+                        k: exc.details[k]
+                        for k in ("changed_fields", "total_chars", "total_bytes", "valid_names", "unknown")
+                        if k in exc.details
+                    }
                 )
             if exc.code in ("partial_failure", "newer_turn_pending") or "failed_members" in exc.details:
                 keys = ("generation_id", "turn", "status", "failed_members", "failed_count", "partial", "pending_turns")
@@ -2461,6 +2476,7 @@ _META_KEYS = (
     "turn",
     "batch",
     "status",
+    "outcome",
     "route",
     "fallback",
     "error_code",
@@ -2536,34 +2552,32 @@ def delivers(result: dict[str, Any]) -> bool:
 
 
 def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
-    """A refusal has a code. A delivered failure may still contain an answer or an export."""
-    if structured.get("written") or structured.get("saved_artifacts"):
-        return False
-    if structured.get("code") and structured.get("error"):
-        return True
-    if name == "agent_wait" and not structured.get("pending"):
-        pages = structured.get("ready") or []
-    elif (
-        name == "agent_result"
-        or (name in ("agent_spawn", "agent_send") and structured.get("replayed"))
-        or structured.get("error_code") == "orbit_daily_limit"
+    """Only a refused call without usable output fails. Worker outcomes describe delivered results."""
+    if (
+        structured.get("code")
+        and structured.get("error")
+        and not (structured.get("written") or structured.get("saved_artifacts"))
     ):
-        pages = [structured]
-    else:
-        return False
+        if name.startswith("agent_"):
+            structured["outcome"] = "rpc_failure"
+        return True
+    pages = structured.get("ready", []) if name == "agent_wait" else [structured]
+    outcomes = set()
     for page in pages:
-        if page.get("status") not in ("failed", "partial_failure"):
-            return False
-        if page.get("partial") or page.get("artifacts") or page.get("written") or page.get("saved_artifacts"):
-            return False
-        # Batch pages mark real answers with partial. Headings and failure labels alone are not answers.
-        # Solo pages can echo a slice of the error in the text field.
+        if not page.get("partial") and page.get("status") not in ("failed", "partial_failure", "cancelled"):
+            continue
         text = page.get("text") or ""
         error = page.get("error") or ""
-        echoed_error = page.get("total_chars", len(text)) == len(error) and text in error
-        if not page.get("failed_members") and text.strip() and not echoed_error:
-            return False
-    return bool(pages)
+        echoed = page.get("total_chars", len(text)) == len(error) and text in error
+        usable = any(page.get(k) for k in ("partial", "artifacts", "written", "saved_artifacts", "files"))
+        usable = usable or (not page.get("failed_members") and text.strip() and not echoed)
+        if not name.startswith("agent_"):
+            return page.get("error_code") == "orbit_daily_limit" and not usable
+        page["outcome"] = "usable_draft" if usable else "worker_failure"
+        outcomes.add(page["outcome"])
+    if outcomes:
+        structured["outcome"] = "usable_draft" if "usable_draft" in outcomes else "worker_failure"
+    return False
 
 
 def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str]]:

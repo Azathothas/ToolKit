@@ -855,11 +855,19 @@ def _provider_uses_gateway(home: Path, port: int) -> bool:
 
 def _wait_inactive(root: Path, seconds: float) -> bool:
     deadline = time.monotonic() + seconds
-    while _active(root):
-        if time.monotonic() > deadline:
-            return False
+    while True:
+        try:
+            if not _active(root):
+                return True
+        except PermissionError:
+            # Windows can deny opens while FileLock removes the lease on exit.
+            # An unreadable lease proves neither ownership nor release.
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+        else:
+            if time.monotonic() >= deadline:
+                return False
         time.sleep(0.1)
-    return True
 
 
 def _read_record(path: Path) -> dict[str, Any]:

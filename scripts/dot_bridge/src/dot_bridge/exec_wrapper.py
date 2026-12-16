@@ -399,6 +399,14 @@ def run_exec_wrapper(
             threading.Thread(target=_watch_stdin, name="dot-bridge-stdin-eof", daemon=True).start()
 
         while not stop_ev.is_set():
+            if proxy.stopped.is_set():
+                if stop_ev.is_set() or proxy.failure_category is None:
+                    return 0
+                print(
+                    f"The exec proxy stopped ({proxy.failure_category}). Run dot_bridge exec wrap again.",
+                    file=sys.stderr,
+                )
+                return 1
             lrc = listen_proc.poll()
             frc = forward_proc.poll()
             if lrc is not None or frc is not None:
@@ -418,6 +426,7 @@ def run_exec_wrapper(
                 except Exception:
                     try:
                         proc.kill()
+                        proc.wait(timeout=2.0)
                     except Exception:
                         pass
         if proxy is not None:

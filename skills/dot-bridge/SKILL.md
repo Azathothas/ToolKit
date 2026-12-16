@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=1c866ba918263b2d6d13b5fd1d5ae9b1efa4e116c91cb09761fea13275634c25 -->
+<!-- bridge-sha256: PinnedSha256=83f47705c75f93600a3d4cdad2b91c5cf3e2411ae9cddfbbfafc8fbf05fd1ff3 -->
 
 # dot-bridge
 
@@ -26,6 +26,10 @@ Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the 
 
 The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance.
 
+## Client setup
+
+Check tools/list on the client. Use only the advertised arguments. The gateway operator controls server flags.
+
 ## Get the tool
 
 - Install uv. Run the checkout's `scripts/dot_bridge/dot_bridge.ps1 install` on Windows or `dot_bridge install` elsewhere.
@@ -48,7 +52,7 @@ Both backends share the same result shape, error codes and paging. Only Dot supp
 
 HTTP limits workspace reads to `--allowed-file-root`. Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.
 
-The default model is `gpt-6.3-astra`. Explicit effort overrides the server default. The server checks `--default-effort` before the environment setting. Otherwise Dot selects a catalog effort the worker supports. Check `catalog_default_effort` in `agent_capabilities.models`. Without catalog data the fallback is `medium`.
+The default model is `gpt-6.3-astra`. Explicit effort overrides the server default. The server checks `--default-effort` before the environment setting. Otherwise Dot selects a catalog effort the worker supports. Check the server policy in `agent_capabilities.defaults.effort` and each `catalog_effort_hint` in `agent_capabilities.models`. Without catalog data the fallback is `medium`.
 
 On Dot, omitting `context_window` selects the model maximum (`max`). Use `context_window="default"` for the standard window (`standard`). An integer requests that many tokens (`explicit`).
 
@@ -81,24 +85,25 @@ Unkeyed identical sends run twice. Pin `expected_generation_id` on send, result 
 
 Use the spawn name for the aggregate (`all=true`). `partial_failure` means some members failed. A failed batch means every member failed. Check `failed_members` for completion IDs. Read `member_actions` for each member's next call.
 
-Use `allow_partial=true` to save drafts with successful answers or extract only successful members. Set `expected_files` to the exact paths before adding `dest`. A suspicious delimiter or manifest mismatch prevents all writes. Combine `save_to` and `extract_files` to save both. For binary, use `=== FILE: path (base64) ===`, base64 data and `=== END FILE ===` on separate lines. Check `newer_pending` before using an unpinned read.
+Use `allow_partial=true` to save any failed or partial draft, even for a single worker. For strict extraction or managed export, set `expected_files` to the exact paths before adding `dest`. An incomplete block or manifest mismatch prevents all writes even with `allow_partial=true`. For a completed answer, combine `save_to` and `extract_files` to save both. Check `newer_pending` before using an unpinned read.
 
 If close reports `uncertain_members`, work remains active. Collect results with `agent_wait`. Once closing starts, the bridge blocks new sends and drops queued turns. Repeat `agent_close` in the same session for the cleanup receipt. To discard unread results, set `discard_unread=true`.
 
 `unknown` means evidence is missing. `ambiguous` means the bridge cannot identify the fork safely. With `fork_final=true`, review the warning before repeating work. Otherwise follow `retry_advice`.
 
-`save_to` writes the whole answer unless you supply a positive `offset` or a `limit`. Check `capped_at`. Use `next_offset` for continuation. If `partial: true`, you can save timeout text.
+`save_to` writes the whole answer unless you supply a positive `offset` or a `limit`. Either selects a page only. Check `capped_at`. Use `next_offset` for continuation.
 
 Extraction preserves blank lines and fences between complete marker lines. Each `source_span` names the worker and uses zero-based Unicode character offsets in that answer. Offsets include `start` and exclude `end`.
 
-Over HTTP without `serve --mcp-result-root DIR`, `extract_files=true` returns `files` with `path`, `content`, `sha256` and `bytes` (1 MiB total). Write them locally after checking paths. Send UTF-8 files as `files=[{"path":"a.txt","content":"hello"}]` even without a root. `save_to` and path inputs require a server root. With a root, writes happen on the server.
+Over HTTP without `serve --mcp-result-root DIR`, `extract_files=true` returns `files` with `path`, `content`, `sha256` and `bytes` (1 MiB total). Decode `content` when `encoding` is `base64`. Check paths before writing locally. Send UTF-8 files as `files=[{"path":"a.txt","content":"hello"}]` even without a root. `save_to` and path inputs require a server root. With a root, writes happen on the server.
 
 Send images as rooted paths or `{path,data_base64,mimeType}`. Managed `outputs` names relative files. Export with `agent_result(name='review',export_artifacts=true)` before close. Restore with `files` on a fresh worker. Use `setsid` with redirected streams for background jobs. Queued work can release a container and lose all unexported state.
 <!-- agent_spec:end backends -->
 
 Leave `backend` out, or pass `backend="dots"`. Do not switch to `codex` when a Dot worker fails. Codex credits are never a fallback.
 
-Set the server effort with `--default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`. The flag takes priority.
+On the client, pass `effort` to `agent_spawn` or a single assignment.
+The gateway operator sets the default with `--default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`. The flag takes priority.
 
 Call `agent_capabilities()` once. Check the enabled backends, models, efforts, context windows, limits and managed container slot. Only Codex reports reset windows. The Dot reset time is unknown.
 
@@ -110,7 +115,7 @@ Check `observed_at` and `age_s` before retrying. Dot publishes no balance.
 ## Spawn
 
 ```text
-agent_spawn(name="check", prompt="Give one boundary test for a ten-item limit")
+agent_spawn(name="check", context_window=56000, prompt="Give one boundary test for a ten-item limit")
 agent_spawn(name="review", prompt="One short answer each", effort="medium",
   assignments=[{name:"edge", prompt:"Boundary test for a ten-item limit", effort:"high"},
                {name:"copy", prompt:"Translate Save to Nepali", model:"gpt-6.2-sol"}])
@@ -131,7 +136,7 @@ Use unique worker names. Turn numbers count across the batch. Receipts mark this
 Without `environment` a Dot worker answers from its own reasoning and runs no tools. Give it all the text it needs, or pass `files`.
 
 **Files in:** `files=["src/core.py", "tests/test_core.py"]` on `agent_spawn` or `agent_send` sends files without pasting them into your context. Paths are relative to the server's result root (no `..`, no links). A managed worker finds them under `/workspace/<same path>` (binary is fine). Direct workers receive text, images, rendered PDFs and sampled silent videos in order.
-Use managed storage for audio and opaque binaries. No implicit media fallback to rooms.
+Use managed storage for audio and opaque binaries. For small binaries, send base64 as text in a `content` field.
 
 For inline text, send `path` and `content`. For binary files, send `path` and `data_base64` with optional `mimeType` and `detail`.
 Use a distinct path for each file. Error messages count from zero, so `files[1].data_base64` means the second file.
@@ -151,7 +156,9 @@ Local `workspace=off` still permits file transfers. Check `inputs_ready=true` in
 
 ## Getting the answer
 
-Use `agent_wait(include_text=false)` for status, `total_chars`, `total_bytes` and `first_line` (at most 160 characters). For file size, use `total_bytes` (UTF-8 bytes). Use `total_chars` for paging. This wait consumes the inbox entry. Fetch the full answer with `agent_result(name="notes", save_to="notes.md")` before closing.
+Use `agent_wait(include_text=false)` for status, `total_chars`, `total_bytes` and `first_line` (at most 160 characters). For file size, use `total_bytes` (UTF-8 bytes). Use `total_chars` for paging.
+
+This wait consumes the inbox entry. A normal result read leaves it undelivered. Use `agent_result(name="notes", ack=true)` to collect that answer instead. Fetch the full answer with `agent_result(name="notes", save_to="notes.md")` before closing.
 
 By default `agent_wait` puts the answer first in both `text` and the content blocks. Use `agent_result` with `offset` for longer answers.
 
@@ -165,7 +172,13 @@ agent_result(name="notes", save_to="notes.md")                      # the whole 
 ```
 
 Combine `save_to` and `extract_files=true` to save both the answer and its files. The bridge checks all destinations before writing.
-For binary files, ask for `=== FILE: path (base64) ===`, base64 data and `=== END FILE ===` on separate lines.
+Use base64 for binary files or literal FILE markers in documentation. Each `\n` below represents a line break.
+
+- Text block - `=== FILE: a.txt ===\nhi\n=== END FILE ===`
+- Text fence - ```` ```text path=a.txt\nhi\n``` ````
+- Binary block - `=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===`
+- Binary fence - ```` ```base64 filename="b.bin"\nAA==\n``` ````
+- Text without a final newline - `=== FILE: a.txt ===\nhi\n=== END FILE (no final newline) ===`
 
 Ordinary pages list artifact names, sizes and hashes. Use `export_artifacts=true` to retrieve managed files.
 Use `strip_prefix="work"` with `dest="work/round"` to export `work/copy` as `work/round/copy`.
@@ -178,7 +191,13 @@ Exports and text saves report each path, byte count and SHA-256 hash in `written
 For a queued or running export, check `written` and repeat the export after completion.
 If `newer_pending` appears, call `agent_wait` for the later turn. Use `last_completed=true` to read the latest finished turn.
 
-To end a file without a final newline, close it with `=== END FILE (no final newline) ===`. Extraction reads the entire answer, even for a short page. You can enclose all FILE blocks in one Markdown fence or enclose each block separately. The parser also accepts ```` ```lang path=relative/path ```` fences.
+Call `agent_result(name="review", last_successful=true)` for each member's latest successful answer.
+Each entry in `assignments` gives the turn and text, or `no_success`.
+For longer answers, call `agent_result` with the member name, turn and next offset.
+Use `expected_files` with `export_artifacts=true` to require all declared outputs and an exact path match after prefix removal, before `dest`.
+
+Extraction reads the entire answer, even for a short page. For nested Markdown examples, use a longer outer fence with a path label.
+Use standard base64. Wrap encoded lines with CR or LF only.
 
 The effective window is often 95% of the request. Check `effective_window_percent` and `context_window_evidence` in verbose worker results.
 
@@ -200,8 +219,8 @@ agent_list()
 - Wait between your own tasks and before you finish. Repeat the wait while work remains. One wait lasts at most 30 s or the lower server limit. The server refuses longer waits before collecting results. Call `agent_wait` again to keep waiting.
 - The inbox delivers each completed turn once for each session. Use `next_offset` with `agent_result` for more pages.
 - A follow-up goes to the same worker, which keeps its history. Follow-ups to distinct direct workers can run together. One follow-up can queue per target during a turn. `interrupt=true` stops the turn and replaces a queued follow-up. Interrupting a managed upload releases its container. Check `agent_wait` for a numbered `follow_up: dropped` result if the worker closes or loses its container.
-- A follow-up inherits the spawn's timeout unless it passes `timeout_s`. A timeout returns `turn_timeout`. The response field `partial: true` indicates text is available.
-- `agent_close` archives the remote threads and reports `remote_archive` as `confirmed`, `not_needed` or `failed`. For `remote_archive=pending`, wait for completion with `agent_wait`. Repeat `agent_close`. For `cleanup_pending` after archive, follow `retry_advice` after `retry_after_s` seconds. Only `container=stopped` confirms a stop.
+- A follow-up inherits the spawn's timeout unless it passes `timeout_s`. The Dot turn timeout starts at admission (turn creation). Acquisition and fork use a separate startup budget. First-turn input staging uses turn time. A timeout returns `turn_timeout`. Use `allow_partial=true` with `save_to` to save a draft.
+- Use the batch name to close or adopt a batch. `agent_close` archives the remote threads and reports `remote_archive` as `confirmed`, `not_needed`, `failed` or `pending`. Collect outstanding results with `agent_wait`. For pending fork cleanup, check `agent_list`. Follow `retry_advice` after `retry_after_s` seconds. Only `container=stopped` confirms a stop.
 - For fork cleanup, `unknown` means the bridge lacks evidence. `ambiguous` means it cannot identify the fork safely. With `fork_final=true`, review the warning before repeating work. Otherwise repeat `agent_close` after the indicated delay.
 - With `_meta.progressToken`, `agent_wait` reports phases, summary updates, tool names and short output previews about once a second. Live previews stay in the worker's MCP process.
 - Cancelling a wait stops only the observer. Workers keep running.
@@ -232,7 +251,7 @@ agent_list()
 | Staging step | Directory creation, each file and the marker each get 30 seconds. |
 | Staging total | The shorter of 210 seconds and the remaining turn budget applies. |
 
-Add `tailnet=true` for an operator-managed join after turn 1. Invalid OAuth settings can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet ssh --help` on the operator PC.
+Add `tailnet=true` for an operator-managed join after turn 1. Invalid API token or OAuth settings can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet setup --help` on the operator PC.
 
 ## Limits
 
@@ -243,7 +262,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. Invalid OAuth sett
 | Assignments | 1 to 4 for each spawn |
 | Wait | Effective cap is the smaller of 30 s and the configured limit (`--max-wait-seconds` accepts 1 to 120). Call `agent_wait` again for more time. |
 | Result page | 6000 characters by default |
-| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to 1800 s. Default 240, or 900 for a managed worker. A follow-up without `timeout_s` inherits the spawn's. Timeouts report `turn_timeout`. Check `partial` for output. |
+| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to 1800 s. Default 240, or 900 for a managed worker. A follow-up without `timeout_s` inherits the spawn's. The Dot turn timeout starts at admission (turn creation). Check `partial` after `turn_timeout`. |
 | Context window | Dot accepts 56000 through the model maximum. A smaller window leaves too little room for the preamble and triggers `context_window_too_small`. |
 | Managed tool output | each tool output the worker sees is cut to about 4 KB, and many parallel calls come back as one summary. Read chunks under 4 KB. |
 | Input files | Up to 32 files per call. Use distinct destination paths. All types share 8 MiB per file and 32 MiB total. |
@@ -259,7 +278,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. Invalid OAuth sett
 
 ## What a result proves
 
-- The first answer includes `settings`. Pass `verbose=true` to include them on later answers. The short form shows `confirmed`, `duration_ms` and `completed_at`. Example with verified effort and an accepted model: `gpt-6.3-astra/high ok window 828400`. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
+- Pass `verbose=true` for full `settings`, diagnostics and timing. The short form shows `confirmed`, `duration_ms` and `completed_at`. Example with verified effort and an accepted model: `gpt-6.3-astra/high ok window 828400`. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
 - `settings.confirmed` is what the server reported for model, effort and `context_window`. Check `context_window_evidence` before interpreting `context_window_mismatch`.
 - Read `effort_evidence`. A switch gives `configuration_update`. The worker's initial effort gives `thread_default` without a switch. A previous confirmation can give `unchanged_since_confirmed`. Codex reports only `requested`. Treat `unverified` as unknown.
 - `fork_inherited_turns` is how many turns the worker's thread inherited from its source when it was forked (normally 1). It never changes.
@@ -286,7 +305,7 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 | `unsupported_effort` | The model or worker cannot use that effort. Dot workers refuse ultra and persistent. Check agent_capabilities for supported efforts. |
 | `unsupported_service_tier` | Dot routes cannot confirm Fast. Omit service_tier or use default. |
 | `name_in_use` | That name is taken. Pick another name for agent_spawn. For recovery, call agent_adopt on the parent after its owner exits. |
-| `partial_failure` | Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial. |
+| `partial_failure` | Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial=true. |
 | `batch_failed` | Every assignment failed. Causes differ. Inspect failed_members. Follow next_call. |
 | `batch_aborted` | A sibling could not start. Check member_actions with agent_result on the batch. |
 | `newer_turn_pending` | Older servers refused exports while work was pending. Wait or pin a completed turn. |
@@ -295,15 +314,17 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 | `worker_closing` | The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close. |
 | `unknown_id` | No worker or resource matches that name or ID. Check agent_list or the resource list. |
 | `not_owner` | Another session owns this worker. After the owner exits, call agent_adopt. |
+| `closed_generation` | This worker closed. The bridge reserves its keys for seven days. Check key_expires_at. Call agent_spawn with a fresh request_key. |
 | `closed` | This MCP session is shutting down. |
-| `busy` | Too many workers are running in this session, or a follow-up is already queued. Wait for a completion with agent_wait, then retry. |
+| `busy` | The session has no free worker slots or a follow-up already occupies the queue. Call agent_wait before retrying. |
 | `destructive_tool_disabled` | This server blocks mutations. Ask the operator to enable the required tools. |
 | `input_file_refused` | Check the root, paths, media format and input limits. |
 | `unsupported_media` | Use managed storage or a client tool for unsupported media. |
 | `invalid_media` | The media is invalid. Check the indicated field, base64 encoding and MIME type. |
 | `media_too_large` | The media exceeds a limit. Reduce file size, pixels or duration. |
 | `file_output_disabled` | save_to and export_artifacts require serve --mcp-result-root DIR. Use extract_files for client-side files. |
-| `result_file_refused` | The bridge refused a file operation. Check paths, existing files, strip_prefix, FILE markers and limits. |
+| `result_file_refused` | The bridge refused a file operation. Check paths, FILE markers and limits. Retry agent_result with corrected arguments. |
+| `file_type_mismatch` | The bytes do not match the file extension. Call agent_send to request the correct file in a base64 FILE block. |
 | `cloud_env_busy` | The account's one cloud container is in use (another managed worker is open, or one closed moments ago). Close the other managed worker with agent_close and retry after retry_after_s seconds. |
 | `cloud_env_expired` | The worker's cloud container lease expired; it cannot be revived. Close this worker and spawn again. |
 | `cloud_env_connecting` | The cloud environment is connecting. Retry in 5 seconds. |
@@ -313,29 +334,29 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 | `network_isolation_unsupported` | The offline config could not be verified. The worker did not start. |
 | `input_upload_failed` | The input files could not be written into the container. Close and spawn again. |
 | `worker_unavailable` | No Dot worker could be forked. Tell the user; do not switch backend silently. |
-| `worker_lost` | The worker lost its thread, container or history. Close and spawn again. |
+| `worker_lost` | The worker cannot continue its history. Follow next_call. Check agent_list before repeating work. |
 | `worker_released` | The worker was released while the turn started. Spawn again. |
-| `worker_failed` | The worker failed without a typed reason. Check agent_list and retry once. |
+| `worker_failed` | The worker gave no reason for the failure. Check agent_list before retrying. |
 | `thread_not_found` | The worker's remote thread is gone. Close this worker and spawn again. |
 | `cleanup_pending` | Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry agent_close or use env gc for standalone leases. |
 | `invalid_registry` | A local record or backup is invalid. Preserve the files and restore a verified copy before retrying. |
 | `registry_unavailable` | The local worker registry could not be written. Retry shortly. |
 | `registry_busy` | Another process holds the worker registry. Retry shortly. |
-| `execution_deadline` | The turn ran past the spawn timeout and was stopped. Raise timeout_s (at most 1800 s) or split the task. |
-| `request_key_conflict` | Check the original request. Use a fresh key for a changed submission. |
-| `stream_lost` | The worker's final answer could not be verified. If partial is true, use save_to for the draft. |
-| `turn_timeout` | The connection or turn reached its deadline. Check partial for available text. Follow up, or pass a longer timeout_s (at most 1800 s) to agent_send or agent_spawn. |
+| `execution_deadline` | The worker reached its deadline. Call agent_result to check for a draft. |
+| `request_key_conflict` | This key identifies another request. Close reserves keys for seven days. Use a new request_key for new work with agent_spawn or agent_send. |
+| `stream_lost` | The bridge could not verify the final answer. For a partial draft, call agent_result with save_to and allow_partial=true. |
+| `turn_timeout` | Startup or execution timed out. Check submission and next_call before retrying. The Dot turn timeout starts at admission (turn creation). For a partial draft, call agent_result with save_to and allow_partial=true. |
 | `context_window_too_small` | That context_window leaves no room above the worker's preamble. Use at least 56000. |
 | `cancelled` | The request was cancelled. Check delivery before starting another request. |
 | `auth_error` | Authentication failed. Run `dot_bridge doctor` and sign in again. |
 | `reauth_required` | The sign-in expired. Run `dot_bridge doctor` and sign in again. |
 | `update_config_unavailable` | The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats. |
 | `rpc_unavailable` | The server no longer offers a method the worker needs. The bridge may need an update. |
-| `admission_refused` | The server refused to start the turn. Retry shortly. |
+| `admission_refused` | The server refused to start the turn. Check agent_list before retrying. |
 | `invalid_response` | The reply was malformed or the inventory exceeded the page limit. Repeat the read. Run `dot_bridge doctor` if the limit persists. |
-| `backend_error` | The Dot backend returned an error. Retry once; run `dot_bridge doctor` if it repeats. |
-| `asb_rpc_error` | The worker service returned an error (for example a model the server rejects). Retry once; run `dot_bridge doctor` if it repeats. |
-| `timeout_error` | The server did not answer in time. Retry. |
+| `backend_error` | The Dot backend returned an error. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
+| `asb_rpc_error` | The worker service returned an error. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
+| `timeout_error` | The server did not answer in time. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
 | `upstream_unavailable` | The service was unavailable. If remote_turn_created is true, check agent_result first. Follow next_call. If retry_after_ms applies, wait that long before retrying. |
 | `tool_not_advertised` | The worker called a tool it was not given; the call was refused. |
 | `room_busy` | Another Dot room turn is running. Retry shortly. |
@@ -352,7 +373,7 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `fe6726b1c685`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `ea831a2d9eea`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -365,95 +386,11 @@ Do not send credentials or secret files. Local records under `$CODEX_HOME/.dot_b
 
 The full tool set adds `dot_delegate` and `dot_project_run`. Both use the Dot room (Dot credits) by default. `dot_delegate(task="Review the parser", mode="subagent", wait=false, ephemeral=true)` runs one-shot work on Codex credits. It needs a server started with `--allow-codex-credits`. Poll `dot_delegate_wait_any`. Use `dot_delegate_list` to recover IDs. `dot_delegate` cannot use forked Dot workers.
 
-## Command reference
-
-Run on the operator host. Replace sample IDs, folders and filenames before use. Read the selected profile first.
-
-Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
-
-The tables give parser defaults. Runtime policy can override them.
-
-Shared options apply to each command. An inherited option keeps an earlier value when omitted. A question mark means optional input.
-
-The plus sign requires one or more values. An ellipsis takes the remaining arguments. Each group permits one member.
-
-### Shared controls
-
-`Global controls`
-
-```sh
-dot_bridge --help
-```
-
-| Spelling | Binding and arity | Purpose |
-| --- | --- | --- |
-| `-h --help` | `help Help arity 0, default 'inherited or absent'` | `show this help message and exit` |
-| `--json` | `as_json StoreTrue arity 0, default False` | `Emit JSON output.` |
-| `--profile` | `profile Store arity 1, default None` | `Target cg_profile name or alias.` |
-| `--codex-home` | `codex_home Store arity 1, default None, local path` | `Explicit CODEX_HOME directory (never falls back if missing).` |
-| `--config` | `cg_config Store arity 1, default None, local path` | `Override ~/.cg_profiles.json path.` |
-| `--allow-cross-profile` | `allow_cross_profile StoreTrue arity 0, default False` | `Permit per-call cross-profile access.` |
-| `--allow-direct-refresh` | `allow_direct_refresh StoreTrue arity 0, default False` | `Allow auth.lock direct OAuth refresh.` |
-| `--base-url` | `base_url Store arity 1, default None` | `Override Plane 1 ChatGPT backend-api URL.` |
-| `--asb-url` | `asb_url Store arity 1, default None` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
-
-### delegate
-
-`Delegate a task to the Dot room (Dot credits) or an aeon_child subagent (opt-in).`
-
-```sh
-dot_bridge delegate review
-```
-
-| Spelling | Binding and arity | Purpose |
-| --- | --- | --- |
-| `task` | `task Store arity 1, default None, required` | `Task text, list, or status/wait/cancel followed by a delegation ID.` |
-| `delegation_id` | `delegation_id Store arity ?, default None` | `delegation id` |
-| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Submit a pinned, ephemeral MCP job.` |
-| `--name` | `name Store arity 1, default None` | `Optional one-shot worker label.` |
-| `--queue-timeout` | `queue_timeout Store/float arity 1, default None` | `Maximum seconds to wait for a worker slot.` |
-| `--mode` | `mode Store arity 1, default 'room', choices room, subagent` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
-| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--model` | `model Store arity 1, default None` | `model` |
-| `--effort` | `effort Store arity 1, default None` | `Reasoning effort override.` |
-| `--context-window` | `context_window Store arity 1, default None` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
-| `--service-tier` | `service_tier Store arity 1, default None` | `Optional service tier (e.g. fast).` |
-| `--timeout` | `timeout Store/float arity 1, default 240.0` | `timeout` |
-| `--sandbox-mode` | `sandbox_mode Store arity 1, default 'SANDBOX_MODE_READ_ONLY'` | `sandbox mode` |
-| `--approval-policy` | `approval_policy Store arity 1, default 'ASK_FOR_APPROVAL_STRING_ON_REQUEST'` | `approval policy` |
-| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `allow danger sandbox` |
-
-Use `dot_bridge delegate list`, `dot_bridge delegate status JOB_ID`, `dot_bridge delegate wait JOB_ID` or `dot_bridge delegate cancel JOB_ID`.
-
-### mcp
-
-`Run the stdio MCP server.`
-
-```sh
-dot_bridge mcp
-```
-
-| Spelling | Binding and arity | Purpose |
-| --- | --- | --- |
-| `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `tool set` |
-| `--default-effort` | `default_effort Store arity 1, default None` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
-| `--fork-seed` | `fork_seed Store arity 1, default None, choices auto, room, prewarm, off` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
-| `--max-wait-seconds` | `max_wait_seconds Store/int arity 1, default 30` | `Accept 1 to 120 seconds. Effective cap is at most 30 seconds.` |
-| `--max-result-chars` | `max_result_chars Store/int arity 1, default 6000` | `max result chars` |
-| `--allow-workspace-write` | `allow_workspace_write StoreTrue arity 0, default False` | `Permit agents to request workspace edits.` |
-| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow tools to spend Codex credits (agent_spawn backend=codex, dot_delegate mode=subagent, project plane=subagent). Without it every tool uses Dot credits only.` |
-| `--allowed-file-root` | `allowed_file_root Store arity 1, default None, local path` | `Root directory permitted for dot_upload_file/dot_download_file (default: CWD).` |
-| `--result-root` | `result_root Store arity 1, default None, local path` | `Root for agent files when the client has no MCP roots capability (default: current directory). Output paths must be relative. Links and '..' are refused.` |
-| `--disable-file-tools` | `disable_file_tools StoreTrue arity 0, default False` | `Disable file upload/download MCP tools.` |
-| `--disable-destructive-tools` | `disable_destructive_tools StoreTrue arity 0, default False` | `Disable destructive MCP mutation tools.` |
-| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `Allow dangerous sandbox policies on aeon_child.` |
-
 ## Negotiated MCP tools
 
 
 
-Use tools/list before calling. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
+On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
 HTTP legacy omits named workers. Full stdio adds supervision with a verified workspace root. Podman controls test execution.
 
@@ -463,9 +400,11 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
+For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed) or `usable_draft` (partial answer).
+
 ### agent_adopt
 
-`Take ownership of a worker after its owner exits.`
+`Take ownership after owner exit.`
 
 `agent_adopt({"name": "review"})`
 
@@ -475,7 +414,7 @@ Check availability for `name`.
 
 ### agent_capabilities
 
-`Check credits, models, efforts, limits and file roots.`
+`Check credits, models, limits and roots.`
 
 `agent_capabilities({})`
 
@@ -485,7 +424,11 @@ Check availability for `refresh`.
 
 ### agent_close
 
-`Close drops queued sends. Collect unread results before retrying.`
+`Collect results first. Close drops queued sends.`
+
+Use the batch name for `agent_close` and `agent_adopt`. Collect outstanding results with `agent_wait` before closing the batch. For `unread_results`, collect the remaining deliveries before retrying. For pending fork cleanup, check `agent_list` and follow `retry_advice`.
+
+The bridge reserves request keys for seven days. Check `key_expires_at` after `closed_generation`. Use a fresh key with `agent_spawn` for new work.
 
 `agent_close({"name": "review"})`
 
@@ -495,7 +438,9 @@ Check availability for `discard_unread, expected_generation_id, name`.
 
 ### agent_list
 
-`List workers. mine filters by session.`
+`List workers.`
+
+Check `assignment_status` for each worker's phase and `queue_estimate_s`. The estimate stays null until this queue has timing samples. It uses the median time and queue position. Check `agent_capabilities.limits` for `running_now`, `acquiring_now` and `queued_now`. During refresh, check `cloud_config_last_known` and its `age_s` before relying on an earlier status.
 
 `agent_list({})`
 
@@ -505,17 +450,50 @@ Check availability for `compact, mine`.
 
 ### agent_result
 
-`Read or save a page. Turn numbers count across the batch. extract_files writes closed blocks with hashes. Request blocks like === FILE: hello.py === print(1) === END FILE === No final newline: === END FILE (no final newline) ===`
+    Read by batch turn. extract_files writes files with hashes and source_span.
+    === FILE: hello.py ===
+    print(1)
+    === END FILE ===
+    ```text path=a.txt
+    hi
+    ```
+    === FILE: b.bin (base64) ===
+    AA==
+    === END FILE ===
+    ```base64 filename="c.bin"
+    AA==
+    ```
+    No final newline: === END FILE (no final newline) ===
+
+Read past successes with `last_successful=true`. Each member gets its latest successful answer. Members share the page limit. Delivery stays pending.
+
+Pin the generation, member and turn for historical reads. `later_turns` lists newer work separately. If `next_call` is empty, stop polling that result.
+
+With a positive `offset` or a `limit`, `save_to` writes a page only. Check `save_scope`, `capped_at` and `next_offset`. To save a nonempty page, choose an offset from zero through `total_chars - 1`. To save a failed or partial draft, set `allow_partial=true` with `save_to`.
+
+`extract_files` scans the whole answer, even when `save_to` writes one page. Check `extract_scope` for `full_answer`. Use base64 for binary files or literal FILE markers. Each `source_span` gives the worker and character offsets. Include the start and exclude the end.
+
+Put each delimiter on its own line. For a fence, put the language first. Use one `path=`, `file=` or `filename=` label. Quote paths that contain spaces. Use the same fence character to close. Match or exceed the opening length.
+
+`expected_files` checks the complete path list. It does not filter the answer. An incomplete block prevents extraction even with `allow_partial=true`. Use `save_to` alone to inspect the raw answer.
+
+Use `strip_prefix` only with `export_artifacts=true`. It removes the folder from matching paths. If no path matches, the export fails.
+
+List expected paths after `strip_prefix` and before `dest`. Include any assignment folders. A mismatch prevents all writes. Choose a `save_to` path distinct from every extracted path.
 
 `agent_result({"name": "review", "offset": 0})`
 
 Required inputs are `name`.
 
-Check availability for `all, allow_partial, dest, expected_completion_id, expected_files, expected_generation_id, export_artifacts, extract_files, last_completed, limit, name, offset, overwrite, root_index, save_to, strip_prefix, turn, verbose`.
+Check availability for `ack, all, allow_partial, dest, expected_completion_id, expected_files, expected_generation_id, export_artifacts, extract_files, last_completed, last_successful, limit, name, offset, overwrite, root_index, save_to, strip_prefix, turn, verbose`.
 
 ### agent_send
 
-`Answer needs_input. Turn numbers count across the batch. Reuse request_key after proven rejection.`
+`Follow up. Turns span the batch. Check request_key_reusable.`
+
+For `submission=unknown`, check `agent_list`. Never resend unconfirmed work. For a started turn, call `agent_wait`. After rejection, wait for the retry delay. Repeat the same send with the same key only when `request_key_reusable=true`.
+
+To restart one assignment, send it a message with `interrupt=true`. If the backend shares cancellation, queue the message with `interrupt=false`.
 
 `agent_send({"message": "Check the empty case", "name": "review"})`
 
@@ -525,9 +503,13 @@ Check availability for `expected_generation_id, files, interrupt, message, name,
 
 ### agent_spawn
 
-`Start on Dot credits with name and prompt or assignments. Lost reply? Reuse request_key.`
+`Dot credits. Use name and prompt or assignments. Default batch name is <first assignment>-batch. Lost reply? Reuse request_key.`
 
-`agent_spawn({"name": "review", "prompt": "Review the parser"})`
+Dot workers accept `context_window` from 56000 to the model maximum. The Dot turn timeout starts at admission (turn creation). Acquisition and fork use a separate startup budget. First-turn input staging uses turn time.
+
+Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`. Direct workers can read small binary files as base64 text in `content`. Use managed storage for raw bytes.
+
+`agent_spawn({"context_window": 56000, "name": "review", "prompt": "Review the parser"})`
 
 Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`.
 
@@ -535,7 +517,11 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Collect once. Poll pending. File size uses total_bytes (UTF-8 bytes).`
+`Collect once. Poll pending. Check total_bytes (UTF-8).`
+
+Each wait collects results once, even with `include_text=false`. `undelivered` means the session has yet to collect a result. A normal `agent_result` read leaves it in the inbox. Set `ack=true` there to collect it. If a name fails validation, check `valid_names` before retrying.
+
+Use `total_chars` for answer length and `total_bytes` for UTF-8 size. `first_line` previews the answer. Use `verbose=true` for diagnostics, latency and `timing_scope`. `run_ms` measures admission through the terminal event. First-turn uploads can overlap execution. Follow-up uploads precede admission. Turn duration includes synchronous cleanup. Later exports count separately.
 
 `agent_wait({"names": ["review"], "timeout": 25})`
 
@@ -592,3 +578,60 @@ Check availability for `id, include_personal, profile, timeout, wait`.
 Required inputs are `ids`.
 
 Check availability for `ids, include_personal, profile, timeout`.
+
+## Gateway commands
+
+Run these commands on the gateway host. Client tool calls accept only the fields in tools/list.
+
+Replace sample IDs, folders and filenames before use. Read the selected profile first.
+
+Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
+
+The tables give parser defaults. Runtime policy can override them.
+
+Shared options apply to each command. An inherited option keeps an earlier value when omitted. A question mark means optional input.
+
+The plus sign requires one or more values. An ellipsis takes the remaining arguments. Each group permits one member.
+
+### Shared controls
+
+`Global controls`
+
+```sh
+dot_bridge --help
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `-h --help` | `help Help arity 0, default 'inherited or absent'` | `show this help message and exit` |
+| `--json` | `as_json StoreTrue arity 0, default False` | `Emit JSON output.` |
+| `--profile` | `profile Store arity 1, default None` | `Target cg_profile name or alias.` |
+| `--codex-home` | `codex_home Store arity 1, default None, local path` | `Explicit CODEX_HOME directory (never falls back if missing).` |
+| `--config` | `cg_config Store arity 1, default None, local path` | `Override ~/.cg_profiles.json path.` |
+| `--allow-cross-profile` | `allow_cross_profile StoreTrue arity 0, default False` | `Permit per-call cross-profile access.` |
+| `--allow-direct-refresh` | `allow_direct_refresh StoreTrue arity 0, default False` | `Allow auth.lock direct OAuth refresh.` |
+| `--base-url` | `base_url Store arity 1, default None` | `Override Plane 1 ChatGPT backend-api URL.` |
+| `--asb-url` | `asb_url Store arity 1, default None` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+
+### mcp
+
+`Run the stdio MCP server.`
+
+```sh
+dot_bridge mcp
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `tool set` |
+| `--default-effort` | `default_effort Store arity 1, default None` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
+| `--fork-seed` | `fork_seed Store arity 1, default None, choices auto, room, prewarm, off` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
+| `--max-wait-seconds` | `max_wait_seconds Store/int arity 1, default 30` | `Accept 1 to 120 seconds. Effective cap is at most 30 seconds.` |
+| `--max-result-chars` | `max_result_chars Store/int arity 1, default 6000` | `max result chars` |
+| `--allow-workspace-write` | `allow_workspace_write StoreTrue arity 0, default False` | `Permit agents to request workspace edits.` |
+| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow tools to spend Codex credits (agent_spawn backend=codex, dot_delegate mode=subagent, project plane=subagent). Without it every tool uses Dot credits only.` |
+| `--allowed-file-root` | `allowed_file_root Store arity 1, default None, local path` | `Root directory permitted for dot_upload_file/dot_download_file (default: CWD).` |
+| `--result-root` | `result_root Store arity 1, default None, local path` | `Root for agent files when the client has no MCP roots capability (default: current directory). Output paths must be relative. Links and '..' are refused.` |
+| `--disable-file-tools` | `disable_file_tools StoreTrue arity 0, default False` | `Disable file upload/download MCP tools.` |
+| `--disable-destructive-tools` | `disable_destructive_tools StoreTrue arity 0, default False` | `Disable destructive MCP mutation tools.` |
+| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `Allow dangerous sandbox policies on aeon_child.` |

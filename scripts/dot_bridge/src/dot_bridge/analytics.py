@@ -1513,7 +1513,6 @@ def discover_unified_models(
 
 
 FIVE_HOUR_WINDOW_MAX_SECONDS = 21600  # 6 hours (<= 360 min) -> 5h slot; > 6 hours -> weekly slot
-FIVE_HOUR_WINDOW_MAX_MINUTES = 360
 
 
 def _clamp_pct(val: Any) -> float | None:
@@ -1558,24 +1557,27 @@ def _compute_reset_iso(
 def _parse_window_entry(
     win: dict[str, Any],
     *,
+    position: str | None = None,
     now: float | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
-    """Classify one rate-limit window by duration (<=21600s -> five_hour, else weekly)."""
+    """Use duration first. Only standard Codex windows have a positional fallback."""
     if not isinstance(win, dict) or not win:
         return None
     pct = _clamp_pct(win.get("used_percent") if "used_percent" in win else win.get("usedPercent"))
-    dur_s_raw = win.get("limit_window_seconds")
-    if dur_s_raw is None:
-        dur_s_raw = win.get("limitWindowSeconds")
-    if dur_s_raw is None:
-        mins_raw = win.get("window_minutes") if "window_minutes" in win else win.get("windowDurationMins")
-        if isinstance(mins_raw, (int, float)) and not isinstance(mins_raw, bool):
-            dur_s_raw = int(mins_raw) * 60
-    dur_s = (
-        int(dur_s_raw)
-        if isinstance(dur_s_raw, (int, float)) and not isinstance(dur_s_raw, bool) and dur_s_raw > 0
-        else None
-    )
+    dur_s = None
+    for key, scale in (
+        ("limit_window_seconds", 1),
+        ("limitWindowSeconds", 1),
+        ("window_minutes", 60),
+        ("windowDurationMins", 60),
+    ):
+        value = win.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        seconds = value * scale
+        if seconds >= 1 and (isinstance(seconds, int) or math.isfinite(seconds)):
+            dur_s = int(seconds)
+            break
     reset_iso = _compute_reset_iso(
         win.get("reset_at") if "reset_at" in win else win.get("resetsAt"),
         win.get("reset_after_seconds") if "reset_after_seconds" in win else win.get("resetAfterSeconds"),
@@ -1583,7 +1585,10 @@ def _parse_window_entry(
     )
     if pct is None and dur_s is None and reset_iso is None:
         return None
-    slot = "five_hour" if (dur_s is not None and dur_s <= FIVE_HOUR_WINDOW_MAX_SECONDS) else "weekly"
+    if dur_s is not None:
+        slot = "five_hour" if dur_s <= FIVE_HOUR_WINDOW_MAX_SECONDS else "weekly"
+    else:
+        slot = {"primary": "five_hour", "secondary": "weekly"}.get(position, "unknown")
     return slot, {
         "used_percent": pct,
         "window_seconds": dur_s,
@@ -1606,28 +1611,20 @@ def parse_codex_rate_limit_headers(
 
     slots: dict[str, dict[str, Any]] = {}
     for prefix in ("primary", "secondary"):
-        pct = _clamp_pct(low.get(f"x-codex-{prefix}-used-percent"))
         mins_raw = low.get(f"x-codex-{prefix}-window-minutes")
-        mins: int | None = None
-        if mins_raw and mins_raw.strip().isdigit():
-            mins = int(mins_raw.strip())
-        reset_iso = _compute_reset_iso(
-            low.get(f"x-codex-{prefix}-reset-at"),
-            low.get(f"x-codex-{prefix}-reset-after-seconds"),
+        parsed = _parse_window_entry(
+            {
+                "used_percent": low.get(f"x-codex-{prefix}-used-percent"),
+                "window_minutes": int(mins_raw) if mins_raw and mins_raw.strip().isdecimal() else None,
+                "reset_at": low.get(f"x-codex-{prefix}-reset-at"),
+                "reset_after_seconds": low.get(f"x-codex-{prefix}-reset-after-seconds"),
+            },
+            position=prefix,
             now=now,
         )
-        if pct is None and mins is None and reset_iso is None:
-            continue
-        slot = (
-            "five_hour"
-            if (mins is not None and mins <= FIVE_HOUR_WINDOW_MAX_MINUTES)
-            else ("five_hour" if (mins is None and prefix == "primary") else "weekly")
-        )
-        slots[slot] = {
-            "used_percent": pct,
-            "window_seconds": mins * 60 if mins is not None else None,
-            "reset_at": reset_iso,
-        }
+        if parsed is not None:
+            slot, info = parsed
+            slots[slot] = info
 
     if not slots:
         return None
@@ -1782,12 +1779,9 @@ class QuotaInspector:
                     primary_used_pct = pct_val
                 elif fallback_name == "secondary" and pct_val is not None:
                     secondary_used_pct = pct_val
-                parsed = _parse_window_entry(win)
+                parsed = _parse_window_entry(win, position=fallback_name)
                 if parsed is not None:
                     slot, info = parsed
-                    if info["window_seconds"] is None:
-                        # Fall back to positional hint only when duration is absent.
-                        slot = "five_hour" if fallback_name == "primary" else "weekly"
                     if slot == "five_hour":
                         five_hour_window = info
                     else:

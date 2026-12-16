@@ -121,6 +121,8 @@ class WorkerStartup:
     uncertain_forks: list[str] = field(default_factory=list)
     queued_at: float | None = None
     peak_attempts: int = 1
+    admitted_at: float | None = None
+    turn_timeout_s: float | None = None
 
     @property
     def submission(self) -> str:
@@ -151,7 +153,10 @@ class WorkerStartup:
             raise CancelledError
         left = self.deadline - time.monotonic()
         if left <= 0:
-            raise BridgeError("Worker startup deadline expired.", code="turn_timeout")
+            raise BridgeError(
+                "Worker startup timed out before admission. Check agent_result with verbose=true.",
+                code="turn_timeout",
+            )
         return min(cap, left)
 
     @contextmanager
@@ -2881,15 +2886,13 @@ class AsbTurnDriver:
             self._started = True
         self._cancel_event = cancel_event
         self.started_at = self._clock()
-        self._busy_tick = self.started_at
         before_dispatch = True
-        # Every start runs inside its turn's budget, so a call behind a briefly open circuit queues
-        # (Circuit._wait_open) instead of failing the start at once. All waits behind open circuits
-        # together stay within one connect window; past it the start fails with upstream_unavailable.
+        # Resume and Attach share one connect window. Submission also respects any outer
+        # startup or hedge deadline. The server-busy clock starts only on admission.
         startup = worker_startup.get()
-        budget_ends = [self.deadline, startup.deadline if startup else None, time.monotonic() + self.turn_timeout_s]
-        budget_end = min(end for end in budget_ends if end is not None)
-        admission_end = min(budget_end, current_deadline() or budget_end, time.monotonic() + self.connect_timeout_s)
+        budget_ends = (self.deadline, startup.deadline if startup else None, current_deadline())
+        budget_end = min((end for end in budget_ends if end is not None), default=float("inf"))
+        admission_end = min(budget_end, time.monotonic() + self.connect_timeout_s)
         cancel = cancel_event or (startup.stop if startup else None)
         with request_deadline(budget_end), upstream.stream_admission(admission_end, cancel=cancel):
             try:
@@ -2942,7 +2945,7 @@ class AsbTurnDriver:
                     turn_context=turn_context,
                     approval_policy=approval_policy,
                     allow_danger_sandbox=allow_danger_sandbox,
-                    deadline=min(self.deadline or float("inf"), time.monotonic() + self.turn_timeout_s),
+                    deadline=budget_end,
                     **({"sandbox_policy": sandbox_policy} if sandbox_policy is not None else {}),
                 )
                 self.turn_id = _scope_id("turn", added)
@@ -2987,8 +2990,13 @@ class AsbTurnDriver:
                     code=f"admission_{label}",
                     details={"admission": str(admission)[:80]},
                 )
-        self._last_event_at = self._clock()
-        self._admitted_at = self._last_event_at
+        self._busy_tick = self._last_event_at = self._admitted_at = self._clock()
+        if startup:
+            # Publishing the handle can take time after AddUserMessage succeeds.
+            startup.admitted_at = time.monotonic()
+            if startup.turn_timeout_s is not None:
+                turn_end = startup.admitted_at + startup.turn_timeout_s
+                self.deadline = min(self.deadline, turn_end) if self.deadline is not None else turn_end
         self._pump = threading.Thread(target=self._run_pump, name=f"asb-turn-{self.thread_id[:8]}", daemon=True)
         self._pump.start()
         return {"turn_id": self.turn_id, "admission": admission}

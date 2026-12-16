@@ -85,7 +85,7 @@ def test_remote_sessions_owners_and_defaults(remote, tmp_path):
     assert dispatcher.team.host == "unknown"
     cap = call(client, "capabilities")
     assert cap["defaults"]["effort"] == {"value": "xhigh", "source": "server --default-effort"}
-    assert cap["models"][0]["catalog_default_effort"] == "low"
+    assert cap["models"][0]["catalog_effort_hint"] == "low"
     assert "client-side" in cap["result_root"]
     client.headers["Authorization"] = "Bearer another-token"
     request = rpc("tools/call", name="agent_spawn", arguments={"name": "other", "prompt": "private prompt"})

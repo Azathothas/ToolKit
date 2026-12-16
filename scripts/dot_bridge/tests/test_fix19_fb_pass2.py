@@ -155,7 +155,7 @@ def test_member_receipt_and_latency(tmp_path, bundle):
         _team(a)
         _wait(a)
         call(a, "send", name="fast", message="again")
-        page = call(a, "wait", all=True, include_text=False, timeout=2)["structuredContent"]["ready"][0]
+        page = call(a, "wait", all=True, include_text=False, verbose=True, timeout=2)["structuredContent"]["ready"][0]
         assert page["name"] == "fast" and page["batch"] == "team" and page["completion_id"].endswith(":fast")
         assert page["admission_queue_ms"] == page["latency"]["admission_queue_ms"]
         assert page["fork_queue_ms"] == page["latency"]["fork_queue_ms"]

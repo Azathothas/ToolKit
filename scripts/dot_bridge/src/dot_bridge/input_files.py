@@ -21,6 +21,7 @@ Delivery depends on the worker:
 from __future__ import annotations
 
 import base64
+import codecs
 import hashlib
 import os
 import stat
@@ -136,13 +137,13 @@ def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any, *, field: str 
         key = name.casefold()
         if parts[0].casefold() == READY_MARKER:
             raise InputFileError(f"{field}[{index}] uses a reserved name. Retry with another path.")
-        if key in seen:
-            raise InputFileError(
-                f"{field}[{index}] and {field}[{seen[key]}] have a duplicate destination {name[:80]!r}. "
-                "Retry with distinct paths."
-            )
-        if any(key.startswith(other + "/") or other.startswith(key + "/") for other in seen):
-            raise InputFileError(f"{field}[{index}] conflicts with a file or folder. Retry with distinct paths.")
+        for other, previous in seen.items():
+            if key == other or key.startswith(other + "/") or other.startswith(key + "/"):
+                conflict = "duplicate destination" if key == other else "file and folder conflict"
+                raise InputFileError(
+                    f"{field}[{index}] {name[:80]!r} and {field}[{previous}] {out[previous].path[:80]!r} "
+                    f"have a {conflict}. Retry agent_spawn or agent_send with distinct paths."
+                )
         seen[key] = index
         if len(data) > spec.MAX_INPUT_FILE_BYTES:
             raise InputFileError(
@@ -239,6 +240,17 @@ class Transfers(list):
         self.parts = tuple(parts)
 
 
+# UTF-32 LE shares its first two bytes with UTF-16 LE.
+_TEXT_BOMS = (
+    ("UTF-32", (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)),
+    ("UTF-16", (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)),
+)
+_BINARY_OPTIONS = (
+    "Retry agent_spawn or agent_send with base64 text in {path, content}. "
+    "For raw bytes, call agent_spawn with environment=managed."
+)
+
+
 def prepare_inputs(files, managed, outputs=()):
     from .media import MediaBudget, MediaError, normalize_parts, text_part
 
@@ -252,7 +264,17 @@ def prepare_inputs(files, managed, outputs=()):
     total = 0
     ordered = []
     delivery = False
-    for item in files:
+    for index, item in enumerate(files):
+        mime = (item.mime or "").partition(";")[0].strip().lower()
+        # Preserve arbitrary managed files byte for byte. Check declared text before
+        # media validation and direct inputs before sniffing them as opaque media.
+        if mime.startswith("text/") or (not managed and not item.mime):
+            for encoding, markers in _TEXT_BOMS:
+                if item.data.startswith(markers):
+                    raise InputFileError(
+                        f"files[{index}] {item.path!r} starts with a {encoding} byte order mark. "
+                        "Retry agent_spawn or agent_send with UTF-8 text."
+                    )
         if (
             item.mime == "application/octet-stream"
             and managed
@@ -276,19 +298,29 @@ def prepare_inputs(files, managed, outputs=()):
         try:
             parts = normalize_parts(block, budget=budget)
         except MediaError as exc:
-            if exc.code == "unsupported_media" and not item.mime and not item.detail:
-                if managed:
+            if exc.code == "unsupported_media" and not item.detail:
+                if managed and not item.mime:
                     continue
-                raise InputFileError("Unsupported binary file. Use environment=managed.") from exc
+                if not managed and (not item.mime or mime == "application/octet-stream"):
+                    message = (
+                        f"Direct workers cannot read files[{index}] {item.path!r}. "
+                        "They require UTF-8 text or a supported binary format. "
+                    )
+                    if item.mime:
+                        raise MediaError(message + _BINARY_OPTIONS, code=exc.code) from exc
+                    raise InputFileError(message + _BINARY_OPTIONS) from exc
             raise
         if managed:
             continue
-        if item.mime and item.mime.strip().lower().split(";")[0].strip() == "text/plain":
+        if mime == "text/plain":
             total += len(item.data)
             ordered.append(text_part(inline_block([item])))
             continue
         if any(p.kind == "audio" for p in parts):
-            raise MediaError("Audio transport is unavailable. Use a managed worker.", code="unsupported_media")
+            raise MediaError(
+                f"Direct workers cannot receive audio in files[{index}]. " + _BINARY_OPTIONS,
+                code="unsupported_media",
+            )
         delivery = True
         ordered.extend([text_part(f"Input file: {item.path}"), *parts])
     if total > spec.MAX_INLINE_TOTAL_BYTES:

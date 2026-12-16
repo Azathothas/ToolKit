@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 335  open 21  blocked 0  done 314
+total 336  open 21  blocked 0  done 315
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 109 | 114 |
+| P1 | 5 | 0 | 110 | 115 |
 | P2 | 9 | 0 | 154 | 163 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **21** | **0** | **314** | **335** |
+| **all** | **21** | **0** | **315** | **336** |
 
 ---
 
@@ -165,6 +165,7 @@ total 335  open 21  blocked 0  done 314
 | TOOL-87 | P2 | M | open | Repeat the blind MCP client trial on the reviewed build (round 3) | [`tooling.md`](tooling.md) |
 | TOOL-88 | P1 | L | done | Fix the first external user's reports and the round 3 to 5 findings | [`tooling.md`](tooling.md) |
 | TOOL-89 | P1 | L | done | Fix the 0.1.2 review and trial findings and GitHub issues 65 to 69 | [`tooling.md`](tooling.md) |
+| TOOL-90 | P1 | L | done | Fix the 0.1.3 trial findings and accept the credentials external users have | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

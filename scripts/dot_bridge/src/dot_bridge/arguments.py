@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from .asb import MIN_MODEL_CONTEXT_WINDOW, _validate_context_window, known_efforts, max_context_window
-from .errors import ValidationError
+from .errors import BridgeError, ValidationError
 from .model_aliases import alias_eligible, choices, profile_aliases, resolve_model
 
 # `x-catalog` marks a value whose accepted set comes from the model catalog at call time (asb.known_efforts,
@@ -107,6 +107,29 @@ def check_dot_tier(tier) -> None:
         )
 
 
+def check_assignment_names(name, assignments):
+    seen = {name: "name"}
+    for index, member in enumerate(assignments):
+        field = f"assignments[{index}].name"
+        if member in seen:
+            raise ValidationError(
+                f"{field} and {seen[member]} both specify {member!r}. Use distinct names when you call agent_spawn."
+            )
+        seen[member] = field
+
+
+def assignment_setting(index, item, setting, *defaults):
+    """Keep the caller's assignment location on either backend's catalog errors."""
+    try:
+        return setting(item, *defaults)
+    except BridgeError as exc:
+        if not isinstance(exc, ValidationError) and exc.code != "context_window_too_small":
+            raise
+        message = f"assignments[{index}] ({item['name']!r}). {exc} Call agent_spawn with a valid setting."
+        error = ValidationError if isinstance(exc, ValidationError) else BridgeError
+        raise error(message, code=exc.code, details=exc.details) from exc
+
+
 def codex_settings(resolver, args, home):
     """Resolve each original name once, including inherited aliases and their pins."""
     aliases = profile_aliases(home)
@@ -126,10 +149,10 @@ def codex_settings(resolver, args, home):
 
     defaults, alias = setting({}, args.get("effort"))
     helpers = {}
-    for item in args.get("assignments") or [{"name": args["name"]}]:
+    for index, item in enumerate(args.get("assignments") or [{"name": args["name"]}]):
         current, mapping = defaults, alias
         if any(key in item for key in ("model", "effort", "context_window")):
-            current, mapping = setting(item, defaults[1])
+            current, mapping = assignment_setting(index, item, setting, defaults[1])
         if current != defaults or mapping:
             own = dict(zip(("model", "effort", "context_window"), current, strict=True))
             if mapping:

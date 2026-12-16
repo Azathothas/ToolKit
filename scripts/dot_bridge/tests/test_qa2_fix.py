@@ -233,7 +233,8 @@ def test_interrupt_guidance(dispatcher, monkeypatch):
         assert entered.wait(2)
         call(d, "send", message="replace", interrupt=True)
         page = wait_ready(d, ["pair"])[0]
-        assert page["next_call"]["tool"] == "agent_wait" and not page["retry_safe"]
+        assert page["next_call"] is None and not page["retry_safe"]
+        assert page["later_turns"] == [3]
     finally:
         release.set()
 

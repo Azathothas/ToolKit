@@ -50,6 +50,23 @@ SPAWN_TIMEOUT_DEFAULT_S = 240
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
+TIMEOUT_DESCRIPTION = (
+    f"Dot counts seconds from admission. Default {SPAWN_TIMEOUT_DEFAULT_S}, managed {MANAGED_TIMEOUT_DEFAULT_S}."
+)
+TURN_CLOCK = "The Dot turn timeout starts at admission (turn creation)."
+STARTUP_RULE = "Acquisition and fork use a separate startup budget. First-turn input staging uses turn time."
+DRAFT_RECOVERY = "For a partial draft, call agent_result with save_to and allow_partial=true."
+ADMISSION_CHECK = (
+    "For submission=unknown, check agent_list. Do not resend unconfirmed work. "
+    "For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying."
+)
+
+
+def turn_timeout_text(seconds: float | None = None) -> str:
+    limit = f"{seconds:g} s " if seconds is not None else ""
+    return f"The turn exceeded its {limit}timeout. {TURN_CLOCK} {DRAFT_RECOVERY}"
+
+
 # The server's own floor; a Dot worker needs more (DOTS_CONTEXT_WINDOW_MIN).
 CONTEXT_WINDOW_MIN = 32000
 # A forked Dot worker's preamble alone is about 33.8k tokens (36.5k managed) and the server reports 95% of
@@ -136,7 +153,7 @@ ERROR_CODES: dict[str, str] = {
     "name_in_use": "That name is taken. Pick another name for agent_spawn. "
     "For recovery, call agent_adopt on the parent after its owner exits.",
     "partial_failure": "Some assignments failed. Inspect failed_members. "
-    "For partial exports, call agent_result with allow_partial.",
+    "For partial exports, call agent_result with allow_partial=true.",
     "batch_failed": "Every assignment failed. Causes differ. Inspect failed_members. Follow next_call.",
     "batch_aborted": "A sibling could not start. Check member_actions with agent_result on the batch.",
     "newer_turn_pending": "Older servers refused exports while work was pending. Wait or pin a completed turn.",
@@ -145,9 +162,11 @@ ERROR_CODES: dict[str, str] = {
     "worker_closing": "The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close.",
     "unknown_id": "No worker or resource matches that name or ID. Check agent_list or the resource list.",
     "not_owner": "Another session owns this worker. After the owner exits, call agent_adopt.",
+    "closed_generation": "This worker closed. The bridge reserves its keys for seven days. "
+    "Check key_expires_at. Call agent_spawn with a fresh request_key.",
     "closed": "This MCP session is shutting down.",
-    "busy": "Too many workers are running in this session, or a follow-up is already queued. Wait for a "
-    "completion with agent_wait, then retry.",
+    "busy": "The session has no free worker slots or a follow-up already occupies the queue. "
+    "Call agent_wait before retrying.",
     "destructive_tool_disabled": "This server blocks mutations. Ask the operator to enable the required tools.",
     "input_file_refused": "Check the root, paths, media format and input limits.",
     "unsupported_media": "Use managed storage or a client tool for unsupported media.",
@@ -155,8 +174,10 @@ ERROR_CODES: dict[str, str] = {
     "media_too_large": "The media exceeds a limit. Reduce file size, pixels or duration.",
     "file_output_disabled": "save_to and export_artifacts require serve --mcp-result-root DIR. "
     "Use extract_files for client-side files.",
-    "result_file_refused": "The bridge refused a file operation. Check paths, existing files, "
-    "strip_prefix, FILE markers and limits.",
+    "result_file_refused": "The bridge refused a file operation. Check paths, FILE markers and limits. "
+    "Retry agent_result with corrected arguments.",
+    "file_type_mismatch": "The bytes do not match the file extension. "
+    "Call agent_send to request the correct file in a base64 FILE block.",
     # cloud containers
     "cloud_env_busy": "The account's one cloud container is in use (another managed worker is open, or one "
     "closed moments ago). Close the other managed worker with agent_close and retry after retry_after_s seconds.",
@@ -171,9 +192,9 @@ ERROR_CODES: dict[str, str] = {
     "input_upload_failed": "The input files could not be written into the container. Close and spawn again.",
     # worker lifecycle
     "worker_unavailable": "No Dot worker could be forked. Tell the user; do not switch backend silently.",
-    "worker_lost": "The worker lost its thread, container or history. Close and spawn again.",
+    "worker_lost": "The worker cannot continue its history. Follow next_call. Check agent_list before repeating work.",
     "worker_released": "The worker was released while the turn started. Spawn again.",
-    "worker_failed": "The worker failed without a typed reason. Check agent_list and retry once.",
+    "worker_failed": "The worker gave no reason for the failure. Check agent_list before retrying.",
     "thread_not_found": "The worker's remote thread is gone. Close this worker and spawn again.",
     "cleanup_pending": "Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry "
     "agent_close or use env gc for standalone leases.",
@@ -181,12 +202,14 @@ ERROR_CODES: dict[str, str] = {
     "verified copy before retrying.",
     "registry_unavailable": "The local worker registry could not be written. Retry shortly.",
     "registry_busy": "Another process holds the worker registry. Retry shortly.",
-    "execution_deadline": "The turn ran past the spawn timeout and was stopped. Raise timeout_s (at most "
-    f"{SPAWN_TIMEOUT_MAX_S} s) or split the task.",
-    "request_key_conflict": "Check the original request. Use a fresh key for a changed submission.",
-    "stream_lost": "The worker's final answer could not be verified. If partial is true, use save_to for the draft.",
-    "turn_timeout": "The connection or turn reached its deadline. Check partial for available text. Follow "
-    f"up, or pass a longer timeout_s (at most {SPAWN_TIMEOUT_MAX_S} s) to agent_send or agent_spawn.",
+    "execution_deadline": "The worker reached its deadline. Call agent_result to check for a draft.",
+    "request_key_conflict": "This key identifies another request. Close reserves keys for seven days. "
+    "Use a new request_key for new work with agent_spawn or agent_send.",
+    "stream_lost": "The bridge could not verify the final answer. " + DRAFT_RECOVERY,
+    "turn_timeout": "Startup or execution timed out. Check submission and next_call before retrying. "
+    + TURN_CLOCK
+    + " "
+    + DRAFT_RECOVERY,
     "context_window_too_small": f"That context_window leaves no room above the worker's preamble. Use at least "
     f"{DOTS_CONTEXT_WINDOW_MIN}.",
     "cancelled": "The request was cancelled. Check delivery before starting another request.",
@@ -196,13 +219,12 @@ ERROR_CODES: dict[str, str] = {
     "update_config_unavailable": "The server refused the worker configuration (UpdateConfig). Retry; report "
     "it if it repeats.",
     "rpc_unavailable": "The server no longer offers a method the worker needs. The bridge may need an update.",
-    "admission_refused": "The server refused to start the turn. Retry shortly.",
+    "admission_refused": "The server refused to start the turn. Check agent_list before retrying.",
     "invalid_response": "The reply was malformed or the inventory exceeded the page limit. "
     "Repeat the read. Run `dot_bridge doctor` if the limit persists.",
-    "backend_error": "The Dot backend returned an error. Retry once; run `dot_bridge doctor` if it repeats.",
-    "asb_rpc_error": "The worker service returned an error (for example a model the server rejects). Retry "
-    "once; run `dot_bridge doctor` if it repeats.",
-    "timeout_error": "The server did not answer in time. Retry.",
+    "backend_error": "The Dot backend returned an error. " + ADMISSION_CHECK,
+    "asb_rpc_error": "The worker service returned an error. " + ADMISSION_CHECK,
+    "timeout_error": "The server did not answer in time. " + ADMISSION_CHECK,
     "upstream_unavailable": "The service was unavailable. If remote_turn_created is true, check agent_result first. "
     "Follow next_call. If retry_after_ms applies, wait that long before retrying.",
     "tool_not_advertised": "The worker called a tool it was not given; the call was refused.",
@@ -228,6 +250,8 @@ OWN_MESSAGE_CODES = frozenset(
         "unsupported_service_tier",
         "name_in_use",
         "unknown_id",
+        "closed_generation",
+        "file_type_mismatch",
         "not_owner",
         "input_file_refused",
         "result_file_refused",
@@ -265,7 +289,10 @@ SPAWN_RULE = (
 
 
 def spawn_description() -> str:
-    return f"Start on Dot credits with {' and '.join(SOLO_INPUTS)} or {BATCH_INPUT}. Lost reply? Reuse request_key."
+    return (
+        f"Dot credits. Use {' and '.join(SOLO_INPUTS)} or {BATCH_INPUT}. "
+        "Default batch name is <first assignment>-batch. Lost reply? Reuse request_key."
+    )
 
 
 def client_platform() -> str:
@@ -278,42 +305,43 @@ def client_platform() -> str:
     )
 
 
-QUESTION_RULE = (
-    " Return your answer as ordinary text. The caller controls whether a follow-up is expected. "
-    "Return binary files as === FILE: path (base64) ===, base64 data and === END FILE === on separate lines. "
-    + client_platform()
-)
-
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Answer needs_input. " + TURN_RULE + " Reuse request_key after proven rejection."
-LIST_DESCRIPTION = "List workers. mine filters by session."
+SEND_DESCRIPTION = "Follow up. Turns span the batch. Check request_key_reusable."
+LIST_DESCRIPTION = "List workers."
 
 
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = f"false gives total_bytes (UTF-8) and up to {WAIT_PREVIEW_CHARS} first-line chars."
+WAIT_TEXT_DESCRIPTION = f"false previews up to {WAIT_PREVIEW_CHARS} chars plus total_bytes (UTF-8)."
 
 
 def wait_description() -> str:
-    return "Collect once. Poll pending. File size uses total_bytes (UTF-8 bytes)."
+    return "Collect once. Poll pending. Check total_bytes (UTF-8)."
 
 
 NO_FINAL_NEWLINE = "(no final newline)"
 NO_FINAL_NEWLINE_NOTE = f"To end a file without a final newline, close it with === END FILE {NO_FINAL_NEWLINE} ===."
 # tools/list must stay under 8 KiB, so the tool descriptions carry the short form of the note.
 FILE_EXAMPLE = (
-    " Request blocks like\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===\n"
+    "\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===\n"
+    "```text path=a.txt\nhi\n```\n"
+    "=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===\n"
+    '```base64 filename="c.bin"\nAA==\n```\n'
     f"No final newline: === END FILE {NO_FINAL_NEWLINE} ==="
 )
-RESULT_DESCRIPTION = (
-    "Read or save a page. " + TURN_RULE + " extract_files writes closed blocks with hashes." + FILE_EXAMPLE
+QUESTION_RULE = (
+    " Return ordinary text. The caller decides whether to follow up. "
+    "For files, use separate lines as shown. Use base64 for binary data or literal FILE markers."
+    + FILE_EXAMPLE
+    + "\n"
+    + client_platform()
 )
+RESULT_DESCRIPTION = "Read by batch turn. extract_files writes files with hashes and source_span." + FILE_EXAMPLE
 REMOTE_RESULT_DESCRIPTION = (
-    "Read a page. " + TURN_RULE + " extract_files returns content and hashes. "
-    "save_to needs --mcp-result-root (file_output_disabled)." + FILE_EXAMPLE
+    "Read a batch turn. For file_output_disabled, use extract_files for content and hashes." + FILE_EXAMPLE
 )
-ADOPT_DESCRIPTION = "Take ownership of a worker after its owner exits."
-CLOSE_DESCRIPTION = "Close drops queued sends. Collect unread results before retrying."
-CAPABILITIES_DESCRIPTION = "Check credits, models, efforts, limits and file roots."
+ADOPT_DESCRIPTION = "Take ownership after owner exit."
+CLOSE_DESCRIPTION = "Collect results first. Close drops queued sends."
+CAPABILITIES_DESCRIPTION = "Check credits, models, limits and roots."
 
 
 # --- server instructions ---
@@ -328,20 +356,19 @@ def server_instructions(
         if tool_set == "full":
             codex = "This server was started with --allow-codex-credits. " + codex
     files = (
-        "Send inline files. Use extract_files to write locally. Paths and save_to require --mcp-result-root. "
+        "Without --mcp-result-root, send inline files. Extract and write locally. "
         if remote_files
-        else "Check file roots before writing. Export managed outputs before closing. "
+        else "Check roots before writing. "
     )
     guide = (
-        "Dot credits are the default. " + codex + "Check agent_capabilities for models, file limits and roots. "
-        f"Start up to {MAX_RUNNING_WORKERS} workers with agent_spawn. "
-        "Use agent_list to check progress and ownership. A registry_incomplete roster omits unreadable records. "
-        f"Poll agent_wait for up to {max_wait} seconds per call. "
-        "Use agent_send for follow-ups or needs_input. Use steer to guide work or interrupt to replace it. "
-        f"Read agent_result in pages of {page_chars} characters. {TURN_RULE} "
-        "Pin the turn when newer work starts. Verify route, fallback and confirmed settings. "
+        "Dot credits are the default. "
+        + codex
+        + "Check agent_capabilities. "
         + files
-        + "After the owner exits, use agent_adopt. Close workers with agent_close."
+        + f"agent_spawn starts up to {MAX_RUNNING_WORKERS} workers. Track them with agent_list. "
+        f"Poll agent_wait for up to {max_wait} s. Answer needs_input with agent_send. "
+        f"Each agent_result page holds {page_chars} characters. "
+        "Verify route, fallback and settings. Use agent_adopt after owner exit. Export before agent_close."
     )
     return INDEX + "\n" + guide if tool_set == "full" else guide
 
@@ -416,7 +443,8 @@ EFFORT_RULE = (
     f"The default model is `{DEFAULT_MODEL}`. Explicit effort overrides the server default. "
     "The server checks `--default-effort` before the environment setting. "
     "Otherwise Dot selects a catalog effort the worker supports. "
-    "Check `catalog_default_effort` in `agent_capabilities.models`. "
+    "Check the server policy in `agent_capabilities.defaults.effort` "
+    "and each `catalog_effort_hint` in `agent_capabilities.models`. "
     f"Without catalog data the fallback is `{FALLBACK_EFFORT}`."
 )
 
@@ -504,11 +532,10 @@ def _backends_block() -> str:
             "`partial_failure` means some members failed. A failed batch means every member failed. "
             "Check `failed_members` for completion IDs. Read `member_actions` for each member's next call.",
             "",
-            "Use `allow_partial=true` to save drafts with successful answers or extract only successful members. "
-            "Set `expected_files` to the exact paths before adding `dest`. "
-            "A suspicious delimiter or manifest mismatch prevents all writes. "
-            "Combine `save_to` and `extract_files` to save both. "
-            "For binary, use `=== FILE: path (base64) ===`, base64 data and `=== END FILE ===` on separate lines. "
+            "Use `allow_partial=true` to save any failed or partial draft, even for a single worker. "
+            "For strict extraction or managed export, set `expected_files` to the exact paths before adding `dest`. "
+            "An incomplete block or manifest mismatch prevents all writes even with `allow_partial=true`. "
+            "For a completed answer, combine `save_to` and `extract_files` to save both. "
             "Check `newer_pending` before using an unpinned read.",
             "",
             "If close reports `uncertain_members`, work remains active. Collect results with `agent_wait`. "
@@ -520,15 +547,15 @@ def _backends_block() -> str:
             "With `fork_final=true`, review the warning before repeating work. Otherwise follow `retry_advice`.",
             "",
             "`save_to` writes the whole answer unless you supply a positive `offset` or a `limit`. "
-            "Check `capped_at`. Use `next_offset` for continuation. "
-            "If `partial: true`, you can save timeout text.",
+            "Either selects a page only. Check `capped_at`. Use `next_offset` for continuation.",
             "",
             "Extraction preserves blank lines and fences between complete marker lines. "
             "Each `source_span` names the worker and uses zero-based Unicode character offsets in that answer. "
             "Offsets include `start` and exclude `end`.",
             "",
             "Over HTTP without `serve --mcp-result-root DIR`, `extract_files=true` returns `files` with "
-            "`path`, `content`, `sha256` and `bytes` (1 MiB total). Write them locally after checking paths. "
+            "`path`, `content`, `sha256` and `bytes` (1 MiB total). Decode `content` when `encoding` is `base64`. "
+            "Check paths before writing locally. "
             'Send UTF-8 files as `files=[{"path":"a.txt","content":"hello"}]` even without a root. '
             "`save_to` and path inputs require a server root. With a root, writes happen on the server.",
             "",
@@ -576,7 +603,7 @@ def _limits_block() -> str:
             f"| Result page | {DEFAULT_PAGE_CHARS} characters by default |",
             f"| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to {SPAWN_TIMEOUT_MAX_S} s. Default "
             f"{SPAWN_TIMEOUT_DEFAULT_S}, or {MANAGED_TIMEOUT_DEFAULT_S} for a managed worker. A follow-up without "
-            "`timeout_s` inherits the spawn's. Timeouts report `turn_timeout`. Check `partial` for output. |",
+            f"`timeout_s` inherits the spawn's. {TURN_CLOCK} Check `partial` after `turn_timeout`. |",
             f"| Context window | Dot accepts {DOTS_CONTEXT_WINDOW_MIN} through the model maximum. "
             "A smaller window leaves too little room for the preamble and triggers `context_window_too_small`. |",
             f"| Managed tool output | {TOOL_OUTPUT_NOTE}. Read chunks under 4 KB. |",

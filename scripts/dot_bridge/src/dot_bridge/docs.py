@@ -103,6 +103,8 @@ def facts(spec):
         "agents.spawn_rule": a.SPAWN_RULE,
         "agents.effort_rule": a.EFFORT_RULE,
         "agents.turn_rule": a.TURN_RULE,
+        "agents.turn_clock": a.TURN_CLOCK,
+        "agents.startup_rule": a.STARTUP_RULE,
         "agents.window_rule": a.WINDOW_RULE,
         "agents.http_extract_mib": a.MAX_RESULT_FILE_BYTES // MIB,
         "codex.host_timeout_s": DEFAULT_TOOL_TIMEOUT_SEC,
@@ -293,9 +295,11 @@ def table(head, rows):
 
 def cli_text(spec, owner=None):
     out = [
-        "## Command reference",
-        "Run on the operator host. Replace sample IDs, folders and filenames "
-        "before use. Read the selected profile first.",
+        "## Gateway commands" if owner == "dot-bridge" else "## Command reference",
+        "Run these commands on the gateway host. Client tool calls accept only the fields in tools/list."
+        if owner in (None, "dot-bridge")
+        else "Run on the operator host.",
+        "Replace sample IDs, folders and filenames before use. Read the selected profile first.",
         "Each example shows a separate task. Check the returned status "
         "before continuing. Review writes and credit use before dispatch.",
         "The tables give parser defaults. Runtime policy can override them.",
@@ -320,6 +324,8 @@ def cli_text(spec, owner=None):
             out.append(table(["Spelling", "Binding and arity", "Purpose"], options))
         if key == "delegate":
             out.append(
+                "The CLI window minimum applies to `delegate`. "
+                f"Dot workers need at least {agent_spec.DOTS_CONTEXT_WINDOW_MIN} tokens in `agent_spawn`.\n\n"
                 "Use `dot_bridge delegate list`, `dot_bridge delegate "
                 "status JOB_ID`, `dot_bridge delegate wait JOB_ID` or `dot_bridge delegate cancel JOB_ID`."
             )
@@ -352,12 +358,92 @@ def cli_text(spec, owner=None):
     return "\n\n".join(out)
 
 
+def worker_help(name):
+    """Shared guidance for the client's skill and the manual."""
+    if name == "dot_computer_action":
+        return (
+            "For `connect`, the bridge reads the Dot's computer list. "
+            "It passes `thread_id` as `expected_thread_id` in the query. The JSON body is empty. "
+            "If the list lacks `thread_id`, check the Dot thread."
+        )
+    if name == "agent_spawn":
+        return (
+            f"Dot workers accept `context_window` from {agent_spec.DOTS_CONTEXT_WINDOW_MIN} to the model maximum. "
+            f"{agent_spec.TURN_CLOCK} {agent_spec.STARTUP_RULE}\n\n"
+            "Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`. "
+            "Direct workers can read small binary files as base64 text in `content`. "
+            "Use managed storage for raw bytes."
+        )
+    if name == "agent_send":
+        return (
+            "For `submission=unknown`, check `agent_list`. Never resend unconfirmed work. "
+            "For a started turn, call `agent_wait`. After rejection, wait for the retry delay. "
+            "Repeat the same send with the same key only when `request_key_reusable=true`.\n\n"
+            "To restart one assignment, send it a message with `interrupt=true`. "
+            "If the backend shares cancellation, queue the message with `interrupt=false`."
+        )
+    if name == "agent_close":
+        return (
+            "Use the batch name for `agent_close` and `agent_adopt`. "
+            "Collect outstanding results with `agent_wait` before closing the batch. "
+            "For `unread_results`, collect the remaining deliveries before retrying. "
+            "For pending fork cleanup, check `agent_list` and follow `retry_advice`.\n\n"
+            "The bridge reserves request keys for seven days. Check `key_expires_at` after `closed_generation`. "
+            "Use a fresh key with `agent_spawn` for new work."
+        )
+    if name == "agent_wait":
+        return (
+            "Each wait collects results once, even with `include_text=false`. "
+            "`undelivered` means the session has yet to collect a result. "
+            "A normal `agent_result` read leaves it in the inbox. Set `ack=true` there to collect it. "
+            "If a name fails validation, check `valid_names` before retrying.\n\n"
+            "Use `total_chars` for answer length and `total_bytes` for UTF-8 size. "
+            "`first_line` previews the answer. Use `verbose=true` for diagnostics, latency and `timing_scope`. "
+            "`run_ms` measures admission through the terminal event. First-turn uploads can overlap execution. "
+            "Follow-up uploads precede admission. Turn duration includes synchronous cleanup. "
+            "Later exports count separately."
+        )
+    if name == "agent_list":
+        return (
+            "Check `assignment_status` for each worker's phase and `queue_estimate_s`. "
+            "The estimate stays null until this queue has timing samples. "
+            "It uses the median time and queue position. "
+            "Check `agent_capabilities.limits` for `running_now`, `acquiring_now` and `queued_now`. "
+            "During refresh, check `cloud_config_last_known` and its `age_s` before relying on an earlier status."
+        )
+    if name == "agent_result":
+        return (
+            "Read past successes with `last_successful=true`. Each member gets its latest successful answer. "
+            "Members share the page limit. Delivery stays pending.\n\n"
+            "Pin the generation, member and turn for historical reads. "
+            "`later_turns` lists newer work separately. If `next_call` is empty, stop polling that result.\n\n"
+            "With a positive `offset` or a `limit`, `save_to` writes a page only. "
+            "Check `save_scope`, `capped_at` and `next_offset`. "
+            "To save a nonempty page, choose an offset from zero through `total_chars - 1`. "
+            "To save a failed or partial draft, set `allow_partial=true` with `save_to`.\n\n"
+            "`extract_files` scans the whole answer, even when `save_to` writes one page. "
+            "Check `extract_scope` for `full_answer`. Use base64 for binary files or literal FILE markers. "
+            "Each `source_span` gives the worker and character offsets. Include the start and exclude the end.\n\n"
+            "Put each delimiter on its own line. For a fence, put the language first. "
+            "Use one `path=`, `file=` or `filename=` label. Quote paths that contain spaces. "
+            "Use the same fence character to close. Match or exceed the opening length.\n\n"
+            "`expected_files` checks the complete path list. It does not filter the answer. "
+            "An incomplete block prevents extraction even with `allow_partial=true`. "
+            "Use `save_to` alone to inspect the raw answer.\n\n"
+            "Use `strip_prefix` only with `export_artifacts=true`. It removes the folder from matching paths. "
+            "If no path matches, the export fails.\n\nList expected paths after `strip_prefix` and before `dest`. "
+            "Include any assignment folders. A mismatch prevents all writes. "
+            "Choose a `save_to` path distinct from every extracted path."
+        )
+    return ""
+
+
 def mcp_text(spec, owner=None):
     out = [
         "## Negotiated MCP tools",
         "Replace HANDLE with the worker value from env_start." if not owner or owner == "dot-bridge-cloud" else "",
-        "Use tools/list before calling. Each example shows a tool and "
-        "its JSON arguments. Check the result for errors before using its data.",
+        "On the client, call only tools that tools/list advertises. The gateway operator sets server flags. "
+        "Each example shows a tool and its JSON arguments. Check the result for errors before using its data.",
         "HTTP legacy omits named workers. Full stdio adds supervision "
         "with a verified workspace root. Podman controls test execution.",
         "Credits enable Codex routes. A root bounds workspace reads. Files denote a server result root on HTTP.",
@@ -365,12 +451,25 @@ def mcp_text(spec, owner=None):
         "can require separate permission even when listed.",
         "Personal fields require an explicit request where offered. Keep the default redaction for shared output.",
     ]
+    if owner in (None, "dot-bridge"):
+        out.append(
+            "For worker calls, `isError=true` means the call failed without a usable result. "
+            "Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed) "
+            "or `usable_draft` (partial answer)."
+        )
     for name, t in sorted(spec.tools.items()):
         if owner and owner != t.owner:
             continue
         out.append("### " + name)
         first = json.loads(next(iter(t.variants)))
-        out.append(literal(first["description"]))
+        description = first["description"]
+        if name == "agent_result":
+            # literal() strips backticks and line breaks, both significant in file examples.
+            out.append("\n".join("    " + line for line in description.splitlines()))
+        else:
+            out.append(literal(description))
+        if help_text := worker_help(name):
+            out.append(help_text)
         out.append("`" + name + "(" + json.dumps(t.example, sort_keys=True) + ")`")
         fields = first["inputSchema"]
         if name == "agent_spawn":
@@ -546,10 +645,12 @@ def skills(spec):
         ]
         if name == "cg-profile":
             parts.append(profile_text(spec.profile))
+        elif name == "dot-bridge":
+            parts.extend([mcp_text(spec, name), cli_text(spec, name)])
         else:
             parts.append(cli_text(spec, name))
-        if record["tools"]:
-            parts.append(mcp_text(spec, name))
+            if record["tools"]:
+                parts.append(mcp_text(spec, name))
         if name == "dot-bridge-operator":
             parts.extend([network_text(spec), state_text(spec)])
         if name == "dot-bridge-cloud":

@@ -6875,6 +6875,16 @@ every track scores 9/10 or more on a release.
 
 `TOOL-89` fixes the remaining findings.
 
+## Rounds 8 and 9 and the user trial on 0.1.3
+
+| Track | Client | Score |
+| --- | --- | --- |
+| Round 8 rubric | Codex CLI, `gpt-6.3-astra` xhigh, ajam Dot | 6.0/10, capped; weighted 9.5 |
+| Round 9 rubric | Claude Code session, Opus 5.5 medium, ajam Dot | 9.3/10, no cap |
+| Real-user trial | The operator's Codex agent in the polaris app | 6/10 for unsupervised delegation |
+
+`TOOL-90` fixes the findings.
+
 ## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
 
 **Source** GitHub issues 51 to 64 (the first external user, 2026-12-15) and blind rounds 3, 4 and 5.
@@ -6964,4 +6974,47 @@ uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m
 
 Require exit zero. Each finding has a regression test that fails on `dot-bridge-v0.1.2`. Repeat the
 three blind tracks on the release and record the scores in `TOOL-87`.
+
+## TOOL-90. Fix the 0.1.3 trial findings and accept the credentials external users have
+
+**Source** blind rounds 8 and 9, the operator's real-user trial and its adversarial pass on 0.1.3, the dot-wrapper recon, and operator feedback on tailnet credentials, 2026-12-16.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+One blind round on 0.1.3 was capped at 6/10. A worker returned a PNG in a base64 fence, and the bridge
+saved the base64 text to the PNG path with no warning. Compact receipts grew past the context budget.
+The real-user trial found advice that crossed turns or pointed back to itself, retries suggested after an
+uncertain admission, and a failed draft that could overwrite a file. The tailnet commands accepted only
+an OAuth client, which a new user cannot easily create.
+
+## Premise
+
+Extraction trusted file extensions. Guidance was built per path rather than from the admission evidence.
+Turn timeouts counted the acquisition time. The tailnet code assumed a credential that only the operator had.
+
+## Approach
+
+- Base64 fences are decoded, and every known binary type must match its signature, or nothing is written.
+- One retry decision is built from the admission evidence. Suggested reads stay on the requested turn, and every next_call ends in a terminal state.
+- Compact receipts keep diagnostics behind verbose.
+- Turn timeouts start at admission.
+- The tailnet commands accept an API access token. `tailnet setup` adds the tag with validation, `--yes` and If-Match.
+- The connect action sends expected_thread_id.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q
+uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
+```
+
+Require exit zero. A live, read-only `tailnet setup --dry-run` with an API key reported the credential
+kind and readiness, and nothing was applied. Repeat the three blind tracks on the release and record the scores in `TOOL-87`.
 

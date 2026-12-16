@@ -132,7 +132,8 @@ def test_prewarm_lost_reply_stops_strategy_chain(workers):
     assert page["remote_archive"] == "unknown" and not page["retry_safe"]
 
 
-def test_slow_empty_discovery_cannot_submit_to_coordinator(workers):
+def test_slow_empty_discovery_cannot_submit_to_coordinator(workers, monkeypatch):
+    monkeypatch.setattr("dot_bridge.agent_spec.SPAWN_TIMEOUT_DEFAULT_S", 1)
     d, _, _ = workers
     pool = pool_of(d)
     pool.fork_seed = "off"
@@ -144,7 +145,7 @@ def test_slow_empty_discovery_cannot_submit_to_coordinator(workers):
     pool.backend.list_threads = delayed
     pool.backend.resolve_dot = Mock(return_value=({"id": "dot"}, "room"))
     pool.backend.send_message = Mock(return_value={})
-    tool(d, "spawn", name="work", prompt="test", timeout_s=1)
+    tool(d, "spawn", name="work", prompt="test", timeout_s=15)
     page = wait_ready(d, ["work"])[0]
     assert pool.backend.send_message.call_count == 0
     assert page["error_code"] == "turn_timeout" and page["remote_turn_created"] is False
@@ -236,8 +237,8 @@ def test_replacement_uncertainty_survives_send_and_close(workers):
     send = tool(d, "send", name="pivot", message="more")["structuredContent"]
     close = tool(d, "close", name="pivot")["structuredContent"]
     assert send["acquisition"].get("remote_archive") == "unknown"
-    # Close never reports it archived; the bridge looks the fork up and names the next close.
-    assert close["remote_archive"] == "pending" and close["next_call"]["tool"] == "agent_close"
+    # Unconfirmed cleanup needs reconciliation. Repeating the same close would loop.
+    assert close["remote_archive"] == "pending" and close["next_call"]["tool"] == "agent_list"
 
 
 def test_close_cannot_mask_unknown_sibling(workers):
