@@ -50,7 +50,7 @@ def test_cloudloss_readiness(tmp_path, managed, monkeypatch):
         resume.set()
         assert wait_ready(d, ["one"])[0]["status"] == "completed"
         assert view(d)["exec_ready"]
-        guide = tool(d, "capabilities")["structuredContent"]["managed_guidance"]
+        guide = tool(d, "capabilities", refresh=True)["structuredContent"]["managed_guidance"]
         assert "exec_ready" in guide and "no files" in guide
     finally:
         resume.set()

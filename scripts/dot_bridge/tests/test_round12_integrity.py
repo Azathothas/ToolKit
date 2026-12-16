@@ -130,7 +130,7 @@ def test_replays_and_generation(dispatcher, tmp_path):
     observed = tool(d, "wait", names=["solo", "typo"], timeout=0)["structuredContent"]
     assert observed["code"] == "unknown_id" and "typo" in observed["error"]
     assert tool(d, "wait", names=["solo"], timeout=0)["structuredContent"]["closed"] == ["solo"]
-    assert tool(d, "spawn", **spawn)["structuredContent"]["code"] == "request_key_conflict"
+    assert tool(d, "spawn", **spawn)["structuredContent"]["code"] == "request_key_retired"
     fresh = tool(d, "spawn", **dict(spawn, request_key="new"))["structuredContent"]
     assert fresh["generation_id"] != first["generation_id"] and not fresh.get("replayed")
     wait_ready(d, ["solo"])

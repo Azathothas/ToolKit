@@ -99,5 +99,4 @@ def test_worker_instructions_name_the_marker():
     assert sentence == agent_spec.NO_FINAL_NEWLINE_NOTE
     short = "No final newline: === END FILE (no final newline) ==="
     assert agent_spec.FILE_EXAMPLE.endswith(short)
-    assert short in agent_spec.RESULT_DESCRIPTION
-    assert short in agent_spec.REMOTE_RESULT_DESCRIPTION
+    assert short in agent_spec.QUESTION_RULE

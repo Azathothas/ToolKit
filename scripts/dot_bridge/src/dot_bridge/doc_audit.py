@@ -175,7 +175,7 @@ def surface():
     claims = {
         "worker_plane": {"_history_allowed", "_inherited_turns", "_clean_seed", "_strategy_fork_full"},
         "sessions": {"run", "fanout", "_run_room_turn"},
-        "agents": {"__init__", "_call"},
+        "agents": {"__init__", "_call", "_dispatch"},
         "tailnet_worker": {"ssh_argv"},
         "gateway": {"run_gateway_command"},
         "http_server": {"_do_get_inner", "_do_post_inner", "_delete_session", "parse_request"},

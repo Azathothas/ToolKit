@@ -26,9 +26,10 @@ from .http_server import (
     drain_rejected_post,
     hash_token,
     load_token_file,
+    messages_auth_headers,
     parse_token_specs,
 )
-from .provider_bridge import Out, chat_to_responses
+from .provider_bridge import Out, chat_to_responses, responses_usage
 from .registry import process as bridge_env
 from .responses import ChatEncoder, ResponsesEncoder
 
@@ -154,7 +155,7 @@ def _openai(path: str, body: dict, events: list[Out], fixture: str) -> tuple[dic
             frames.extend(enc.reasoning(out.key, out.text))
         elif out.kind == "text":
             frames.extend(enc.text(out.key, out.text))
-    tail, result = enc.completed(dict(_USAGE))
+    tail, result = enc.completed(responses_usage(_USAGE))
     return result, "".join(
         _frame({"type": kind, "sequence_number": n, **data}, kind) for n, (kind, data) in enumerate(frames + tail)
     )
@@ -169,6 +170,9 @@ class EchoServer(ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
         self.delivered = threading.Event()
+        self.first_refusal = None
+        self.features = set()
+        self.long_output = False
 
     def handle_error(self, request, client_address):
         # Do not let socket errors print request data.
@@ -233,7 +237,11 @@ def create_echo_server(config: HttpGatewayConfig, *, fixture: str = "text") -> E
             if status >= 400 and self.command == "POST" and not self._body_consumed:
                 drain_rejected_post(self, None)
 
-        def _error(self, status: int, retry: int = 0):
+        def _error(self, status: int, retry: int = 0, reason: str = ""):
+            if self.path.partition("?")[0] in (_RESPONSES, _CHAT, _MESSAGES, _COUNT):
+                with lock:
+                    if not self.server.first_refusal:
+                        self.server.first_refusal = reason or f"HTTP {status} on the echo route."
             kind, code = {
                 400: ("invalid_request_error", "validation_error"),
                 401: ("authentication_error", "invalid_bearer_token"),
@@ -256,8 +264,7 @@ def create_echo_server(config: HttpGatewayConfig, *, fixture: str = "text") -> E
             self._error(400 if code != 501 else 404)
 
         def _principal(self) -> str | None:
-            auth = self.headers.get_all("Authorization", [])
-            api = self.headers.get_all("x-api-key", [])
+            auth, api = messages_auth_headers(self.headers, messages=self.path.partition("?")[0] in (_MESSAGES, _COUNT))
             if len(auth) + len(api) != 1:
                 return None
             if auth and not auth[0].startswith("Bearer "):
@@ -300,6 +307,17 @@ def create_echo_server(config: HttpGatewayConfig, *, fixture: str = "text") -> E
                     return self._send(200, {"ok": True, "route": "echo", "billing": "none"})
                 if path == "/v1/models":
                     return self._send(200, {"object": "list", "data": [{"object": "model", "id": "echo"}]})
+                if path == "/v1/codex/usage":
+                    self.server.features.add("usage")
+                    return self._send(
+                        200,
+                        {
+                            "reached": False,
+                            "usage_periods": [
+                                {"period": "month", "current_usage_amount": {"unit": "usd", "amount": "0.00"}}
+                            ],
+                        },
+                    )
                 if path == "/v1/codex/models":
                     return self._send(200, {"models": [{"slug": "echo", "display_name": "Offline echo"}]})
                 return self._error(404)
@@ -309,7 +327,11 @@ def create_echo_server(config: HttpGatewayConfig, *, fixture: str = "text") -> E
                 return self._error(429, 1)
             try:
                 self._post(path, principal)
-            except (ValueError, ValidationError, RecursionError, zlib.error):
+            except ValidationError as exc:
+                # Do not reflect untrusted input. Only retain static parser diagnostics locally.
+                reason = str(exc)
+                self._error(400, reason=reason if re.fullmatch(r"[A-Za-z][A-Za-z .,_-]{1,150}", reason) else "")
+            except (ValueError, RecursionError, zlib.error):
                 self._error(400)
             except OSError:
                 self.close_connection = True
@@ -340,6 +362,19 @@ def create_echo_server(config: HttpGatewayConfig, *, fixture: str = "text") -> E
             body = json.loads(raw)
             if not isinstance(body, dict) or not isinstance(body.get("stream", False), bool):
                 return self._error(400)
+            for feature in ("stream", "tools", "tool_choice", "thinking", "reasoning"):
+                if body.get(feature):
+                    self.server.features.add(feature)
+            if "anthropic-beta" in self.headers:
+                self.server.features.add("beta")
+            if isinstance(body.get("thinking"), dict) and body["thinking"].get("display") in (
+                "updates",
+                "omitted",
+                "summarized",
+            ):
+                self.server.features.add("display=" + body["thinking"]["display"])
+            if path == _COUNT:
+                self.server.features.add("count_tokens")
             model = body.get("model", "echo")
             if not isinstance(model, str) or not re.fullmatch(r"[\w.-]{1,128}", model):
                 return self._error(400)
@@ -369,7 +404,12 @@ def create_echo_server(config: HttpGatewayConfig, *, fixture: str = "text") -> E
             count = 0
             if fixture == "media":
                 count = _media_count(body["messages"] if path == _CHAT else normalized["input"])
+            if count:
+                self.server.features.add("media")
             events = _script(normalized, fixture, key, config.reasoning_summaries, count)
+            if self.server.long_output and fixture == "text":
+                events[0] = Out("text", key="echo", text="offline line\n" * 8192 + "ECHO_LONG_END")
+                self.server.features.add("long_output")
             if request is not None:
                 enc = MessagesEncoder(request, "resp_" + secrets.token_hex(12), reasoning=config.reasoning_summaries)
                 frames = list(enc.events(iter(events)))

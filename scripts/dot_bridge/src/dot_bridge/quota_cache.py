@@ -12,7 +12,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .analytics import _ensure_private_dir
 from .fileio import atomic_write_text as _atomic_write_text
 
 CACHE_VERSION = 1
@@ -33,6 +32,8 @@ def cache_path(codex_home: Path) -> Path:
 
 
 def store_preflight(codex_home: Path, snapshot: dict[str, Any], *, now: dt.datetime | None = None) -> None:
+    from .analytics import _ensure_private_dir
+
     stamp = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = {
         "version": CACHE_VERSION,

@@ -12,23 +12,23 @@ standing rules and the rulings in force, and history is in git, the entries and
 ```text
 session started 2026-12-16T10:07:57Z (Windows baseline)
 baseline        dot-bridge-v0.1.5, 25 gate checks passed, 100% reference coverage
-head            main at f531866 (dot-bridge-v0.1.5), documentation edits in the working tree
-entries         total 337  open 23  blocked 0  done 314
-this session    Updated the manuals, skills and work record for the published bridge
+head            main at 01f0b85, bridge 0.1.6 changes in the working tree
+entries         total 338  open 23  blocked 0  done 315
+this session    Integrated the 0.1.6 fixes and recorded the 0.1.5 scores
 ```
 
 ## Baseline
 
 The Windows probe and gate cover this checkout. The documentation checks cover the current edits.
-Older suite and host measurements retain their original scope. No live QA has run on 0.1.5.
+Older suite and host measurements retain their original scope. See `TOOL-87` for the 0.1.5 trials.
 
 | what | value | read from |
 | --- | --- | --- |
 | the gate | 25/25 passed, no skips | `pwsh -NoProfile -File scripts/common/check-gate.ps1` |
-| bridge release | Six tags from `dot-bridge-v0.1.0` through `dot-bridge-v0.1.5`. HEAD matches the last tag. | `git tag --list 'dot-bridge-v*'` and `git describe --tags --exact-match` |
+| bridge release | Six tags from `dot-bridge-v0.1.0` through `dot-bridge-v0.1.5`. The last tag precedes HEAD. | `git tag --list 'dot-bridge-v*'` and `git describe --tags --exact-match` |
 | bridge documentation | 52 tests passed. Ruff lint and format checks passed. | `tests/test_docs.py` and `tests/test_doc_facts.py` |
 | last recorded full bridge runs | 3,030 passed and 16 skipped twice before 0.1.0 | `TOOL-83` |
-| last blind QA | 0.1.4 rubric rounds scored 10.0 and 9.8. The operator scored owner loss 6/10. | `TOOL-87` |
+| last blind QA | 0.1.5 rubric 10.0, Opus 6.0 (capped, weighted 8.9), operator's agent 5/10. | `TOOL-87` |
 | Pester | 37/37 passed | `TOOL-79`, profile checks |
 | profile suite | 79 passed, 5 live cases skipped | Earlier run of `pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1` |
 | ShellCheck | 0.9.0 and 0.11.0 each passed 67 tracked scripts | `TOOL-79`, `-s sh` |
@@ -59,10 +59,8 @@ The inventory below comes from prior checks. The record pass did not change live
 
 ## This session
 
-- Checked the published tag against HEAD. Updated the bridge and Windows profile manuals through their sources.
-- Corrected installation, recovery, delivery claims, queue limits, timeout guidance, cloud slots and tailnet credentials.
-- Updated the worker instructions and release guidance. Regenerated the client skills. Reviewed every open tooling entry.
-- Reopened `TOOL-81` for outstanding public installs and `TOOL-91` for its required release trials. No entry closed in this pass.
+- Integrated nine groups for `TOOL-92`. Five more groups resolved 70 findings from two reviews, including 11 critical findings. Live tests found and fixed four more, including instructions that never reached the workers.
+- Recorded the 0.1.5 trials in `TOOL-87`. Two scores fell below target.
 
 ## In progress
 
@@ -80,7 +78,7 @@ The inventory below comes from prior checks. The record pass did not change live
 
 ## The work order
 
-1. **Blind QA first.** Run both rubric tracks and the operator's active-crash trial on 0.1.5 for `TOOL-87` and `TOOL-91`.
+1. **Blind QA first.** Run both rubric tracks and the operator's active-crash trial on the next release for `TOOL-87` and `TOOL-91`.
    Check recovery, claims, orphan release and replay. Record each score. Require at least 9/10 on every track.
 2. **Issue verification.** Under `TOOL-91`, verify pending setup cleanup (54), Windows executable checks (63) and lost draft replies (69).
    Close each issue only with evidence.
@@ -103,6 +101,7 @@ The inventory below comes from prior checks. The record pass did not change live
 16. **Integrated review.** **Closed:** `TOOL-83`. Six reviews produced 60 dispositions and seven fix packages.
 17. **Release fixes.** **Closed:** `TOOL-88`, `TOOL-89` and `TOOL-90` shipped in 0.1.2, 0.1.3 and 0.1.4 respectively.
    Each release received three trial scores.
+18. **Bridge integration.** **Closed:** `TOOL-92` covers the 0.1.6 changes.
 
 ## Open questions for the operator
 

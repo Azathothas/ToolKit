@@ -2,6 +2,7 @@
 """Reviewed integration points outside argparse and MCP."""
 
 from . import wire
+from .result_files import CAPTURE_MULTI_KIB, CAPTURE_SINGLE_KIB
 
 MUTATION_POLICY = (
     "The full set lists `env_start` and `env_stop` even when the server blocks mutations. "
@@ -12,10 +13,303 @@ MUTATION_POLICY = (
 )
 
 
+CLAUDE_GUIDE = """### Claude Code on Dot credits
+
+Install the native Claude Code CLI. Select the same profile for each step.
+Run `dot_bridge use dots` to configure the local provider.
+Gateway starts never inherit Codex credit consent. Check saved and active credit policies with `dot_bridge doctor`.
+
+On-demand clients require a Dot-only gateway. Stop a paid gateway before configuring worker mode.
+For a single session, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
+Pass client arguments after `--`. The launcher starts the managed gateway and supplies a key helper.
+
+Keep credentials out of command arguments and settings. Keep the Dot provider selected while using the helper.
+Neither Claude command switches the Codex provider. The helper verifies the loopback origin and Dot-only ownership.
+Run `dot_bridge use --help` for common Claude credential and provider conflicts.
+
+Clear shell and Claude overrides before persistent setup.
+
+For persistent settings, preview `dot_bridge use claude --dry-run`. Apply with `dot_bridge use claude`.
+Check `dot_bridge use claude --status`. Restore with `dot_bridge use claude --rollback`.
+User scope is the default.
+
+Project scope writes `.claude/settings.json`. Local scope writes `.claude/settings.local.json`.
+
+Repeat the same `--scope` or user-level `--isolated-config DIR` selection for checks and rollback.
+Rollback preserves unrelated edits. Restore modified managed fields before retrying a blocked rollback.
+Check user, project and local overrides together. After an interrupted write, repeat the same setup or rollback command.
+
+
+Use `--model` for a visible Dot model or configured alias.
+Use `--haiku-model` for a separate model that supports low effort. Omit the effort suffix.
+Claude shows its list prices. Bridge estimates use API prices. Dot publishes no balance.
+
+Run `dot_bridge usage --source bridge --wire messages --by session --offline` for local estimates.
+Use `--claude-dir DIR` for custom transcripts. Use `--include-claude` for combined reporting.
+Unverified overlaps remain separate and can inflate partial totals.
+
+Conflicting session claims leave the Messages session unknown. The report counts the gateway winner once.
+
+Run `dot_bridge doctor --wire-test --json` for offline loopback checks in disposable homes.
+Missing clients make the wire report partial. Replays use inert functions.
+Check each case's kind, features, version and first refusal.
+
+Select the Dot provider for Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
+Live MCP acceptance runs independently. Mixed checks can spend a Dot turn despite provider failures.
+To restore native Codex after finishing Dot work, run `dot_bridge use codex`."""
+
+CLOUD_CLEANUP = """A published snapshot can still have a running onboarding environment.
+Create a missing worker configuration with `dot_bridge cloudenv create`.
+Clear a broken saved selection with `dot_bridge cloudenv select default`.
+
+The bridge calls `EnvironmentConfigService/CompleteOnboardingDraftApproval` to finish approval.
+Snapshots request an onboarding thread with `start_thread=true`. Standalone drafts use `start_thread=false`.
+Neither path makes a model request. The bridge completes approval with the original thread and `continue_draft=false`.
+
+It archives that thread and checks the exact environment for deletion.
+A settled new publication reports `status=published` and `cleanup.phase=deleted`.
+`published_cleanup_pending` means publication succeeded and cleanup still needs confirmation.
+
+Check `cleanup.phase` and `cleanup.observation`. A stale observation cannot prove deletion.
+Check `previous_cleanup` even after the newest deletion. Follow the top-level `suggested_action`.
+Use `dot_bridge env gc` to recheck pending cleanup. See `cleanup.recovery` for the individual lease.
+
+Never discard an approved draft or remove reservation files by hand.
+Check `dot_bridge doctor` for blocked profile and account reservations. Age alone cannot release them.
+Select by full name or complete scoped ID. Output uses hashes unless you request IDs.
+
+Run `dot_bridge cloudenv update` to resume approval. The bridge reuses the key and operation.
+Keep the journal and lease. Run `dot_bridge env status --worker HANDLE` to inspect pending work.
+Pending leases cannot execute commands. Only verified deletion retires a provisioned lease.
+
+A legacy lease can lack the original thread. Never substitute a fork.
+Without that binding, ask cloud support to verify deletion. No expiry time is known.
+
+After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The server controls admission.
+
+
+Doctor checks approved drafts at 30-second intervals. Explicit garbage collection can check sooner.
+Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspection alone cannot release it."""
+
+GATEWAY_GUIDE = """### Gateway checks and streaming
+
+Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entries, Fleet and compute there.
+Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
+Use `dot_bridge status --live` to check the recorded loopback listener only. Dot publishes no remaining balance.
+
+A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
+Cached Codex windows become stale after reset or one hour.
+Check the version with `dot_bridge -V` or `dot_bridge --version`.
+
+Preview uses local catalog inputs. Apply can fetch a newer gateway catalog. Catalog repairs count as changes.
+Doctor explains Desktop fallback. A generic transport failure cannot establish a version refusal.
+
+Fleet uses the profile sandbox by default. Use `--sandbox workspace-write` to allow edits.
+The `--out` option selects report paths. Use `--skip-git-repo-check` only for a trusted directory.
+
+Fleet defaults to xhigh effort. A send inherits settings unless you override them.
+Check the selected account's model and effort before switching. Check replay status after an uncertain exit.
+
+Room jobs remain discoverable until process exit or history pruning.
+Only saved background subagents support restart recovery.
+An empty page cannot measure hidden threads. Treat message identifiers as opaque.
+Explicit room errors keep their classification.
+
+List configuration and catalog backups with `dot_bridge backups list`.
+Preview removals with `dot_bridge backups prune --dry-run`. Apply with `dot_bridge backups prune`.
+Rotation preserves the oldest verified copy and five newest copies.
+This default applies to each configuration and catalog.
+
+Use `--keep-backups 0` for unlimited retention on one invocation. The bridge checks `.dot_bridge/backup-index.json`.
+Legacy, replaced, edited and linked copies remain unverified. Rotation skips these and Claude restore copies.
+
+Check `dot_bridge gateway status`, `dot_bridge use status` or `dot_bridge doctor` before sending private requests.
+Check the port in a foreign listener warning. Look for the process ID and executable.
+A busy challenge alone cannot establish ownership. Managed HTTP calls verify the listener on the request connection.
+
+Codex CLI can still send a prompt after its helper fails. Close the client first.
+Choose a free port, for example `dot_bridge use dots --port 18427`.
+Check the failed gateway condition before reopening the client.
+
+Streaming waits up to eight seconds for confirmation before headers.
+Set `--confirm-wait-seconds` on `serve`, `gateway start` or `gateway configure --port PORT` to change the wait.
+Zero skips confirmation read-ahead. Admission and active hedge selection can still delay headers.
+The gateway waits through admission to preserve typed failures and `Retry-After`.
+
+Early failures can still return an HTTP error. After headers, inspect the stream for errors and late confirmation.
+
+Check the access log for `confirmed_effort` and `effort_evidence`.
+A recovered generic failure can retain `response.failed`. The gateway can stream buffered output.
+
+New gateway conversations share the profile fork limit with MCP.
+`x-dot-bridge-queue` and `x-dot-bridge-fork-queue-ms` report measured waits when headers go out.
+They cannot predict queue position. When measured, `queue_ms` includes `admission_queue_ms` and `fork_queue_ms`.
+
+Check `attempt_timings` for retries and hedges. Analytics and log review show stage percentiles.
+`attach_ms` measures turn startup. `first_output_ms` measures from the start of each try.
+For each try, check `acquire_ms`, `fork_ms` and `verify_ms` when present.
+
+Acquisition includes fork queue time, the fork call and verification. Reused sessions can skip acquisition.
+These intervals overlap. Missing timings remain unknown."""
+
+USAGE_GUIDE = """### Reading the usage report
+
+Run `dot_bridge usage` for the combined overview. Check the pool rows to separate Dot and Codex activity.
+The headline shows API cost estimates, tokens, turns and sessions.
+It includes active days, cache reads and success rate.
+Model rows separate uncached input, cache reads, cache writes and output.
+
+Input excludes measured cache reads and writes. Output includes reasoning. Cache rates use measured input.
+
+API estimates use list prices. The route determines which credits paid for work. Unknown routes stay separate.
+Usage reports label each home anonymously. The terminal also labels accounts and configured pools anonymously.
+
+Pool details split by billing route. Partial reports name missing sources above the selected view.
+
+A question mark marks a day without coverage. A plus after worker completions marks a lower bound.
+Offline reports skip requested server checks and mark the result partial. Omit `--offline` to run them.
+
+Use `dot_bridge usage --view activity` for the calendar, peak day, longest streak and hourly profile.
+
+Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
+Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
+Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
+
+Choose a grouping instead with `dot_bridge usage --by effort` or `dot_bridge usage --by status`.
+Use either `--by` or `--view`. The default window spans 30 days. Monthly groups default to all time.
+An `--until` date includes that local day. Hour rows include the date.
+
+Activity groups dates by local hour. The calendar shows recent weeks.
+Events count selected exchanges and transcript requests. The longest streak counts consecutive active dates.
+Ties favor the earliest date or hour.
+
+Turns include selected ledger outcomes. Codex turns need recorded boundaries.
+Average tokens per turn uses turns with measured counters. Fail/known shows failures and the known outcome count.
+Rates use known terminal outcomes. They exclude caller input errors.
+
+Health groups limits, refused input, upstream faults and cancellations. Throttled counts explicit flags.
+The chart groups tokens by credit pool over 14 local days.
+Failures include failed, timeout and error outcomes. Health shares use selected errors.
+
+Each error trend scales to its own 14-day peak. Probes stay separate.
+Losing branches contribute only tokens and cost. Overview and detail shares use known tokens.
+First-output percentiles use nearest ranks for measured winners. Zero milliseconds counts.
+
+Add `--notes` for data limits, conflicts and pricing gaps. A plus sign marks an incomplete total.
+A question mark means unknown. A tilde marks estimated tokens or clipped labels. `Unpriced` means no price.
+
+The overview keeps compact quota details when available. Use `--offline` to skip online lookups.
+Wider terminals show more columns. Capable terminals use blocks. Pipes use ASCII across 100 columns.
+Set `NO_COLOR` or pass `--no-color` to disable color.
+
+For scripts, add `--json`. Schema v1 retains metered rows. Check `status` for incomplete coverage.
+Use `views` for the summary, models, pools, details, activity, health and notes.
+Read `views.details` for groups without token measurements. Fractions range from zero to one."""
+
+MANAGED_PACKAGES = r"""### Docker and packages in a managed container
+
+The measured base had no GPU. The bridge offers no GPU selector. Unprobed devices remain unknown.
+For CPU PyTorch in a virtual environment, run `uv pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+
+Check `docker info` inside the guest. Without a daemon, ask for a prepared image.
+One guest ran rootless Docker `29.9.2` with Compose `v2.40.3`.
+Its socket linked `/var/run/docker.sock` to `/run/codex-docker/docker.sock`.
+
+Pulls, builds, Compose and guest-local port publishing worked there. Test published ports inside the guest.
+The operator PC needs separate access.
+Tests covered `--memory`, `--cpus`, `--network none`, `--read-only` and `memory.peak`.
+
+CPU quota can differ from visible cores. Do not assume CPU pinning, privileged access or physical host networking.
+
+Check `docker info --format '{{.Driver}}'` for the daemon storage driver.
+The guest used an overlay filesystem, but Docker used `vfs`. It copies whole layers.
+A 119 MB image used 419 MB of guest storage.
+
+Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
+The provider controls the daemon. The bridge cannot switch its driver or guarantee cache persistence.
+
+Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
+Run the update, install and tool together. Read the output in the guest shell.
+
+```sh
+rootbox sh -ec 'apt-get update && apt-get install -y jq && jq --version > /workspace/jq-version.txt'
+cat /workspace/jq-version.txt
+```
+
+Without the helper, use rootless Docker. Enable networking and workspace writes.
+
+```sh
+docker run --rm -e http_proxy -e https_proxy -v /workspace:/workspace -w /workspace debian:trixie-slim \
+  sh -ec 'apt-get update && apt-get install -y jq && jq --version > /workspace/jq-version.txt'
+```
+
+Match the image tag to the locked Playwright version.
+For Playwright `1.55.0`, use a trusted npm project in `/workspace`.
+
+```sh
+rootbox --image mcr.microsoft.com/playwright:v1.55.0-noble sh -ec 'npm ci && npx playwright test'
+```
+
+`--image` changes only the inner container. `--keep` retains a stopped container. Later calls still start fresh.
+Installed packages stay inside the box. Export workspace results before releasing the guest."""
+
+
 # The original manuals mix generated sections with hand-written prose. Upgrade just the old
 # passages on regeneration. Keep the new inline facts editable through the normal marker mechanism.
 def manual_prose(text):
     replacements = (
+        ("A dash or JSON null means the cache count is unknown.", "A question mark or JSON null means unknown."),
+        ("Unpriced models contribute zero.", "The provider estimate excludes models without prices."),
+        (
+            "Check `managed_slot.free` after close because a cooldown can outlast the last worker.",
+            "After close, check `managed_slot.free` with `agent_capabilities(refresh=true)`. A cooldown can persist.",
+        ),
+        (
+            "Check `missing_outputs` for absent files. Export available files with `agent_result` "
+            "and `export_artifacts=true`.",
+            "Check `missing_outputs`. For `outputs_incomplete`, follow `next_call` to retry collection. "
+            "Keep the workspace until the bridge verifies every file. Use `agent_adopt` after owner exit. "
+            "Use `agent_result` with `export_artifacts=true` for the verified files.",
+        ),
+        (
+            "Each managed batch assignment releases its container when it finishes.",
+            "Each managed batch assignment can release its container after the bridge verifies its required outputs.",
+        ),
+        (
+            "Setup adds the client skills and managed guidance, sets the MCP effort to `xhigh` by default "
+            "and schedules cloud preparation.",
+            "`setup-profile` installs the client skills and guidance. It pins MCP effort to `xhigh` by default. "
+            "It also schedules cloud preparation.",
+        ),
+        (
+            "Check `agent_capabilities` for the account state.",
+            "Check `agent_capabilities(refresh=true)` for the account state.",
+        ),
+        (
+            "for the verified result (normally `xhigh` and `server default`).",
+            "for the verified result. Fresh `post-install` can report `low` and `catalog default`. "
+            "A profile pin can give `xhigh` and `server default`.",
+        ),
+        (
+            "The server defaults omitted worker effort to `xhigh`.",
+            "Remote setup pins omitted MCP worker effort to `xhigh`.",
+        ),
+        ("Setup normally sets `xhigh`. ", ""),
+        (
+            "The server checks workspace roots, running counts and managed slot availability on each call.",
+            "Each call checks workspace roots and running counts. "
+            "Call `agent_capabilities(refresh=true)` for slot availability, cloud checks and model settings.",
+        ),
+        (
+            "A positive `offset` or a `limit` selects one page.",
+            "A positive `offset` or a `limit` sets `save_scope: page_only`. "
+            "Check `eof` after each save. When false, pass `next_offset` as `offset` with a new output path. "
+            "Even `eof=true` only confirms the end. Omit both parameters for `save_scope: full_answer`.",
+        ),
+        (
+            "Inspect fork sources, seed state, cloud readiness and `server_version`.",
+            "Inspect fork sources, seed state and `server_version`. Use `refresh=true` for cloud readiness.",
+        ),
         (
             "Check `queue_reason` and `queued_s` in `agent_list`. A missing cloud configuration",
             "Check `queue_reason` and `queued_s` in `agent_list`.\n\nA missing cloud configuration",
@@ -488,6 +782,32 @@ def manual_prose(text):
     for old, new in replacements:
         text = text.replace(old, new)
 
+    for anchor, guide in (
+        ("### Tailnet (opt-in)", CLOUD_CLEANUP),
+        (
+            "Cache hit uses only measured input.",
+            "Output includes reasoning. A missing reasoning count appears as null in the ledger. "
+            "Responses omits unknown cache and reasoning details. Measured zeros stay zero.\n\n"
+            "Messages estimates missing input and output counts. Check `estimated`. "
+            "Check `partial_reasons` when a summary reports partial coverage. "
+            "Check `unknown_reasoning_rows` before comparing reasoning across efforts.\n\n"
+            "For new batches, `dot_analytics` groups model and effort by assignment. "
+            "Each assignment contributes its own usage and duration. Overall totals count the batch once. "
+            "Older rows without assignment measurements keep their original groups.",
+        ),
+        ("### Provider for native clients", CLAUDE_GUIDE),
+        ("`usage` reads token counts locally.", USAGE_GUIDE),
+        ("### Recovery and limits", GATEWAY_GUIDE),
+        ("### Cloud worker environment (dot-bridge cloud worker)", MANAGED_PACKAGES),
+    ):
+        # Refresh the whole guide up to its fixed boundary, including older generated prose.
+        before, boundary, after = text.partition(anchor)
+        if boundary:
+            start = "\n" + guide.splitlines()[0].partition(". ")[0]
+            if start in before:
+                before = before.partition(start)[0] + "\n"
+            text = before + guide + "\n\n" + boundary + after
+
     # The old errors note split a Markdown table. Anchor it after the final contiguous row.
     note = "The agent tools' full code list, with the message each result shows, is `ERROR_CODES` "
     rows = []
@@ -514,7 +834,7 @@ def manual_prose(text):
         if line.startswith("| `model`, `effort` | Default "):
             line = (
                 "| `model`, `effort` | <!--fact:agents.effort_rule--><!--/fact--> "
-                "Check `agent_capabilities` for valid choices. |"
+                "Check `agent_capabilities(refresh=true)` for valid choices. |"
             )
         if line.startswith("| `files` | Up to ") and "Connection has <!--fact:" in line:
             line = line.split("A managed worker gets them")[0] + INPUT_ROWS
@@ -542,6 +862,13 @@ INPUT_ROWS = (
 
 MANUAL_ROWS = (
     (
+        "| `usage` | Quota panel,",
+        "| `usage` | Overview by model, day and credit pool. Add `--notes` for details. |\n"
+        "| `usage --view` | Choose `overview`, `activity` or `health`. |\n"
+        "| `usage --by` | Group by model, day, hour, month, session, effort, status, source, route, profile, "
+        "account, pool, surface or client. |",
+    ),
+    (
         "| `cloud_env_busy` | The account's one container",
         "| `cloud_env_busy` | The requested slot lacks capacity. HTTP 429. "
         "Check `retry_after_s` and the slot state before retrying. |\n"
@@ -553,7 +880,7 @@ MANUAL_ROWS = (
         "| `worker_lost`, `worker_released` |",
         "| `worker_lost` | Worker history is unavailable. Check `next_call` and `agent_list` before retrying. |\n"
         "| `worker_released` | The worker closed during startup. Spawn again. |\n"
-        "| `closed_generation` | The worker closed. Check `key_expires_at`. Spawn with a fresh `request_key`. |\n"
+        "| `closed_generation` | The worker closed. Call `agent_spawn` with a fresh `request_key`. |\n"
         "| `file_type_mismatch` | The file header does not match its extension. "
         "Use `agent_send` to request valid bytes in a base64 block. |\n"
         "| `tailnet_credential_auth_key` | A join key cannot list or delete devices. "
@@ -571,7 +898,8 @@ MANUAL_ROWS = (
     (
         "| `request_key` | Spawn and send share keys until close.",
         "| `request_key` | Spawn and send share keys. Repeat an identical request to check delivery. "
-        "A match returns `replayed: true`. Changes or retired keys cause `request_key_conflict`. "
+        "A reserved match returns `replayed: true`. Changed arguments cause `request_key_conflict`. "
+        "A closed worker's key returns `request_key_retired`. "
         "<!--fact:agents.key_rule--><!--/fact--> |\n"
         "| `expect_input` | Request a first-turn question on a spawn or assignment. "
         "Managed batches with multiple assignments reject this option. Spawn each question separately. |",
@@ -588,14 +916,15 @@ MANUAL_ROWS = (
     ),
     (
         "| `registry_unavailable`, `invalid_registry` |",
-        "| `registry_unavailable` | The bridge could not write the registry. Check storage and retry. |\n"
+        "| `registry_unavailable` | The bridge could not write the registry. Restore storage access. "
+        "End the session and adopt from a new one. |\n"
         "| `invalid_registry` | Preserve the damaged registry or backup. Restore a verified copy before retrying. |",
     ),
     (
         "- Only a verified current provider-wide block can set `reached`.",
         "- The bridge sets `reached` only for a verified provider-wide block. Dot publishes no such signal today. "
         "Individual refusals leave Send enabled.\n- <!--fact:provider.usage--><!--/fact-->\n- "
-        "Unpriced models contribute zero. The advisory `dot` object excludes Codex WHAM usage. "
+        "The provider estimate excludes models without prices. The advisory `dot` object excludes Codex WHAM usage. "
         "Month end does not indicate a daily reset.",
     ),
     (
@@ -641,7 +970,7 @@ MANUAL_ROWS = (
         "| `model_not_found`, `unsupported_effort` |",
         "| `model_not_found` | The catalog lacks this model. Check `agent_capabilities`. |\n"
         "| `unsupported_effort` | The model or worker cannot use that effort. Dot workers refuse "
-        "`ultra` and `persistent`. Check `agent_capabilities` for supported efforts. |",
+        "`ultra` and `persistent`. Check `agent_capabilities(refresh=true)` for supported efforts. |",
     ),
     (
         "Use `dot_bridge analytics --since 1h` or `dot_bridge logs review --since 1h` to see failures",
@@ -966,8 +1295,9 @@ Bindings retain worker_key and emitted image digests. Generated bytes stay out o
 
 ## Claude Code and Messages
 
-Set ANTHROPIC_BASE_URL to the gateway origin without /v1. Inject ANTHROPIC_API_KEY from private storage into a clean
-child.
+For the managed launcher, see "Claude Code on Dot credits" above.
+For manual SDK clients, set ANTHROPIC_BASE_URL to the gateway origin without /v1.
+Inject ANTHROPIC_API_KEY from private storage into a clean child.
 
 Use hosts.claude_env and pin ANTHROPIC_MODEL plus the default Sonnet, Opus and Haiku models.
 
@@ -980,11 +1310,15 @@ Try `claude --bare -p --model claude-sonnet-4-6 --tools Read --allowedTools Read
 
 SDK clients use messages.create or messages.stream with positive max_tokens.
 
-POST /v1/messages accepts ?beta=true, one Bearer or x-api-key header and anthropic-version `2023-06-01` or `2026-10-21`.
+POST /v1/messages accepts ?beta=true and anthropic-version `2023-06-01` or `2026-10-21`.
+Messages and count accept Bearer or x-api-key. When using both headers, supply identical helper values.
+The gateway rejects conflicts and repeated headers.
 
 X-Claude-Code-Session-Id scopes the conversation. POST /v1/messages/count_tokens estimates input without submitting a
 turn.
 
+The count endpoint checks models and aliases without claiming a receipt, reserving a worker or billing a turn.
+Without a catalog, the generation route checks syntax only. Room routing keeps its own model rules.
 Estimates use roughly four characters per unit with framing and 1600 per rendered image.
 
 Usage separates uncached input, cache reads and writes, and cumulative output. Missing counts carry estimated=true.
@@ -1003,7 +1337,9 @@ The claude-code-20250219 and `interleaved-thinking-2025-05-14` betas cover clien
 
 Exact budgets, compaction and unsupported edits fail validation.
 
-Enabled thinking defaults high. Adaptive uses catalog defaults. Omitted display suppresses summaries.
+Enabled thinking defaults high. Adaptive uses catalog defaults.
+Claude Code can send `thinking-display-updates-2026-08-18`.
+For signed summaries, set `thinking.display` to `summarized` or `updates`. Use `omitted` to suppress them.
 
 Signed thinking covers only display summaries scoped to principal, model and session. Process signatures expire on
 restart.
@@ -1028,8 +1364,45 @@ independent. Receipts contain private responses and recovery metadata. Generated
 For an unknown submission, wait the number of seconds in `reconcile_after` or `Retry-After`.
 Retry the same request on the same owner. The gateway checks the original worker before it sends anything again.
 Run `dot_bridge replay status --codex-home HOME` for pending references, ages, phases and remote evidence.
-Run `dot_bridge replay resolve REF --codex-home HOME` to clear a verified non-admission.
-Use `--confirm-not-admitted` only after independently verifying that an unknown request never ran.
+
+Run `dot_bridge replay resolve REF --codex-home HOME` to clear verified non-admission or request recovery.
+Retry the original request after recovery_requested. `--confirm-not-admitted` requires verified non-admission.
+If resolution reports `blocked`, check the original turn and tool results. Never resend on missing evidence.
+
+The gateway retires unattended receipts after 24 hours. Check the prior result before starting another request.
+
+The gateway reserves eight reader slots beyond producer capacity. A full reader pool can still refuse joins.
+Stored replies and joins appear in the access log as local work without billing.
+
+Identical streaming retries join the running request on the same gateway. Keep the same request key.
+With hedging, identical concurrent tool-free requests in one explicit conversation can share the winning stream.
+
+After the last reader leaves, the gateway allows 12 seconds to reconnect. It then interrupts the turn.
+Responses sends response.in_progress and Messages sends ping during silence. A missing terminal means delivery failed.
+
+Every 45 seconds without an event, the worker checks the original turn.
+A running turn continues. The worker reconnects a lost attachment and delivers confirmed results or errors.
+Three consecutive missing or unreadable checks trigger recovery. A running result or turn event resets the count.
+
+For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway configure --port PORT`.
+The default is 14,400 seconds of worker time. Client tool waits have a separate limit.
+Hedge branches share one request deadline. The gateway interrupts timed-out turns and names the limit in the error.
+
+MCP workers use the assignment's `timeout_s`. An `agent_wait` timeout ends only that wait.
+
+For a missing tool pause, the gateway checks up to three times. Each wait takes up to five seconds.
+Backoff adds up to six seconds. Worker acquisition and service calls can take longer.
+
+The gateway checks an uncertain submission up to three times. It waits two seconds, then four.
+After 20 seconds it skips further backoff. A lost tool reply can add a one-second retry delay.
+
+Live retries share frames only in the same gateway process. Another lock owner can cause a conflict after five seconds.
+A local Attach refusal can trigger two waits within 20 seconds. A shorter request deadline takes priority.
+Check `rpc_method`, `grpc_status`, `cause_class` and `operator_action` in the access log.
+
+It can redeliver results for verified open calls or rebuild once from a full client transcript.
+Automatic rebuild excludes pooled admissions, abbreviated requests and server-side actions such as managed work.
+Check replay_outcome in the access log.
 
 For explicit tool-free title requests, the gateway can return a local title from the first user text in JSON or SSE.
 Structured output honors the title and optional description bounds. The access log separates title_generation,
@@ -1178,15 +1551,31 @@ Always run `dot_bridge env stop --worker HANDLE` in cleanup and verify terminati
     + MUTATION_POLICY
     + """
 
-Dispatcher shutdown retires its handles.
+Normal MCP shutdown tries to stop its handles. A crash can leave compute running.
+Local stdio can adopt a supported lease once its previous stdio process exits.
+Use the originating session while its owner runs.
 
-CLI handles survive exit. The --draft option starts a threadless owned configuration without approval or snapshot.
+If an older HTTP lease lacks an owner lock, use the original session or ask cloud support.
+
+After an MCP owner exits, run `dot_bridge env stop --recover --worker HANDLE` in the original profile.
+The CLI checks the account, owner lock and remote state before cleanup.
+A completed worker can release its container. Use a new managed worker for fresh compute.
+
+Attachment and inventory timings overlap. For writes, `rpc_ms` measures transfer.
+`staging_ms` covers preparation, verification, rename and cleanup.
+
+CLI handles survive exit. Use --draft for a temporary VM without approval or a snapshot.
 
 Doctor and `dot_bridge env gc` check pending cleanup and preserve running forks and drafts.
-Check `managed_slot` for the reservation state, owner status and retry delay. Follow the recovery command.
+Check `managed_slot` for the fork reservation, owner status and retry delay. Follow the recovery command.
 If the bridge cannot verify a release, check `blocked_check` and the inventory. Keep the reservation files.
 
 Stop MCP handles in the same session. Use `env_stop` for a pending setup lease that belongs to that session.
+Run `dot_bridge env start --allow-adoption` for CLI transfer.
+Use `env_start(adopt_worker="HANDLE")` on local full stdio.
+
+Pass only `adopt_worker`. The bridge checks the account and ownership. HTTP clients cannot adopt a handle.
+
 Check the original setup error. If creation lost its reply, the bridge checks the owned configuration and inventory.
 It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env gc` after the reported delay.
 
@@ -1196,8 +1585,9 @@ One fork per account and one draft per owned configuration can run across homes.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 
 The --proxy option on env start and tailnet join setup install a guest shell helper.
-Run `dot_bridge cloudenv pool add 1` only when deliberately adding a permanent configuration.
-No upstream delete operation is known. Contention never adds configurations automatically.
+
+Run `dot_bridge cloudenv pool add 1` only when you want another configuration.
+It stays until you delete it. This version has no delete command. Contention never adds configurations automatically.
 Draft configurations are named dot-bridge vm-pool N. Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.
 
@@ -1219,8 +1609,10 @@ agent_spawn(name="rotate",environment="managed",allow_writes=true,files=["a.png"
 ```
 Read native images or resources and the artifacts manifest on page zero of wait or result.
 
-Fetch individual members for deferred batches over 32 MiB. Capture verifies generation, containment and SHA-256 in 512
-KiB chunks.
+Fetch individual members for deferred batches over 32 MiB. Capture verifies generation, containment and SHA-256.
+"""
+    + f"Capture uses {CAPTURE_SINGLE_KIB} KiB chunks for one path and {CAPTURE_MULTI_KIB} KiB for several paths."
+    + """
 
 Use `agent_result(name="rotate",export_artifacts=true,dest="checkpoint")` before close.
 

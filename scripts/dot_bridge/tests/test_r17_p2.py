@@ -107,13 +107,13 @@ def test_reconcile_start(gateway, status):
     assert len(h.asb.added) == 1
 
 
-def test_unknown_requires_operator(gateway):
+def test_unknown_reports_retry_to_client(gateway):
     h = gateway
     h.asb.add_user_message = Mock(side_effect=AsbRpcError("lost", status_code=504))
     h.post(PATH, BODY, HEADERS)
     r = h.post(PATH, BODY, HEADERS)
     assert r.status_code == 503 and int(r.headers["Retry-After"]) > 0
-    assert "resolve" in r.text and h.asb.add_user_message.call_count == 1
+    assert "resolve" not in r.text and h.asb.add_user_message.call_count == 1
 
 
 @pytest.mark.parametrize("headers", [{"thread-id": "same"}, {}])
@@ -334,19 +334,18 @@ def test_unverifiable_tool_result_never_starts_new_work(gateway):
 
 
 def test_operator_reference_is_versioned(gateway):
-    import re
-
-    from dot_bridge.replay import resolve
+    from dot_bridge.replay import resolve, status
 
     h = gateway
     send = h.asb.add_user_message
     h.asb.add_user_message = Mock(side_effect=AsbRpcError("lost", status_code=504))
     h.post(PATH, BODY, HEADERS)
     response = h.post(PATH, BODY, HEADERS)
-    ref = re.search(r"resolve ([a-f0-9-]+) ", response.text)[1]
+    ref = status(h.home, h.asb)["pending"][0]["ref"]
+    assert ref not in response.text
     with pytest.raises(ValueError):
-        resolve(h.home, ref)
-    resolve(h.home, ref, confirm_not_admitted=True)
+        resolve(h.home, ref, confirm_not_admitted=True)
+    assert resolve(h.home, ref, h.asb)["status"] == "recovery_requested"
     h.asb.add_user_message = send
     assert h.post(PATH, BODY, HEADERS).status_code == 200
     with pytest.raises(ValueError):
@@ -476,5 +475,5 @@ def test_foreign_frontier_is_not_admission(gateway, monkeypatch):
     assert h.post(PATH, BODY, HEADERS).status_code == 504
     retry = h.post(PATH, BODY, HEADERS)
     assert retry.status_code == 503 and retry.headers.get("Retry-After")
-    assert "resolve" in retry.text and len(h.asb.added) == 1
+    assert "resolve" not in retry.text and len(h.asb.added) == 1
     recover.assert_not_called()

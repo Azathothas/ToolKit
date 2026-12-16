@@ -30,7 +30,15 @@ from . import __version__, agent_spec
 from . import env_access as _env_limits
 from .agents import INLINE_FILE, NAME, AgentTeam, batch_name, wait_delivery
 from .agents import specs as agent_specs
-from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models, quota_fields, record_refusal
+from .analytics import (
+    AnalyticsLedger,
+    QuotaInspector,
+    attach_usage_sources,
+    component_error,
+    discover_unified_models,
+    quota_fields,
+    record_refusal,
+)
 from .arguments import TASK, WINDOW, check
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_context_window
 from .auth import AuthManager
@@ -131,18 +139,22 @@ WORKSPACE_PROP = {
 
 def _check_agent_fields(tool, args):
     """Give corrective messages before the generic schema check loses the constraint."""
+    for option, minimum in (("root_index", 0), ("cursor", 0), ("turn", 1)):
+        value = args.get(option)
+        if type(value) is int and value < minimum:
+            raise ValidationError(f"{option} must be an integer of at least {minimum}. Call {tool} with a valid index.")
     files = args.get("files")
     if isinstance(files, list) and len(files) > agent_spec.MAX_INPUT_FILES:
         raise ValidationError(f"Got {len(files)} files. Send at most {agent_spec.MAX_INPUT_FILES} files per call.")
     items = [("arguments", args)]
     assignments = args.get("assignments")
-    timeout = args.get("timeout_s")
-    if (
-        tool in ("agent_send", "agent_spawn")
-        and timeout is not None
-        and (type(timeout) not in (int, float) or not 1 <= timeout <= agent_spec.SPAWN_TIMEOUT_MAX_S)
-    ):
-        raise ValidationError(f"timeout_s must be 1 to {agent_spec.SPAWN_TIMEOUT_MAX_S} seconds.")
+    if tool in ("agent_send", "agent_spawn"):
+        for option in ("timeout_s", "queue_timeout_s"):
+            value = args.get(option, 1)
+            if type(value) not in (int, float) or not 1 <= value <= agent_spec.SPAWN_TIMEOUT_MAX_S:
+                raise ValidationError(
+                    f"{option} must be 1 to {agent_spec.SPAWN_TIMEOUT_MAX_S} seconds. Call {tool} with a valid value."
+                )
     if isinstance(assignments, list):
         if not 1 <= len(assignments) <= agent_spec.MAX_ASSIGNMENTS:
             raise ValidationError(f"Provide 1 to {agent_spec.MAX_ASSIGNMENTS} assignments.")
@@ -162,10 +174,10 @@ def _check_agent_fields(tool, args):
         if tool == "agent_spawn" and args.get("backend", agent_spec.DEFAULT_BACKEND) == "dots":
             window = item.get("context_window", "default")
             minimum = agent_spec.DOTS_CONTEXT_WINDOW_MIN
-            if window != "default" and (type(window) is not int or window < minimum):
+            if window != "default" and type(window) is not int:
                 raise ValidationError(
-                    f"{location}.context_window for Dot must be an integer of at least {minimum} or 'default'.",
-                    code="context_window_too_small" if type(window) is int else "validation_error",
+                    f"{location}.context_window requires an integer of at least {minimum} tokens or 'default'. "
+                    "Call agent_spawn with a valid window."
                 )
 
 
@@ -400,16 +412,6 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 "annotations": {
                     **spec.annotations,
                     **(
-                        {
-                            "readOnlyHint": True,
-                            "destructiveHint": False,
-                            "openWorldHint": False,
-                            "idempotentHint": True,
-                        }
-                        if remote_files and spec.name == "agent_result"
-                        else {}
-                    ),
-                    **(
                         {"openWorldHint": False}
                         if spec.name.startswith("dot_exec_")
                         or spec.name
@@ -439,6 +441,8 @@ class _EnvironmentLease:
         except (BridgeError, OSError):
             # Environments journals unresolved cleanup for doctor / env gc.
             pass
+        finally:
+            self.manager.release_owner()
 
 
 class McpDispatcher:
@@ -572,8 +576,13 @@ class McpDispatcher:
     def _owned_lease(self, ctx, worker):
         with self._team_lock:
             lease = self._standalone.get(worker)
-            if not lease or lease.owner != self._env_owner(ctx):
-                raise BridgeError("Unknown environment in this session.", code="unknown_id")
+            if not lease or lease.owner != self._env_owner(ctx) or lease.manager.home != ctx.profile_ctx.codex_home:
+                raise BridgeError(
+                    "Unknown environment in this session. Use the MCP session that started it. "
+                    "For an opted-in CLI handle, call env_start(adopt_worker=HANDLE) on local stdio. "
+                    "After owner exit, run dot_bridge env stop --recover --worker HANDLE.",
+                    code="unknown_id",
+                )
             return lease
 
     def close(self) -> None:
@@ -922,8 +931,9 @@ class McpDispatcher:
             )
             message = f"This server has disabled {name}. {recovery}"
             refusal = {"error": message, "code": "destructive_tool_disabled", "error_code": "destructive_tool_disabled"}
+            refusal["error"] = _refusal_text(refusal)
             return {
-                "content": [{"type": "text", "text": message}],
+                "content": [{"type": "text", "text": refusal["error"]}],
                 "structuredContent": refusal,
                 "isError": _reports_failure(name, refusal),
             }
@@ -981,8 +991,15 @@ class McpDispatcher:
                 if "timeout" in arguments and arguments["timeout"] != seconds:
                     raise ValidationError("Conflicting wait timeouts.")
                 arguments["timeout"] = seconds
-            if name == "agent_wait" and self.team:
-                self.team.check_wait_timeout(arguments.get("timeout"))
+            if name == "agent_wait":
+                maximum = spec.properties["timeout"]["maximum"]
+                value = arguments.get("timeout", 0)
+                if type(value) not in (int, float) or not 0 <= value <= maximum:
+                    raise ValidationError(
+                        f"Wait timeout must be between 0 and {maximum} seconds. Call agent_wait with a valid timeout."
+                    )
+                if self.team:
+                    self.team.check_wait_timeout(value)
             if name == "agent_spawn" and "timeout" in arguments:
                 arguments = dict(arguments)
                 legacy = arguments.pop("timeout")
@@ -992,6 +1009,13 @@ class McpDispatcher:
             if name.startswith("agent_"):
                 _check_agent_fields(name, arguments)
             properties = spec.properties
+            if name == "agent_spawn" and arguments.get("backend", agent_spec.DEFAULT_BACKEND) == "dots":
+                # Resolve both bounds against the selected model, including assignment overrides.
+                window = {"oneOf": [{"type": "integer"}, {"const": "default"}]}
+                batch = properties["assignments"]
+                item = batch["items"]
+                item = {**item, "properties": {**item["properties"], "context_window": window}}
+                properties = {**properties, "context_window": window, "assignments": {**batch, "items": item}}
             if name == "agent_result":
                 # The result reader checks bounds against the selected turn and reports its length.
                 properties = {**properties, "offset": {"type": "integer"}, "limit": {"type": "integer"}}
@@ -1021,7 +1045,8 @@ class McpDispatcher:
                         ctx.emit_progress(1, None, f"{part['name']} {part.get('status', row['status'])}")
             if name == "agent_wait" and not progress_counter and structured.get("activity"):
                 latest = structured["activity"][-1]
-                ctx.emit_progress(1, None, f"{latest['name']} {latest['kind']} {latest.get('message', '')}")
+                detail = latest.get("message") or latest.get("operation") or f"{latest['elapsed_s']}s elapsed"
+                ctx.emit_progress(1, None, f"{latest['name']} {latest['kind']} {detail}")
             if progress_token is not None and not progress_counter:
                 ctx.emit_progress(1, None, f"{name} {structured.get('status') or 'finished'}")
             if name == "dot_delegate_wait_any" and structured.get("ready"):
@@ -1038,9 +1063,14 @@ class McpDispatcher:
                 if (setup.get("bootstrap") or {}).get("state") == "no_install_script":
                     setup["bootstrap"] = {"state": "skipped", "reason": "no_install_script"}
             failed = _reports_failure(name, structured)
-            content = _answer_content(name, structured)
-            if arguments.get("export_artifacts") is True and any(page.get("artifacts") for page in pages):
-                content.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
+            inline = []
+            if (
+                arguments.get("export_artifacts") is True
+                and arguments.get("inline_artifacts", True)
+                and any(page.get("written") and page.get("artifacts") for page in pages)
+            ):
+                inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
+            content = _answer_content(name, structured) + inline
             return {"content": content, "structuredContent": structured, "isError": failed}
         except BridgeError as exc:
             # `error_code` mirrors `code` so refusals and failed turns share one field across backends.
@@ -1067,10 +1097,36 @@ class McpDispatcher:
                     "retry_after_ms",
                 )
                 err_payload.update({k: exc.details[k] for k in guidance if k in exc.details})
+                if name == "agent_result" and "written" in exc.details:
+                    for key in ("written", "result_root", "status", "member_turns"):
+                        if key in exc.details:
+                            err_payload[key] = exc.details[key]
+                if "skipped_turns" in exc.details:
+                    err_payload["status"] = exc.details.get("status", "failed")
+                if exc.code == "result_file_refused" and exc.details.get("outputs_incomplete"):
+                    fields = (
+                        "status",
+                        "phase",
+                        "available",
+                        "outputs_incomplete",
+                        "missing_outputs",
+                        "capture",
+                        "written",
+                    )
+                    err_payload.update({k: exc.details[k] for k in fields if k in exc.details})
                 err_payload.update(
                     {
                         k: exc.details[k]
-                        for k in ("changed_fields", "total_chars", "total_bytes", "valid_names", "unknown")
+                        for k in (
+                            "changed_fields",
+                            "total_chars",
+                            "total_bytes",
+                            "valid_names",
+                            "unknown",
+                            "available_turns",
+                            "selected_turn",
+                            "skipped_turns",
+                        )
                         if k in exc.details
                     }
                 )
@@ -1079,8 +1135,14 @@ class McpDispatcher:
                 err_payload.update({k: exc.details[k] for k in keys if k in exc.details})
             if isinstance(cleanup, dict) and cleanup.get("state") == "cleanup_pending":
                 err_payload.update(
-                    cleanup=cleanup, suggested_action="Lease cleanup remains pending. Run `dot_bridge env gc`."
+                    cleanup=cleanup,
+                    status="cleanup_pending",
+                    suggested_action=cleanup.get("recovery", "Lease cleanup remains pending. Run dot_bridge env gc."),
+                    retry_safe=False,
+                    retryable=False,
                 )
+            if name.startswith("env_") and exc.code in ("unknown_id", "cloud_env_expired"):
+                err_payload.update(suggested_action=err_payload["error"], retryable=False, retry_safe=False)
             if name.startswith("env_") and exc.code == "cleanup_pending" and exc.details.get("worker"):
                 err_payload.update(worker=exc.details["worker"])
                 if exc.details.get("setup_error"):
@@ -1091,15 +1153,14 @@ class McpDispatcher:
                 self._agent_team(ctx).advise_spawn(err_payload)
             if exc.code == "out_of_credits":
                 err_payload.update(reset_at=exc.details.get("reset_at"))
+            if exc.code == "cloud_env_busy" and (
+                name == "agent_spawn"
+                or (name == "env_start" and not arguments.get("draft") and not arguments.get("adopt_worker"))
+            ):
+                err_payload["error"] += " " + agent_spec.DRAFT_HINT
             if exc.code == "cloud_env_busy" and exc.details.get("holder"):
                 err_payload.update(holder=exc.details["holder"], holder_worker=exc.details.get("worker"))
-            text = err_payload["error"]
-            if "status_code" in err_payload:
-                text = f"HTTP {err_payload['status_code']} ({err_payload['code']}). {text}"
-            if "retry_after_s" in err_payload:
-                text += f" Wait at least {err_payload['retry_after_s']} seconds before retrying."
-            if "advisory" in err_payload:
-                text += "\n" + err_payload["advisory"]
+            text = _refusal_text(err_payload)
             return {
                 "content": [{"type": "text", "text": text}],
                 "structuredContent": err_payload,
@@ -1345,19 +1406,10 @@ class McpDispatcher:
                 try:
                     out["reset_credits"] = quota_fields(b.backend.get_rate_limit_reset_credits())
                 except BridgeError as exc:
-                    out["reset_credits_error"] = exc.code
-            if bool(args.get("include_history")):
-                try:
-                    out["plan_limit_history"] = quota_fields(b.backend.get_plan_limit_history())
-                except BridgeError as exc:
-                    out["plan_limit_history_error"] = exc.code
-            if bool(args.get("include_breakdown")):
-                try:
-                    out["daily_token_breakdown"] = quota_fields(
-                        b.backend.get_daily_workspace_user_token_usage_breakdown()
-                    )
-                except BridgeError as exc:
-                    out["daily_token_breakdown_error"] = exc.code
+                    component_error(out, "reset_credits_error", exc)
+            attach_usage_sources(
+                out, b.backend, history=args.get("include_history"), breakdown=args.get("include_breakdown")
+            )
             return out
 
         def h_dot_models(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
@@ -1641,18 +1693,9 @@ class McpDispatcher:
                 project=args.get("project"),
                 group_by=args.get("group_by"),
             )
-            if bool(args.get("include_history")):
-                try:
-                    out["plan_limit_history"] = quota_fields(b.backend.get_plan_limit_history())
-                except BridgeError as exc:
-                    out["plan_limit_history_error"] = exc.code
-            if bool(args.get("include_breakdown")):
-                try:
-                    out["daily_token_breakdown"] = quota_fields(
-                        b.backend.get_daily_workspace_user_token_usage_breakdown()
-                    )
-                except BridgeError as exc:
-                    out["daily_token_breakdown_error"] = exc.code
+            attach_usage_sources(
+                out, b.backend, history=args.get("include_history"), breakdown=args.get("include_breakdown")
+            )
             return out
 
         def h_dot_quota(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
@@ -2221,7 +2264,9 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
 
     worker = args.get("worker")
     if worker and not args.get("target") and _HANDLE.fullmatch(worker):
-        dispatcher._owned_lease(ctx, worker)
+        lease = dispatcher._owned_lease(ctx, worker)
+        manager = lease.manager
+        return open_target(manager.home, manager.backend, manager.asb, worker=worker, owner=lease.owner)
     elif worker and not args.get("target"):
         from .dots_workers import worker_key
         from .worker_plane import key_hash
@@ -2245,6 +2290,11 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
                 if len(matches) != 1:
                     raise team._unknown(worker)
                 row, worker = matches[0]
+        if (row.get("released") or {}).get("slot") == "released" and row.get("status") in ("completed", "needs_input"):
+            raise BridgeError(
+                "The worker released its container. Start a new managed worker with agent_spawn.",
+                code="cloud_env_expired",
+            )
         if (
             row
             and (row.get("environment") or {}).get("mode") == "managed"
@@ -2311,6 +2361,13 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
 
         status = {}
         try:
+            from .env_access import _HANDLE
+
+            worker = args.get("worker")
+            if worker and not args.get("target") and _HANDLE.fullmatch(worker):
+                lease = dispatcher._owned_lease(ctx, worker)
+                if pending := lease.manager.pending_status(worker, owner=lease.owner):
+                    return pending
             access = _env_access(dispatcher, args, ctx)
             status = connection_status(access.status())
             if status.get("status") in ("connecting", "disconnected") or status.get("phase") in PHASE_STOPPED:
@@ -2366,9 +2423,25 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
 
         owner = dispatcher._env_owner(ctx)
         manager = environments(ctx)
-        result = manager.start(draft=args.get("draft", False), cancel=ctx.cancel_event, owner=owner)
+        if "adopt_worker" in args:
+            if ctx.http_client is not None or args.get("draft"):
+                raise ValidationError("Adoption needs local stdio. Call env_start with only adopt_worker on stdio.")
+            result = manager.adopt(args["adopt_worker"], owner)
+        else:
+            result = manager.start(
+                draft=args.get("draft", False),
+                cancel=ctx.cancel_event,
+                owner=owner,
+                transferable=ctx.http_client is None,
+            )
         worker = result["worker"]
         lease = _EnvironmentLease(worker, manager, owner)
+
+        def rollback():
+            if result.get("adopted"):
+                manager.undo_adoption(worker, owner)
+            else:
+                lease.close()
 
         def settle(success):
             if success and not ctx.cancel_event.is_set():
@@ -2377,14 +2450,14 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 if dispatcher._standalone.get(worker) is not lease:
                     return
                 del dispatcher._standalone[worker]
-            lease.close()
+            rollback()
 
         with dispatcher._team_lock:
             if not dispatcher._closed and not ctx.cancel_event.is_set():
                 dispatcher._standalone[worker] = lease
                 on_delivery(settle)
                 return result
-        lease.close()
+        rollback()
         raise BridgeError("Environment startup cancelled.", code="cancelled")
 
     def h_stop(args, ctx):
@@ -2406,6 +2479,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 setup_owner=dispatcher._agent_team(ctx).session if record.get("setup_owner") else None,
             )
         result = lease.manager.stop(worker, owner=lease.owner)
+        lease.manager.release_owner()
         with dispatcher._team_lock:
             if dispatcher._standalone.get(worker) is lease:
                 del dispatcher._standalone[worker]
@@ -2415,7 +2489,17 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
         ToolSpec(
             "env_start",
             "Start managed compute without a model turn. Use worker on direct calls and env_stop.",
-            {"draft": {"type": "boolean", "description": "Use a threadless draft. Stop it explicitly with env_stop."}},
+            {
+                "draft": {
+                    "type": "boolean",
+                    "description": "Use a separate draft slot on a configuration you own. Stop it with env_stop.",
+                },
+                "adopt_worker": {
+                    "type": "string",
+                    "pattern": "^env-[a-f0-9]{32}$",
+                    "description": "Local stdio only. Take over a CLI opt-in or a lease after its stdio process exits.",
+                },
+            },
             (),
             destructive,
             h_start,
@@ -2512,6 +2596,15 @@ _META_KEYS = (
     "claimed_by",
     "partial",
     "capped_at",
+    "save_scope",
+    "inline_incomplete",
+    "member_turns",
+    "member_ready_ms",
+    "batch_collection_ms",
+    "selected_turn",
+    "skipped_turns",
+    "available_turns",
+    "artifact_validation",
     "next_offset",
     "retry_after",
     "retry_after_source",
@@ -2546,14 +2639,17 @@ def _artifact_content(cache, pages):
 
     remaining = agent_spec.MAX_INPUT_TOTAL_BYTES
     for page in pages:
+        reasons = set()
         for item in page.get("artifacts", []):
             try:
                 data = cache.read(page, item)
             except BridgeError:
                 item["unavailable"] = True
+                reasons.add("The bridge could not reread some files for inline delivery.")
                 continue
             if len(data) > remaining:
                 item["deferred"] = True
+                reasons.add("Some files exceed the remaining inline size limit.")
                 continue
             remaining -= len(data)
             encoded = base64.b64encode(data).decode("ascii")
@@ -2565,6 +2661,18 @@ def _artifact_content(cache, pages):
                     "type": "resource",
                     "resource": {"uri": "dot-bridge://artifact/" + item["id"], "mimeType": mime, "blob": encoded},
                 }
+        if reasons:
+            page["inline_incomplete"] = True
+            if page.get("status") == "completed":
+                hint = "Read the files listed in written under result_root."
+                page.update(
+                    status="partial",
+                    error=" ".join([*sorted(reasons), hint]),
+                    suggested_action=hint,
+                    next_call=None,
+                    retry_safe=False,
+                    retryable=False,
+                )
 
 
 def delivers(result: dict[str, Any]) -> bool:
@@ -2575,12 +2683,44 @@ def delivers(result: dict[str, Any]) -> bool:
     return isinstance(data, dict) and "code" not in data and bool(data.get("ready") or data.get("status"))
 
 
+def _refusal_text(payload):
+    """Mirror only public recovery fields for clients that hide structuredContent."""
+    code = payload["error_code"]
+    prefix = f"HTTP {payload['status_code']} ({code})." if "status_code" in payload else f"[{code}]"
+    text = f"{prefix} {payload['error']}"
+    if "retry_after_s" in payload:
+        text += f" Wait at least {payload['retry_after_s']} seconds before retrying."
+    fields = (
+        "retryable",
+        "retry_safe",
+        "request_key_reusable",
+        "retry_after_s",
+        "retry_after_ms",
+        "error_stage",
+        "correlation_id",
+        "selected_turn",
+        "skipped_turns",
+    )
+    hints = [
+        f"{k}={json.dumps(payload[k]) if isinstance(payload[k], bool) else payload[k]}" for k in fields if k in payload
+    ]
+    if payload.get("written"):
+        hints.append(f"status={payload['status']}")
+        hints.append("written=" + json.dumps([item["path"] for item in payload["written"]], ensure_ascii=False))
+    if hints:
+        text += "\n" + " ".join(hints)
+    for key in ("suggested_action", "advisory"):
+        if payload.get(key) and payload[key] not in text:
+            text += "\n" + payload[key]
+    return text
+
+
 def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
-    """Only a refused call without usable output fails. Worker outcomes describe delivered results."""
+    """A failed publication remains a refusal even if some files reached disk."""
     if (
         structured.get("code")
         and structured.get("error")
-        and not (structured.get("written") or structured.get("saved_artifacts"))
+        and (name == "agent_result" or not (structured.get("written") or structured.get("saved_artifacts")))
     ):
         if name.startswith("agent_"):
             structured["outcome"] = "rpc_failure"
@@ -2588,13 +2728,25 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
     pages = structured.get("ready", []) if name == "agent_wait" else [structured]
     outcomes = set()
     for page in pages:
-        if not page.get("partial") and page.get("status") not in ("failed", "partial_failure", "cancelled"):
+        if not page.get("partial") and page.get("status") not in (
+            "failed",
+            "partial_failure",
+            "cancelled",
+            "outputs_incomplete",
+            "interrupted",
+        ):
             continue
         text = page.get("text") or ""
         error = page.get("error") or ""
         echoed = page.get("total_chars", len(text)) == len(error) and text in error
-        usable = any(page.get(k) for k in ("partial", "artifacts", "written", "saved_artifacts", "files"))
-        usable = usable or (not page.get("failed_members") and text.strip() and not echoed)
+        usable = any(page.get(k) for k in ("written", "saved_artifacts", "files"))
+        usable = usable or any(
+            not item.get("unavailable") and item.get("available", True) for item in page.get("artifacts", [])
+        )
+        # A model summary cannot substitute for any of the requested files.
+        if not (page.get("outputs_incomplete") or page.get("status") == "outputs_incomplete"):
+            fallback = not page.get("failed_members") and text.strip() and not echoed
+            usable = usable or page.get("has_answer_text", fallback)
         if not name.startswith("agent_"):
             return page.get("error_code") == "orbit_daily_limit" and not usable
         # Owner loss can drop a follow-up. Remote recovery alone cannot identify who cancelled a turn.
@@ -2605,6 +2757,33 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
         else:
             page["outcome"] = "usable_draft" if usable else "worker_failure"
         outcomes.add(page["outcome"])
+    if name == "agent_wait" and pages:
+        counts = dict(completed=0, failed=0, cancelled=0)
+        for page in pages:
+            for member in page.get("assignments") or [page]:
+                status = member.get("status")
+                if member.get("outputs_incomplete") or status == "outputs_incomplete":
+                    counts["outputs_incomplete"] = counts.get("outputs_incomplete", 0) + 1
+                    counts["failed"] += 1
+                elif status == "needs_input":
+                    counts["needs_input"] = counts.get("needs_input", 0) + 1
+                elif status in counts:
+                    counts[status] += 1
+                elif status in ("interrupted", "partial_failure"):
+                    counts["failed"] += 1
+        structured["counts"] = counts
+        for status in ("outputs_incomplete", "needs_input"):
+            if counts.get(status):
+                lead = next((p for p in pages if p.get(status) or p.get("status") == status), None)
+                if lead:
+                    structured["status"] = status
+                    for key in ("error", "error_code", "next_call", "suggested_action", "retryable", "retry_safe"):
+                        if key in lead:
+                            structured[key] = lead[key]
+                    break
+        if counts["completed"] and (counts["failed"] or counts["cancelled"]):
+            structured["outcome"] = "mixed"
+            return False
     if outcomes:
         priority = ("usable_draft", "worker_failure", agent_spec.CANCELLED_BY_REQUEST)
         structured["outcome"] = next(outcome for outcome in priority if outcome in outcomes)
@@ -2638,7 +2817,10 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
             f"=== {r.get('name') or r.get('id')} turn {r.get('turn')} ===\n{r['text']}" for r in answered
         )
     meta = "; ".join(f"[{name}] " + _meta_line(r) for r in rows)
-    if name == "agent_wait":
+    if name == "agent_wait" and (counts := structured.get("counts")):
+        meta += " outcome=mixed" if structured.get("outcome") == "mixed" else ""
+        meta += " " + " ".join(f"{key}={value}" for key, value in counts.items())
+    if name in ("agent_result", "agent_wait"):
         questions = [
             f"{part['name']}: {part['question']}"
             for row in rows

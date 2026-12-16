@@ -48,7 +48,9 @@ class FakeAsb:
             self.configs.append(cfg)
             return {"config": cfg}
         if name == "UpdateConfigDraft":
-            return {"config": {"id": request["environment_config_id"], "draft": {"revision": "3", "id": "d"}}}
+            cfg = next(c for c in self.configs if c["id"] == request["environment_config_id"])
+            cfg["draft"] = {"revision": "3", "id": "d"}
+            return {"config": dict(cfg)}
         if name == "ApproveConfigDraft":
             return {"config": {"id": request["environment_config_id"], "status": "building"}}
         if name == "BeginConfigDraftApproval":
@@ -274,7 +276,7 @@ def test_approval_falls_back_to_the_operation_flow():
     asb = FakeAsb([ready_config()])
     asb.fail["ApproveConfigDraft"] = AsbRpcError("unimplemented")
     svc = cwe.ConfigService(asb, sleep=lambda s: None)
-    svc.approve("asenvcfg_mine", {"draft": {"revision": 4}})
+    svc.approve("asenvcfg_mine", {"id": "asenvcfg_mine", "draft": {"revision": 4}})
     assert asb.names()[-3:] == ["BeginConfigDraftApproval", "ReadEnvironmentOperation", "CompleteConfigDraftApproval"]
     assert dict(asb.calls)["CompleteConfigDraftApproval"]["operation_id"] == "op1"
 
@@ -452,15 +454,21 @@ class FakeEnvAsb:
             self.polls -= 1
             if self.polls > 0:
                 return {"exit_code": 0, "stdout": "RC=\n", "stderr": ""}
-            facts = {"setup": {"as_root": False, "steps_failed": []}, "tailbridge": {"backend": "NeedsLogin"}}
-            return {"exit_code": 0, "stdout": f"RC={self.rc}\nFACTS\n{json.dumps(facts)}\n", "stderr": ""}
+            run, digest = self.commands[0][-2:]
+            setup = {"as_root": False, "steps_failed": [], "steps_ok": cwe.REQUIRED_STEPS.split()}
+            facts = {"setup": setup, "tailbridge": {"backend": "NeedsLogin"}}
+            return {
+                "exit_code": 0,
+                "stdout": f"RC={self.rc}\nRUN={run} {digest}\nFACTS\n{json.dumps(facts)}\n",
+                "stderr": "",
+            }
         raise AssertionError(name)
 
 
 def test_bootstrap_runs_the_environments_own_script_and_returns_its_facts():
     asb = FakeEnvAsb("#!/bin/sh\necho hi\n")
     res = cwe.bootstrap(asb, "env1", sleep=lambda s: None)
-    assert asb.written["/tmp/dot-bridge-cw-install.sh"] == b"#!/bin/sh\necho hi\n"
+    assert asb.written[f"/tmp/dot-bridge-cw-{asb.commands[0][-2]}.sh"] == b"#!/bin/sh\necho hi\n"
     start = asb.commands[0]
     assert start[-1] == hashlib.sha256(b"#!/bin/sh\necho hi\n").hexdigest()
     assert res["state"] == "ran" and res["exit_code"] == 0 and res["tailbridge"]["backend"] == "NeedsLogin"

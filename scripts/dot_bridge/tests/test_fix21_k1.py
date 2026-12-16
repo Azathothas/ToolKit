@@ -125,7 +125,9 @@ def test_busy_loss_with_dropped_send(dispatcher, monkeypatch):
     assert ready[0]["recovered"] and ready[0]["text"] == "PEAR"
     assert ready[1]["follow_up"] == "dropped"
     assert call(d, "result", name="team")["text"] == "PEAR"
-    assert call(d, "send", **SEND)["follow_up"] == "dropped"
+    assert ready[1]["request_key_reusable"]
+    assert call(d, "send", **SEND)["turn"] == 3
+    assert wait_ready(d, ["team"])[0]["status"] == "completed"
 
 
 def test_lost_reply_rechecks_pinned_identity(dispatcher, monkeypatch):
@@ -506,13 +508,16 @@ def test_targeted_turn_does_not_invent_peer_completion(dispatcher):
     call(d, "send", name="right", message="another")
     wait_ready(d, ["right"])
     page = call(d, "result", name="team", turn=2)
-    assert roster(page) == [("left", "no_success"), ("right", "completed")]
+    assert roster(page) == [("left", "not_in_this_turn"), ("right", "completed")]
+    assert page["assignments"][0]["turn"] == 1
     assert "completion_id" not in page["assignments"][0]
     assert "assignments" not in call(d, "result", name="right", turn=2)
     current = call(d, "result", name="team")
     assert roster(current) == [("left", "completed"), ("right", "completed")]
     assert current["assignments"][0]["turn"] == 1
-    assert "completion_id" not in current["assignments"][0]
+    left = call(d, "result", name="left", turn=1)
+    assert current["assignments"][0]["completion_id"] == left["completion_id"]
+    assert current["member_turns"] == {"left": 1, "right": 2}
 
 
 def test_followup_cannot_hide_split(dispatcher, monkeypatch):

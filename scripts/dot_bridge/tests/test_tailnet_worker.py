@@ -422,10 +422,11 @@ def test_reaper_deletes_only_old_offline_unheld_devices(rig):
         }
     )
     preview = rig.workers.reap(dry_run=True)
-    assert preview == {"tagged": 4, "held": 1, "recent_or_online": 2, "deleted": 1, "failed": 0, "dry_run": True}
+    assert preview["tagged"] == 4 and preview["held"] == 1 and preview["recent_or_online"] == 2
+    assert preview["unknown"] == 1 and preview["deleted"] == preview["failed"] == 0 and preview["dry_run"]
     assert "nOLD" in rig.api.devices
     res = rig.workers.reap()
-    assert res["deleted"] == 1 and "nOLD" not in rig.api.devices and NODE_ID in rig.api.devices
+    assert res["deleted"] == 0 and "nOLD" in rig.api.devices and NODE_ID in rig.api.devices
     assert {"nONLINE", "nNEW", "nOTHER"} <= set(rig.api.devices)
     assert "nOLD" not in json.dumps(res)
 

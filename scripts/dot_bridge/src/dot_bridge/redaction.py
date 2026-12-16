@@ -180,6 +180,12 @@ def protect_tool(spec, bundle):
             else:
                 data = {**data, **fields}
         parent = "workers" if spec.name.startswith("dot_delegate") else ""
-        return redact_output(data, include_personal=personal, parent=parent)
+        result = redact_output(data, include_personal=personal, parent=parent)
+        # Echo only the caller's own selector. Server-supplied profile fields stay private.
+        if spec.name == "dot_threads" and args.get("profile") and isinstance(result, dict):
+            step = result.get("next_call")
+            if isinstance(step, dict) and step.get("tool") == "dot_threads" and isinstance(step.get("arguments"), dict):
+                step["arguments"]["profile"] = args["profile"]
+        return result
 
     return replace(spec, properties=properties, handler=call)

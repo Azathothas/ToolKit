@@ -99,7 +99,7 @@ def test_live_model_maxima_beat_cache_and_follow_each_assignment(tmp_path):
         assert cap["limits"]["context_window"]["max"] == 1200000
         assert cap["models"][1]["max_context_window"] == 128000
         invalid = tool(d, "spawn", name="too-big", model="small", prompt="x", context_window=129000)
-        assert invalid["isError"] and invalid["structuredContent"]["code"] == "validation_error"
+        assert invalid["isError"] and invalid["structuredContent"]["code"] == "context_window_too_large"
         bundle.backend.get_wham_models.assert_called_once()
     finally:
         d.close()
@@ -116,6 +116,18 @@ def test_a_smaller_catalog_on_another_profile_does_not_block_the_fallback(tmp_pa
         assert asb.forks[0]["config"]["model_context_window"] == 872000
     finally:
         d.close()
+
+
+def test_a_larger_catalog_on_another_profile_does_not_raise_the_fallback(tmp_path, monkeypatch):
+    from dot_bridge.dots_workers import validate_dots
+    from dot_bridge.errors import ValidationError
+
+    monkeypatch.setattr(asb_mod, "_catalog_max_window", 1_600_000)
+    with pytest.raises(ValidationError, match="56000 to 872000") as exc:
+        validate_dots({"context_window": 872001}, home=tmp_path, catalog=lambda: [])
+    assert exc.value.code == "context_window_too_large"
+    assert validate_dots({"context_window": 872000}, home=tmp_path, catalog=lambda: [])[2] == 872000
+    assert validate_dots({"context_window": 1_600_000})[2] == 1_600_000
 
 
 def test_explicit_large_window_on_cold_start_and_standard_opt_out(tmp_path):

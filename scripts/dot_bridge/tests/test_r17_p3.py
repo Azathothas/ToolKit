@@ -177,7 +177,10 @@ def test_a04_a05_followup_exit(tmp_path, monkeypatch, terminal):
     fleet.supervise(folder)
     result = fleet.load(folder)
     assert len(calls) == 1
-    assert result["status"] == (terminal or "check_delivery")
+    if terminal == "completed":
+        assert result["terminal"] == "completed" and result["status"] == "report_failed"
+    else:
+        assert result["status"] == (terminal or "check_delivery")
     if terminal:
         assert result["teardown_error"] == "nonzero exit"
     else:
@@ -206,7 +209,10 @@ def test_a04_launch_failure_retries_brief(tmp_path, monkeypatch):
             "-c",
             """import sys
 assert sys.stdin.buffer.read().startswith(b"go")
+from pathlib import Path
+Path(sys.argv[1]).write_text("fresh")
 print('{"type":"turn.completed"}')""",
+            row["pending_report"],
         ]
 
     monkeypatch.setattr(fleet, "command", command)
@@ -543,7 +549,8 @@ def test_a05_terminal_precedes_watchdog(tmp_path, monkeypatch):
     )
     fleet.supervise(folder)
     result = fleet.load(folder)
-    assert result["status"] == "completed" and result["attempt"] == 1 and result["teardown_error"] == "stalled"
+    assert result["status"] == "report_failed" and result["terminal"] == "completed"
+    assert result["attempt"] == 1 and result["teardown_error"] == "stalled"
 
 
 def test_a06_image_only_list_items(tmp_path, dots):

@@ -98,10 +98,24 @@ def tool(d, _tool, **args):
     return d.handle_message(msg)["result"]
 
 
+def finish_batch(d, name, turn=1):
+    # A member can be delivered before the aggregate is committed.
+    with d.team.lock:
+        job = d.team.jobs.get((name, turn))
+    if job:
+        job[1].join(15)
+        assert not job[1].is_alive()
+
+
 def wait_ready(d, names, n=1, **kw):
     got = []
     for _ in range(40):
-        got += tool(d, "wait", names=names, timeout=1, **kw)["structuredContent"]["ready"]
+        page = tool(d, "wait", names=names, timeout=1, **kw)["structuredContent"]
+        # A timed registry poll can report contention without consuming the inbox.
+        if page.get("error_code") == "busy":
+            continue
+        assert "ready" in page, page
+        got += page["ready"]
         if len(got) >= n:
             return got
     raise AssertionError(f"no answers for {names}")
@@ -270,9 +284,12 @@ def test_capabilities_reports_backends_models_limits_and_slot_without_network(tm
     lim = cap["limits"]
     assert lim["running_workers"] == spec_mod.MAX_RUNNING_WORKERS and lim["wait_cap_s"] == 2
     assert lim["page_chars"] == 3000 and lim["files"]["count"] == spec_mod.MAX_INPUT_FILES
-    assert cap["managed_slot"] == {"free": True}
     assert cap["server_version"].endswith("+" + agents_mod.spec_hash())
-    tool(d, "capabilities", refresh=True)
+    assert tool(d, "capabilities", refresh=True)["structuredContent"]["managed_slot"] == {
+        "scope": "account_fork",
+        "drafts": "one per owned configuration",
+        "free": True,
+    }
     dots.quota.preflight.assert_called_with(use_cache=False)
     d.close()
 
@@ -283,8 +300,14 @@ def test_capabilities_shows_a_taken_managed_slot_with_retry_after(tmp_path, dots
     monkeypatch.setattr(
         pool, "managed_slot_busy", lambda: {"holder": "abc", "reason": "container_stopping", "retry_after_s": 77}
     )
-    slot = tool(d, "capabilities")["structuredContent"]["managed_slot"]
-    assert slot == {"free": False, "error_code": "cloud_env_busy", "retry_after_s": 77}
+    slot = tool(d, "capabilities", refresh=True)["structuredContent"]["managed_slot"]
+    assert slot == {
+        "scope": "account_fork",
+        "drafts": "one per owned configuration",
+        "free": False,
+        "error_code": "cloud_env_busy",
+        "retry_after_s": 77,
+    }
     d.close()
 
 

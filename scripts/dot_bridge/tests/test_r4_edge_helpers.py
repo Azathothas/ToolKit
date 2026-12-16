@@ -127,6 +127,7 @@ def test_mcp_cycle_requires_proof(tmp_path, monkeypatch, case):
             assert args["verbose"] and args["turn"] == 1
             name = args["name"]
             marker = name.removeprefix("acceptance-")
+            marker = f"=== FILE: probe.txt ===\n{marker}\n=== END FILE ==="
             route = "dot_coordinator" if case == "fallback" else "dot_worker"
             row = worker_result(name, "alpha", "high", route=route, marker=marker)
             worker = row["settings"]["confirmed"][name]

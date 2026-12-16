@@ -618,36 +618,42 @@ ID_ARGUMENTS = (
     "id",
 )
 # gRPC and Connect status names an AsbRpcError can carry instead of an HTTP status.
+GRPC_NAMES = (
+    "OK",
+    "CANCELLED",
+    "UNKNOWN",
+    "INVALID_ARGUMENT",
+    "DEADLINE_EXCEEDED",
+    "NOT_FOUND",
+    "ALREADY_EXISTS",
+    "PERMISSION_DENIED",
+    "RESOURCE_EXHAUSTED",
+    "FAILED_PRECONDITION",
+    "ABORTED",
+    "OUT_OF_RANGE",
+    "UNIMPLEMENTED",
+    "INTERNAL",
+    "UNAVAILABLE",
+    "DATA_LOSS",
+    "UNAUTHENTICATED",
+)
 _RPC_STATUS = {
-    "3": 400,
     "INVALID_ARGUMENT": 400,
-    "4": 504,
     "DEADLINE_EXCEEDED": 504,
-    "5": 404,
     "NOT_FOUND": 404,
-    "6": 409,
     "ALREADY_EXISTS": 409,
-    "7": 403,
     "PERMISSION_DENIED": 403,
-    "8": 429,
     "RESOURCE_EXHAUSTED": 429,
-    "9": 409,
     "FAILED_PRECONDITION": 409,
-    "10": 409,
     "ABORTED": 409,
-    "11": 400,
     "OUT_OF_RANGE": 400,
-    "12": 501,
     "UNIMPLEMENTED": 501,
-    "13": 500,
     "INTERNAL": 500,
-    "14": 503,
     "UNAVAILABLE": 503,
-    "15": 500,
     "DATA_LOSS": 500,
-    "16": 401,
     "UNAUTHENTICATED": 401,
 }
+_RPC_STATUS.update({str(n): _RPC_STATUS[name] for n, name in enumerate(GRPC_NAMES) if name in _RPC_STATUS})
 
 _CLIENT_GUIDANCE = {
     401: "The backend rejected the sign-in. Run `dot_bridge doctor`.",
@@ -743,6 +749,8 @@ def classify_upstream(exc: BridgeError, arguments: dict[str, Any] | None = None)
     else:
         code = {401: "auth_error", 403: "forbidden"}.get(status, code)
         message = _CLIENT_GUIDANCE.get(status, "The backend refused this request. Check the arguments with tools/list.")
+    if exc.details.get("instructions") in ("not_delivered", "unconfirmed"):
+        details["instructions"] = exc.details["instructions"]
     error = UpstreamClientError(message, code=code, status_code=status, details=details)
     error.transport_status_code = exc.status_code
     return error

@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import secrets
 import socket
 import sys
 import time
@@ -22,6 +23,7 @@ from filelock import FileLock, Timeout
 
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, CloudEnvBusyError
+from .fileio import retry_sharing_violation
 
 LOCK_FILE = "managed-container.json"
 COOLDOWN_FILE = "cloud-cooldown.json"
@@ -140,7 +142,16 @@ class ContainerLock:
             return None
         return rec
 
-    def acquire(self, *, client: str, session: str, worker: str, timeout: float = 10) -> dict[str, Any]:
+    def owns(self, worker):
+        rec = self.holder()
+        return bool(
+            rec
+            and any(entry.get("session") == worker == entry.get("worker") for entry in (rec, *rec.get("retiring", [])))
+        )
+
+    def acquire(
+        self, *, client: str, session: str, worker: str, timeout: float = 10, retiring=None, generation=None
+    ) -> dict[str, Any]:
         """Take the slot for `worker` or refuse at once with cloud_env_busy (holder, retry_after_s). The
         same session and worker re-acquire idempotently."""
         try:
@@ -148,7 +159,9 @@ class ContainerLock:
                 _ensure_private_dir(self.dir)
             with self.mutex.acquire(timeout=timeout):
                 rec = self._read(self.path)
-                if rec is not None:
+                if retiring is not None and (not self.durable or rec != retiring):
+                    raise CloudEnvBusyError("Draft reservation changed. Run dot_bridge env gc.", retry_after=5)
+                if rec is not None and retiring is None:
                     stale = self._stale(rec)
                     same = rec.get("session") == session and rec.get("worker") == worker
                     if not stale and (not same or self.durable or rec.get("state") == "stopping"):
@@ -167,9 +180,15 @@ class ContainerLock:
                     "state": "held",
                     "since": self.clock(),
                 }
+                if generation:
+                    new.update(generation_id=generation, slot_id=secrets.token_hex(16))
                 if self.durable:
                     new.pop("host_hash")
                     new.pop("pid")
+                if retiring:
+                    # A new server admission never erases a predecessor's outstanding deletion receipt.
+                    previous = dict(retiring)
+                    new["retiring"] = [*previous.pop("retiring", []), previous]
                 self._write(self.path, new)
                 return new
         except Timeout as exc:
@@ -181,7 +200,11 @@ class ContainerLock:
         held = max(0, int(self.clock() - float(rec.get("since") or self.clock())))
         stopping = rec.get("state") == "stopping"
         retry = HELD_RETRY_S
-        what = "is stopping (stop not yet verified)" if stopping else f"has held it for {held} s"
+        what = f"has held it for {held} s"
+        if stopping:
+            return CloudEnvBusyError(
+                "The managed fork stop remains unverified. Run dot_bridge env gc.", retry_after=retry
+            )
         if self.durable:
             return CloudEnvBusyError("Compute reservation in use.", retry_after=retry)
         err = CloudEnvBusyError(
@@ -198,28 +221,73 @@ class ContainerLock:
             return False
         with self.mutex:
             rec = self._read(self.path)
-            if rec and rec.get("session") == session and rec.get("worker") == worker:
+            if rec and any(
+                entry.get("session") == session and entry.get("worker") == worker
+                for entry in (rec, *rec.get("retiring", []))
+            ):
                 return False
-            return self._cooldown().get("last_release") == [session, worker]
+            receipt = self._cooldown()
+            return receipt.get("last_release") == [session, worker] or (
+                session == worker and worker in receipt.get("unsettled", [])
+            )
 
-    def release(self, *, session: str, worker: str, stopped: bool, provisioned: bool = True) -> str:
+    def settled(self, worker):
+        """A successor can release before an interrupted lease removal is retried."""
+        if not self.durable or not self.dir.name.startswith("draft-"):
+            return
+        with self.mutex:
+            receipt = self._cooldown()
+            pending = receipt.get("unsettled", [])
+            if worker in pending:
+                pending.remove(worker)
+                self._write(self.cooldown_path, receipt)
+
+    def release(
+        self, *, session: str, worker: str, stopped: bool, provisioned: bool = True, slot_id=None, generation=None
+    ) -> str:
         """Release this worker's lock: deleted when the container is confirmed stopped, else marked
         `stopping` until verified cleanup.
         Returns released, stopping or not_held."""
         try:
             with self.mutex:
                 rec = self._read(self.path)
-                if rec is None or rec.get("session") != session or rec.get("worker") != worker:
+                if rec is None:
                     return "not_held"
+                if rec.get("slot_id") != slot_id or rec.get("generation_id") != generation:
+                    return "not_held"
+                others = rec.pop("retiring", [])
+                if rec.get("session") != session or rec.get("worker") != worker:
+                    if not self.durable or not stopped:
+                        return "not_held"
+                    remaining = [
+                        item for item in others if item.get("session") != session or item.get("worker") != worker
+                    ]
+                    if len(remaining) != len(others) - 1:
+                        return "not_held"
+                    others = [*remaining, rec]
                 if self.durable and (stopped or not provisioned):
                     receipt = self._cooldown()
                     receipt["last_release"] = [session, worker]
+                    if provisioned and self.dir.name.startswith("draft-") and session == worker:
+                        pending = receipt.setdefault("unsettled", [])
+                        if worker not in pending:
+                            pending.append(worker)
                     self._write(self.cooldown_path, receipt)
                 elif provisioned and rec.get("state") != "stopping":
                     self.note_close()
                 if stopped or not provisioned:
-                    self.path.unlink()
+                    if others:
+                        current = others.pop()
+                        if others:
+                            current["retiring"] = others
+                        self._write(self.path, current)
+                    else:
+                        # A concurrent holder() poll can briefly block deletion on Windows.
+                        # Keep the mutex through retries so a successor cannot take this slot.
+                        retry_sharing_violation(lambda: self.path.unlink())
                     return "released"
+                if others:
+                    rec["retiring"] = others
                 if rec.get("state") == "stopping":
                     return "stopping"
                 rec.update(state="stopping", since=self.clock())

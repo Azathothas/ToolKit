@@ -36,6 +36,15 @@ ROW = {
 HIDDEN = dict(ROW, slug="m-hidden", visibility="hide")
 
 
+@pytest.fixture(autouse=True)
+def isolated_desktop_port(monkeypatch):
+    # These synthetic profiles use a fixed URL. The host can have a real gateway there.
+    from dot_bridge import gateway
+
+    check = gateway._port_free
+    monkeypatch.setattr(gateway, "_port_free", lambda port: port == 18426 or check(port))
+
+
 def _home(tmp_path: Path, rows: list[dict[str, Any]] | None = None, config: str = "") -> Path:
     home = tmp_path / "home"
     home.mkdir(parents=True)

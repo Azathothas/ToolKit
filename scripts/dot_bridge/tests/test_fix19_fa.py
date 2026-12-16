@@ -51,11 +51,11 @@ def test_partial_capture(tmp_path, managed, monkeypatch, paths):
             outputs=paths,
         )
         page = wait_ready(d, ["one"])[0]
-        assert page["status"] == "completed" and page["text"]
+        assert page["status"] == "outputs_incomplete" and page["text"]
         assert page["missing_outputs"] == ["missing"]
         assert [a["path"] for a in page["artifacts"]] == ["good"]
         assert not managed.asb.stopped
-        assert not tool(d, "result", name="one", export_artifacts=True, dest="out")["isError"]
+        assert not tool(d, "result", name="one", export_artifacts=True, allow_partial=True, dest="out")["isError"]
         assert (tmp_path / "out/good").read_bytes() == b"x"
     finally:
         d.close()

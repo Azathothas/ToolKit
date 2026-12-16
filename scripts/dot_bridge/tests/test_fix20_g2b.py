@@ -88,6 +88,7 @@ def test_capability_hints(dispatcher, tmp_path):
     cap = call(d, "capabilities")
     assert cap["models"][0]["catalog_effort_hint"] == "low"
     assert "catalog_default_effort" not in json.dumps(cap)
+    cap = call(d, "capabilities", refresh=True)
     examples = " ".join(cap["return_formats"]["base64"])
     assert "=== FILE:" in examples and "(base64)" in examples
     assert '```base64 filename="' in examples and "path=" in examples and "file=" in examples

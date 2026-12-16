@@ -160,7 +160,13 @@ def test_background_checks_once_per_account_and_retries_failure(tmp_path, monkey
         calls.append(offline)
         if len(calls) == 1:
             raise ValidationError("unavailable")
+        return {}, {"verify": {"ok": True}}
 
+    def selected(*args, **kw):
+        return cloud_worker_env.Resolution("asenvcfg_mine", "/workspace", "default:named")
+
+    monkeypatch.setattr(cloud_worker_env, "resolve", selected)
+    monkeypatch.setattr(cloud_worker_env, "resolve_offline", selected)
     monkeypatch.setattr(cloud_worker_env, "ensure_config", ensure)
     write_auth_json(tmp_path)
     assert setup_profile(tmp_path)["notices"]

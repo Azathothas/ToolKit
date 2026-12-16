@@ -746,7 +746,19 @@ class DotsBackendClient:
 
             if resp.status_code >= 400:
                 if room_call:
-                    raise room_error_from_response(resp.status_code, _json_or_none(resp))
+                    error = room_error_from_response(resp.status_code, _json_or_none(resp))
+                    if (
+                        error.code == "room_not_found"
+                        and error.details.get("server_code") in (None, "not_found", "message_not_found", "unknown_id")
+                        and re.match(r"^/messaging/rooms/[^/]+/messages/[^/]+(?:/|$)", path)
+                    ):
+                        raise UpstreamClientError(
+                            "The room or message is unavailable. Call dot_read to check message_id and room access.",
+                            code="unknown_id",
+                            status_code=404,
+                            details={"arguments": ["message_id"]},
+                        )
+                    raise error
                 detail = server_detail(_json_or_none(resp)) if resp.status_code in (400, 409, 422) else None
                 raise BackendError(
                     f"{method} {shown} returned HTTP {resp.status_code}.",
@@ -844,7 +856,10 @@ class DotsBackendClient:
                 matches = dots[:1]
 
         if not matches:
-            known = ", ".join(repr(d.get("display_name")) for d in dots) or "none"
+            known = (
+                ", ".join(repr(dot_display_label(d)) + (" (primary)" if d.get("is_primary") else "") for d in dots)
+                or "none"
+            )
             # Refused locally from the Dot list (unknown_id, not retryable), never a generic backend error.
             raise UpstreamClientError(
                 f"No Dot matching dot={name_or_id!r}. Known Dots: {known}. Check dot_list.",
@@ -875,7 +890,7 @@ class DotsBackendClient:
                 room_id = room_info.get("id") or room_info.get("messaging_room_id")
 
         if not room_id or not isinstance(room_id, str):
-            raise BackendError(f"Dot {dot.get('display_name')!r} has no messaging room.")
+            raise BackendError(f"Dot {dot_display_label(dot)!r} has no messaging room.")
         self._cache.set(cache_key, room_id)
         return dot, room_id
 
@@ -1164,7 +1179,7 @@ class DotsBackendClient:
             f"/messaging/rooms/{urllib.parse.quote(room_id, safe='')}/read",
             json_body={"last_read_at": ts},
         )
-        return {"dot": dot.get("display_name"), "room_id": room_id, "last_read_at": ts, "result": res}
+        return {"dot": dot_display_label(dot), "room_id": room_id, "last_read_at": ts, "result": res}
 
     def add_reaction(
         self,
@@ -1191,7 +1206,7 @@ class DotsBackendClient:
             json_body=body,
         )
         return {
-            "dot": dot.get("display_name"),
+            "dot": dot_display_label(dot),
             "room_id": room_id,
             "message_id": message_id,
             "reaction": reaction,
@@ -1223,7 +1238,7 @@ class DotsBackendClient:
             json_body=body,
         )
         return {
-            "dot": dot.get("display_name"),
+            "dot": dot_display_label(dot),
             "room_id": room_id,
             "message_id": message_id,
             "reaction": reaction,
@@ -1296,7 +1311,7 @@ class DotsBackendClient:
         if not isinstance(file_id, str) or not file_id.strip():
             raise BackendError("Room upload did not return a file ID.")
         return {
-            "dot": dot.get("display_name"),
+            "dot": dot_display_label(dot),
             "room_id": room_id,
             "upload_id": upload_id,
             "file_id": file_id,
@@ -1457,7 +1472,7 @@ class DotsBackendClient:
                                     out_f.write(chunk)
                         atomic_replace(tmp_path, dest)
                         return {
-                            "dot": dot.get("display_name"),
+                            "dot": dot_display_label(dot),
                             "room_id": room_id,
                             "file_id": file_id,
                             "path": str(dest),
@@ -1490,7 +1505,7 @@ class DotsBackendClient:
             f"/messaging/rooms/{room_q}/messages/{msg_q}/elicitation",
             params={"inspect": "true" if inspect else "false"},
         )
-        return {"dot": dot.get("display_name"), "room_id": room_id, "message_id": message_id, "elicitation": res}
+        return {"dot": dot_display_label(dot), "room_id": room_id, "message_id": message_id, "elicitation": res}
 
     def respond_elicitation(
         self,
@@ -1511,7 +1526,7 @@ class DotsBackendClient:
             f"/messaging/rooms/{room_q}/messages/{msg_q}/elicitation/response",
             json_body=response,
         )
-        return {"dot": dot.get("display_name"), "room_id": room_id, "message_id": message_id, "result": res}
+        return {"dot": dot_display_label(dot), "room_id": room_id, "message_id": message_id, "result": res}
 
     # --- Orchestration, Threads, Computers, Runtime, Automations, Activity, Plugins, Usage ---
 
@@ -1525,16 +1540,46 @@ class DotsBackendClient:
     ) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
-        res = self.request_json(
-            "GET",
-            BACKEND_PATHS["dot_threads"].format(dot=dot_id),
-            params={
-                "limit": max(1, min(limit, 100)),
-                "cursor": cursor,
-                "include_hidden": "true" if include_hidden else "false",
-            },
-        )
-        return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
+        seen = set()
+        # Upstream may return empty pages with a continuation, even with no local filtering.
+        for _ in range(8):
+            seen.add(cursor)
+            res = self.request_json(
+                "GET",
+                BACKEND_PATHS["dot_threads"].format(dot=dot_id),
+                params={
+                    "limit": max(1, min(limit, 100)),
+                    "cursor": cursor,
+                    "include_hidden": "true" if include_hidden else "false",
+                },
+            )
+            if not isinstance(res, dict) or not isinstance(res.get("items"), list):
+                raise BridgeError("Missing thread list. Call dot_threads again.", code="invalid_response")
+            cursor = res.get("cursor")
+            more = res.get("has_more")
+            if ("has_more" in res and (not isinstance(more, bool) or more != bool(cursor))) or (
+                cursor is not None and (not isinstance(cursor, str) or not cursor.strip() or cursor in seen)
+            ):
+                raise BridgeError("Invalid thread cursor. Call dot_threads without a cursor.", code="invalid_response")
+            if res["items"] or not cursor:
+                break
+        else:
+            res.update(
+                status="partial",
+                suggested_action="Empty pages still have a cursor. Call dot_threads with this cursor.",
+                next_call={
+                    "tool": "dot_threads",
+                    "arguments": {
+                        "cursor": cursor,
+                        "limit": limit,
+                        "include_hidden": include_hidden,
+                        **({"dot": dot_name} if dot_name else {}),
+                    },
+                },
+            )
+        if len(seen) > 1:
+            res["empty_pages_skipped"] = len(seen) - 1
+        return {**res, "dot": dot_display_label(dot), "dot_id": dot.get("id")}
 
     def get_dot_by_thread(self, thread_id: str) -> dict[str, Any]:
         if not thread_id.strip():
@@ -1566,7 +1611,7 @@ class DotsBackendClient:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         res = self._computer_inventory(dot_id, include_cloud, include_shareable_computers)
-        return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
+        return {**res, "dot": dot_display_label(dot), "dot_id": dot.get("id")}
 
     def _computer_inventory(
         self, dot_id: str, include_cloud: bool, include_shareable_computers: bool
@@ -1630,13 +1675,13 @@ class DotsBackendClient:
             params=params,
             json_body=body or {},
         )
-        return {"dot": dot.get("display_name"), "environment_id": environment_id, "action": action, "result": res}
+        return {"dot": dot_display_label(dot), "environment_id": environment_id, "action": action, "result": res}
 
     def environment_status(self, *, dot_name: str | None = None) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         res = self.request_json("GET", BACKEND_PATHS["dot_environment_status"].format(dot=dot_id))
-        return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
+        return {**res, "dot": dot_display_label(dot), "dot_id": dot.get("id")}
 
     def environment_action(
         self,
@@ -1653,7 +1698,7 @@ class DotsBackendClient:
         res = self.request_json(
             "POST", BACKEND_PATHS["dot_environment_action"].format(dot=dot_id, action=action), json_body=body or {}
         )
-        return {"dot": dot.get("display_name"), "action": action, "result": res}
+        return {"dot": dot_display_label(dot), "action": action, "result": res}
 
     def runtime_action(
         self,
@@ -1670,7 +1715,7 @@ class DotsBackendClient:
         res = self.request_json(
             "POST", BACKEND_PATHS["dot_runtime_action"].format(dot=dot_id, action=action), json_body=body or {}
         )
-        return {"dot": dot.get("display_name"), "action": action, "result": res}
+        return {"dot": dot_display_label(dot), "action": action, "result": res}
 
     def list_automations(
         self,
@@ -1686,7 +1731,7 @@ class DotsBackendClient:
             BACKEND_PATHS["dot_automations"].format(dot=dot_id),
             params={"limit": max(1, min(limit, 100)), "cursor": cursor},
         )
-        return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
+        return {**res, "dot": dot_display_label(dot), "dot_id": dot.get("id")}
 
     def automation_action(
         self,
@@ -1705,13 +1750,13 @@ class DotsBackendClient:
         res = self.request_json(
             "POST", BACKEND_PATHS["dot_automation_action"].format(dot=dot_id, action=action), json_body=payload
         )
-        return {"dot": dot.get("display_name"), "action": action, "result": res}
+        return {"dot": dot_display_label(dot), "action": action, "result": res}
 
     def list_activity_topics(self, *, dot_name: str | None = None) -> dict[str, Any]:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         res = self.request_json("GET", BACKEND_PATHS["dot_activity_topics"].format(dot=dot_id))
-        return {"dot": dot.get("display_name"), "dot_id": dot.get("id"), **res}
+        return {**res, "dot": dot_display_label(dot), "dot_id": dot.get("id")}
 
     def list_activity_items(self, topic_id: str, *, dot_name: str | None = None) -> dict[str, Any]:
         if not topic_id.strip():
@@ -1720,7 +1765,7 @@ class DotsBackendClient:
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         topic_q = urllib.parse.quote(topic_id, safe="")
         res = self.request_json("GET", BACKEND_PATHS["dot_activity_items"].format(dot=dot_id, topic=topic_q))
-        return {"dot": dot.get("display_name"), "topic_id": topic_id, **res}
+        return {**res, "dot": dot_display_label(dot), "topic_id": topic_id}
 
     def list_plugins(self, *, dot_name: str | None = None, limit: int = 100) -> dict[str, Any]:
         """Plugins installed for the account, which every Dot of the account uses. The plugin service is

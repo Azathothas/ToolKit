@@ -56,7 +56,12 @@ def test_receipt_fields(dispatcher, guides):
     pair = [{"name": name, "prompt": "Review"} for name in ("edge", "copy")]
     tool(server, "spawn", name="pair", assignments=pair)
     wait_ready(server, ["pair"], all=True)
-    page = tool(server, "result", name="pair", verbose=True)["structuredContent"]
+    # On a busy host the first member can be ready before the second one.
+    for _ in range(40):
+        page = tool(server, "result", name="pair", verbose=True)["structuredContent"]
+        if page["status"] != "running":
+            break
+        tool(server, "wait", names=["pair"], timeout=1, all=True)
     assert page["confirmed"]
     for member in page["assignments"]:
         assert member["confirmed"] and page["settings"]["confirmed"][member["name"]]
@@ -126,7 +131,9 @@ def test_mixed_wait_outcomes():
 
 def test_window_table(dispatcher, guides):
     cap = tool(dispatcher[0], "capabilities")["structuredContent"]
-    for text in (*guides, cap["defaults"]["context_window"]):
+    policy = cap["defaults"]["context_window"]
+    assert [policy[key] for key in ("omit", "default", "integer")] == ["max", "standard", "explicit"]
+    for text in guides:
         table = text.replace("`", "").split("| Policy | Requested | Effective |", 1)[1].split("\n\n")[0]
         assert "| max |" in table and "omit" in table
         assert '| standard | "default"' in table
@@ -138,13 +145,13 @@ def test_closed_key(dispatcher, guides):
     tool(server, "spawn", name="task", prompt="Review", request_key="first")
     wait_ready(server, ["task"])
     tool(server, "close", name="task")
-    closed = tool(server, "send", name="task", message="again")["structuredContent"]
+    closed = tool(server, "send", name="task", message="again", request_key="first")["structuredContent"]
     assert closed["code"] == "closed_generation"
     assert "cannot reuse" in closed["error"] and closed["key_expires_at"] in closed["error"]
     retry = tool(server, "spawn", name="task", prompt="Review", request_key="first")["structuredContent"]
-    assert retry["code"] == "request_key_conflict"
+    assert retry["code"] == "request_key_retired"
     assert "closed" in retry["error"] and "cannot reuse" in retry["error"]
-    for text in (*guides, spec.error_text("closed_generation"), spec.error_text("request_key_conflict")):
+    for text in (*guides, spec.error_text("closed_generation"), spec.error_text("request_key_retired")):
         assert "reserves keys" not in text and "reserves old keys" not in text
         assert "cannot reuse" in text and "seven days" in text
 
@@ -168,7 +175,7 @@ def test_timeout_wording(guides):
 
 
 def test_staging_and_delivery(dispatcher, guides):
-    cap = tool(dispatcher[0], "capabilities")["structuredContent"]
+    cap = tool(dispatcher[0], "capabilities", refresh=True)["structuredContent"]
     for text in (*guides, cap["managed_guidance"]):
         assert "exec_ready" in text and "inputs_ready" in text and "staging" in text
     for text in guides:
@@ -179,7 +186,7 @@ def test_staging_and_delivery(dispatcher, guides):
 
 
 def test_run_and_file_success(dispatcher, guides):
-    cap = tool(dispatcher[0], "capabilities")["structuredContent"]
+    cap = tool(dispatcher[0], "capabilities", refresh=True)["structuredContent"]
     assert cap["result_options"]["last_successful"].count("extract_files=true") == 1
     for text in (*guides, cap["result_options"]["last_successful"]):
         assert "last_successful" in text and "does not validate" in text

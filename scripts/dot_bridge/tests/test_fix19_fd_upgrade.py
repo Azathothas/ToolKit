@@ -41,6 +41,8 @@ def home(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(cli, "load_auth_file", lambda path: credentials)
     monkeypatch.setattr(install_mcp, "_account_setup", lambda *a, **kw: "")
+    # This synthetic installation has its own default port. The host may already run a gateway.
+    monkeypatch.setattr("dot_bridge.gateway._port_free", lambda port: port == 18426)
 
     def local_doctor(argv, **kwargs):
         assert argv[3] == "dot_bridge" and "doctor" in argv

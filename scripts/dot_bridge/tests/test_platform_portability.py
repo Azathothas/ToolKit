@@ -399,3 +399,32 @@ def test_msys_pre_parse_prints_nothing(capsys):
         assert msys_paths.convert_argv(argv, parser) == argv
         captured = capsys.readouterr()
         assert captured.out == "" and captured.err == ""
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_slot_release_during_windows_reader(tmp_path, monkeypatch, persistent):
+    from dot_bridge.container_lock import ContainerLock
+
+    lock = ContainerLock(tmp_path)
+    lock.acquire(client="test", session="synthetic", worker="ci")
+    real = Path.unlink
+    calls = []
+
+    def busy(path, *args, **kwargs):
+        if path == lock.path:
+            assert lock.mutex.is_locked
+            calls.append(path)
+            if persistent or len(calls) == 1:
+                raise _sharing_violation()
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", busy)
+    monkeypatch.setattr(fileio, "_transient", lambda exc: getattr(exc, "winerror", None) == 32)
+    monkeypatch.setattr(fileio, "REPLACE_BACKOFF_SECONDS", 0)
+    if persistent:
+        with pytest.raises(PermissionError):
+            lock.release(session="synthetic", worker="ci", stopped=True)
+        assert len(calls) == fileio.REPLACE_ATTEMPTS and lock.holder()["worker"] == "ci"
+    else:
+        assert lock.release(session="synthetic", worker="ci", stopped=True) == "released"
+        assert len(calls) == 2 and lock.holder() is None

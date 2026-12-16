@@ -240,7 +240,7 @@ def test_every_typed_error_code_has_its_own_message():
         ]
     )
     busy = agents_mod.error_message(CloudEnvBusyError("x", retry_after=90), "cloud_env_busy")
-    assert "90 seconds" in busy and "container" in busy
+    assert "90 seconds" in busy and "fork or draft slot" in busy
     unknown = agents_mod.error_message(RuntimeError("secret detail"), "brand_new_code")
     assert "brand_new_code" in unknown and "secret detail" not in unknown and generic not in unknown
 
@@ -272,7 +272,12 @@ def test_async_cloud_env_busy_keeps_its_code_message_and_retry(tmp_path, dots):
     ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
     assert pool.attempts == 3
     assert ready["error_code"] == "cloud_env_busy" and ready["retry_after_s"] == 120
-    assert "cloud container is in use" in ready["error"] and "quota" not in ready["error"]
+    assert "fork or draft slot" in ready["error"]
+    assert (
+        "may be free" in ready["error"]
+        and "dot_bridge env start --draft" in ready["error"]
+        and "quota" not in ready["error"]
+    )
     roster = call(a, "list")["structuredContent"]["agents"][0]
     assert roster["error_code"] == "cloud_env_busy" and roster["retry_after_s"] == 120
     call(a, "close", name="cloud")
@@ -312,7 +317,7 @@ def test_managed_spawn_queues_while_another_is_starting_or_recently_closed(tmp_p
     with a.team.lock:
         a.team._path("first").unlink()
     waiting = call(a, "wait", names=["second"], timeout=0.6)["structuredContent"]["agents"][0]
-    assert waiting["status"] == "queued" and 80 <= waiting["retry_after_s"] <= 181
+    assert waiting["status"] == "queued" and 0 < waiting["retry_after_s"] <= 2
     assert not dots.asb.forks
     # Verified deletion frees the reservation without a shared cooldown floor.
     pool.registry.update("h" * 64, lambda old: {**old, "container": "stopped"})
@@ -898,7 +903,8 @@ def test_a_container_that_never_started_is_cloud_env_busy_not_success(tmp_path, 
     assert (
         ready["status"] == "failed" and ready["error_code"] == "cloud_env_busy" and 30 <= ready["retry_after_s"] <= 600
     )
-    assert "cloud container is in use" in ready["error"]
+    assert "fork or draft slot" in ready["error"]
+    assert "may be free" in ready["error"] and "dot_bridge env start --draft" in ready["error"]
     assert ready["remote_turn_created"] and not ready["retry_safe"]
     assert len(asb.added) == len(asb.forks) == len(asb.archived) == 1
     call(a, "close", name="cloud")

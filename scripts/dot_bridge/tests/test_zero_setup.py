@@ -78,7 +78,8 @@ def test_default_effort_override_and_first_stale_spawn(tmp_path, monkeypatch):
         first = tool(d, "spawn", name="first", prompt="a")["structuredContent"]
         assert first["effort"] == "xhigh" and first["effort_source"] == "server default"
         for action in ("list", "capabilities"):
-            assert tool(d, action)["structuredContent"]["advisory"] == first["advisory"]
+            advisory = tool(d, action)["structuredContent"]["advisory"]
+            assert advisory.replace("`", "") == first["advisory"].replace("`", "")
         second = tool(d, "spawn", name="second", prompt="b", effort="low")["structuredContent"]
         assert "advisory" not in second and second["effort_source"] == "requested"
         assert second["effort"] == "low"
@@ -193,6 +194,7 @@ def test_managed_batch_and_another_server_queue_in_order(tmp_path, managed, monk
         assert "1 queued" in live["phase"] and "1 running" in live["phase"]
         another = tool(second, "spawn", name="c", prompt="c", environment="managed")["structuredContent"]
         assert another["status"] == "queued" and another["queue_position"] == 2
+        assert "may be free" in another["capacity_hint"] and "dot_bridge env start --draft" in another["capacity_hint"]
         gate.set()
         assert second_started.wait(4)
         assert tool(first, "result", name="a")["structuredContent"]["status"] == "completed"

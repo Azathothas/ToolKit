@@ -90,13 +90,25 @@ digest) from the rootless Docker daemon. You are uid 0 inside, `/workspace` is m
 egress proxy settings are passed in.
 
 ```sh
-rootbox apt-get update
-rootbox sh -c 'apt-get install -y -q some-package && some-tool --version'
+rootbox sh -ec 'apt-get update && apt-get install -y jq && jq --version > /workspace/jq-version.txt'
+cat /workspace/jq-version.txt
 rootbox chown -R 1000:1000 /workspace/out      # give files back to agent
 ```
 
 It is not root on this machine. It cannot install system packages here or change this machine's
 files outside `/workspace`. Install what you need inside the box, or use a userland install.
+
+Each call starts fresh. `--keep` retains the stopped container. Later calls create new containers.
+For Playwright, choose an inner image that matches the project's locked version.
+For version 1.55.0, run this from a trusted npm project in `/workspace`.
+
+```sh
+rootbox --image mcr.microsoft.com/playwright:v1.55.0-noble sh -ec 'npm ci && npx playwright test'
+```
+
+Check `docker info --format '{{.Driver}}'` before builds. The `vfs` driver copies whole layers.
+Check `docker system df` and `df -h /workspace` for the disk budget.
+The measured base had no GPU. For CPU PyTorch, use `uv pip install torch --index-url https://download.pytorch.org/whl/cpu` in a virtual environment.
 
 ## Userland installs
 
@@ -112,13 +124,12 @@ Pin versions. Check a downloaded binary's SHA-256 against the publisher's value 
 
 ## Safe cleanup
 
-Remove only what you made or what is a cache:
-
-```sh
-rm -rf ~/.cache/dot-bridge-cloud-worker ~/.cache/pip ~/.cache/uv
-cargo clean                                     # in a Rust project
-docker system prune -f                          # stopped containers and dangling images of rootbox
-```
+Record the full container IDs and scratch paths you create for this task.
+Leave retained containers and shared caches alone.
+Inspect each recorded container with `docker inspect CONTAINER_ID`.
+Check its creation time, labels and stopped state against your records.
+Run `docker rm CONTAINER_ID` only for a verified disposable container.
+Skip any resource whose ownership or retention status you cannot confirm.
 
 Never remove `~/.dtn`, `~/.dtn-tailbridge`, `~/.dtn-k`, `~/.local/state/dot-bridge-cloud-worker`
 or `/workspace/.dot-bridge-setup.json`. Never kill the tailscaled or tailbridge processes.

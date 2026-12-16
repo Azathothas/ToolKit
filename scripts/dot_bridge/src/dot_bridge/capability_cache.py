@@ -23,14 +23,32 @@ def _probe(bundle, pool, home: Path, refresh: bool) -> dict[str, Any]:
         quota = {"error_code": exc.code}
     except Exception:
         quota = None
+    scan = {}
     try:
         sources = len(pool.discover_sources(refresh=refresh))
+        latest = getattr(pool, "last_scan", {})
+        if isinstance(latest, dict):
+            scan = {
+                k: latest[k]
+                for k in ("sources_stale", "stale_since", "stale_reason", "degraded", "degraded_reasons")
+                if k in latest
+            }
+            if scan.get("sources_stale"):
+                scan["parentless_seed"] = scan.get("stale_reason") == "scan_empty" and scan.get("degraded") is False
+            observed = getattr(pool, "_sources_wall", None)
+            if isinstance(observed, (int, float)) and observed > 0:
+                scan["observed_at"] = observed
     except Exception:
         sources = None
     if isinstance(quota, dict) and quota.get("source") == "none":
         # Admission can use optimistic defaults. A diagnostic must report unknown.
         quota = None
-    return {"quota": quota, "fork_sources": sources, "cloud_configs": config_readiness(bundle.asb, home)}
+    return {
+        "quota": quota,
+        "fork_sources": sources,
+        "fork_source_scan": scan,
+        "cloud_configs": config_readiness(bundle.asb, home),
+    }
 
 
 class _Cache:
@@ -39,6 +57,7 @@ class _Cache:
         self.updated = 0.0
         self.data = None
         self.last_cloud = {}
+        self.observed_at = {}
         self.running = False
         self.forced = False
 
@@ -52,6 +71,9 @@ class _Cache:
                 "fork_sources": None,
                 "cloud_configs": {"managed": None, "offline": None, "error_code": "lookup_failed"},
             }
+        from .cloud_worker_env import readiness_history
+
+        saved = readiness_history(bundle.asb, home, data["cloud_configs"])
         with self.lock:
             self.data = data
             self.updated = time.monotonic()
@@ -59,6 +81,7 @@ class _Cache:
                 value = data["cloud_configs"].get(name)
                 if isinstance(value, bool):
                     self.last_cloud[name] = (value, self.updated)
+                    self.observed_at[name] = saved.get(name, {}).get("at", 0)
             self.running = False
             self.lock.notify_all()
 
@@ -87,7 +110,20 @@ class _Cache:
                 name: {"state": "ready" if value else "unavailable", "age_s": round(now - observed, 2)}
                 for name, (value, observed) in self.last_cloud.items()
             }
+            if (
+                self.running
+                or self.data is None
+                or age >= MAX_STALE_S
+                or any(self.data["cloud_configs"].get(name) is None for name in ("managed", "offline"))
+            ):
+                from .cloud_worker_env import readiness_history
+
+                for name, observation in readiness_history(bundle.asb, home).items():
+                    if observation.pop("at") > self.observed_at.get(name, 0):
+                        history[name] = observation
             cache = {"refreshing": self.running, "age_s": None}
+            if history and not refresh:
+                cache["cloud_config_last_known"] = history
             if self.data is None or age >= MAX_STALE_S:
                 return {
                     "quota": None,

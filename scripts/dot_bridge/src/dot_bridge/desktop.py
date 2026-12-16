@@ -261,6 +261,33 @@ def send_report(
     return out, issues, advisories
 
 
+def gateway_policies(home):
+    from . import gateway
+
+    root = home / ".dot_bridge"
+    result = {}
+    for source in ("saved", "active"):
+        try:
+            if source == "active":
+                if not gateway._active(root):
+                    result[source] = "inactive"
+                    continue
+                record = gateway._read_record(root / "managed.json")
+                settings = record["settings"]
+                mode = record["mode"]
+            else:
+                settings = gateway._saved_settings(home)
+                mode = settings.get("mode", gateway.DEFAULT_MODE)
+            if mode == "subagent" or settings.get("allow_codex_credits") is True:
+                result[source] = "codex_enabled"
+            else:
+                gateway.require_dot_settings(settings)
+                result[source] = "dot_only"
+        except (OSError, BridgeError):
+            result[source] = "unknown"
+    return result
+
+
 def doctor_section(
     home: Path, quota: dict[str, Any] | None, *, profile: str | None = None
 ) -> tuple[dict[str, Any], list[str], list[str]]:
@@ -271,10 +298,16 @@ def doctor_section(
         return {"error": str(exc)}, [], []
     state = backend_state(home, config)
     catalog, issues, advisories = catalog_report(home, config, state, profile=profile)
+    from .gateway import provider_listener
+
+    listener = provider_listener(home, state.get("base_url"))
+    if listener:
+        issues.append(listener["error"])
     passthrough = passthrough_status(home, state)
     send, send_issues, send_advice = send_report(state, quota, profile=profile, passthrough=passthrough)
     return (
         {
+            **listener,
             "backend": state,
             "summary": describe(state),
             "catalog": catalog,
@@ -328,9 +361,22 @@ def use_backend(
         config = read_config_strict(home)
         before = backend_state(home, config)
         catalog, issues, advisories = catalog_report(home, config, before, profile=profile)
+        from .gateway import provider_listener
+
+        listener = provider_listener(home, before.get("base_url"))
+        policies = gateway_policies(home)
+        if "unknown" in policies.values():
+            issues.append("Unknown gateway credit policy. Run dot_bridge gateway status.")
+        elif before["backend"] == "dots" and "codex_enabled" in policies.values():
+            issues.append("The gateway allows Codex credits. Check dot_bridge gateway status before using Dot clients.")
+        if listener:
+            issues.append(listener["error"])
         return {
+            **listener,
             "codex_home": str(home),
             "backend": before,
+            "gateway_credit_policy": policies,
+            **({"status": "partial"} if issues else {}),
             "summary": describe(before),
             "usage_passthrough": passthrough_status(home, before),
             "catalog": catalog,
@@ -361,6 +407,7 @@ def use_backend(
         )
         with move as moved:
             result = _switch_backend(home, target, signed_in, max_models, port, dry_run, gateway_fetch)
+            result["gateway_settings_changed"] = moved
             result["changed"] |= moved
             result["restart_required"] |= moved and not dry_run
             if target == "dots" and managed_port is not None and max_models is not None and not dry_run:
@@ -381,8 +428,9 @@ def _switch_backend(
 ) -> dict[str, Any]:
     config = read_config_strict(home)
     before = backend_state(home, config)
+    planned = {}
     if target == "codex":
-        res = switch_default_provider(home, "openai", drop_managed_catalog=True, dry_run=dry_run)
+        res = switch_default_provider(home, "openai", drop_managed_catalog=True, dry_run=dry_run, _plan=planned)
         changes = [res]
     else:
         entry = _provider_entry(config)
@@ -392,8 +440,9 @@ def _switch_backend(
             base_url = str(entry.get("base_url") or f"http://127.0.0.1:{DEFAULT_PORT}/v1")
         all_models = catalog_url_exposes_hidden(entry)
         catalog_url = entry.get("model_catalog_url") if port is None else None
-        from .gateway import advertise_options
+        from .gateway import _saved_settings, advertise_options, require_dot_settings
 
+        require_dot_settings(_saved_settings(home))
         models = gateway_fetch(home, base_url, all_models) if gateway_fetch and not dry_run else None
         source = "gateway" if models else "models_cache"
         if not models and not cached_models(home):
@@ -424,6 +473,7 @@ def _switch_backend(
             supports_websockets=bool(entry.get("supports_websockets")),
             expose_hidden_models=all_models,
             catalog_models=models or None,
+            _plan=planned,
             set_default=True,
             dry_run=dry_run,
         )
@@ -440,7 +490,7 @@ def _switch_backend(
                     home, endpoint.port, advertise_options(home)["max_aliases"], background=False, catalog_pending=True
                 )
         changes = [res]
-    after = before if dry_run else backend_state(home)
+    after = backend_state(home, planned) if dry_run else backend_state(home)
     changed = any(c.get("changed") for c in changes)
     out: dict[str, Any] = {
         "codex_home": str(home),
@@ -453,6 +503,9 @@ def _switch_backend(
         "changes": changes,
         "restart_required": changed and not dry_run,
     }
+    for change in changes:
+        if change.get("status") == "partial":
+            out.update(status="partial", warning=change["warning"])
     if target == "dots" and signed_in:
         out["advisory"] = "Send follows Codex usage. Desktop API passthrough is experimental and disabled by default."
     return out

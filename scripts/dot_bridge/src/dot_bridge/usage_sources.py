@@ -40,8 +40,8 @@ from .pricing import context_tier
 from .registry import process as bridge_env
 
 INDEX_SCHEMA_VERSION = 1
-CODEX_PARSER_VERSION = 3
-CLAUDE_PARSER_VERSION = 1
+CODEX_PARSER_VERSION = 4
+CLAUDE_PARSER_VERSION = 4
 CODEX_INDEX_FILENAME = "usage-index.json"
 CLAUDE_INDEX_FILENAME = "usage-index-claude.json"
 HASH_NAMESPACE = b"dot_bridge.usage.v1\x00"
@@ -69,7 +69,7 @@ class UsageRecord:
     cached_input: int
     cache_write: int
     output: int
-    reasoning: int
+    reasoning: int | None
     total: int
     session_key: str
     turn_key: str
@@ -94,6 +94,7 @@ class ScanStats:
     files_undecodable: int = 0
     bad_lines: int = 0
     duplicates_dropped: int = 0
+    unkeyed: int = 0
     scope: dict[str, Any] = field(default_factory=dict)
     ledger_rows: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -284,7 +285,22 @@ class CodexHome:
     codex_home: Path
 
 
-def discover_rollouts(codex_home: Path) -> list[Path]:
+def _usage_files(root, pattern, warnings):
+    def failed(exc):
+        if warnings is not None:
+            warnings.append("Cannot scan a usage directory. Check file permissions and retry dot_bridge usage.")
+
+    for folder, _, names in root.walk(on_error=failed):
+        for name in names:
+            path = folder / name
+            if path.match(pattern):
+                if path.is_file():
+                    yield path
+                else:
+                    failed(None)
+
+
+def discover_rollouts(codex_home: Path, *, warnings=None) -> list[Path]:
     """Rollouts under sessions/ and archived_sessions/, one per rollout name.
 
     Codex compresses old rollouts to `.jsonl.zst` and moves archived ones; when the same rollout
@@ -296,14 +312,16 @@ def discover_rollouts(codex_home: Path) -> list[Path]:
         root = codex_home / sub
         if not root.is_dir():
             continue
-        for p in root.rglob("rollout-*.jsonl*"):
+        for p in _usage_files(root, "rollout-*.jsonl*", warnings):
             name = p.name
-            if not (name.endswith(".jsonl") or name.endswith(".jsonl.zst")) or not p.is_file():
+            if not (name.endswith(".jsonl") or name.endswith(".jsonl.zst")):
                 continue
             stem = name[: -len(".zst")] if name.endswith(".zst") else name
             try:
                 mtime = p.stat().st_mtime_ns
             except OSError:
+                if warnings is not None:
+                    warnings.append("Cannot inspect a rollout. Check file permissions and retry dot_bridge usage.")
                 continue
             rank = (0 if name.endswith(".zst") else 1, mtime)
             if stem not in best or rank > best[stem][0]:
@@ -358,7 +376,11 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
     bad = 0
 
     def add(ts_raw: Any, mdl: str, usage: dict[str, int], tkey: str, digest: str = "") -> None:
-        epoch = _epoch_from_iso(ts_raw) or 0
+        nonlocal bad
+        epoch = _epoch_from_iso(ts_raw)
+        if epoch is None:
+            bad += 1
+            return
         hour = epoch - epoch % 3600
         inp = usage["input_tokens"]
         cached = min(usage["cached_input_tokens"], inp)
@@ -374,7 +396,7 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
         b[3] += cached
         b[4] += cw
         b[5] += usage["output_tokens"]
-        b[6] += usage["reasoning_output_tokens"]
+        b[6] = b[6] + usage["reasoning_output_tokens"] if b[6] is not None and usage["reasoning_known"] else None
 
     def usage_of(raw: Any) -> dict[str, int] | None:
         if not isinstance(raw, dict):
@@ -391,6 +413,8 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
             )
         }
 
+        reasoning = raw.get("reasoning_output_tokens")
+        values["reasoning_known"] = int(type(reasoning) is int and reasoning >= 0)
         values["cache_known"] = int(raw.get("cached_input_tokens") is not None)
         return values
 
@@ -455,6 +479,7 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
                 delta = last
             else:
                 delta = {k: max(0, total[k] - prev_total[k]) for k in total}
+                delta["reasoning_known"] = total["reasoning_known"] and prev_total["reasoning_known"]
                 delta["cache_known"] = total["cache_known"] and prev_total["cache_known"]
             prev_total = total
             if record_since_tc:
@@ -473,7 +498,7 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
         else:
             m[0] = min(m[0], b[0])
             for i in range(1, len(b)):
-                m[i] += b[i]
+                m[i] = m[i] + b[i] if m[i] is not None and b[i] is not None else None
     ordered = sorted(merged.items(), key=lambda kv: kv[1][0])
     rows = [[b[0], key[1], key[2], key[3], key[4], b[1], b[2], b[3], b[4], b[5], b[6]] for key, b in ordered]
     return {
@@ -512,7 +537,9 @@ def _scan_files(
                     stats.files_undecodable += 1
                     continue
                 except (OSError, subprocess.SubprocessError) as exc:
-                    stats.warnings.append(f"could not read {path.name}: {type(exc).__name__}")
+                    stats.warnings.append(
+                        f"Could not read a usage file ({type(exc).__name__}). Check file permissions."
+                    )
                     continue
                 payload = parse(data)
                 index.put(path, st, payload)
@@ -540,7 +567,9 @@ def read_codex(homes: list[CodexHome], index: UsageIndex) -> CodexScan:
     for home in homes:
         seen = set()
         roots += [home.codex_home / "sessions", home.codex_home / "archived_sessions"]
-        files = discover_rollouts(home.codex_home)
+        if not any(p.is_dir() for p in roots[-2:]) or any(p.exists() and not p.is_dir() for p in roots[-2:]):
+            stats.warnings.append("Missing Codex rollout directories. Check the selected profile.")
+        files = discover_rollouts(home.codex_home, warnings=stats.warnings)
         keep.update(str(p) for p in files)
         for _path, entry in _scan_files(files, index, parse_rollout, stats, f"codex rollouts ({home.profile})"):
             skey = str(entry.get("session_key") or "")
@@ -594,6 +623,8 @@ def read_bridge(codex_home: Path, profile: str) -> tuple[list[UsageRecord], Scan
     records: list[UsageRecord] = []
     ledger = AnalyticsLedger(codex_home)
     stats.ledger_rows = ledger.read_records(scope=stats.scope)
+    if not stats.ledger_rows and not ledger.ledger_path.is_file():
+        stats.scope["missing"] = True
     for rec in stats.ledger_rows:
         stats.files_total = 1
         plane = str(rec.get("plane") or "unknown")
@@ -618,7 +649,7 @@ def read_bridge(codex_home: Path, profile: str) -> tuple[list[UsageRecord], Scan
                 cached_input=cached,
                 cache_write=cw,
                 output=out,
-                reasoning=_int(rec.get("reasoning_tokens")),
+                reasoning=_int(rec["reasoning_tokens"]) if rec.get("reasoning_tokens") is not None else None,
                 total=_int(rec.get("total_tokens")) or raw_in + out,
                 response_key=rec.get("response_digest") or "",
                 legacy=not (rec.get("response_digest") or rec.get("submission_digest")),
@@ -642,7 +673,9 @@ class ClaudeDir:
     projects: Path
 
 
-def discover_claude_dirs(explicit: list[str] | None = None, *, home: Path | None = None) -> list[ClaudeDir]:
+def discover_claude_dirs(
+    explicit: list[str] | None = None, *, home: Path | None = None, warnings: list[str] | None = None
+) -> list[ClaudeDir]:
     """`--claude-dir` values, else ~/.claude plus every ~/claude-profiles/*/.claude."""
     base = home or Path.home()
     candidates: list[Path] = []
@@ -662,6 +695,8 @@ def discover_claude_dirs(explicit: list[str] | None = None, *, home: Path | None
         projects = c if c.name == "projects" else c / "projects"
         root = projects.parent
         if not projects.is_dir():
+            if warnings is not None and (explicit or c == candidates[0] and bridge_env.get("CLAUDE_CONFIG_DIR")):
+                warnings.append("Missing Claude projects directory. Check each --claude-dir.")
             continue
         key = os.path.normcase(str(projects.resolve()))
         if key in seen:
@@ -681,14 +716,15 @@ def parse_claude_transcript(data: bytes) -> dict[str, Any]:
     """Per-message usage rows from one Claude Code transcript.
 
     An assistant message is split across one line per content block, each repeating the same
-    usage; resumed sessions copy earlier messages into a new file. Rows carry a hashed
-    (message.id, requestId) key so duplicates are dropped within and across files (as ccusage
-    does). A line missing either id cannot be deduplicated and is kept. `<synthetic>` models are
-    not real API calls and are skipped.
+    usage. Resumed sessions copy earlier messages into a new file. Hash the bridge
+    response or native (message.id, requestId) pair to drop copies across files.
+    Keep unkeyed usage and skip synthetic messages.
     """
     rows: list[list[Any]] = []
     seen: set[str] = set()
     bad = 0
+    responses = {}
+    reasoning = {}
     for line in data.splitlines():
         if b'"usage"' not in line or b'"assistant"' not in line:
             continue
@@ -705,45 +741,71 @@ def parse_claude_transcript(data: bytes) -> dict[str, Any]:
         if not isinstance(usage, dict) or not model or model == "<synthetic>":
             continue
         mid, rid = msg.get("id"), obj.get("requestId")
-        key = hash_id(f"{mid}:{rid}") if mid and rid else ""
+        bridge = isinstance(mid, str) and mid.startswith("msg_resp_")
+        # Bridge response identifiers are unique even if the client omitted requestId.
+        key = hash_id(mid) if bridge else hash_id(f"{mid}:{rid}") if mid and rid else ""
         if key:
-            if key in seen:
+            candidate = key + (hash_id(obj.get("sessionId")) if bridge else "")
+            if candidate in seen:
                 continue
-            seen.add(key)
+            seen.add(candidate)
         inp = _int(usage.get("input_tokens"))
         cr = _int(usage.get("cache_read_input_tokens"))
         cw = _int(usage.get("cache_creation_input_tokens"))
         detail = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
         cw1h = min(cw, _int(detail.get("ephemeral_1h_input_tokens")))
         out = _int(usage.get("output_tokens"))
-        epoch = _epoch_from_iso(obj.get("timestamp")) or 0
+        epoch = _epoch_from_iso(obj.get("timestamp"))
+        if epoch is None:
+            bad += 1
+            continue
         side = 1 if obj.get("isSidechain") else 0
+        if bridge:
+            responses[str(len(rows))] = [response_digest(mid.removeprefix("msg_")), hash_id(obj.get("sessionId"))]
+        count = usage.get("reasoning_output_tokens")
+        if type(count) is int and 0 <= count <= out:
+            reasoning[str(len(rows))] = count
         rows.append([key, epoch, model, side, context_tier(inp + cr + cw), inp, cr, cw, cw1h, out])
-    return {"bad_lines": bad, "rows": rows}
+    return {"bad_lines": bad, "rows": rows, "responses": responses, "reasoning": reasoning}
 
 
 def read_claude(dirs: list[ClaudeDir], index: UsageIndex) -> tuple[list[UsageRecord], ScanStats]:
     stats = ScanStats()
     owner: set[str] = set()
-    buckets: dict[tuple[Any, ...], list[int]] = {}
+    sessions: dict[str, set[str]] = {}
+    buckets: dict[tuple[Any, ...], list[Any]] = {}
     keep: set[str] = set()
     for cdir in dirs:
-        files = sorted(p for p in cdir.projects.rglob("*.jsonl") if p.is_file())
+        files = sorted(_usage_files(cdir.projects, "*.jsonl", stats.warnings))
         keep.update(str(p) for p in files)
         for path, entry in _scan_files(files, index, parse_claude_transcript, stats, f"claude ({cdir.profile})"):
             session_key = hash_id(path.stem)
-            for row in entry.get("rows") or []:
+            for index_in_file, row in enumerate(entry.get("rows") or []):
+                response, session = entry.get("responses", {}).get(str(index_in_file), ("", ""))
                 key, epoch, model, side, tier, inp, cr, cw, cw1h, out = row
+                if response:
+                    sessions.setdefault(response, set()).add(session or session_key)
                 if key:
                     if key in owner:
                         stats.duplicates_dropped += 1
                         continue
                     owner.add(key)
+                else:
+                    stats.unkeyed += 1
                 hour = epoch - epoch % 3600
-                bkey = (cdir.profile, session_key, hour, model, side, tier)
+                bkey = (
+                    cdir.profile,
+                    session or session_key,
+                    hour,
+                    model,
+                    side,
+                    tier,
+                    response,
+                    key if response else "",
+                )
                 b = buckets.get(bkey)
                 if b is None:
-                    b = buckets[bkey] = [epoch, 0, 0, 0, 0, 0, 0]
+                    b = buckets[bkey] = [epoch, 0, 0, 0, 0, 0, 0, 0]
                 b[0] = min(b[0], epoch)
                 b[1] += 1
                 b[2] += inp
@@ -751,7 +813,14 @@ def read_claude(dirs: list[ClaudeDir], index: UsageIndex) -> tuple[list[UsageRec
                 b[4] += cw
                 b[5] += cw1h
                 b[6] += out
+                count = entry.get("reasoning", {}).get(str(index_in_file))
+                b[7] = b[7] + count if b[7] is not None and count is not None else None
     index.prune([d.projects for d in dirs], keep)
+    conflicts = {key for key, claims in sessions.items() if len(claims) > 1}
+    if conflicts:
+        stats.warnings.append(
+            "Multiple Claude sessions claim the same response. Check transcripts before assigning costs."
+        )
     records = [
         UsageRecord(
             ts=_iso_from_epoch(b[0]),
@@ -760,19 +829,20 @@ def read_claude(dirs: list[ClaudeDir], index: UsageIndex) -> tuple[list[UsageRec
             model=model,
             effort=None,
             route="claude-subagent" if side else "claude-code",
+            response_key=response,
             input=b[2],
             cached_input=b[3],
             cache_write=b[4],
             cache_write_1h=b[5],
             output=b[6],
-            reasoning=0,
+            reasoning=b[7],
             total=b[2] + b[3] + b[4] + b[6],
-            session_key=session_key,
+            session_key="" if response in conflicts else session_key,
             turn_key="",
             requests=b[1],
             ctx_tier=tier,
         )
-        for (profile, session_key, _hour, model, side, tier), b in buckets.items()
+        for (profile, session_key, _hour, model, side, tier, response, _key), b in buckets.items()
     ]
     return records, stats
 

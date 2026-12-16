@@ -50,17 +50,17 @@ def test_worker_options(rendered):
         assert "gateway host" in text and "client" in text
 
 
-@pytest.mark.parametrize("surface", ["RESULT_DESCRIPTION", "REMOTE_RESULT_DESCRIPTION", "QUESTION_RULE"])
+@pytest.mark.parametrize("surface", ["FILE_EXAMPLE", "QUESTION_RULE"])
 def test_file_examples(surface):
     text = getattr(spec, surface)
     assert "=== END FILE (no final newline) ===" in text
-    assert "```base64 " in text and "(base64) ===" in text and "```text path=" in text
-    assert extract_files(text) == [("hello.py", "print(1)\n"), ("a.txt", "hi\n"), ("b.bin", b"\0"), ("c.bin", b"\0")]
+    assert "```" not in text and "(base64) ===" in text
+    assert extract_files(text) == [("hello.py", "print(1)\n"), ("b.bin", b"\0")]
 
 
 def test_advertised_base64_labels(dispatcher):
     server, _ = dispatcher
-    examples = tool(server, "capabilities")["structuredContent"]["return_formats"]["base64"]
+    examples = tool(server, "capabilities", refresh=True)["structuredContent"]["return_formats"]["base64"]
     for label in ("path", "file", "filename"):
         header = f"```base64 {label}="
         example = next(block for block in examples if block.startswith(header))
@@ -68,10 +68,10 @@ def test_advertised_base64_labels(dispatcher):
         assert f"`{label}=`" in docs.worker_help("agent_result")
 
 
-def test_rendered_fences(rendered):
+def test_rendered_file_examples(rendered):
     for text in rendered:
         section = text.split("### agent_result\n")[1].split("### ")[0]
-        assert "```base64 " in section and "```text path=" in section
+        assert "=== FILE: hello.py ===" in section and "=== FILE: b.bin (base64) ===" in section
         assert "literal FILE" in text and "base64" in text
 
 

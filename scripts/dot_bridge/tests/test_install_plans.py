@@ -329,13 +329,15 @@ NOT_OFFLINE = {
     "download", "elicitation", "env", "environment", "exec", "exec-recorder", "fleet", "gateway", "install-provider",
     "list", "logs", "mark-read", "mcp", "mcp-probe", "models", "plugins", "project", "quota", "react", "read",
     "runtime", "send", "serve", "tailnet", "threads", "upload", "usage", "use", "watch", "watch-codex",
-    "workers",
+    "workers", "claude",
 }  # fmt: skip
 
 
 def _offline_cases(home: Path, tmp: Path):
     return {
         "version": ["version"],
+        "backups": ["--codex-home", str(home), "backups", "list"],
+        "status": ["--codex-home", str(home), "status"],
         "profiles": ["profiles"],
         "replay": ["--codex-home", str(home), "replay", "status"],
         "analytics": ["--codex-home", str(home), "analytics"],

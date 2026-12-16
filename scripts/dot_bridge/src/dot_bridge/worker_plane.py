@@ -38,7 +38,7 @@ from filelock import FileLock, Timeout
 from websockets.exceptions import WebSocketException
 
 from . import dot_limits
-from .analytics import _ensure_private_dir
+from .analytics import _ensure_private_dir, estimate_tokens
 from .artifacts import FileScope
 from .asb import (
     CLOUD_BUILTIN_NAMESPACES,
@@ -159,8 +159,8 @@ CONTEXT_RESET_RATIO = 0.6
 
 SUBAGENT_LIMIT_CONFIG: dict[str, Any] = {"agents": {"max_threads": 1, "max_depth": 1}}
 SUBAGENT_CLIENT_PREAMBLE = (
-    "You run without a cloud environment. The client's tools are the only way to read or change files or to "
-    "run commands; never execute on the worker itself. "
+    "You run without a cloud environment. Use only permitted client tools to read or change files "
+    "or run commands. Never execute on the worker itself. "
     "Dispatcher transport for client calls is allowed. Never use the built-in "
     "collaboration or multi-agent tools (spawn_agent, send_message, wait_agent, followup_task, list_agents, "
     "interrupt_agent). Delegate only through a delegation tool the client provides; otherwise do the work yourself."
@@ -719,12 +719,79 @@ class WorkerRegistry:
 # --- sessions and turns ---
 
 
+_attempt: ContextVar[tuple[float, dict[str, int]] | None] = ContextVar("worker_attempt", default=None)
+
+
+@contextmanager
+def worker_timings() -> Iterator[dict[str, int]]:
+    """Observe one gateway attempt without installing an MCP deadline or retry policy."""
+    fields: dict[str, int] = {}
+    token = _attempt.set((time.monotonic(), fields))
+    try:
+        yield fields
+    finally:
+        _attempt.reset(token)
+
+
+def record_queue_wait(fields, *, admission_ms=None):
+    """Report only observed waits, including time spent waiting for a fork slot."""
+    if admission_ms is not None:
+        fields["admission_queue_ms"] = admission_ms
+    fields["queue_ms"] = fields.get("admission_queue_ms", 0) + fields.get("fork_queue_ms", 0)
+
+
+def _record_span(key, start, *, startup=None):
+    attempt = _attempt.get()
+    if not attempt and not startup:
+        return
+    elapsed = max(0, int((time.monotonic() - start) * 1000))
+    if attempt:
+        fields = attempt[1]
+        fields[key] = fields.get(key, 0) + elapsed
+        if key == "fork_queue_ms":
+            record_queue_wait(fields)
+    if startup:
+        timings = startup.timings
+        timings[key] = timings.get(key, 0) + elapsed
+
+
+@contextmanager
+def _measure(key):
+    if _attempt.get() is None:
+        yield
+        return
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        _record_span(key, start)
+
+
+@contextmanager
+def _gate_wait(gate):
+    # Measure acquisition even on refusal. Exclude time spent holding the gate.
+    with ExitStack() as stack:
+        with _measure("fork_queue_ms"):
+            stack.enter_context(gate)
+        yield
+
+
+def fork_concurrency():
+    limit = bridge_env.get("DOT_BRIDGE_FORK_CONCURRENCY", "2").strip()
+    if limit not in {str(n) for n in range(1, 9)}:
+        raise ValidationError("DOT_BRIDGE_FORK_CONCURRENCY must be between 1 and 8.")
+    return int(limit)
+
+
 class TurnHandle:
     """A running turn. Events are resumable across calls; tool outputs may come from any thread."""
 
     def __init__(self, session: WorkerSession, driver: AsbTurnDriver) -> None:
         self.session = session
         self._driver = driver
+        # Never restored from the registry. A recovered turn has no local submission receipt.
+        self.instruction_key: tuple[str, str] | None = None
+        self._attempt = _attempt.get()
 
     @property
     def status(self) -> str:
@@ -758,6 +825,19 @@ class TurnHandle:
     def signals(self) -> dict[str, Any]:
         return dict(self._driver.signals)
 
+    def note_instruction_steer(self, text: str, *, accepted: bool) -> None:
+        # Steers can reassert the policy after compaction. Never assume an uncertain steer stuck.
+        signals = self._driver.signals
+        if accepted:
+            self.instruction_key = (self.session.fingerprint, key_hash(text))
+            signals["instructions"] = "message"
+            signals["instruction_tokens_estimate"] = signals.get("instruction_tokens_estimate", 0) + estimate_tokens(
+                text
+            )
+        else:
+            self.instruction_key = None
+            signals["instructions"] = "unconfirmed"
+
     @property
     def error_code(self) -> str | None:
         return self.session._map_code(self._driver.error_code)
@@ -780,7 +860,11 @@ class TurnHandle:
 
     @property
     def first_output_ms(self) -> int | None:
-        return self._driver.first_output_ms
+        value = self._driver.first_output_ms
+        if self._attempt and value is not None:
+            start, fields = self._attempt
+            fields.setdefault("first_output_ms", max(0, int((self._driver._admitted_at - start) * 1000) + value))
+        return value
 
     def events(self, *, timeout: float | None = None) -> Iterator[TurnEvent]:
         for event in self._driver.events(timeout=timeout):
@@ -845,6 +929,7 @@ class WorkerSession:
         self.pool = pool
         self.key = key
         self.key_hash = key_hash(key)
+        self.capture_only = False
         self.thread_id = thread_id
         self.generation = generation
         self.origin = origin
@@ -865,9 +950,7 @@ class WorkerSession:
         self.environment = environment
         # Kept in memory only (environment ids are never persisted); resolved per process.
         self.pc_environment_id: str | None = None
-        # A shared thread's instructions travel per turn; an isolated one keeps them via UpdateConfig.
-        self.turn_instructions = developer_instructions if isolation == "shared" else None
-        # Client instructions of an environment worker; its preamble is rebuilt per turn (writes, network).
+        # Keep raw client text. Rebuild the preamble with the current environment policy.
         self.client_instructions = developer_instructions
         self.tool_meta = tool_meta
         self.fingerprint = fingerprint
@@ -890,6 +973,7 @@ class WorkerSession:
         self._turn: TurnHandle | None = None
         self._starting_spare = False
         self._usage_baseline = None
+        self._usage_gap = False
 
     @property
     def busy(self) -> bool:
@@ -995,8 +1079,22 @@ class WorkerSession:
                 )
                 if result["exit_code"] != 0:
                     raise BridgeError("Cannot create input folders.", code="input_upload_failed")
-            for f in files:
+
+            def write_input(f):
                 svc.write_file(env_id, f"{MANAGED_ROOT}/{f.path}", f.data, timeout=remaining(300))
+
+            # The first write invalidates a prior turn's marker. Batch the remaining independent
+            # write/readback pairs, carrying the staging context and deadline into every thread.
+            if files:
+                write_input(files[0])
+            if len(files) == 2:
+                write_input(files[1])
+            elif len(files) > 2:
+                with ThreadPoolExecutor(max_workers=4, thread_name_prefix="managed-input") as executor:
+                    for start in range(1, len(files), 4):
+                        batch = [executor.submit(copy_context().run, write_input, f) for f in files[start : start + 4]]
+                        for task in batch:
+                            task.result()
             if marker:
                 svc.write_file(env_id, f"{MANAGED_ROOT}/{READY_MARKER}", marker_text(files), timeout=remaining(300))
         except BridgeError as exc:
@@ -1022,10 +1120,52 @@ class WorkerSession:
             "seconds": round(time.monotonic() - started, 1),
         }
 
-    def _turn_fields(self, client_policy: ClientToolPolicy | None = None) -> dict[str, Any]:
+    def _instruction_fields(self, handle: TurnHandle | None, override: str | None = None) -> dict[str, Any]:
+        """Use only this generation's admitted message as evidence, never a successful bind.
+
+        A steer shares its active turn. A new turn can reuse only a completed predecessor.
+        Fingerprint the effective policy too, since writes and network can change in place.
+        """
+        text = override or self.pool.effective_instructions(
+            self.client_instructions, self.environment, setup=self.environment_config
+        )
+        prior = self._turn
+        if not text and (prior is None or prior.instruction_key is None):
+            return {}
+        text = text or ""
+        key = (self.fingerprint, key_hash(text))
+        context = self.last_context or {}
+        signals = prior.signals if prior else {}
+        reuse = (
+            self.isolation == "isolated"
+            and self.config_path != "per_turn_instructions"
+            and prior is not None
+            and prior.instruction_key == key
+            and prior.turn_id
+            and signals.get("instructions") in ("message", "retained")
+            and (handle is None or prior.status == TURN_COMPLETED)
+            and not prior._driver.compacted
+            and not signals.get("recovered")
+            and not signals.get("reattached")
+            and not context.get("compactions")
+            and not context.get("context_reset")
+        )
+        if handle is not None:
+            handle.instruction_key = key
+            handle._driver.signals["instructions"] = "retained" if reuse else "message"
+            handle._driver.signals["instruction_tokens_estimate"] = 0 if reuse else estimate_tokens(text)
+        return {} if reuse else {"developer_instructions": text}
+
+    def _turn_fields(
+        self,
+        client_policy: ClientToolPolicy | None = None,
+        *,
+        handle: TurnHandle | None = None,
+        override: str | None = None,
+    ) -> dict[str, Any]:
         """Per-turn AddUserMessage fields: the context window (re-asserted every turn, see
         TOOL-57 anomaly b), the environment's sandbox policy and, for pc_readonly, the PC itself."""
-        fields: dict[str, Any] = {}
+        fields = self._instruction_fields(handle, override)
         window = self.requested.get("context_window")
         if self.origin == "fork" and self.isolation == "isolated" and isinstance(window, int):
             # The auto-compact limit goes with the window: left alone it stays the model's default (sized
@@ -1045,15 +1185,11 @@ class WorkerSession:
             # the empty environment alongside the policy, even on a reused fork.
             if client_policy and self.isolation == "isolated" and self.tool_meta:
                 fields["environments"] = []
-                fields["developer_instructions"] = self.pool.effective_instructions(self.client_instructions)
                 fields["sandbox_policy"] = client_policy.sandbox_policy()
                 fields["approval_policy"] = NEVER_APPROVAL_POLICY if client_policy.never else DEFAULT_APPROVAL_POLICY
                 fields["allow_danger_sandbox"] = client_policy.never or client_policy.sandbox == "danger-full-access"
             return fields
         fields["sandbox_policy"] = env.sandbox_policy()
-        fields["developer_instructions"] = self.pool.effective_instructions(
-            self.client_instructions, env, setup=self.environment_config
-        )
         if env.mode == "pc_readonly":
             # The worker reads only the operator's selected root (never the home folder by default).
             root = validate_pc_root(env.pc_cwd)
@@ -1115,6 +1251,8 @@ class WorkerSession:
                 or row.get("status") not in ACTIVE_STATES
             ):
                 raise BridgeError("Managed worker changed before dispatch.", code="worker_lost")
+            if possible and (name := getattr(worker_startup.get(), "capture_owner", None)):
+                row["capture_record"] = hashlib.sha256(name.encode()).hexdigest()
             if row.get("provisioning_possible") is False or not possible:
                 row["provisioning_possible"] = possible
                 changed = True
@@ -1143,10 +1281,12 @@ class WorkerSession:
             )
             if self._turn is not None and self._turn.turn_id == turn_id:
                 driver.generated.reuse(self._turn._driver.generated)
+            driver.signals["instructions"] = "unverified"
             self._turn = handle = TurnHandle(self, driver)
         driver.recover_existing(turn_id, answered)
         return handle
 
+    @_measure("attach_ms")
     def start_turn(
         self,
         text: TurnInput,
@@ -1181,11 +1321,12 @@ class WorkerSession:
                 raise BridgeError("A turn is already running on this worker.", code="busy")
             if self.pool._released(self):
                 raise BridgeError("Worker was released.", code="worker_released")
-            fields = self._turn_fields(client_policy)
+            fields = self._turn_fields(client_policy, handle=handle, override=developer_instructions)
             if self.pool._released(self):
                 raise BridgeError("Worker released during preflight.", code="worker_released")
             if self._usage_baseline is not None:
                 driver.meter.baseline = dict(self._usage_baseline)
+                driver.meter.baseline_gap = self._usage_gap
             self._turn = handle
             self._starting_spare = False
         self.requested.update(model=model.strip(), effort=norm_effort)
@@ -1200,8 +1341,6 @@ class WorkerSession:
                 "mode": "start_if_idle",
             }
         try:
-            if developer_instructions or self.turn_instructions:
-                fields["developer_instructions"] = developer_instructions or self.turn_instructions
             first_dispatch = self.environment.mode == "managed" and self._mark_provisioning(True)
             try:
                 with _spare_budget(deadline, cancel_event):
@@ -1235,6 +1374,7 @@ class WorkerSession:
                     status_code=exc.status_code,
                     codex_error_info=exc.codex_error_info,
                     retry_after=exc.retry_after,
+                    details=exc.details,
                 ) from exc
             raise
         except ThreadNotFoundError:
@@ -1248,7 +1388,9 @@ class WorkerSession:
 
     def _on_finish(self, driver: AsbTurnDriver) -> None:
         """Rebuild `confirmed` for the turn that just ended, from server-side signals only."""
-        self._usage_baseline = driver.meter.baseline if driver.status == TURN_COMPLETED and driver.meter.calls else None
+        # Keep the thread watermark for replay detection, but never bill across a gap.
+        self._usage_baseline = driver.meter.baseline
+        self._usage_gap = driver.status != TURN_COMPLETED or not driver.meter.calls or driver.meter.baseline_gap
         signals = driver.signals
         if self.environment.mode == "managed" and driver.error_code == "cloud_env_busy":
             ContainerLock.compute(compute_root(self.pool.home, self.pool.asb)).note_refused()
@@ -1260,6 +1402,9 @@ class WorkerSession:
             "strategy": self.strategy,
             "billing_basis": BILLING_BASIS.get(self.strategy),
         }
+        for name in ("instructions", "instruction_tokens_estimate"):
+            if name in signals:
+                confirmed[name] = signals[name]
         if self.subagents:
             confirmed["subagents"] = dict(self.subagents)
         if self.config_path:
@@ -1647,7 +1792,153 @@ def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only
             view["journal_state"] = "prepared"
 
 
+def _reconcile_profile_stop(leases, held, inspect_only):
+    """The legacy queue gate records a team name, not the account fork's worker hash."""
+    from .env_access import _verified_computers
+
+    slot = leases.legacy_slot
+    session, name = held.get("session"), held.get("worker")
+    profile = slot.dir
+    agents = profile / "agents"
+    registry = WorkerRegistry(profile / "workers")
+    journal = ForkLedger(registry.root, time.time)
+    view = dict(
+        state="stopping",
+        phase="unknown",
+        reason="profile_slot",
+        owner_liveness="unknown",
+        blocked_check="reservation",
+        retry_after_s=120,
+        recovery=f'dot_bridge --codex-home "{leases.home}" env gc --json',
+    )
+    if not all(isinstance(k, str) and k for k in (session, name)) or inspect_only:
+        return view
+    try:
+        since = epoch_of(held.get("since"))
+        if since is None or since > slot.clock() or slot.path.is_symlink():
+            return view
+        view["age_s"] = int(slot.clock() - since)
+        account = leases.slot
+
+        def proof():
+            view["blocked_check"] = "reservation_changed"
+            if slot.holder() != held or account.holder():
+                return None
+            view["blocked_check"] = "registry"
+            if any("account" not in r or r["mode"] == "fork" for r in leases.records().values()):
+                return None
+            try:
+                rows = _parse_registry(registry.path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                rows = {}
+            if any(
+                (row.get("environment") or {}).get("mode") == "managed"
+                and (
+                    row.get("status") in CONTAINER_HOLDING_STATES
+                    or row.get("container") in ("stopping", "still_running", "unverified", "not_archived")
+                )
+                for row in rows.values()
+            ):
+                return None
+            if journal._load()["uncertain"]:
+                return None
+            view["blocked_check"] = "active_generation"
+            for path in agents.glob("*.json"):
+                row = json.loads(path.read_text(encoding="utf-8"))
+                if (
+                    not isinstance(row, dict)
+                    or path.is_symlink()
+                    or row.get("name") == name
+                    or row.get("slot_owner") == session
+                ):
+                    return None
+            closed = []
+            for path in agents.glob("*.closed"):
+                mark = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(mark, dict) or path.is_symlink():
+                    return None
+                if (
+                    mark.get("name") == name
+                    and mark.get("slot_owner") == session
+                    and mark.get("generation_id") == held.get("generation_id")
+                    and re.fullmatch("[a-f0-9]{32}", str(held.get("slot_id")))
+                    and mark.get("slot_id") == held["slot_id"]
+                    and mark.get("container") in ("stopped", "not_provisioned")
+                    and mark.get("remote_archive") in ("confirmed", "not_needed")
+                    and mark.get("status", "closed") == "closed"
+                    and since <= (epoch_of(mark.get("closed_at")) or 0) <= slot.clock()
+                    and re.fullmatch("[a-f0-9]{32}", str(mark.get("generation_id")))
+                ):
+                    closed.append(mark)
+            return closed if len(closed) <= 1 else None
+
+        initial = proof()
+        if initial is None:
+            return view
+        if not initial:
+            view.update(blocked_check="inventory", inventory="unverified")
+            with request_deadline(time.monotonic() + 10):
+                _verified_computers(leases.backend)
+            view["inventory"] = "clear"
+        view["blocked_check"] = "owner_lock"
+        with ExitStack() as locks:
+            for lock in (
+                FileLock(str(registry.root / "managed.lock")),
+                FileLock(str(agents / "team.lock")),
+                registry.lock,
+                journal.lock,
+                leases.lock,
+                slot.mutex,
+                account.mutex,
+            ):
+                locks.enter_context(lock.acquire(timeout=0))
+            if re.fullmatch("[a-f0-9]{32}", session):
+                owner = agents / (session + ".owner")
+                if owner.is_symlink():
+                    return view
+                if owner.exists():
+                    locks.enter_context(FileLock(str(owner), timeout=0))
+            if proof() != initial:
+                return view
+            if (
+                slot.release(
+                    session=session,
+                    worker=name,
+                    stopped=True,
+                    slot_id=held.get("slot_id"),
+                    generation=held.get("generation_id"),
+                )
+                == "released"
+            ):
+                view.update(state="released", reason="profile_closed" if initial else "inventory_clear")
+                for key in ("blocked_check", "retry_after_s", "recovery"):
+                    view.pop(key)
+    except (Timeout, OSError, BridgeError, ValueError, TypeError, OverflowError, RecursionError):
+        pass
+    return view
+
+
 def reconcile_managed_fork(
+    home, backend, asb, *, registry=None, gate=None, workers=None, inspect_only=False, diagnose=False
+):
+    from .env_access import Environments
+
+    account = _reconcile_account_fork(
+        home, backend, asb, registry=registry, gate=gate, workers=workers, inspect_only=inspect_only, diagnose=diagnose
+    )
+    if workers is not None or not diagnose:
+        return account
+    leases = Environments(home, backend, asb)
+    held = leases.legacy_slot.holder()
+    if not held or held.get("state") != "stopping":
+        return account
+    profile = _reconcile_profile_stop(leases, held, inspect_only)
+    if account and account["state"] != "released":
+        return {**account, "profile_slot": profile}
+    return {**profile, **({"account_slot": account} if account else {})}
+
+
+def _reconcile_account_fork(
     home, backend, asb, *, registry=None, gate=None, workers=None, inspect_only=False, diagnose=False
 ):
     """Inspect one account fork. Exclude standalone leases and never archive a remote candidate."""
@@ -1674,7 +1965,9 @@ def reconcile_managed_fork(
     if age is None:
         view["blocked_check"] = "age"
         return view
-    if view["state"] != "held" or not all(isinstance(held.get(k), str) and held[k] for k in ("worker", "session")):
+    if view["state"] not in ("held", "stopping") or not all(
+        isinstance(held.get(k), str) and held[k] for k in ("worker", "session")
+    ):
         view["blocked_check"] = "reservation_changed"
         return view
     try:
@@ -1751,6 +2044,33 @@ def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry
     return None
 
 
+class ForkQueue:
+    """Reserve in spawn order, before scheduler or source discovery can reorder workers."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.waiting = {}
+
+    def reserve(self, names):
+        with self.lock:
+            tickets = {name: ForkTicket(self) for name in names}
+            self.waiting.update(dict.fromkeys(tickets.values()))
+            return tickets
+
+
+class ForkTicket:
+    def __init__(self, queue):
+        self.queue = queue
+
+    def ready(self):
+        with self.queue.lock:
+            return self not in self.queue.waiting or next(iter(self.queue.waiting)) is self
+
+    def finish(self):
+        with self.queue.lock:
+            self.queue.waiting.pop(self, None)
+
+
 class WorkerPool:
     """Binds caller keys to worker threads; see module docstring."""
 
@@ -1800,10 +2120,7 @@ class WorkerPool:
         self.max_workers = int(max_workers)
         self.source_originators = tuple(source_originators)
         self.root = state_dir or (home / ".dot_bridge" / "workers")
-        limit = bridge_env.get("DOT_BRIDGE_FORK_CONCURRENCY", "2").strip()
-        if limit not in {str(n) for n in range(1, 9)}:
-            raise ValidationError("DOT_BRIDGE_FORK_CONCURRENCY must be between 1 and 8.")
-        self.fork_concurrency = int(limit)
+        self.fork_concurrency = fork_concurrency()
         self._scan_lock = threading.Lock()
         self.clock = clock
         self.monotonic = monotonic
@@ -1852,6 +2169,7 @@ class WorkerPool:
         self.owner = secrets.token_hex(16)
         self._lock = threading.RLock()
         self._key_locks: dict[str, threading.Lock] = {}
+        self.pending_outputs: set[str] = set()
         self._sessions: dict[str, WorkerSession] = {}
         self._reserved = 0
         self._sources: list[WorkerSource] | None = None
@@ -1879,7 +2197,7 @@ class WorkerPool:
         Default: every session is archived. `keep_adoptable=True` (the gateway, whose restart must
         resume a conversation mid tool call, and agent_adopt) detaches environment-free sessions so the
         next process adopts them with their history; the janitor archives any nobody adopts within
-        JANITOR_IDLE_S. Both modes archive managed sessions to release the account's managed fork slot."""
+        JANITOR_IDLE_S. Keep a managed session only while required outputs await collection."""
         self._janitor_stop.set()
         janitor, self._janitor = self._janitor, None
         if janitor is not None:
@@ -1897,7 +2215,7 @@ class WorkerPool:
         counts = {"archived": 0, "failed": 0, "detached": 0}
 
         def release(session: WorkerSession) -> str:
-            if keep_adoptable and session.environment.mode != "managed":
+            if keep_adoptable and (session.environment.mode != "managed" or session.key in self.pending_outputs):
                 self._record(session, status="idle", detach=True)
                 return "detached"
             turn = session._turn
@@ -2662,6 +2980,12 @@ class WorkerPool:
             left = min(left, self._queue_budget(startup), queued + FORK_QUEUE_TIMEOUT_S - time.monotonic())
             if left <= 0:
                 raise BridgeError("Profile fork queue timed out.", code="worker_unavailable")
+            ticket = getattr(startup, "fork_ticket", None)
+            if startup and startup.stop.is_set():
+                raise CancelledError
+            if ticket and not ticket.ready():
+                time.sleep(min(0.01, left))
+                continue
             for index in range(self.fork_concurrency):
                 slot = FileLock(str(self.root / f"fork-slot-{index}.lock"))
                 try:
@@ -2669,6 +2993,8 @@ class WorkerPool:
                 except Timeout:
                     continue
                 try:
+                    if ticket:
+                        ticket.finish()
                     yield
                 finally:
                     slot.release()
@@ -2680,13 +3006,13 @@ class WorkerPool:
     def _fork_sources(self, request: CreateRequest, *, strategy: str, through_first_turn: bool) -> Created:
         sources = self._sources_or_fail(request.model)
         try:
-            with self._fork_slot():
+            with _gate_wait(self._fork_slot()):
                 return self._fork_available(request, sources, strategy, through_first_turn)
         except StrategyFailed as exc:
             if exc.code != "inherited_history" or self.fork_seed == "off" or not through_first_turn:
                 raise
         clean = self._seed_sources(request.model, clean=True)
-        with self._fork_slot():
+        with _gate_wait(self._fork_slot()):
             return self._fork_available(request, clean, strategy, through_first_turn)
 
     def _fork_available(self, request, sources, strategy, through_first_turn) -> Created:
@@ -2717,7 +3043,7 @@ class WorkerPool:
                 try:
                     if startup and startup.stage != "queue":
                         startup.phase("queue", retries + 1)
-                    with self._wait_source(gate):
+                    with _gate_wait(self._wait_source(gate)):
                         startup_timeout(FORK_QUEUE_TIMEOUT_S)
                         if request.environment.mode == "managed":
                             if env_record is None or request.environment.offline:
@@ -2772,9 +3098,7 @@ class WorkerPool:
                         else:
                             self._finish_dispatch(ref, made=made)
                         finally:
-                            if startup:
-                                timings = startup.timings
-                                timings["fork_ms"] = timings.get("fork_ms", 0) + int((time.monotonic() - began) * 1000)
+                            _record_span("fork_ms", began, startup=startup)
                 except Timeout as exc:
                     raise BridgeError("Fork source is busy. Retry shortly.", code="worker_unavailable") from exc
                 except (UsageLimitExceededError, CloudEnvBusyError) as exc:
@@ -2904,6 +3228,7 @@ class WorkerPool:
             content is None and user.get("text") == SEED_TASK
         )
 
+    @_measure("verify_ms")
     def _inherited_turns(self, thread_id: str) -> int | None:
         """Turns a new fork holds (ListTurns, at most MAX_INHERITED_TURNS + 1 read); None when unreadable,
         which disqualifies a bounded fork. Never report a truncated page as an exact count."""
@@ -3393,9 +3718,10 @@ class WorkerPool:
                 self.resolve_offline_config()
             return {}
         res = self._managed_resolution()
+        setup = {}
         if res.needs_setup or (res.name == cloud.CONFIG_NAME and cloud._snapshot_pending(self.home).exists()):
             try:
-                cloud.ensure_config(self.asb, self.home)
+                _, setup = cloud.ensure_config(self.asb, self.home)
             except (CloudEnvBusyError, cloud.CloudEnvConfigError):
                 raise
             except BridgeError as exc:
@@ -3404,16 +3730,18 @@ class WorkerPool:
                 # First-use setup failed: one documented code with the cause, never a cleanup code that
                 # talks about an archive (GitHub issue 54). Its lease was settled before this point.
                 left = (exc.details.get("cleanup") or {}).get("worker")
+                action = (exc.details.get("cleanup") or {}).get("recovery")
                 raise cloud.CloudEnvConfigError(
                     f"First-use cloud setup failed ({exc.code}). "
-                    + ("A setup lease is left: run `dot_bridge env gc`. " if left else "Nothing was left running. ")
-                    + "Run `dot_bridge cloudenv verify`, then retry the spawn.",
+                    + (action or ("Run dot_bridge env gc." if left else "Run dot_bridge cloudenv verify.")),
                     details={"cause": exc.code, **({"cleanup": exc.details["cleanup"]} if left else {})},
                 ) from exc
             res = self._managed_resolution()
             if res.config_id == cloud.BASE_CONFIG_ID:
                 raise cloud.CloudEnvConfigError("The prepared cloud environment is unavailable.")
         record = res.public()
+        if setup and setup.get("status") == "published_cleanup_pending":
+            record.update(status=setup["status"], cleanup=setup.get("previous_cleanup") or setup["cleanup"])
         record["fallback"] = res.config_id == cloud.BASE_CONFIG_ID
         return record
 
@@ -3424,16 +3752,16 @@ class WorkerPool:
     def resolve_environment_config(self, *, offline: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """The Fork `environments` of a managed worker and its public record. The operator's own config
         ("dot-bridge cloud worker", cloud_worker_env.resolve) is used when it resolves; otherwise the
-        fork falls back to the base config and the record says so. Never fails the fork, except
-        `offline=True` (network=false): only the network-disabled config will do, and its absence raises."""
+        fork may use a reported base fallback. Explicit, pending or failed lookups fail closed.
+        Offline forks require the verified network-disabled config."""
         if offline:
             res = self.resolve_offline_config()
             record = res.public()
             record.update(fallback=False, network="disabled", network_description="disabled (proxy refuses data)")
             return [{"managed": {"environment_config_id": res.config_id, "cwd": res.cwd}}], record
-        from .cloud_worker_env import BASE_CONFIG_ID
+        from .cloud_worker_env import BASE_CONFIG_ID, preflight
 
-        res = self._managed_resolution()
+        res = preflight(self)
         record = res.public()
         record["fallback"] = res.config_id == BASE_CONFIG_ID
         envs = [{"managed": {"environment_config_id": res.config_id, "cwd": res.cwd}}]
@@ -3494,6 +3822,7 @@ class WorkerPool:
                 time.sleep(delay)
         raise AssertionError("unreachable")
 
+    @_measure("verify_ms")
     def _bind(
         self,
         thread_id: str,
@@ -3711,10 +4040,20 @@ class WorkerPool:
                 raise BridgeError("No free worker slot.", code="busy")
             victim, victim_lock = None, None
             for cand in sorted(
-                (s for s in self._sessions.values() if not s.busy and not s._starting_spare), key=lambda s: s.last_used
+                (
+                    s
+                    for s in self._sessions.values()
+                    if not s.busy and not s._starting_spare and s.key not in self.pending_outputs
+                ),
+                key=lambda s: s.last_used,
             ):
                 # Its key lock keeps a concurrent acquire of that key from adopting it mid-archive.
                 cand_lock = self._key_locks.setdefault(cand.key, threading.Lock())
+                if cand.environment.mode == "managed" and self._capture_held(
+                    cand.key_hash,
+                    dict(environment={"mode": "managed"}, thread_id=cand.thread_id, generation=cand.generation),
+                ):
+                    continue
                 if cand_lock.acquire(blocking=False):
                     victim, victim_lock = cand, cand_lock
                     break
@@ -3734,6 +4073,7 @@ class WorkerPool:
         finally:
             victim_lock.release()
 
+    @_measure("acquire_ms")
     def acquire(
         self,
         key: str,
@@ -3814,15 +4154,12 @@ class WorkerPool:
                         raise BridgeError("Retry worker cleanup before replacement.", code="cleanup_pending")
                     session = None
                 else:
-                    # Writes and network are per-turn settings of the same environment.
-                    session.environment = env
-                    session.client_instructions = developer_instructions
+                    # A steer sends the session's current rights and rules. Never change them under a running turn.
+                    if session.busy and (session.environment != env or session.fingerprint != fingerprint):
+                        raise BridgeError("A turn is running on this worker.", code="busy")
                     if session.fingerprint != fingerprint and session.isolation == "shared":
-                        session.turn_instructions = self.effective_instructions(developer_instructions)
                         session.fingerprint = fingerprint
                     elif session.fingerprint != fingerprint:
-                        if session.busy:
-                            raise BridgeError("A turn is running on this worker.", code="busy")
                         session.subagents, session.config_path = self._bind(
                             session.thread_id,
                             specs,
@@ -3833,12 +4170,10 @@ class WorkerPool:
                         )
                         session.fingerprint = fingerprint
                         session.tool_meta = meta
-                    if session.isolation != "shared" and not env.own_tools:
-                        # UpdateConfig was unavailable: the instructions ride on every turn instead.
-                        per_turn = session.config_path == "per_turn_instructions"
-                        session.turn_instructions = (
-                            self.effective_instructions(developer_instructions) if per_turn else None
-                        )
+                    # Publish changes only after a successful bind. A busy/rejected request
+                    # must not replace the running turn's rules for a subsequent steer.
+                    session.environment = env
+                    session.client_instructions = developer_instructions
                     session.requested.update(
                         model=model.strip(), effort=norm_effort, tools=len(meta), skipped_tools=skipped
                     )
@@ -3972,7 +4307,7 @@ class WorkerPool:
                 strategy=created.strategy,
                 isolation=created.isolation,
                 archive_on_release=created.archive_on_release,
-                developer_instructions=self.effective_instructions(developer_instructions),
+                developer_instructions=developer_instructions,
                 subagents=created.subagents,
                 environment=env,
             )
@@ -3980,9 +4315,6 @@ class WorkerPool:
             if created.inherited_turns == 0:
                 # Only a freshly verified empty fork has a known zero total.
                 session._usage_baseline = {}
-            session.client_instructions = developer_instructions
-            if created.config_path == "per_turn_instructions" and not env.own_tools:
-                session.turn_instructions = self.effective_instructions(developer_instructions)
             now = _iso(self.clock())
             row = {
                 "key_hash": khash,
@@ -4091,20 +4423,35 @@ class WorkerPool:
                 return h
         return None
 
+    def capture_session(self, key, binding):
+        """Borrow the pinned fork for file reads without taking its lease or adding it to this pool."""
+        with self._key_lock(key):
+            khash = key_hash(key)
+            row = self._row(khash)
+            self._check_managed_binding(khash, row, binding)
+            self._check_compute_owner(khash, row)
+            session = self._session_from_row(key, row, {})
+            session.capture_only = True
+            return session
+
     def managed_resume_key(self, key, binding):
         """Exclude only the exact managed history this turn can adopt."""
         khash = key_hash(key)
         row = self._row(khash)
+        self._check_managed_binding(khash, row, binding)
+        if row.get("owner") != self.owner and self._owner_alive(row.get("owner")):
+            raise BridgeError("Another session owns this worker. Call agent_list.", code="worker_lost")
+        return khash
+
+    def _check_managed_binding(self, khash, row, binding):
         self._check_binding(row, binding)
         if (
             binding.get("key_hash") != khash[:12]
             or not binding.get("thread_hash")
             or (row.get("environment") or {}).get("mode") != "managed"
             or row.get("origin") != "fork"
-            or (row.get("owner") != self.owner and self._owner_alive(row.get("owner")))
         ):
             raise BridgeError("Managed worker history is unavailable.", code="worker_lost")
-        return khash
 
     def _unbound_archive(self, khash):
         """Owner loss can precede publication of both the worker binding and the agent's fork refs."""
@@ -4233,6 +4580,16 @@ class WorkerPool:
         from .env_access import managed_environment_id
 
         target = managed_environment_id(self.asb, self.backend, session.thread_id)
+        if getattr(session, "capture_only", False):
+            # A reader verifies the binding at both ends of the transfer. Only the owner sets stop targets.
+            row = self._row(session.key_hash)
+            self._check_managed_binding(session.key_hash, row, session.binding())
+            self._check_compute_owner(session.key_hash, row)
+            if not target or row.get("stop_environment_id", target) != target:
+                raise BridgeError(
+                    "The original workspace cannot be verified. Call agent_list.", code="environment_unverified"
+                )
+            return target
         if target:
             remember_target(session, target)
         return target
@@ -4347,12 +4704,80 @@ class WorkerPool:
             environment=EnvironmentSpec.from_dict(row.get("environment")),
         )
 
-    def _claim_archive(self, khash, snapshot):
-        """Exclude adoption before touching a detached worker, including its tailnet."""
+    def _capture_held(self, khash, worker):
+        """The atomic agent plan is the hold. It predates dispatch and survives both owners."""
+        from .result_files import TurnArtifacts
+
+        if (worker.get("environment") or {}).get("mode") != "managed":
+            return False
+        try:
+            directory = self.root.parent / "agents"
+            ref = worker.get("capture_record")
+            if ref and not re.fullmatch("[0-9a-f]{64}", ref):
+                return True
+            # Pre-upgrade rows lack the direct reference. Match the full generation key.
+            paths = [directory / f"{ref}.json"] if ref else directory.glob("*.json")
+            for path in paths:
+                if path.is_symlink():
+                    return True
+                row = json.loads(path.read_text(encoding="utf-8"))
+                if row.get("discard_outputs"):
+                    continue
+                if not row.get("captures"):
+                    if ref:
+                        return True
+                    continue
+                for member in row["helpers"]:
+                    if key_hash(f"agent:{row['id']}:{member}") != khash:
+                        continue
+                    binding = row.get("workers", {}).get(member) or {}
+                    if binding.get("generation", worker.get("generation")) != worker.get("generation"):
+                        continue
+                    if binding.get("thread_hash") and binding["thread_hash"] != short_hash(worker["thread_id"], 32):
+                        continue
+                    blobs = TurnArtifacts("", self.root.parent.parent)
+                    turns = {str(t["turn"]): t for t in row["turns"]}
+                    for key, plans in row["captures"].items():
+                        plan = plans.get(member)
+                        if not plan:
+                            continue
+                        turn = turns.get(key, {})
+                        info = ((turn.get("settings") or {}).get("confirmed") or {}).get(member, {})
+                        submissions = turn.get("submission_evidence") or row.get("submissions", {}).get(key, {})
+                        evidence = submissions.get(member, {})
+                        if (
+                            evidence.get("state") in ("prepared", "rejected")
+                            or turn.get("error_code") == "not_submitted"
+                        ):
+                            continue
+                        if info.get("error_code") == "not_submitted":
+                            continue
+                        if plan.get("active") or turn.get("unresolved"):
+                            return True
+                        if not turn and not plan.get("files_terminal") and "images" not in plan:
+                            return True
+                        if not plan["paths"] or len(blobs.verified(row["id"], int(key), plan)) != len(plan["paths"]):
+                            return True
+                        images = [i for i in info.get("artifacts", []) if i.get("generated")]
+                        if any(not blobs.available(row["id"], int(key), i) for i in images or plan.get("images", [])):
+                            return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return True
+        return False
+
+    def _claim_archive(self, khash, snapshot, *, owned=False):
+        """Exclude adoption or new admission before touching the worker or its tailnet."""
         with self.registry.lock:
             rows = self.registry.load()
             current = rows.get(khash)
-            if not current or current != snapshot or self._owner_alive(current.get("owner")):
+            if not current or current != snapshot:
+                return None
+            if owned:
+                if current.get("owner") != self.owner or current.get("status") == "archiving":
+                    return None
+            elif self._owner_alive(current.get("owner")):
+                return None
+            if self._capture_held(khash, current):
                 return None
             if current.get("status") == "spare" and any(
                 other.get("thread_id") == current["thread_id"] and other.get("status") in ACTIVE_STATES
@@ -4369,9 +4794,22 @@ class WorkerPool:
     ) -> tuple[str, str | None]:
         """Archive (or release) a session. Returns (remote_archive, container); container is None for
         workers without a managed container."""
-        if session.environment.mode == "managed":
-            self._check_compute_owner(session.key_hash, detached or self._row(session.key_hash))
         claim = None
+        if session.environment.mode == "managed":
+            worker = detached or self._row(session.key_hash)
+            self._check_compute_owner(session.key_hash, worker)
+            if detached is None:
+                if (
+                    not worker
+                    or worker.get("thread_id") != session.thread_id
+                    or worker.get("generation", 1) != session.generation
+                ):
+                    raise BridgeError("Managed generation changed. Call agent_list.", code="not_owner")
+                claim = self._claim_archive(session.key_hash, worker, owned=True)
+                if not claim:
+                    raise BridgeError(
+                        "Managed retirement lacks proof of delivery. Call agent_adopt.", code="cleanup_pending"
+                    )
         if detached is not None:
             claim = self._claim_archive(session.key_hash, detached)
             if not claim:
@@ -4749,6 +5187,9 @@ class WorkerPool:
             # Adoption preserves the thread id. Recheck the entire snapshot and
             # claim the row under the same lock used by _adopt, before any RPC.
             if managed:
+                if self._capture_held(khash, row):
+                    out["kept"] += 1
+                    continue
                 # Capture the attachment before archive, even when the original
                 # process died before a turn. Use the same receipt as explicit close.
                 session = self._session_from_row("hash:" + khash, row, {})

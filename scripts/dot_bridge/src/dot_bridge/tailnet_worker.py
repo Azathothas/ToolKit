@@ -19,7 +19,7 @@ Lifecycle, all driven from this PC through agent-free EnvironmentService calls (
 6. health: the node reports Running with exactly the tag; this PC sees it online.
 7. teardown (close, gc, `tailnet leave`): logout + stop in the container, then the API deletes the device
    and the bridge verifies a 404, no tagged device with that node id, and this PC no longer listing it.
-8. reaper: tagged devices offline for a while and not held by a live worker of this profile are deleted.
+8. reaper: only confirmed offline nodes of closed workers with matching receipts qualify.
 
 Persisted state (the worker registry row's `tailnet` field) holds hashes only: no key, secret, tailnet
 name, address, node id or hostname is printed, logged or stored.
@@ -150,7 +150,12 @@ def explain_error(
     """Keep the original exception type, reason and step for lifecycle consumers."""
     if not getattr(exc, "_tailnet_explained", False):
         kind = source if isinstance(source, str) else source.credential_kind()
-        exc.args = (f"{_KINDS[kind]}. {exc} {next_step}",)
+        cause = str(exc).rstrip()
+        if not cause.endswith((".", "!", "?")):
+            cause += "."
+        if getattr(exc, "step", None) == "control_plane_blocked" or getattr(exc, "reason", None) == "not_joined":
+            next_step = "Run dot_bridge tailnet join --worker NAME --tailscale-credential-file FILE."
+        exc.args = (f"{cause} Credential: {_KINDS[kind]}. {next_step}",)
         exc._tailnet_explained = True
 
 
@@ -178,8 +183,9 @@ def _parse_iso(value: Any) -> float | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.timestamp() if parsed.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -547,8 +553,12 @@ class TailscaleApi:
                 "api_devices", f"Tailscale device listing returned HTTP {status}. Check devices:core access."
             )
         rows = data.get("devices") if isinstance(data, dict) else None
-        if not isinstance(rows, list) or any(
-            not isinstance(d, dict) or not isinstance(d.get("tags") or [], list) for d in rows
+        if (
+            not isinstance(rows, list)
+            or any(data.get(k) for k in ("error", "hasMore", "has_more", "nextCursor", "next_cursor", "next"))
+            or any(
+                not isinstance(d, dict) or not isinstance(d.get("tags", []), list) or not _device_id(d) for d in rows
+            )
         ):
             raise self._failure("api_devices", "Tailscale returned an invalid device list.")
         return [d for d in rows if tag in (d.get("tags") or [])]
@@ -568,7 +578,14 @@ class TailscaleApi:
             raise self._failure(
                 "policy_invalid", f'Cannot parse the policy safely. Check "{tag}": [] under tagOwners.'
             ) from None
-        report = {"credential_kind": self.kind, "tag": tag, "ready": edit is None, "applied": False}
+        report = {
+            "credential_kind": self.kind,
+            "tag": tag,
+            "ready": edit is None,
+            "applied": False,
+            "scope": "tag_policy",
+            "registration": "unverified",
+        }
         if edit is None:
             return report
         pos, addition = edit
@@ -760,12 +777,36 @@ p=$HOME/.dtn; k=$HOME/.dtn-k/key
 # If this command is cut short, the key file still goes.
 setsid sh -c 'sleep 200; rm -f "$1"' _ "$k" >/dev/null 2>&1 < /dev/null &
 chmod 600 "$k" 2>/dev/null
+log="$p/logs/daemon.log"
+offset=0
+if [ -f "$log" ]; then offset=$(wc -c < "$log") || offset=-1; fi
 "$p/bin/tailscale" up --auth-key="file:$k" --hostname="$host" --advertise-tags="$tag" --ssh \
-    --accept-dns=false --accept-routes=false --timeout=120s > "$HOME/.dtn-k/up.log" 2>&1
+    --accept-dns=false --accept-routes=false --timeout=120s > "$HOME/.dtn-k/up.log" 2>&1 &
+up=$!
+blocked=0
+# A key lookup can succeed even when a proxy rejects registration. Count fresh records only.
+while kill -0 "$up" 2>/dev/null; do
+    sleep 1
+    if [ "$offset" -ge 0 ] && [ -f "$log" ]; then
+        count=$(tail -c "+$((offset+1))" "$log" 2>/dev/null |
+            grep -Ec '(register request:|/machine/register).*HTTP (response: |status )?403([^0-9]|$)')
+        if [ "$count" -ge 2 ]; then
+            kill "$up" 2>/dev/null || :
+            blocked=1
+            break
+        fi
+    fi
+done
+wait "$up" 2>/dev/null
 rc=$?
 rm -f "$k"
 if [ -e "$k" ]; then echo KEYFILE=present; else echo KEYFILE=removed; fi
 echo "UP=$rc"
+if [ "$blocked" = 1 ] && [ "$rc" != 0 ]; then
+    echo CONTROL=register_403
+    rm -f "$HOME/.dtn-k/up.log"
+    exit 0
+fi
 [ "$rc" = 0 ] || tail -n 2 "$HOME/.dtn-k/up.log" | cut -c1-200 | sed 's/^/ERR=/'
 rm -f "$HOME/.dtn-k/up.log"
 echo STATUS_JSON
@@ -1183,6 +1224,13 @@ class TailnetWorkers:
             node_id = me["node_id"]
             if lines.get("KEYFILE") != "removed":
                 raise TailnetJoinFailed("key_cleanup", "The key file could not be confirmed removed.")
+            if not consumed and lines.get("CONTROL") == "register_403":
+                raise TailnetJoinFailed(
+                    "control_plane_blocked",
+                    "Tailscale registration returned HTTP 403 repeatedly. A proxy may block the control protocol. "
+                    "Ask your operator for a trusted HTTPS control relay. "
+                    "Set DOT_BRIDGE_TS_CONTROL_RELAY to its URL.",
+                )
             if not consumed:
                 raise TailnetJoinFailed("up", "tailscale up failed: " + redact_text(lines.get("ERR", "no detail")))
             if me["backend"] != "Running" or me["tags"] != [cfg.tag] or not node_id:
@@ -1465,54 +1513,96 @@ class TailnetWorkers:
 
     @_worker_errors
     def reap(self, *, dry_run: bool = False) -> dict[str, Any]:
-        """Delete tagged devices that no live worker of this profile holds and that have been offline
-        for REAP_GRACE_S; retry unverified leaves. Counts only, no identifiers."""
+        """Only a closed worker's recorded node and hostname can authorize removal."""
+        from .container_lock import ContainerLock, compute_root
+
         with self.registry.lock:
             rows = self.registry.load()
-        held_nodes: set[str] = set()
-        held_hosts: set[str] = set()
-        for r in rows.values():
-            t = r.get("tailnet") if isinstance(r.get("tailnet"), dict) else None
-            if t and t.get("status") in ("joined", "joining") and r.get("status") in ACTIVE_STATES:
-                if t.get("node_sha"):
-                    held_nodes.add(t["node_sha"])
-                if t.get("host_sha"):
-                    held_hosts.add(t["host_sha"])
-        now = self.clock()
-        out: dict[str, Any] = {
-            "tagged": 0,
-            "held": 0,
-            "recent_or_online": 0,
-            "deleted": 0,
-            "failed": 0,
-            "dry_run": dry_run,
-        }
-        for dev in self.api.tagged_devices(self.config.tag):
-            out["tagged"] += 1
-            node_id = _device_id(dev)
-            if node_id is None:
-                continue
+        out = dict(tagged=0, held=0, recent_or_online=0, deleted=0, failed=0, unknown=0, dry_run=dry_run)
+        tag = self.config.tag
+
+        def classify(dev, records):
+            node = _device_id(dev)
             host = dev.get("hostname")
-            if sha(node_id) in held_nodes or (isinstance(host, str) and sha(host) in held_hosts):
-                out["held"] += 1
+            if not node:
+                return "unknown"
+            owners = []
+            for key, row in records.items():
+                receipt = row.get("tailnet")
+                if not isinstance(receipt, dict):
+                    continue
+                if receipt.get("node_sha") != sha(node) and not (
+                    host and isinstance(host, str) and receipt.get("host_sha") == sha(host)
+                ):
+                    continue
+                if row.get("status") not in ("archived", "released"):
+                    return "held"
+                if (
+                    receipt.get("tag") == tag
+                    and receipt.get("node_sha")
+                    and receipt.get("host_sha")
+                    and receipt.get("status") in ("joined", "leave_unverified")
+                    and _owned(dev, receipt["node_sha"], receipt["host_sha"])
+                ):
+                    owners.append(key)
+            seen = _parse_iso(dev.get("lastSeen"))
+            created = _parse_iso(dev.get("created"))
+            if dev.get("connectedToControl") is True or any(
+                t and self.clock() - t < REAP_GRACE_S for t in (seen, created)
+            ):
+                return "recent_or_online"
+            if (
+                dev.get("connectedToControl") is not False
+                or not seen
+                or not created
+                or seen < created
+                or len(owners) != 1
+                or tag not in dev.get("tags", [])
+            ):
+                return "unknown"
+            return (owners[0], node)
+
+        for dev in self.api.tagged_devices(tag):
+            out["tagged"] += 1
+            candidate = classify(dev, rows)
+            if isinstance(candidate, str):
+                out[candidate] += 1
                 continue
-            seen = _parse_iso(dev.get("lastSeen")) or 0.0
-            created = _parse_iso(dev.get("created")) or 0.0
-            if dev.get("connectedToControl") or now - max(seen, created) < REAP_GRACE_S:
-                out["recent_or_online"] += 1
-                continue
-            if dry_run:
-                out["deleted"] += 1
-                continue
+            key, node = candidate
             try:
-                _, gone = self._remove_device(node_id)
-                if not gone:
-                    raise TailnetUnavailable("api_still_lists_node", "Tailscale still lists a device after deletion.")
-                out["deleted"] += 1
-            except TailnetUnavailable as exc:
-                explain_error(exc, self._api_kind or self.config, "Run dot_bridge tailnet reap --dry-run.")
+                slot = ContainerLock.compute(compute_root(self.home, self.asb))
+                with self._worker_lock(key).acquire(timeout=0), self.registry.lock, slot.mutex.acquire(timeout=0):
+                    fresh = [d for d in self.api.tagged_devices(tag) if _device_id(d) == node]
+                    current = self.registry.load()
+                    if slot.holder() or ContainerLock(self.home).holder():
+                        out["held"] += 1
+                        continue
+                    if (
+                        len(fresh) != 1
+                        or rows[key] != current.get(key)
+                        or classify(fresh[0], current) != candidate
+                        or fresh[0].get("created") != dev.get("created")
+                        or self.registry.recovered
+                    ):
+                        out["unknown"] += 1
+                        continue
+                    if not dry_run:
+                        _, gone = self._remove_device(node)
+                        if not gone:
+                            raise TailnetUnavailable(
+                                "api_still_lists_node", "Removal remains unverified. Check the Tailscale console."
+                            )
+                    out["deleted"] += 1
+            except (Timeout, OSError, BridgeError) as exc:
+                if isinstance(exc, TailnetUnavailable):
+                    explain_error(exc, self._api_kind or self.config, "Run dot_bridge tailnet reap --dry-run.")
+                    out.setdefault("error", str(exc))
                 out["failed"] += 1
-                out.setdefault("error", str(exc))
+        if out["unknown"] or out["failed"]:
+            out.update(
+                status="partial",
+                suggested_action="Some devices remain unverified. Review them in the Tailscale console.",
+            )
         # Rows whose node left the tailnet (closed workers, verified absent under the row's own tag) are
         # marked, but only if the row is still the one that was read: a concurrent re-join wins.
         if not dry_run:

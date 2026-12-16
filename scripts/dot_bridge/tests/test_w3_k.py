@@ -56,10 +56,11 @@ def test_image_input_and_auth(server):
             model=MODEL, max_tokens=128, messages=[dict(role="user", content=[dict(type="image", source=source)])]
         )
         route = "/v1/messages"
-        for headers in [{}, dict(KEY, Authorization="Bearer " + TOKEN), dict(KEY, Origin="https://example.org")]:
+        for headers in [{}, dict(KEY, Authorization="Bearer different"), dict(KEY, Origin="https://example.org")]:
             error = client.post(route, headers=headers, json=body)
             assert error.status_code in (401, 403) and error.json()["type"] == "error"
-        count = client.post(route + "/count_tokens", headers=KEY, json=body)
+        # Claude Code supplies the same helper value in both headers.
+        count = client.post(route + "/count_tokens", headers=dict(KEY, Authorization="Bearer " + TOKEN), json=body)
         assert count.json()["estimated"] and not h.asb.added
         r = client.post(route + "?beta=true", headers=KEY, json=body)
         assert r.status_code == 200 and r.json()["content"][0]["text"] == "Hello world"

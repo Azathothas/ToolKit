@@ -30,6 +30,18 @@ def _transient(exc: OSError) -> bool:
     return os.name == "nt" and getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS
 
 
+def retry_sharing_violation(operation: Callable[[], None], *, attempts: int = REPLACE_ATTEMPTS) -> None:
+    """Retry only transient Windows sharing errors while the caller retains ownership."""
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            operation()
+            return
+        except OSError as exc:
+            if attempt >= attempts or not _transient(exc):
+                raise
+            time.sleep(REPLACE_BACKOFF_SECONDS * attempt)
+
+
 def atomic_replace(
     src: Path | str,
     dst: Path | str,
@@ -38,16 +50,13 @@ def atomic_replace(
     before_replace: Callable[[], None] | None = None,
 ) -> None:
     """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~3 s)."""
-    for attempt in range(1, max(1, attempts) + 1):
-        try:
-            if before_replace is not None:
-                before_replace()
-            os.replace(src, dst)
-            return
-        except OSError as exc:
-            if attempt >= attempts or not _transient(exc):
-                raise
-            time.sleep(REPLACE_BACKOFF_SECONDS * attempt)
+
+    def replace():
+        if before_replace is not None:
+            before_replace()
+        os.replace(src, dst)
+
+    retry_sharing_violation(replace, attempts=attempts)
 
 
 def atomic_write_bytes(

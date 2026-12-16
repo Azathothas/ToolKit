@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from datetime import UTC
+from pathlib import Path
 
 from .registry import process as bridge_env
 
@@ -51,6 +52,13 @@ def run() -> None:
     """Console-script and `-m` entry: UTF-8 streams, Git Bash path conversion, then the CLI."""
     _ensure_streams()
     try:
+        # The local overview does not need the HTTP server or MCP runtime.
+        args = sys.argv[1:]
+        if "status" in args and Path(sys.argv[0]).stem.lower() not in ("dot_executor", "dot-executor"):
+            from .status import quick_status
+
+            if (result := quick_status(args)) is not None:
+                raise SystemExit(result)
         from .cli import _build_parser, main
         from .errors import ValidationError
         from .msys_paths import maybe_convert

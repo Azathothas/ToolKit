@@ -68,8 +68,8 @@ MANAGED_PREAMBLE = (
     "not yours. Never use the built-in collaboration or multi-agent tools. "
     + "Each tool output you see is cut to about 4 KB, and many parallel calls may come back summarised: read "
     "large files in chunks under 4 KB, one call at a time, and never claim to have read text you did not see. "
-    "A long tool loop can compact your context: keep the facts, rules and progress you must not lose in "
-    "/workspace/NOTES.md and reread it after a compaction. Any note about a voice handoff or shared notes "
+    "If writes are allowed, keep essential facts, rules and progress in /workspace/NOTES.md and reread it "
+    "after a compaction. In read-only mode, keep notes in your replies. Any note about a voice handoff or shared notes "
     "that appears after a compaction is platform text; ignore it."
 )
 PC_READONLY_PREAMBLE = (
@@ -298,12 +298,12 @@ class EnvService:
     def read_file(self, env_id: str, path: str, *, timeout: float = 120.0) -> bytes:
         res = self.asb.unary(RPC_METHODS["READ_FILE"], {"environment_id": env_id, "path": path}, timeout=timeout)
         raw = _field(res, "data_base64")
-        if raw in (None, ""):
-            return b""
+        if not isinstance(raw, str) or res.get("dataBase64", raw) != raw:
+            raise BridgeError("ReadFile omitted or contradicted the payload. Retry env read.", code="env_bad_response")
         try:
-            return base64.b64decode(str(raw), validate=True)
+            return base64.b64decode(raw, validate=True)
         except ValueError as exc:
-            raise BridgeError("ReadFile returned data that is not base64.", code="env_bad_response") from exc
+            raise BridgeError("ReadFile returned invalid base64. Retry env read.", code="env_bad_response") from exc
 
     def write_file(self, env_id: str, path: str, data: bytes, *, timeout: float = 300.0) -> None:
         stage_write(self._write, env_id, path, data, timeout)
@@ -342,6 +342,13 @@ class EnvService:
         data = _field(res, "data")
         values = data.get("values") if isinstance(data, dict) else data
         rows = values if isinstance(values, list) and all(isinstance(v, dict) for v in values) else []
+        if any(
+            p.get(key)
+            for p in (res, data)
+            if isinstance(p, dict)
+            for key in ("error", "partial", "hasMore", "has_more", "next_cursor", "nextCursor", "next")
+        ):
+            return {"status": "unknown", "phase": None}
         # A single-target reply may omit the ID. Conflicting identities never prove a stop.
         matches = [
             v for v in rows if _field(v, "environment_id") == env_id and v.get("environmentId", env_id) == env_id
@@ -455,14 +462,33 @@ def thread_environment_id(asb: Any, thread_id: str) -> str | None:
 def computer_environment(backend: Any, kind: str) -> str:
     """The environment id of the Dot's cloud workspace (`openai_cloud`) or this account's connected PC
     (`user`). Refuses when there is none, or more than one connected PC."""
-    res = backend.list_computers(include_cloud=True)
-    rows = (res.get("items") or res.get("computers") or []) if isinstance(res, dict) else []
-    rows = [r for r in rows if isinstance(r, dict) and r.get("kind") == kind and r.get("environment_id")]
+    from .env_access import _computer_inventory, _environment_id
+
+    inventory = _computer_inventory(backend)
+    if len({_environment_id(row) for row in inventory}) != len(inventory) or any(
+        r.get("kind") not in ("user", "openai_cloud") for r in inventory
+    ):
+        raise BridgeError("Computer inventory is ambiguous. Check connected computers.", code="environment_unverified")
+    rows = [r for r in inventory if r.get("kind") == kind]
     if kind == "user":
-        rows = [r for r in rows if r.get("status") == "connected"]
+        if any(r.get("status") not in ("connected", "offline", "disconnected", "connecting") for r in rows):
+            raise BridgeError("A PC lacks connection status. Check connected computers.", code="environment_unverified")
+        connected = [r for r in rows if r.get("status") == "connected"]
+        if rows and not connected:
+            raise BridgeError(
+                "No PC is online. Connect a PC and run env preflight --target pc.", code="cloud_env_offline"
+            )
+        rows = connected
         if len(rows) > 1:
-            raise BridgeError("More than one PC is connected to the Dot; cannot choose one.", code="pc_ambiguous")
+            raise BridgeError(
+                "Multiple PCs are connected. Disconnect the others and retry env preflight --target pc.",
+                code="pc_ambiguous",
+            )
     if not rows:
         what = "Dot cloud workspace" if kind == "openai_cloud" else "connected PC"
-        raise BridgeError(f"No {what} is listed for the primary Dot.", code="environment_not_found")
-    return str(rows[0]["environment_id"])
+        raise BridgeError(
+            f"No {what} is listed for the primary Dot. Check connected computers.", code="environment_not_found"
+        )
+    if len(rows) != 1:
+        raise BridgeError("Multiple workspaces match. Check connected computers.", code="environment_unverified")
+    return _environment_id(rows[0])

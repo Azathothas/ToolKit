@@ -66,7 +66,9 @@ def stage_write(write, env_id, path, data, timeout):
             invalid = f"FAILED incomplete turn {turn}\n".encode()
             write(env_id, marker, invalid, staging_step("marker invalidation", timeout))
         phase = "file"
-    write(env_id, path, data, staging_step(phase, timeout))
+    with upload.progress_lock:
+        budget = staging_step(phase, timeout)
+    write(env_id, path, data, budget)
     upload.check_deadline()
     if path != marker:
         # The ready marker is the commit point. Read from the same verified
@@ -78,6 +80,9 @@ def stage_write(write, env_id, path, data, timeout):
         if actual != data:
             raise BridgeError("Input file verification failed.", code="input_upload_failed")
         upload.check_deadline()
+        with upload.progress_lock:
+            upload.verified += 1
+            upload.verified_bytes += len(data)
 
 
 class StagingPool:
@@ -161,6 +166,8 @@ class _UploadSession:
         self.staging = staging
         self.cancel = threading.Event()
         self.written = 0
+        self.progress_lock = threading.Lock()
+        self.verified = self.verified_bytes = 0
         self.target = None
         self.ready = False
 
@@ -258,15 +265,23 @@ class _UploadSession:
         previous = None
         try:
             while not result.done():
-                phase = self.step[0]
+                with self.progress_lock:
+                    phase, done, size = self.step[0], self.verified, self.verified_bytes
                 remaining = self.check_deadline()
-                if previous != phase:
+                if previous != (phase, done):
                     self.staging.progress(
                         f"staging inputs ({phase})",
                         None,
-                        staging={"phase": phase, "started_s": time.time(), "timeout_s": round(remaining, 1)},
+                        staging=dict(
+                            phase=phase,
+                            started_s=time.time(),
+                            timeout_s=round(remaining, 1),
+                            files_done=done,
+                            files_total=len(files),
+                            bytes=size,
+                        ),
                     )
-                    previous = phase
+                    previous = phase, done
                 thread.join(min(0.1, remaining))
             self.check_deadline()
             outcome = result.result()

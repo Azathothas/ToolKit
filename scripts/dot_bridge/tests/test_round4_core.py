@@ -72,7 +72,7 @@ def test_live_holder_resumes_before_new_head(tmp_path, managed, monkeypatch):
     watch = first.team._watch_idle
 
     def delayed(*args):
-        release.wait(5)
+        assert release.wait(45)
         watch(*args)
 
     monkeypatch.setattr(first.team, "_watch_idle", delayed)
@@ -85,8 +85,8 @@ def test_live_holder_resumes_before_new_head(tmp_path, managed, monkeypatch):
             first.team._save(row)
         tool(second, "spawn", name="b", prompt="next", environment="managed")
         tool(first, "send", name="a", message="follow")
-        reply = tool(first, "wait", names=["a"], timeout=2)["structuredContent"]
-        assert reply["ready"][0]["status"] == "completed"
+        reply = wait_ready(first, ["a"])[0]
+        assert reply["status"] == "completed" and reply["turn"] == 2
         release.set()
         assert wait_ready(second, ["b"])[0]["status"] == "completed"
     finally:
@@ -445,7 +445,7 @@ def test_dot_reset_unknown_and_null_config_is_pending(dispatcher, monkeypatch):
         "cache": {"refreshing": True},
     }
     monkeypatch.setattr(capability_cache, "capability_snapshot", Mock(return_value=snapshot))
-    cap = tool(d, "capabilities")["structuredContent"]
+    cap = tool(d, "capabilities", refresh=True)["structuredContent"]
     assert cap["cloud_config_state"]["managed"] == "unknown"
     assert cap["backends"]["codex"]["quota"]["weekly_window"]["reset_at"] == 1234
     assert "reset_at" not in cap["backends"]["dots"]

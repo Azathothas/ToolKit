@@ -33,6 +33,7 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -52,6 +53,7 @@ from .distribution import resource
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
+from .wire import CONFIG_ID as _CONFIG_ID
 
 CONFIG_NAME = "dot-bridge cloud worker"
 POOL_PREFIX = "dot-bridge vm-pool"
@@ -99,6 +101,7 @@ CONFIG_METHODS: dict[str, str] = {
     "CREATE_ONBOARDING": "EnvironmentConfigService/CreateOnboardingDraft",
     "READ_ONBOARDING": "EnvironmentConfigService/ReadOnboardingDraft",
     "BEGIN_ONBOARDING_APPROVAL": "EnvironmentConfigService/BeginOnboardingDraftApproval",
+    "COMPLETE_ONBOARDING_APPROVAL": "EnvironmentConfigService/CompleteOnboardingDraftApproval",
     "DISCARD_ONBOARDING": "EnvironmentConfigService/DiscardOnboardingDraft",
     "READ_STATUSES": "EnvironmentService/ReadEnvironmentStatuses",
 }
@@ -117,7 +120,29 @@ PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
 PIN_FIELDS = ("name", "version", "url", "sha256", "kind", "member", "only")
 PIN_KINDS = frozenset({"bin", "tgz", "txz", "zip", "tree", "script", "rustup", "toolchain", "image"})
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
-_CONFIG_ID = re.compile(r"^asenvcfg_[A-Za-z0-9_-]{1,120}$")
+
+
+def _valid_id(ident):
+    return isinstance(ident, str) and ident != BASE_CONFIG_ID and bool(_CONFIG_ID.fullmatch(ident))
+
+
+def _identity_error(cfg, expected=None):
+    ident = cfg.get("id")
+    if not _valid_id(ident):
+        return "invalid config ID format"
+    if expected is not None and ident != expected:
+        return "config ID mismatch"
+    if _field(cfg, "is_owner") is not True:
+        return "config ownership unverified"
+    return None
+
+
+def _by_id(choice):
+    if _CONFIG_ID.fullmatch(choice):
+        return True
+    if "~asenvcfg_" in choice or choice.startswith("asenvcfg_"):
+        raise CloudEnvConfigError("Invalid config ID format. Run dot_bridge cloudenv show.")
+    return False
 
 
 class CloudEnvConfigError(BridgeError):
@@ -308,7 +333,6 @@ def build_spec(source_dir: Path | None = None, skill_dirs: tuple[str, ...] = SKI
 OFFLINE_CONFIG_NAME = "dot-bridge cloud worker (offline)"
 OFFLINE_DESCRIPTION = "dot_bridge network=false workers: network disabled, no setup. No secrets."
 OFFLINE_ENV_OVERRIDE = "DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE"
-OFFLINE_HOW = "run `dot_bridge cloudenv offline create` once"
 
 
 def offline_spec() -> ConfigSpec:
@@ -327,7 +351,9 @@ def offline_spec() -> ConfigSpec:
 
 def network_of(cfg: dict[str, Any]) -> str | None:
     policy = _field(cfg, "network_policy")
-    return next(iter(policy)) if isinstance(policy, dict) and len(policy) == 1 else None
+    if policy in ({"disabled": {}}, {"unrestricted": {}}) and cfg.get("networkPolicy", policy) == policy:
+        return next(iter(policy))
+    return None
 
 
 _offline_cache: dict[str, tuple[float, Resolution]] = {}
@@ -353,25 +379,32 @@ def resolve_offline(
     # Never reuse a previous admission. The service can change policy without
     # changing the operator's selection.
     def refuse(why: str, *, needs_setup: bool = False) -> BridgeError:
+        override = bool((env.get(OFFLINE_ENV_OVERRIDE) or "").strip())
+        missing = needs_setup and not override
+        if override:
+            action = f"Correct or unset {OFFLINE_ENV_OVERRIDE}. Then run dot_bridge cloudenv offline show."
+        elif missing:
+            action = "Run dot_bridge cloudenv offline create."
+        else:
+            action = "Check the offline configuration in Codex settings. Then run dot_bridge cloudenv offline show."
         return BridgeError(
-            f"network=false needs the offline environment config ({why}); {OFFLINE_HOW}. The spawn was refused "
-            "rather than run with network.",
+            f"network=false requires a verified offline configuration ({why}). {action}",
             code="network_isolation_unsupported",
-            details={"reason": why, "needs_setup": needs_setup and choice == OFFLINE_CONFIG_NAME},
+            details={"reason": why, "needs_setup": missing, "suggested_action": action},
         )
 
     service = ConfigService(asb)
     try:
-        if _CONFIG_ID.match(choice):
+        if _by_id(choice):
             cfg = service.read(choice)
         else:
             matches = service.find_named(choice)
             if len(matches) != 1:
-                raise refuse(f"{len(matches)} owned configs named {choice!r}", needs_setup=not matches)
+                raise refuse(f"{len(matches)} owned configs match the selection", needs_setup=not matches)
             cfg = matches[0]
             if not use_cache:
                 selected = cfg.get("id")
-                if not selected:
+                if _identity_error(matches[0]):
                     raise refuse("missing config id")
                 cfg = service.read(selected)
                 if (
@@ -385,22 +418,24 @@ def resolve_offline(
                     raise refuse("the selected config changed")
     except (AsbRpcError, CloudEnvConfigError) as exc:
         raise refuse(f"lookup failed: {exc.code}") from exc
-    if _field(cfg, "is_owner") is not True or (_CONFIG_ID.match(choice) and cfg.get("id") != choice):
-        raise refuse("config ownership or identity could not be verified")
+    if error := _identity_error(cfg, choice if _by_id(choice) else None):
+        raise refuse(error)
     if network_of(cfg) != "disabled":
-        raise refuse(f"{choice!r} does not have its network disabled")
+        raise refuse("the selected config does not have its network disabled")
+    if not _empty_requirements(cfg):
+        raise refuse("cannot verify empty secrets and runtime requirements")
     if not is_ready(cfg):
         # Older ListConfigs summaries can identify a candidate for display only.
         # Workers and the CLI always request a fresh ReadConfig (use_cache=False).
         if (
             use_cache
-            and not _CONFIG_ID.match(choice)
+            and not _by_id(choice)
             and _field(cfg, "latest_ready_version_id")
             and not _field(cfg, "status")
             and not _field(cfg, "version_id")
         ):
             return Resolution(str(cfg["id"]), WORKSPACE_CWD, "offline:unverified", "Ready version unverified")
-        raise refuse("no current ready version", needs_setup=True)
+        raise refuse("no current ready version")
     return Resolution(
         str(cfg["id"]),
         str(cfg.get("cwd") or WORKSPACE_CWD),
@@ -414,6 +449,8 @@ def offline_command(asb: Any, home: Path, action: str, *, show_ids: bool = False
     """`cloudenv offline show|create`: the network-disabled config network=false workers use."""
     service = ConfigService(asb)
     spec = offline_spec()
+    if action == "create" and (bridge_env.get(OFFLINE_ENV_OVERRIDE) or "").strip():
+        action = "show"
     if action == "create":
         cfg, _ = ensure_config(asb, home, offline=True, timeout_s=900.0)
         matches = [cfg]
@@ -426,7 +463,11 @@ def offline_command(asb: Any, home: Path, action: str, *, show_ids: bool = False
         out["resolves_to"] = resolve_offline(asb, home, use_cache=False).public()
         code = 0
     except BridgeError as exc:
-        out["error"] = {"code": exc.code, "message": str(exc)}
+        out.update(
+            status="unverified",
+            error={"code": exc.code, "message": str(exc)},
+            suggested_action=exc.details.get("suggested_action", str(exc)),
+        )
         code = 1
     return out, code
 
@@ -434,17 +475,44 @@ def offline_command(asb: Any, home: Path, action: str, *, show_ids: bool = False
 # --- the service ---
 
 
-def _values(container: Any) -> list[Any]:
-    if isinstance(container, dict):
-        container = container.get("values")
-    return list(container) if isinstance(container, list) else []
+def _empty_requirements(cfg):
+    return _count_values(cfg, "secrets") == 0 and _count_values(cfg, "runtime_requirements") == 0
+
+
+def _count_values(cfg, key):
+    value = _field(cfg, key)
+    if key == "runtime_requirements" and cfg.get("runtimeRequirements", value) != value:
+        return None
+    if value is None:
+        # Protobuf omits empty repeated fields. Explicit null is malformed.
+        return None if key in cfg or (key == "runtime_requirements" and "runtimeRequirements" in cfg) else 0
+    if isinstance(value, dict):
+        if not value:
+            return 0
+        if set(value) != {"values"}:
+            return None
+        value = value["values"]
+    return len(value) if isinstance(value, list) else None
+
+
+def _remaining(seconds):
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise CloudEnvConfigError("Invalid or expired timeout. Use a positive finite --timeout.")
+    deadline = current_deadline()
+    if deadline is None:
+        return seconds
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise CloudEnvConfigError("Cloud setup timed out. Check dot_bridge cloudenv verify.")
+    return min(seconds, left)
 
 
 def _int(value: Any) -> int | None:
-    try:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and re.fullmatch("[0-9]{1,20}", value):
         return int(value)
-    except (TypeError, ValueError):
-        return None
+    return None
 
 
 LOOKUP_S = 8.0
@@ -485,7 +553,7 @@ def preflight(pool):
     if (result.detail or "").startswith("lookup failed:"):
         raise CloudEnvConfigError("Cloud configuration lookup failed. Retry the spawn.")
     if (result.name == CONFIG_NAME or result.needs_setup) and _snapshot_pending(pool.home).exists():
-        raise CloudEnvConfigError("Snapshot publication pending. Finish `dot_bridge cloudenv update` and retry.")
+        _require_publication(pool.home)
     return result
 
 
@@ -550,11 +618,10 @@ class ConfigService:
             timeout = min(timeout, end - time.monotonic())
             if timeout <= 0:
                 raise CloudEnvConfigError("Cloud configuration lookup timed out. Retry the spawn.")
-        if _preparing.get() is not None and (deadline := current_deadline()) is not None:
-            timeout = min(timeout, max(0, deadline - time.monotonic()))
+        timeout = _remaining(timeout)
         res = self.asb.unary(CONFIG_METHODS[name], request, timeout=timeout)
         # The caller must first capture a created draft so its finally block can discard it.
-        if name != "CREATE_ONBOARDING":
+        if name not in ("CREATE_ONBOARDING", "BEGIN_ONBOARDING_APPROVAL"):
             _check_cancelled()
         return res if isinstance(res, dict) else {}
 
@@ -566,13 +633,28 @@ class ConfigService:
             if cursor:
                 req["cursor"] = cursor
             res = self._call("LIST", req)
-            out.extend(c for c in _values(_field(res, "data")) if isinstance(c, dict))
-            cursor = str(_field(res, "next_cursor") or "")
+            page = _field(res, "data")
+            items = page.get("values") if isinstance(page, dict) else page
+            parts = [p for p in (res, page) if isinstance(p, dict)]
+            cursors = [p[k] for p in parts for k in ("next_cursor", "nextCursor") if k in p]
+            flags = [p[k] for p in parts for k in ("has_more", "hasMore") if k in p]
+            cursor = cursors[0] if cursors else ""
+            if (
+                not isinstance(items, list)
+                or any(not isinstance(item, dict) for item in items)
+                or any(not isinstance(v, str) or v != cursor or v.strip() != v for v in cursors)
+                or any(flag is not bool(cursor) for flag in flags)
+                or any(
+                    p.get(k) for p in parts for k in ("error", "partial", "next", "next_page_token", "nextPageToken")
+                )
+            ):
+                raise CloudEnvConfigError("Incomplete cloud configuration listing. Run dot_bridge cloudenv show.")
+            out.extend(items)
             if not cursor:
                 return out
         raise CloudEnvConfigError("Cloud configuration listing was incomplete. Retry the lookup.")
 
-    def draft_candidates(self):
+    def draft_candidates(self, home=None):
         """Only current, private bridge configurations qualify for standalone drafts."""
         spec = build_spec()
         candidates = []
@@ -580,10 +662,10 @@ class ConfigService:
         for cfg in self.list():
             name = cfg.get("name")
             ident = cfg.get("id")
-            if not worker_config_name(name):
+            if not worker_config_name(name) or (home and name == CONFIG_NAME and _snapshot_pending(home).exists()):
                 continue
             if isinstance(ident, str) and _CONFIG_ID.fullmatch(ident) and verify(cfg, spec)["ok"]:
-                if _field(cfg, "draft"):
+                if _field(cfg, "draft") is not None:
                     occupied = True
                     continue
                 candidates.append((name != CONFIG_NAME, name, ident))
@@ -596,6 +678,21 @@ class ConfigService:
     def find_named(self, name: str = CONFIG_NAME) -> list[dict[str, Any]]:
         """Configs with this exact name that this account owns."""
         return [c for c in self.list() if c.get("name") == name and _field(c, "is_owner") is True]
+
+    def named_id(self, name):
+        matches = self.find_named(name)
+        if len(matches) != 1:
+            raise CloudEnvConfigError(
+                f"Expected exactly one owned config named {name!r}, found {len(matches)}. "
+                + ("Rename duplicates in Codex settings." if matches else "Run dot_bridge cloudenv create."),
+                details={"count": len(matches)},
+            )
+        ident = matches[0].get("id")
+        if not _valid_id(ident):
+            raise CloudEnvConfigError(
+                "The service returned an invalid config ID format. Check the configuration in Codex settings."
+            )
+        return ident
 
     def read(self, config_id: str) -> dict[str, Any]:
         res = self._call("READ", {"environment_config_id": config_id})
@@ -619,30 +716,70 @@ class ConfigService:
     def update(self, config_id: str, spec: ConfigSpec) -> dict[str, Any]:
         """Draft the new content on the live version, then approve it (the approval builds a new version)."""
         cfg = self.read(config_id)
-        draft = _field(cfg, "draft") if isinstance(_field(cfg, "draft"), dict) else {}
-        base = str(_field(draft, "base_version_id") or _field(cfg, "version_id") or "") or None
-        revision = _int(_field(draft, "revision"))
+        if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
+            raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
+        _require_vacant(cfg)
+        base = _field(cfg, "version_id")
+        if (
+            not isinstance(base, str)
+            or not base
+            or not all(verify(cfg, spec)["checks"][k] for k in ("private", "provider_caas", "no_secrets"))
+        ):
+            raise CloudEnvConfigError("Cannot verify the config base or policy. Check dot_bridge cloudenv verify.")
         res = self._call(
             "UPDATE_DRAFT",
-            {"environment_config_id": config_id, "update": spec.draft_patch(base, revision)},
+            {"environment_config_id": config_id, "update": spec.draft_patch(base, None)},
             timeout=120.0,
         )
-        cfg = _field(res, "config") if isinstance(_field(res, "config"), dict) else self.read(config_id)
-        return self.approve(config_id, cfg)
+        receipt = _field(res, "config")
+        draft = _field(receipt, "draft")
+        revision = _int(_field(draft, "revision"))
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("id") != config_id
+            or not isinstance(draft, dict)
+            or revision is None
+            or revision < 1
+            or _field(draft, "base_version_id") not in (None, base)
+            or _field(receipt, "is_owner") is False
+        ):
+            raise CloudEnvConfigError("Cannot verify the new draft. Review the edit in Codex settings.")
+        # Never replace a missing update receipt with whatever edit is visible now.
+        fresh = self.read(config_id)
+        expected = spec.draft_patch(base, None)
+        if (
+            _identity_error(fresh, config_id)
+            or fresh.get("name") != spec.name
+            or _field(fresh, "version_id") != base
+            or _field(fresh, "draft") != draft
+            or any(_field(draft, k) is not None and _field(draft, k) != v for k, v in expected.items())
+            or not all(verify(fresh, spec)["checks"][k] for k in ("private", "provider_caas", "no_secrets"))
+        ):
+            raise CloudEnvConfigError("The draft changed before approval. Review the existing edit in Codex settings.")
+        return self.approve(config_id, receipt)
 
     def approve(self, config_id: str, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         """Approve the pending draft. Tries ApproveConfigDraft, then Begin/Complete (an operation)."""
-        cfg = cfg or self.read(config_id)
+        if not cfg or cfg.get("id") != config_id:
+            raise CloudEnvConfigError("No matching draft receipt. Review the edit in the Codex app.")
         draft = _field(cfg, "draft") if isinstance(_field(cfg, "draft"), dict) else {}
         revision = _int(_field(draft, "revision"))
-        req: dict[str, Any] = {"environment_config_id": config_id}
-        if revision is not None:
-            req["expected_revision"] = revision
+        if revision is None or revision < 1:
+            raise CloudEnvConfigError("Missing draft revision. Review the edit in the Codex app.")
+        req: dict[str, Any] = {"environment_config_id": config_id, "expected_revision": revision}
         try:
             res = self._call("APPROVE_DRAFT", req, timeout=120.0)
             out = _field(res, "config")
             return out if isinstance(out, dict) else self.read(config_id)
         except AsbRpcError as exc:
+            if (
+                exc.__cause__
+                or exc.status_code not in (None, 200, 404, 501)
+                or str(exc.rpc_code).upper() not in ("NONE", "12", "UNIMPLEMENTED")
+            ):
+                raise CloudEnvConfigError(
+                    "Config approval remains unconfirmed. Run dot_bridge cloudenv verify."
+                ) from exc
             first = exc
         try:
             begin = self._call("BEGIN_APPROVAL", {**req, "idempotency_key": str(uuid.uuid4())}, timeout=120.0)
@@ -650,37 +787,44 @@ class ConfigService:
             raise CloudEnvConfigError(
                 "The draft could not be approved through the API. Approve it in the Codex app "
                 "(Settings > Environments > dot-bridge cloud worker).",
-                details={"approve": str(first)[:200], "begin": str(exc)[:200]},
+                details={"approve": first.code, "begin": exc.code},
             ) from exc
         op = _field(begin, "operation") if isinstance(_field(begin, "operation"), dict) else {}
         op_id = str(op.get("id") or "")
-        if op_id:
-            self.wait_operation(op_id)
+        if not op_id:
+            raise CloudEnvConfigError("Missing approval operation. Review the edit in the Codex app.")
+        self.wait_operation(op_id)
         res = self._call(
             "COMPLETE_APPROVAL", {"environment_config_id": config_id, "operation_id": op_id}, timeout=120.0
         )
         out = _field(res, "config")
         return out if isinstance(out, dict) else self.read(config_id)
 
-    def wait_operation(self, op_id: str, timeout_s: float = 1800.0) -> dict[str, Any]:
-        end = self.clock() + timeout_s
+    def wait_operation(self, op_id: str, timeout_s: float = 1800.0, *, environment=None) -> dict[str, Any]:
+        end = self.clock() + _remaining(timeout_s)
         while True:
             op = self._call("READ_OPERATION", {"operation_id": op_id})
+            if environment and (op.get("id") != op_id or _field(op, "environment_id") != environment):
+                raise CloudEnvConfigError(
+                    "Snapshot operation mismatch. Ask cloud support to check the original approval.",
+                    details={"approval_conflict": True},
+                )
             state = str(_field(op, "state") or "")
-            if state.endswith("SUCCEEDED"):
+            if state in ("SUCCEEDED", "MANAGED_ENVIRONMENT_OPERATION_STATE_SUCCEEDED"):
                 return op
-            if state.endswith("FAILED"):
+            if state in ("FAILED", "MANAGED_ENVIRONMENT_OPERATION_STATE_FAILED"):
                 failure = _field(op, "failure") if isinstance(_field(op, "failure"), dict) else {}
                 raise CloudEnvConfigError(
-                    "The config build failed.", details={"code": str(failure.get("code") or "unknown")}
+                    "The config build failed. Check dot_bridge cloudenv verify.",
+                    details={"code": str(failure.get("code") or "unknown"), "operation_failed": True},
                 )
             if self.clock() >= end:
                 raise CloudEnvConfigError("Timed out waiting for the config build.")
-            self.sleep(15.0)
+            self.sleep(_remaining(min(15.0, end - self.clock())))
 
     def wait_ready(self, config_id: str, *, timeout_s: float = 1800.0, interval_s: float = 15.0) -> dict[str, Any]:
         """Poll until the config's current version is ready. Raises on a failed build."""
-        end = self.clock() + timeout_s
+        end = self.clock() + _remaining(timeout_s)
         while True:
             cfg = self.read(config_id)
             status = str(_field(cfg, "status") or "")
@@ -690,14 +834,27 @@ class ConfigService:
                 raise CloudEnvConfigError("The config build failed.", details={"status": status})
             if self.clock() >= end:
                 raise CloudEnvConfigError("Timed out waiting for a ready config version.", details={"status": status})
-            self.sleep(interval_s)
+            self.sleep(_remaining(min(interval_s, end - self.clock())))
+
+
+def _require_vacant(cfg):
+    if cfg.get("draft") is not None:
+        raise CloudEnvConfigError(
+            "Finish the existing draft in Codex settings. Then run dot_bridge cloudenv update.",
+            details={"next_call": None},
+        )
 
 
 def is_ready(cfg: dict[str, Any]) -> bool:
     """Ready: status ready and the current version is the latest ready one."""
     version = _field(cfg, "version_id")
     ready = _field(cfg, "latest_ready_version_id")
-    return str(_field(cfg, "status") or "") == READY_STATUS and bool(ready) and ready == version
+    return (
+        str(_field(cfg, "status") or "") == READY_STATUS
+        and isinstance(ready, str)
+        and bool(ready.strip())
+        and ready == version
+    )
 
 
 def config_view(cfg: dict[str, Any], *, show_ids: bool = False) -> dict[str, Any]:
@@ -708,9 +865,6 @@ def config_view(cfg: dict[str, Any], *, show_ids: bool = False) -> dict[str, Any
             return None
         return value if show_ids else short_hash(value)
 
-    policy = _field(cfg, "network_policy") if isinstance(_field(cfg, "network_policy"), dict) else {}
-    secrets = _values(_field(cfg, "secrets"))
-    runtime = _values(_field(cfg, "runtime_requirements"))
     draft = _field(cfg, "draft")
     return {
         "name": cfg.get("name"),
@@ -724,12 +878,12 @@ def config_view(cfg: dict[str, Any], *, show_ids: bool = False) -> dict[str, Any
         "version_revision": _int(_field(cfg, "version_revision")),
         "latest_ready_version": ident(_field(cfg, "latest_ready_version_id")),
         "cwd": cfg.get("cwd"),
-        "network": next(iter(policy), None),
+        "network": network_of(cfg),
         "install_script_bytes": len(str(_field(cfg, "install_script") or "").encode("utf-8")),
         "start_skill_bytes": len(str(_field(cfg, "start_skill") or "").encode("utf-8")),
         "fingerprint": content_fingerprint(_field(cfg, "install_script"), _field(cfg, "start_skill"), cfg.get("cwd")),
-        "secrets": len(secrets),
-        "runtime_requirements": len(runtime),
+        "secrets": _count_values(cfg, "secrets"),
+        "runtime_requirements": _count_values(cfg, "runtime_requirements"),
         "draft_pending": isinstance(draft, dict) and bool(draft),
     }
 
@@ -738,11 +892,12 @@ def verify(cfg: dict[str, Any], spec: ConfigSpec) -> dict[str, Any]:
     """Every property the bridge relies on, checked on the live config."""
     view = config_view(cfg)
     checks = {
+        "id_format": _valid_id(cfg.get("id")),
         "owned": view["owner"] is True,
         "private": view["share"] == SHARE_PRIVATE,
         "provider_caas": view["provider"] == PROVIDER,
         "no_secrets": view["secrets"] == 0 and view["runtime_requirements"] == 0,
-        "network_unrestricted": _field(cfg, "network_policy") == {"unrestricted": {}},
+        "network_unrestricted": view["network"] == "unrestricted",
         "cwd": view["cwd"] == spec.cwd,
         "content_current": view["fingerprint"] == spec.fingerprint,
         "ready": view["ready"],
@@ -761,12 +916,17 @@ def read_selection(home: Path) -> str | None:
     """The `cloudenv select` choice: a config name, an asenvcfg_ id, or None."""
     try:
         data = json.loads(_selection_path(home).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    if not isinstance(data, dict) or data.get("version") != SELECTION_VERSION:
+    except (OSError, ValueError) as exc:
+        raise CloudEnvConfigError("Cannot read the saved selection. Run dot_bridge cloudenv select default.") from exc
+    if isinstance(data, dict) and data.get("version") != SELECTION_VERSION:
         return None
-    value = data.get("config")
-    return value if isinstance(value, str) and value.strip() else None
+    if isinstance(data, dict):
+        value = data.get("config")
+        if isinstance(value, str) and value.strip():
+            return value
+    raise CloudEnvConfigError("Invalid saved selection. Run dot_bridge cloudenv select default.")
 
 
 def write_selection(home: Path, value: str | None) -> Path:
@@ -777,7 +937,8 @@ def write_selection(home: Path, value: str | None) -> Path:
         path.unlink(missing_ok=True)
         return path
     value = value.strip()
-    if not value or len(value) > 128 or any(ord(c) < 32 for c in value):
+    _by_id(value)
+    if not value or len(value) > 129 or any(ord(c) < 32 for c in value):
         raise ValidationError("A config selection is a config name or an asenvcfg_ id.")
     body = {
         "version": SELECTION_VERSION,
@@ -868,6 +1029,8 @@ def resolve(
     choice, origin = env.get(ENV_OVERRIDE), "env"
     if not (choice and choice.strip()):
         choice, origin = read_selection(home), "selected"
+        if choice is None and _selection_path(home).exists():
+            raise CloudEnvConfigError("Unsupported saved selection. Run dot_bridge cloudenv select default.")
     if not choice:
         choice, origin = _wire_choice(), "wire"
     if not choice:
@@ -875,7 +1038,7 @@ def resolve(
     choice = choice.strip()
     key = (str(home), f"{origin}:{choice}")
     now = clock()
-    if use_cache:
+    if use_cache and not _snapshot_pending(home).exists():
         with _cache_lock:
             hit = _cache.get(key)
         if hit and now - hit[0] < RESOLVE_TTL_S:
@@ -884,12 +1047,20 @@ def resolve(
     token = _lookup_end.set(end)
     try:
         with request_deadline(end):
-            res = _resolve_choice(asb, choice, origin)
+            res = _resolve_choice(asb, choice, origin, home)
         if time.monotonic() >= end:
             raise CloudEnvConfigError("Cloud configuration lookup timed out. Retry the spawn.")
+        if res.needs_setup:
+            _require_publication(home)
         if origin != "default" and res.source == "fallback:base":
+            recovery = {
+                "env": f"Unset {ENV_OVERRIDE} to use the profile selection.",
+                "wire": f"Remove the {WIRE_KEY} override from wire.json.",
+                "selected": "Run dot_bridge cloudenv select default.",
+            }
             raise CloudEnvConfigError(
-                f"Required worker configuration unavailable ({res.detail}). Check cloudenv verify."
+                f"Required worker configuration unavailable ({res.detail}). {recovery[origin]}",
+                details={"next_call": "dot_bridge cloudenv select default" if origin == "selected" else None},
             )
         if not use_cache and (res.detail or "").startswith("lookup failed:"):
             raise CloudEnvConfigError("Cloud configuration lookup failed. Retry the spawn.")
@@ -905,12 +1076,23 @@ def resolve(
     return res
 
 
-def _resolve_choice(asb: Any, choice: str, origin: str) -> Resolution:
+def _require_publication(home):
+    pending = _snapshot_pending(home)
+    if pending.exists():
+        action, call = _publication_exit(_pending_record(pending), home)
+        raise CloudEnvConfigError(
+            f"Snapshot publication pending. {action}",
+            details={"state": "publication_pending", "suggested_action": action, "next_call": call},
+        )
+
+
+def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolution:
     if choice.lower() in ("base", BASE_CONFIG_ID):
         return Resolution(BASE_CONFIG_ID, WORKSPACE_CWD, f"{origin}:base")
     service = ConfigService(asb)
+    explicit_id = _by_id(choice)
     try:
-        if _CONFIG_ID.match(choice):
+        if explicit_id:
             cfg = service.read(choice)
         else:
             matches = service.find_named(choice)
@@ -929,26 +1111,28 @@ def _resolve_choice(asb: Any, choice: str, origin: str) -> Resolution:
             cfg = matches[0]
     except (AsbRpcError, CloudEnvConfigError) as exc:
         return Resolution(BASE_CONFIG_ID, WORKSPACE_CWD, "fallback:base", f"lookup failed: {exc.code}")
-    if (
-        _field(cfg, "is_owner") is not True
-        or not isinstance(cfg.get("id"), str)
-        or not _CONFIG_ID.fullmatch(cfg["id"])
-        or (_CONFIG_ID.match(choice) and cfg.get("id") != choice)
-    ):
-        return Resolution(BASE_CONFIG_ID, WORKSPACE_CWD, "fallback:base", "config ownership or identity unverified")
+    if error := _identity_error(cfg, choice if _by_id(choice) else None):
+        return Resolution(BASE_CONFIG_ID, WORKSPACE_CWD, "fallback:base", error)
+    if cfg.get("name") == CONFIG_NAME:
+        _require_publication(home)
     if not is_ready(cfg):
         return Resolution(
             BASE_CONFIG_ID,
             WORKSPACE_CWD,
             "fallback:base",
-            f"{choice!r} has no ready version",
+            "selected config has no ready version",
             needs_setup=choice == CONFIG_NAME,
         )
     name = cfg.get("name")
     if worker_config_name(name):
         checks = verify(cfg, build_spec())["checks"]
         if not checks["content_current"]:
-            raise CloudEnvConfigError("Cloud worker config is stale. Run `dot_bridge cloudenv update`.")
+            if cfg.get("draft") is not None:
+                _require_vacant(cfg)
+            raise CloudEnvConfigError(
+                "Cloud worker config is stale. Run `dot_bridge cloudenv update`.",
+                details={"next_call": "dot_bridge cloudenv update"},
+            )
         if not all(checks.values()):
             raise CloudEnvConfigError("The named worker config failed verification. Run `dot_bridge cloudenv verify`.")
     return Resolution(
@@ -1002,6 +1186,49 @@ def _snapshot_pending(home: Path) -> Path:
     return home / ".dot_bridge" / "cloud-snapshot.pending"
 
 
+def readiness_history(asb, home, observations=None):
+    """Diagnostic history only. Never consult this file when selecting a fork."""
+    from .container_lock import compute_root
+    from .sessions import _atomic_write_json
+
+    path = home / ".dot_bridge" / "cloud-readiness.json"
+    try:
+        if observations is None and not path.is_file():
+            return {}
+        account = compute_root(home, asb).name
+        now = time.time()
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            record = {}
+        if not isinstance(record, dict) or record.get("account") != account:
+            record = {"account": account}
+        history = {}
+        for name in ("managed", "offline"):
+            value = (observations or {}).get(name)
+            if isinstance(value, bool):
+                record[name] = {"ready": value, "at": now}
+            item = record.get(name)
+            if (
+                not isinstance(item, dict)
+                or type(item.get("at")) not in (float, int)
+                or not isinstance(item.get("ready"), bool)
+            ):
+                continue
+            if 0 < item["at"] <= now:
+                history[name] = {
+                    "state": "ready" if item["ready"] else "unavailable",
+                    "age_s": round(now - item["at"], 2),
+                    "at": item["at"],
+                }
+        if observations and any(isinstance(observations.get(k), bool) for k in ("offline", "managed")):
+            _atomic_write_json(path, record)
+        return history
+    except Exception:
+        # A missing account binding, corrupt history or read-only profile cannot stall a probe.
+        return {}
+
+
 def config_readiness(asb: Any, home: Path) -> dict[str, Any]:
     """One read for both default names. Unknown is different from absent."""
     try:
@@ -1011,9 +1238,9 @@ def config_readiness(asb: Any, home: Path) -> dict[str, Any]:
     out = {}
     for mode, name in (("managed", CONFIG_NAME), ("offline", OFFLINE_CONFIG_NAME)):
         matches = [c for c in owned if c.get("name") == name]
-        ready = len(matches) == 1 and is_ready(matches[0])
+        ready = len(matches) == 1 and not _identity_error(matches[0]) and is_ready(matches[0])
         out[mode] = ready and (
-            network_of(matches[0]) == "disabled"
+            network_of(matches[0]) == "disabled" and _empty_requirements(matches[0])
             if mode == "offline"
             else not _snapshot_pending(home).exists() and verify(matches[0], build_spec())["ok"]
         )
@@ -1029,13 +1256,21 @@ def ensure_config(
     pending = _snapshot_pending(home)
     pending.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with _setup_lock(pending.parent / "cloud-config.lock", timeout_s):
+        with (
+            request_deadline(time.monotonic() + _remaining(timeout_s)),
+            _setup_lock(pending.parent / "cloud-config.lock", timeout_s),
+        ):
             matches = service.find_named(name)
             _check_cancelled()
             if len(matches) > 1:
                 raise CloudEnvConfigError("Multiple owned configs have the same worker name.")
             if matches:
                 cfg = matches[0]
+                if wait and not _identity_error(cfg):
+                    selected = cfg["id"]
+                    cfg = service.read(selected)
+                    if _identity_error(cfg, selected) or cfg.get("name") != name:
+                        raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
             else:
                 spec = offline_spec() if offline else build_spec()
                 if not offline:
@@ -1043,17 +1278,36 @@ def ensure_config(
                 cfg = service.create(spec)
                 if not offline:
                     _bind_pending(pending, spec, str(cfg["id"]))
+            if error := _identity_error(cfg):
+                raise CloudEnvConfigError(f"Cannot use this config ({error}). Run dot_bridge cloudenv verify.")
             config_id = str(cfg["id"])
             out = {"changed": not matches}
             if wait and not is_ready(cfg):
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
+            if _identity_error(cfg, config_id) or cfg.get("name") != name:
+                raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
+            if not wait and not offline and pending.exists():
+                out.update(
+                    status="publication_pending", publication_pending=True, action="Run dot_bridge cloudenv update."
+                )
             if wait and not offline and pending.exists():
                 _check_cancelled()
-                cfg, out["build"] = _publish(service, config_id, build_spec(), pending, timeout_s)
+                cfg, build = _publish(service, config_id, build_spec(), pending, timeout_s)
+                _snapshot_result(out, build)
                 out["changed"] = True
-            if offline and network_of(cfg) != "disabled":
+            if wait and not offline:
+                out["verify"] = verify(cfg, build_spec())
+                if not out["verify"]["ok"]:
+                    out.update(
+                        status="unverified",
+                        suggested_action="Worker config is stale or invalid. Run dot_bridge cloudenv verify.",
+                    )
+                elif not out.get("status"):
+                    _show_cleanup(out, asb, home, config_id)
+            if offline and (network_of(cfg) != "disabled" or not _empty_requirements(cfg)):
                 raise BridgeError(
-                    "The offline config must have networking disabled.", code="network_isolation_unsupported"
+                    "Offline policy or requirements failed verification. Check Codex settings.",
+                    code="network_isolation_unsupported",
                 )
             clear_resolution_cache()
             _offline_cache.clear()
@@ -1063,37 +1317,369 @@ def ensure_config(
     except (Timeout, OSError, AsbRpcError, KeyError) as exc:
         cause = getattr(exc, "code", type(exc).__name__)
         cleanup = getattr(exc, "details", {}).get("cleanup")
-        action = "Run `dot_bridge env gc`." if cleanup else "Run `dot_bridge cloudenv verify`."
+        action = (cleanup.get("recovery") or "Run dot_bridge env gc.") if cleanup else "Run dot_bridge cloudenv verify."
         raise CloudEnvConfigError(
             f"Cloud setup failed ({cause}). {action}",
             details={"cause": cause, **({"cleanup": cleanup} if cleanup else {})},
         ) from exc
 
 
+def _publication_exit(record, home):
+    from .env_access import Environments
+
+    if record.get("generation") and not record.get("operation"):
+        lease = Environments(home, None, None).records().get(record.get("worker"))
+        if not lease or not Environments._bound_onboarding(lease):
+            return "Approval proof is missing. Ask cloud support to check the original approval.", None
+    if record.get("approval_failed") or record.get("approval_conflict"):
+        return "Ask cloud support to check the original approval.", None
+    return "Run dot_bridge cloudenv update.", "dot_bridge cloudenv update"
+
+
+def _pending_record(path):
+    if not path.exists():
+        return {}
+    try:
+        record = json.loads(path.read_text(encoding="utf-8") or "{}")
+        if isinstance(record, dict):
+            return record
+    except ValueError:
+        pass
+    raise CloudEnvConfigError("Cannot read the pending snapshot. Restore the last valid snapshot journal from backup.")
+
+
+def _report_publication(result, asb, config_id, cleanup=None):
+    """A verified new deletion must not hide a predecessor that is still outstanding."""
+    if cleanup:
+        result.update(
+            status="published_cleanup_pending",
+            cleanup=cleanup,
+            suggested_action=cleanup["recovery"],
+            next_call=cleanup["next_call"],
+        )
+        return
+    result.update(status="published", cleanup={"state": "released", "phase": "deleted"})
+    predecessor = {}
+    _show_cleanup(predecessor, asb, asb.auth.codex_home, config_id)
+    if predecessor:
+        result.update(
+            status="published_cleanup_pending",
+            previous_cleanup=predecessor["cleanup"],
+            suggested_action=predecessor["suggested_action"],
+            next_call=predecessor["next_call"],
+        )
+
+
+def _snapshot_result(out, build):
+    out["build"] = build
+    if "cleanup" in build:
+        out["published"] = True
+        for key in ("status", "cleanup", "previous_cleanup", "suggested_action", "next_call"):
+            if key in build:
+                out[key] = build[key]
+    return out
+
+
+def _finish_approval(service, pending, record, timeout_s, *, lease=None):
+    """Resume only the journaled generation. The caller holds the profile publication lock."""
+    from .container_lock import compute_root
+    from .sessions import _atomic_write_json
+
+    home = pending.parent.parent
+    spec = build_spec()
+    config_id = record["config"]
+    if (
+        record.get("account") != compute_root(home, service.asb).name
+        or record.get("fingerprint") != spec.fingerprint
+        or _pending_record(pending) != record
+    ):
+        raise CloudEnvConfigError(
+            "Snapshot ownership or content changed. Resume the update with the original profile and bridge version."
+        )
+    request = dict(
+        environment_config_id=config_id,
+        draft_id=record["draft_id"],
+        expected_revision=record["revision"],
+        idempotency_key=record["generation"],
+    )
+    operation = record.get("operation")
+    if not operation:
+        from .env_access import Environments
+
+        if lease is None or not Environments._bound_onboarding(lease):
+            raise CloudEnvConfigError(
+                "Approval lacks a lease receipt. Ask cloud support to check the original approval."
+            )
+        manager = Environments(home, None, service.asb)
+        if manager.records().get(record["worker"]) != lease or not manager._reservation(lease).owns(record["worker"]):
+            raise CloudEnvConfigError("Snapshot ownership changed. Ask cloud support to check the original approval.")
+        # A lost reply can only be retried with the identical request and idempotency key.
+        begin = service._call("BEGIN_ONBOARDING_APPROVAL", request, timeout=180.0)
+        op = _field(begin, "operation") or {}
+        operation = op.get("id")
+        if (
+            not isinstance(operation, str)
+            or not operation
+            or _field(op, "environment_id") not in (None, "", record["environment_id"])
+        ):
+            raise CloudEnvConfigError("Cannot verify the approval receipt. Run dot_bridge cloudenv update.")
+        if _pending_record(pending) != record:
+            raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+        record = {**record, "operation": operation}
+        _atomic_write_json(pending, record)
+    if not record.get("published_version"):
+        try:
+            op = service.wait_operation(operation, timeout_s=timeout_s, environment=record["environment_id"])
+        except CloudEnvConfigError as exc:
+            if _pending_record(pending) != record:
+                raise
+            if exc.details.get("approval_conflict"):
+                if lease:
+                    lease["approval_conflict"] = True
+                    _store_snapshot(service.asb, lease)
+                _atomic_write_json(pending, {**record, "approval_conflict": True})
+                raise
+            if not exc.details.get("operation_failed"):
+                raise
+            before = exc.details.get("code") in {
+                "MANAGED_ENVIRONMENT_OPERATION_FAILURE_CODE_APPROVAL_FAILED_BEFORE_SNAPSHOT",
+                "MANAGED_ENVIRONMENT_OPERATION_FAILURE_CODE_PUBLISH_FAILED_BEFORE_SNAPSHOT",
+            }
+            if lease is not None:
+                lease.update(approval_failed=True, approval_operation=operation)
+                _store_snapshot(service.asb, lease)
+            if before:
+                _atomic_write_json(pending, {"config": config_id, "fingerprint": spec.fingerprint})
+                raise CloudEnvConfigError(
+                    "Approval failed before the snapshot. Run dot_bridge cloudenv update."
+                ) from exc
+            _atomic_write_json(pending, {**record, "approval_failed": True})
+            raise CloudEnvConfigError(
+                "The snapshot outcome is uncertain. Ask cloud support to check the original approval."
+            ) from exc
+        if _field(op, "failure"):
+            raise CloudEnvConfigError("Snapshot operation mismatch. Ask cloud support to check the original approval.")
+    cfg = service.wait_ready(config_id, timeout_s=min(300, timeout_s))
+    version = _field(cfg, "version_id")
+    revision = _int(_field(cfg, "version_revision"))
+    if (
+        _identity_error(cfg, config_id)
+        or cfg.get("name") != spec.name
+        or not verify(cfg, spec)["ok"]
+        or version == record["base"]
+        or (record.get("base_revision") is not None and revision != record["base_revision"] + 1)
+        or record.get("published_version", version) != version
+        or _pending_record(pending) != record
+    ):
+        raise CloudEnvConfigError(
+            "Cannot attribute the ready version to this snapshot. Ask cloud support to check the original approval."
+        )
+    if lease is not None:
+        from .env_access import Environments
+
+        manager = Environments(home, None, service.asb)
+        if manager.records().get(record["worker"]) != lease or not manager._reservation(lease).owns(record["worker"]):
+            raise CloudEnvConfigError("Snapshot reservation changed. Run dot_bridge env gc.")
+    # A crash at either write leaves the same operation available for reconciliation.
+    committed = {**record, "published_version": version}
+    _atomic_write_json(pending, committed)
+    if lease is not None:
+        lease.pop("setup_error", None)
+        lease.update(published=True, published_version=version, approval_operation=operation, state="cleanup_pending")
+        _store_snapshot(service.asb, lease)
+    if _pending_record(pending) != committed:
+        raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+    pending.unlink()
+    clear_resolution_cache()
+    return cfg
+
+
+def _check_thread(asb, lease, *, before_approval=False):
+    from .env_access import _environment_id
+
+    tid = lease.get("onboarding_thread")
+    reply = asb.read_thread(tid)
+    thread = _field(reply, "thread")
+    envs = _field(thread, "environments")
+    values = envs.get("values") if isinstance(envs, dict) else envs
+    if (
+        not isinstance(thread, dict)
+        or thread.get("id") != tid
+        or (before_approval and reply.get("archived") is True)
+        or any(
+            part.get(k)
+            for part in (reply, thread, envs)
+            if isinstance(part, dict)
+            for k in ("error", "has_more", "hasMore", "next_cursor", "nextCursor")
+        )
+        or (
+            envs is not None
+            and (not isinstance(values, list) or lease["environment_id"] not in {_environment_id(r) for r in values})
+        )
+        or (before_approval and envs is None and not lease.get("draft_thread_confirmed"))
+    ):
+        lease["identity_conflict"] = True
+        raise CloudEnvConfigError("The onboarding thread changed. Ask cloud support to check the original draft.")
+    return reply.get("archived") is True
+
+
+def _check_onboarding(lease, reply):
+    """Bind the exact draft read to the signed-in create receipt. Reject conflicting echoes."""
+    cfg = _field(reply, "config") or {}
+    draft = _field(cfg, "draft") or {}
+    binding = dict(
+        environment_config_id=lease["environment_config_id"],
+        draft_id=lease.get("draft_id"),
+        environment_id=lease.get("environment_id"),
+        thread_id=lease.get("onboarding_thread"),
+    )
+    if (
+        lease.get("identity_conflict")
+        or not all(binding.values())
+        or not isinstance(cfg, dict)
+        or _identity_error(cfg, binding["environment_config_id"])
+        or _field(cfg, "share_settings") != SHARE_PRIVATE
+        or not isinstance(draft, dict)
+        or draft.get("id") != binding["draft_id"]
+        or any(
+            part.get(spelling, value) != value
+            for part in (reply, cfg, draft)
+            for key, value in binding.items()
+            for spelling in (key, key.split("_")[0] + "".join(x.title() for x in key.split("_")[1:]))
+        )
+        or _field(draft, "is_owner") is False
+        or _int(_field(draft, "revision")) is None
+        or lease.get("draft_revision", _int(_field(draft, "revision"))) != _int(_field(draft, "revision"))
+        or lease.get("onboarding_binding", binding) != binding
+    ):
+        lease["identity_conflict"] = True
+        raise CloudEnvConfigError("Onboarding identities conflict. Ask cloud support to check the original draft.")
+    lease["onboarding_binding"] = binding
+    lease["draft_revision"] = _int(_field(draft, "revision"))
+    lease["draft_thread_confirmed"] = all(
+        any(_field(part, k) == binding[k] for part in (reply, cfg, draft)) for k in ("thread_id", "environment_id")
+    )
+
+
+def _store_snapshot(asb, lease):
+    from .env_access import Environments
+
+    Environments(asb.auth.codex_home, None, asb)._store(lease["worker"], lease)
+
+
+def _resume_snapshot(service, pending, config_id, timeout_s):
+    from .env_access import Environments, cleanup_report
+
+    record = _pending_record(pending)
+    if "generation" not in record:
+        return None
+    if record.get("approval_failed") or record.get("approval_conflict"):
+        raise CloudEnvConfigError(
+            "The snapshot outcome is uncertain. Ask cloud support to check the original approval."
+        )
+    if (
+        record.get("config") != config_id
+        or not all(record.get(k) for k in ("account", "generation", "worker", "draft_id", "environment_id", "base"))
+        or type(record.get("revision")) is not int
+        or (record.get("base_revision") is not None and type(record["base_revision"]) is not int)
+        or (record.get("published_version") and not record.get("operation"))
+    ):
+        raise CloudEnvConfigError("Snapshot receipt mismatch. Ask cloud support to check the original approval.")
+    manager = Environments(pending.parent.parent, None, service.asb)
+    worker = record["worker"]
+    with manager._operation(worker):
+        lease = manager.records().get(worker)
+        if lease is None:
+            from .container_lock import ContainerLock, compute_root
+
+            slot = ContainerLock.compute(compute_root(manager.home, service.asb), config_id)
+            if not slot.released(worker, worker):
+                raise CloudEnvConfigError(
+                    "Snapshot lease proof is missing. Ask cloud support to check the original approval."
+                )
+        if (
+            lease
+            and not lease.get("approval")
+            and lease.get("approval_intent") == record["generation"]
+            and not record.get("operation")
+        ):
+            # Dispatch follows the durable lease write. A crash before it left an editable draft.
+            from .sessions import _atomic_write_json
+
+            if _pending_record(pending) == record:
+                _atomic_write_json(pending, {"config": config_id, "fingerprint": record["fingerprint"]})
+            raise CloudEnvConfigError("The build stopped before approval. Run dot_bridge env gc.")
+        if lease is not None and (
+            lease.get("worker") != worker
+            or lease.get("mode") != "draft"
+            or lease.get("approval") != record["generation"]
+            or lease.get("onboarding_thread") != record.get("onboarding_thread")
+            or lease.get("environment_config_id") != config_id
+            or any(lease.get(k) != record[k] for k in ("account", "draft_id", "environment_id"))
+            or not manager._reservation(lease).owns(worker)
+        ):
+            raise CloudEnvConfigError("Snapshot lease changed. Check dot_bridge env gc.")
+        try:
+            cfg = _finish_approval(service, pending, record, timeout_s, lease=lease)
+        except BaseException as exc:
+            if lease and lease.get("approval_failed"):
+                manager.settle(worker, lease, exc)
+            raise
+        build = {"published": True, "recovered": True, "config": config_view(cfg)}
+        if lease:
+            try:
+                manager.settle(worker, lease)
+            except (BridgeError, OSError, Timeout):
+                build["cleanup"] = cleanup_report(lease)
+        _report_publication(build, service.asb, config_id, build.get("cleanup"))
+        return cfg, build
+
+
 def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids):
     from .sessions import _atomic_write_json
 
-    matches = service.find_named(spec.name)
-    if len(matches) != 1:
-        raise CloudEnvConfigError("Expected exactly one owned cloud worker config.")
-    config_id = str(matches[0]["id"])
+    config_id = service.named_id(spec.name)
     cfg = service.read(config_id)
     current = verify(cfg, spec)
-    if not current["checks"]["owned"] or cfg.get("id") != config_id:
-        raise CloudEnvConfigError("The selected config changed.")
+    if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
+        raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
     if not all(current["checks"][k] for k in ("private", "provider_caas", "no_secrets")):
         raise CloudEnvConfigError(
-            "The worker config must be private, CAAS and free of secrets or runtime requirements."
+            "The worker config must be private, CAAS and free of secrets or runtime requirements. "
+            "Correct the worker configuration in Codex settings."
+        )
+    if not wait and _pending_record(pending).get("generation"):
+        raise ValidationError("Resuming approval requires waiting. Run dot_bridge cloudenv update without --no-wait.")
+    resumed = _resume_snapshot(service, pending, config_id, timeout_s)
+    if resumed:
+        cfg, build = resumed
+        return _snapshot_result(
+            {"updated": True, "config": config_view(cfg, show_ids=show_ids), "verify": verify(cfg, spec)}, build
         )
     content_matches = current["checks"]["content_current"] and current["checks"]["network_unrestricted"]
+    from .env_access import Environments
+
+    manager = Environments(pending.parent.parent, None, asb)
     if content_matches and current["checks"]["ready"] and not pending.exists():
-        return {"updated": False, "reason": "content already current", "verify": current}
+        result = {"updated": False, "reason": "content already current", "verify": current}
+        _show_cleanup(result, asb, pending.parent.parent, config_id)
+        return result
     from .container_lock import ContainerLock, compute_root, draft_mutex
 
     root = compute_root(pending.parent.parent, asb)
     with draft_mutex(root):
-        if ContainerLock.compute(root, config_id).holder():
-            raise CloudEnvBusyError("Stop the active draft before updating its configuration.", retry_after=120)
+        if _pending_record(pending).get("config", config_id) != config_id:
+            raise CloudEnvConfigError(
+                "A different config has an unfinished snapshot. Check dot_bridge cloudenv verify."
+            )
+        _require_vacant(cfg)
+        held = ContainerLock.compute(root, config_id).holder()
+        if held and pending.exists():
+            manager.check_legacy_snapshot(held, cfg, root)
+        if held and (_field(cfg, "draft") or not manager.retiring(held, config_id, root)):
+            raise CloudEnvBusyError(
+                "The draft slot is occupied. Check dot_bridge env gc for the owning lease.", retry_after=120
+            )
         _atomic_write_json(pending, {"config": config_id, "fingerprint": spec.fingerprint})
         clear_resolution_cache()
         if not content_matches:
@@ -1101,7 +1687,10 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids):
     out = {"updated": True}
     if wait:
         service.wait_ready(config_id, timeout_s=timeout_s)
-        cfg, out["build"] = _publish(service, config_id, spec, pending, timeout_s)
+        cfg, build = _publish(service, config_id, spec, pending, timeout_s)
+        _snapshot_result(out, build)
+    else:
+        out.update(status="publication_pending", publication_pending=True, action="Run dot_bridge cloudenv update.")
     out.update({"config": config_view(cfg, show_ids=show_ids), "verify": verify(cfg, spec)})
     return out
 
@@ -1133,9 +1722,22 @@ def _publish(service, config_id, spec, pending, timeout_s):
             raise CloudEnvConfigError("Snapshot identity or content changed. Check cloudenv verify.")
         return cfg
 
+    if resumed := _resume_snapshot(service, pending, config_id, timeout_s):
+        return resumed
+    if hasattr(service.asb, "auth"):
+        from .container_lock import ContainerLock, compute_root
+        from .env_access import Environments
+
+        home = pending.parent.parent
+        root = compute_root(home, service.asb)
+        held = ContainerLock.compute(root, config_id).holder()
+        if held and not Environments(home, None, service.asb).retiring(held, config_id, root):
+            raise CloudEnvBusyError("The draft slot is occupied. Run dot_bridge env gc.", retry_after=120)
     checked()
     _bind_pending(pending, spec, config_id)
     _check_cancelled()
+    if hasattr(service.asb, "auth"):
+        return _run_snapshot(service.asb, config_id, timeout_s, service.sleep, service.clock)
     result = build_snapshot(service.asb, config_id, timeout_s=timeout_s)
     cfg = checked()
     expected = {"config": config_id, "fingerprint": spec.fingerprint}
@@ -1144,6 +1746,21 @@ def _publish(service, config_id, spec, pending, timeout_s):
     pending.unlink()
     clear_resolution_cache()
     return cfg, result
+
+
+def _show_cleanup(result, asb, home, config_id):
+    from .env_access import Environments, cleanup_report
+
+    for row in Environments(home, None, asb).records().values():
+        if row.get("environment_config_id") == config_id and row.get("state") == "cleanup_pending":
+            cleanup = cleanup_report(row)
+            result.update(
+                status="published_cleanup_pending" if row.get("published") else "cleanup_pending",
+                cleanup=cleanup,
+                suggested_action=cleanup["recovery"],
+                next_call=cleanup["next_call"],
+            )
+            return
 
 
 def cloudenv_command(
@@ -1157,13 +1774,14 @@ def cloudenv_command(
     show_ids: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """show | create | update | build | verify | select. Returns (payload, exit code)."""
+    timeout_s = _remaining(timeout_s)
     service = ConfigService(asb)
     if verb == "pool":
         from .container_lock import compute_root, draft_mutex
 
         if type(value) is not int or value < 1:
             raise ValidationError("pool add requires a positive count.")
-        warning = "Creates permanent configurations. No upstream DeleteConfig is known."
+        warning = "Creates configurations that stay until you delete them. This version has no delete command."
         root = compute_root(home, asb)
         created = []
         with draft_mutex(root):
@@ -1191,44 +1809,85 @@ def cloudenv_command(
     if verb == "select":
         if not value:
             raise ValidationError("select needs a config name, an asenvcfg_ id, `base` or `default`.")
-        path = write_selection(home, None if value.strip().lower() == "default" else value)
+        requested = value.strip()
+        clearing = requested.lower() == "default"
+        if not clearing:
+            candidate = _resolve_choice(asb, requested, "selected", home)
+            if candidate.source == "fallback:base":
+                raise CloudEnvConfigError(
+                    f"Cannot select this config ({candidate.detail}). Run dot_bridge cloudenv select default."
+                )
+        path = write_selection(home, None if clearing else requested)
         clear_resolution_cache()
-        return {"selection": read_selection(home), "file": str(path), "resolves_to": resolve(asb, home).public()}, 0
+        selection = read_selection(home)
+        if selection and _by_id(selection) and not show_ids and selection != BASE_CONFIG_ID:
+            selection = short_hash(selection)
+        effective = (
+            resolve(asb, home, use_cache=False)
+            if clearing or (bridge_env.get(ENV_OVERRIDE) or "").strip()
+            else candidate
+        )
+        out = {"selection": selection, "file": str(path), "resolves_to": effective.public()}
+        if effective.source == "fallback:base":
+            out["status"] = "fallback"
+        elif effective.source.startswith("env:"):
+            out.update(status="overridden", suggested_action=f"Unset {ENV_OVERRIDE} to use the saved selection.")
+        return out, 0
     spec = build_spec()
     if verb == "show":
         matches = service.find_named(spec.name)
-        return {
+        result = {
             "local": local_summary(spec),
             "live": [config_view(c, show_ids=show_ids) for c in matches],
             "resolves_to": resolve(asb, home, use_cache=False).public(),
-        }, 0
+        }
+        if len(matches) == 1:
+            _show_cleanup(result, asb, home, matches[0].get("id"))
+        if result["resolves_to"].get("source") == "fallback:base":
+            result["status"] = "fallback"
+        return result, 0
     if verb in ("update", "build"):
         pending = _snapshot_pending(home)
         try:
             pending.parent.mkdir(parents=True, exist_ok=True)
-            with FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s):
+            if verb == "build" and not wait:
+                raise ValidationError("Build requires waiting. Run dot_bridge cloudenv build without --no-wait.")
+            with (
+                request_deadline(time.monotonic() + _remaining(timeout_s)),
+                FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
+            ):
                 if verb == "build":
-                    matches = service.find_named(spec.name)
-                    if len(matches) != 1:
-                        raise CloudEnvConfigError("Expected exactly one owned cloud worker config.")
-                    _, result = _publish(service, str(matches[0]["id"]), spec, pending, timeout_s)
+                    _, result = _publish(service, service.named_id(spec.name), spec, pending, timeout_s)
                     return result, 0
                 return _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids), 0
         except (Timeout, OSError) as exc:
-            raise CloudEnvConfigError("Could not record or lock the snapshot update.") from exc
+            if pending.exists() and _pending_record(pending).get("generation"):
+                raise CloudEnvConfigError(
+                    "Snapshot bookkeeping is incomplete. Run dot_bridge cloudenv update.",
+                    details=getattr(exc, "details", {}),
+                ) from exc
+            raise CloudEnvConfigError(
+                "Could not record or lock the snapshot update. Run dot_bridge cloudenv verify."
+            ) from exc
     if verb == "create":
         cfg, out = ensure_config(asb, home, wait=wait, timeout_s=timeout_s)
         out.update({"created": config_view(cfg, show_ids=show_ids), "verify": verify(cfg, spec)})
+        if not out.get("publication_pending") and not out["verify"]["ok"]:
+            out.update(
+                status="unverified",
+                suggested_action="Run dot_bridge cloudenv verify.",
+                next_call="dot_bridge cloudenv verify",
+            )
+            return out, 1
+        if not out.get("status"):
+            _show_cleanup(out, asb, home, cfg["id"])
         return out, 0
-    matches = service.find_named(spec.name)
-    if len(matches) != 1:
-        raise CloudEnvConfigError(
-            f"Expected exactly one owned config named {spec.name!r}, found {len(matches)}.",
-            details={"count": len(matches)},
-        )
-    config_id = str(matches[0]["id"])
+    config_id = service.named_id(spec.name)
     if verb == "verify":
-        report = verify(service.read(config_id), spec)
+        cfg = service.read(config_id)
+        report = verify(cfg, spec)
+        report["checks"]["id_match"] = cfg.get("id") == config_id and cfg.get("name") == spec.name
+        report["ok"] = all(report["checks"].values())
         report["publication_pending"] = _snapshot_pending(home).exists()
         # A check like the others, with what to do (GitHub issue 54: ok was false with every check true).
         report.setdefault("checks", {})["snapshot_published"] = not report["publication_pending"]
@@ -1239,6 +1898,29 @@ def cloudenv_command(
         report["ok"] = report["ok"] and not report["publication_pending"]
         if report["ok"]:
             report["resolves_to"] = resolve(asb, home, use_cache=False).public()
+            _show_cleanup(report, asb, home, config_id)
+        else:
+            report["status"] = "publication_pending" if report["publication_pending"] else "unverified"
+            checks = report["checks"]
+            pending_receipt = _pending_record(_snapshot_pending(home))
+            action, call = _publication_exit(pending_receipt, home)
+            if not call:
+                report.update(action=action, next_call=call)
+            elif cfg.get("draft") is not None:
+                report.update(
+                    action="Finish the existing edit in Codex settings. Then run dot_bridge cloudenv verify.",
+                    next_call=None,
+                )
+            elif not all(
+                checks[k] for k in ("id_match", "id_format", "owned", "private", "provider_caas", "no_secrets")
+            ):
+                report.update(
+                    action="Check the named configuration and its ownership in Codex settings.", next_call=None
+                )
+            else:
+                report.setdefault("action", "The worker configuration needs an update. Run dot_bridge cloudenv update.")
+                report["next_call"] = "dot_bridge cloudenv update"
+            report["suggested_action"] = report["action"]
         return report, 0 if report["ok"] else 1
     raise ValidationError(f"Unknown cloudenv verb {verb!r}.")
 
@@ -1249,31 +1931,43 @@ BOOTSTRAP_DIR = "$HOME/.local/state/dot-bridge-cloud-worker"
 REQUIRED_STEPS = "payload shell-env git tailbridge skills agents-md rg fd jq yq shellcheck ninja cmake soar go rust"
 # Validate inside the detached runner before stamping. Old stamps also need
 # validation because the wrapper can return success after a failed step.
-BOOTSTRAP_START = r"""set -u
-d=$HOME/.local/state/dot-bridge-cloud-worker; want=$1
+BOOTSTRAP_START = r"""set -eu
+d=$HOME/.local/state/dot-bridge-cloud-worker
+mode=$1; run=$2; want=$3; script=/tmp/dot-bridge-cw-$run.sh
 mkdir -p "$d"
+exec 9>"$d/bootstrap.lock"
+flock -n 9 || { echo STATE=running; exit 1; }
+if [ -f "$d/bootstrap.pid" ] && kill -0 "$(cat "$d/bootstrap.pid")" 2>/dev/null; then echo STATE=running; exit 1; fi
+echo "$want  $script" | sha256sum -c --quiet >/dev/null 2>&1 || { echo STATE=bad_script; exit 3; }
 check='import json, sys
 setup = json.load(open(sys.argv[1]))["setup"]
 sys.exit(0 if setup["steps_failed"] == [] and set(sys.argv[2].split()) <= set(setup["steps_ok"]) else 1)'
 steps='@STEPS@'
-if [ "$(cat "$d/script.sha256" 2>/dev/null)" = "$want" ] &&
-   python3 -c "$check" "$d/setup.json" "$steps" 2>/dev/null; then echo STATE=current; exit 0; fi
-if [ -f "$d/bootstrap.pid" ] && kill -0 "$(cat "$d/bootstrap.pid")" 2>/dev/null; then echo STATE=running; exit 0; fi
-echo "$want  /tmp/dot-bridge-cw-install.sh" | sha256sum -c --quiet >/dev/null 2>&1 || { echo STATE=bad_script; exit 3; }
-rm -f "$d/bootstrap.rc" "$d/setup.json" "$d/script.sha256" || exit 1
-# A new session: the runner ends this command's session shortly after it returns.
-setsid -f sh -c 'echo $$ > "$1/bootstrap.pid"; sh /tmp/dot-bridge-cw-install.sh > "$1/bootstrap.out" 2>&1;
+if [ "$mode" = reuse ] && [ "$(cat "$d/script.sha256" 2>/dev/null)" = "$want" ] &&
+   python3 -c "$check" "$d/setup.json" "$steps" 2>/dev/null; then
+    printf '%s %s 0\n' "$run" "$want" > "$d/bootstrap.rc"
+    rm -f "$script"
+    echo STATE=current; exit 0
+fi
+rm -f "$d/bootstrap.rc" "$d/setup.json" "$d/script.sha256"
+setsid -f sh -c '
+  sh "$6" 9>&- > "$1/bootstrap.out" 2>&1
   rc=$?
+  rm -f "$6"
   if [ "$rc" = 0 ]; then
     python3 -c "$3" "$1/setup.json" "$4" && echo "$2" > "$1/script.sha256" || rc=1
   fi
-  echo "$rc" > "$1/bootstrap.rc"' _ "$d" "$want" "$check" "$steps" \
-  < /dev/null > /dev/null 2>&1
+  echo "$5 $2 $rc" > "$1/bootstrap.tmp" && mv "$1/bootstrap.tmp" "$1/bootstrap.rc"
+' _ "$d" "$want" "$check" "$steps" "$run" "$script" < /dev/null > /dev/null 2>&1
 echo STATE=started
 """.replace("@STEPS@", REQUIRED_STEPS)
-BOOTSTRAP_POLL = r"""d=$HOME/.local/state/dot-bridge-cloud-worker
+BOOTSTRAP_POLL = r"""set -eu
+d=$HOME/.local/state/dot-bridge-cloud-worker
+exec 9>"$d/bootstrap.lock"
+flock -n 9 || { echo RC=; exit 0; }
 if [ -f "$d/bootstrap.rc" ]; then
-    echo "RC=$(cat "$d/bootstrap.rc")"; echo FACTS; cat "$d/setup.json" 2>/dev/null
+    read -r run digest rc < "$d/bootstrap.rc"
+    echo "RC=$rc"; echo "RUN=$run $digest"; echo FACTS; cat "$d/setup.json"
 else echo RC=; fi
 """
 
@@ -1296,25 +1990,59 @@ def bootstrap(
     `current` at once. `install_script` defaults to the script in the environment's own spec."""
     from .cloud_env import EnvService
 
-    env = EnvService(asb)
-    if install_script is None:
-        spec = asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env_id}, timeout=60.0)
-        spec = _field(spec, "spec") if isinstance(_field(spec, "spec"), dict) else {}
-        install_script = str(_field(spec, "install_script") or "")
-    if not install_script:
-        raise CloudEnvConfigError("The environment has no install script to run.")
-    digest = hashlib.sha256(install_script.encode("utf-8")).hexdigest()
-    env.write_file(env_id, "/tmp/dot-bridge-cw-install.sh", install_script.encode("utf-8"))
-    res = env.execute(env_id, ["sh", "-c", BOOTSTRAP_START, "cwb", digest], cwd="/tmp", timeout_ms=60_000)
-    state = next((ln[6:] for ln in res["stdout"].splitlines() if ln.startswith("STATE=")), "unknown")
-    if state == "bad_script":
-        raise CloudEnvConfigError("The install script was damaged in transfer.")
     t0 = clock()
-    end = t0 + timeout_s
+    end = t0 + _remaining(timeout_s)
+
+    def remaining():
+        left = end - clock()
+        if current_deadline() is not None:
+            left = min(left, current_deadline() - time.monotonic())
+        if left <= 0:
+            raise CloudEnvConfigError("Timed out waiting for the install script. Check dot_bridge cloudenv verify.")
+        return left
+
+    env = EnvService(asb)
+    mode = "reuse" if install_script is None else "install"
+    if install_script is None:
+        spec = asb.unary(
+            "EnvironmentService/ReadEnvironmentSpec", {"environment_id": env_id}, timeout=min(60.0, remaining())
+        )
+        spec = _field(spec, "spec") if isinstance(_field(spec, "spec"), dict) else {}
+        install_script = _field(spec, "install_script")
+    if not isinstance(install_script, str) or not install_script:
+        raise CloudEnvConfigError("The environment has no install script to run. Check dot_bridge cloudenv verify.")
+    digest = hashlib.sha256(install_script.encode("utf-8")).hexdigest()
+    run = uuid.uuid4().hex
+    env.write_file(
+        env_id, f"/tmp/dot-bridge-cw-{run}.sh", install_script.encode("utf-8"), timeout=min(300, remaining())
+    )
+    res = env.execute(
+        env_id,
+        ["sh", "-c", BOOTSTRAP_START, "cwb", mode, run, digest],
+        cwd="/tmp",
+        timeout_ms=60_000,
+        rpc_timeout=min(60, remaining()),
+    )
+    state = res["stdout"].strip().removeprefix("STATE=")
+    if state == "bad_script":
+        raise CloudEnvConfigError("The install script was damaged in transfer. Retry the build.")
+    if (
+        res.get("exit_code") != 0
+        or res["stdout"].strip() not in ("STATE=started", "STATE=current")
+        or (mode == "install" and state != "started")
+    ):
+        raise CloudEnvConfigError("Cannot confirm installer startup. Check the setup log before retrying the build.")
     while True:
-        out = env.execute(env_id, ["sh", "-c", BOOTSTRAP_POLL], cwd="/tmp", timeout_ms=30_000)["stdout"]
-        rc_line = next((ln[3:] for ln in out.splitlines() if ln.startswith("RC=")), "")
+        poll = env.execute(
+            env_id, ["sh", "-c", BOOTSTRAP_POLL], cwd="/tmp", timeout_ms=30_000, rpc_timeout=min(30, remaining())
+        )
+        out = poll["stdout"]
+        if poll.get("exit_code") != 0 or not out.startswith("RC="):
+            raise CloudEnvConfigError("Cannot read installer results. Check the setup log before retrying the build.")
+        rc_line = out.splitlines()[0][3:]
         if rc_line:
+            if out.splitlines()[1:3] != [f"RUN={run} {digest}", "FACTS"]:
+                raise CloudEnvConfigError("The installer receipt does not match this run. Retry the build.")
             facts: dict[str, Any] = {}
             _, sep, rest = out.partition("FACTS")
             if sep:
@@ -1326,7 +2054,7 @@ def bootstrap(
                 raise CloudEnvConfigError("Invalid cloud worker setup facts.")
             result = {
                 "state": "current" if state == "current" else "ran",
-                "exit_code": int(rc_line) if rc_line.lstrip("-").isdigit() else None,
+                "exit_code": _int(rc_line),
                 "seconds": round(clock() - t0, 1),
                 "setup": facts.get("setup", {}),
                 "tailbridge": facts.get("tailbridge", {}),
@@ -1335,23 +2063,18 @@ def bootstrap(
             return result
         if clock() >= end:
             raise CloudEnvConfigError("Timed out waiting for the install script.", details={"state": state})
-        sleep(interval_s)
+        sleep(min(interval_s, remaining()))
 
 
 def _require_setup(boot):
     setup = boot.get("setup")
     if (
-        boot.get("exit_code") != 0
+        type(boot.get("exit_code")) is not int
+        or boot["exit_code"] != 0
         or not isinstance(setup, dict)
         or setup.get("steps_failed") != []
-        or ("steps_ok" not in setup and not isinstance(setup.get("as_root"), bool))
-        or (
-            "steps_ok" in setup
-            and (
-                not isinstance(setup["steps_ok"], list)
-                or not all(step in setup["steps_ok"] for step in REQUIRED_STEPS.split())
-            )
-        )
+        or not isinstance(setup.get("steps_ok"), list)
+        or not all(step in setup["steps_ok"] for step in REQUIRED_STEPS.split())
     ):
         raise CloudEnvConfigError("Cloud worker setup failed or returned incomplete facts. Retry the build.")
 
@@ -1432,7 +2155,15 @@ def _snapshot_lease(asb, config_id):
     home = asb.auth.codex_home
     root = compute_root(home, asb)
     worker = "env-" + uuid.uuid4().hex
-    row = dict(mode="draft", created=time.time(), state="starting", account=root.name, create_intent=False)
+    row = dict(
+        mode="draft",
+        worker=worker,
+        snapshot=True,
+        created=time.time(),
+        state="starting",
+        account=root.name,
+        create_intent=False,
+    )
     if owner := _setup_owner.get():
         row["setup_owner"] = short_hash(owner, 64)
     with DotsBackendClient(asb.auth) as backend:
@@ -1444,7 +2175,7 @@ def _snapshot_lease(asb, config_id):
                     slot = manager._claim(None, worker, row, root, [config_id])
                     service = ConfigService(asb)
                     cfg = service.read(config_id)
-                    if _field(cfg, "draft"):
+                    if _field(cfg, "draft") is not None:
                         raise CloudEnvBusyError("The selected configuration has a draft.", retry_after=120)
                     if cfg.get("id") != config_id or not verify(cfg, build_spec())["ok"]:
                         raise CloudEnvConfigError("Cannot verify the selected snapshot configuration.")
@@ -1455,10 +2186,15 @@ def _snapshot_lease(asb, config_id):
 
                         if rejected_before_commit(exc):
                             row["create_intent"] = False
-                        if exc.status_code == 409 and str(exc.rpc_code).upper() in ("10", "ABORTED"):
+                        if (
+                            exc.status_code == 409
+                            and str(exc.rpc_code).upper() in ("10", "ABORTED")
+                            and not exc.__cause__
+                        ):
+                            row["create_intent"] = False
                             service.read(config_id)
                             raise CloudEnvBusyError(
-                                "Draft conflict. Check the selected configuration.", retry_after=5
+                                "The server refused this draft. Run dot_bridge cloudenv show.", retry_after=5
                             ) from exc
                         if isinstance(exc, CloudEnvBusyError):
                             exc.retry_after = slot.note_refused(exc.retry_after)
@@ -1474,12 +2210,35 @@ def _snapshot_lease(asb, config_id):
             finally:
                 # A cleanup failure never replaces the error that ended the lease (GitHub issue 54).
                 cleanup = _cleanup_context.get()
-                manager.settle(worker, row, failure, None if cleanup is None else cleanup.run)
+                try:
+                    manager.settle(worker, row, failure, None if cleanup is None else cleanup.run)
+                except Exception:
+                    if not row.get("published"):
+                        raise
+                    from .env_access import cleanup_report
+
+                    row["cleanup"] = cleanup_report(row)
 
 
 def build_snapshot(asb: Any, config_id: str, *, timeout_s: float = 1800.0, sleep=time.sleep, clock=time.monotonic):
+    if hasattr(asb, "auth"):
+        home = asb.auth.codex_home
+        marker = _snapshot_pending(home)
+        service = ConfigService(asb, sleep=sleep, clock=clock)
+        with (
+            request_deadline(time.monotonic() + _remaining(timeout_s)),
+            _setup_lock(marker.parent / "cloud-config.lock", timeout_s),
+        ):
+            return _publish(service, config_id, build_spec(), marker, timeout_s)[1]
+    return _run_snapshot(asb, config_id, timeout_s, sleep, clock)[1]
+
+
+def _run_snapshot(asb, config_id, timeout_s, sleep, clock):
     with _snapshot_lease(asb, config_id) as lease:
-        return _build_snapshot(asb, config_id, lease, timeout_s=timeout_s, sleep=sleep, clock=clock)
+        cfg, result = _build_snapshot(asb, config_id, lease, timeout_s=timeout_s, sleep=sleep, clock=clock)
+    if lease:
+        _report_publication(result, asb, config_id, lease.get("cleanup"))
+    return cfg, result
 
 
 def _build_snapshot(
@@ -1490,17 +2249,15 @@ def _build_snapshot(
     timeout_s: float = 1800.0,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Bake the install into a new ready version, so each worker container starts with it.
 
     Measured 2026-12-14: the platform never runs `install_script` itself for these forks, and a config
     draft cannot take the asynchronous (snapshot) approval without an onboarding environment. The path
-    that works: CreateOnboardingDraft (no thread) gives an environment; the bridge runs the install
-    script there (`bootstrap`, as the container user); BeginOnboardingDraftApproval snapshots it, and on
-    success the config's current version is the snapshot. CompleteOnboardingDraftApproval needs a
-    thread and is not called. The build holds the selected configuration's draft slot."""
+    uses a dedicated onboarding thread. The bridge installs in its environment and approves the snapshot.
+    Settlement completes approval with that thread, archives it and verifies deletion independently."""
     service = ConfigService(asb, sleep=sleep, clock=clock)
-    before = service.read(config_id)
+    before = dict(service.read(config_id))
     res = lease or service._call(
         "CREATE_ONBOARDING", {"environment_config_id": config_id, "start_thread": False}, timeout=180.0
     )
@@ -1516,7 +2273,7 @@ def _build_snapshot(
         environments = EnvService(asb)
         while True:
             _check_cancelled()
-            status = environments.status(env_id)
+            status = environments.status(env_id, timeout=_remaining(min(30, end - clock())))
             if status.get("failure") == "caas_session_limit_reached":
                 raise CloudEnvBusyError("Cloud session limit reached.")
             if status.get("failure") or status["phase"] in PHASE_STOPPED:
@@ -1525,9 +2282,25 @@ def _build_snapshot(
                 break
             if clock() >= end:
                 raise CloudEnvConfigError("The onboarding environment never came up.")
-            service.sleep(15.0)
+            service.sleep(_remaining(min(15.0, end - clock())))
         _check_cancelled()
-        boot = bootstrap(asb, env_id, sleep=service.sleep, clock=clock)
+        spec = build_spec()
+        if lease:
+            marker = {"config": config_id, "fingerprint": spec.fingerprint}
+            if _pending_record(_snapshot_pending(asb.auth.codex_home)) != marker or not verify(before, spec)["ok"]:
+                raise CloudEnvConfigError("Snapshot content changed. Check dot_bridge cloudenv verify.")
+            _check_onboarding(
+                lease, service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
+            )
+            _check_thread(asb, lease, before_approval=True)
+        boot = bootstrap(
+            asb,
+            env_id,
+            install_script=spec.install_script,
+            timeout_s=_remaining(min(900, t0 + timeout_s - clock())),
+            sleep=service.sleep,
+            clock=clock,
+        )
         _require_setup(boot)
         draft = service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
         cfg = _field(draft, "config") if isinstance(_field(draft, "config"), dict) else {}
@@ -1539,16 +2312,59 @@ def _build_snapshot(
         }
         if revision is not None:
             req["expected_revision"] = revision
-        begin = service._call("BEGIN_ONBOARDING_APPROVAL", req, timeout=180.0)
-        op = _field(begin, "operation") if isinstance(_field(begin, "operation"), dict) else {}
-        if not op.get("id"):
-            raise CloudEnvConfigError("BeginOnboardingDraftApproval returned no operation.")
-        service.wait_operation(str(op["id"]), timeout_s=timeout_s)
-        after = service.wait_ready(config_id, timeout_s=300.0)
+        if lease is not None:
+            pending = _snapshot_pending(asb.auth.codex_home)
+            _check_onboarding(lease, draft)
+            _check_thread(asb, lease, before_approval=True)
+            base = _field(before, "version_id")
+            info = _field(cfg, "draft") or {}
+            if (
+                revision is None
+                or not base
+                or _identity_error(before, config_id)
+                or not verify(before, spec)["ok"]
+                or before.get("name") != spec.name
+                or _identity_error(cfg, config_id)
+                or info.get("id") != draft_id
+                or _field(cfg, "thread_id") not in (None, lease["onboarding_thread"])
+                or _field(cfg, "environment_id") not in (None, env_id)
+                or _field(info, "base_version_id") != base
+                or _field(info, "environment_id") not in (None, env_id)
+                or _pending_record(pending) != marker
+            ):
+                raise CloudEnvConfigError("Snapshot draft changed. Check dot_bridge cloudenv verify.")
+            record = dict(
+                marker,
+                generation=req["idempotency_key"],
+                onboarding_thread=lease["onboarding_thread"],
+                worker=lease["worker"],
+                account=lease["account"],
+                draft_id=draft_id,
+                environment_id=env_id,
+                revision=revision,
+                base=base,
+                base_revision=_int(_field(before, "version_revision")),
+            )
+            from .sessions import _atomic_write_json
+
+            # A crash before both writes cannot have dispatched anything.
+            lease["approval_intent"] = record["generation"]
+            _store_snapshot(asb, lease)
+            _atomic_write_json(pending, record)
+            lease["approval"] = record["generation"]
+            _store_snapshot(asb, lease)
+            after = _finish_approval(service, pending, record, timeout_s, lease=lease)
+        else:
+            begin = service._call("BEGIN_ONBOARDING_APPROVAL", req, timeout=180.0)
+            op = _field(begin, "operation") if isinstance(_field(begin, "operation"), dict) else {}
+            if not op.get("id"):
+                raise CloudEnvConfigError("BeginOnboardingDraftApproval returned no operation.")
+            service.wait_operation(str(op["id"]), timeout_s=timeout_s)
+            after = service.wait_ready(config_id, timeout_s=300.0)
         published = _field(after, "version_id") != _field(before, "version_id")
         if not published:
             raise CloudEnvConfigError("The snapshot operation succeeded but no new version was published.")
-        return {
+        return after, {
             "published": True,
             "seconds": round(clock() - t0, 1),
             "install": {k: boot.get(k) for k in ("exit_code", "seconds", "setup", "tailbridge")},
@@ -1556,9 +2372,7 @@ def _build_snapshot(
             "config": config_view(after),
         }
     finally:
-        if lease is not None:
-            lease["closed"] = published
-        elif not published:
+        if lease is None and not published:
             # Cleanup remains necessary after a cancelled publication.
             cleanup = _cleanup_context.get()
             call = service._call if cleanup is None else lambda *args: cleanup.run(service._call, *args)

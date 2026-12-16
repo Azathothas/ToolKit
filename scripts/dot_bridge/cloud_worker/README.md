@@ -31,13 +31,58 @@ See [tailnet setup](../README.md#tailnet-opt-in).
 | `session-start.sh` | `cw-session-start`: starts the tailnet daemon in a new session when it is down and prints a status summary. Never logs in. |
 | `rootbox` | A throwaway Debian container (pinned digest) from the rootless Docker daemon, uid 0 inside, `/workspace` mounted. Not host root. |
 | `env.sh` | The shell environment: PATH for `~/.local/bin`, Go and Cargo, `GOPATH`, an npm prefix in `~/.local`, interactive aliases. |
-| `AGENTS.md` | Written to `/workspace/AGENTS.md`: use `AGENTS.dot-bridge.md` if the workspace already has user instructions. |
+| `AGENTS.md` | Setup tries both workspace guide names before using the worker share. Check `setup.instructions_path` for the actual file. |
 | [cloud-worker-ops](skills/cloud-worker-ops/SKILL.md) | The skill for operating this machine and its tailnet node. |
 | `start-skill.md` | The configuration's start skill. |
 
 The rendering embeds each payload file as one `cw_file NAME MODE SHA256 BASE64` line. The script
 decodes it and checks the SHA-256 before it continues. The rootless SSH groups helper comes from
 `tailnet_worker.ID_HELPER`, so the bridge and the install share one copy.
+
+## Docker and packages in a managed container
+
+The measured base had no GPU. The bridge offers no GPU selector. Device availability on an unprobed guest remains unknown.
+For CPU PyTorch in a virtual environment, run `uv pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+
+Check `docker info` inside the guest. If the daemon is unavailable, use a user installation or ask the operator for a prepared image.
+One base image ran rootless Docker 29.9.2 with Compose v2.40.3.
+Its socket linked `/var/run/docker.sock` to `/run/codex-docker/docker.sock`.
+Pulls, builds, Compose and guest-local port publishing worked there. Test published ports inside the guest.
+
+The operator PC needs separate access. The test also covered `--memory`, `--cpus`, `--network none`, `--read-only` and `memory.peak`.
+CPU quota can differ from visible cores. Do not assume CPU pinning, privileged access or physical host networking.
+
+Check `docker info --format '{{.Driver}}'` for the daemon storage driver.
+The guest used an overlay filesystem, but Docker used `vfs`. It copies whole layers.
+A 119 MB image consumed 419 MB on a guest with about 30 GB free.
+
+Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
+The provider controls the daemon. The bridge cannot switch its driver or guarantee cache persistence.
+
+Check `command -v rootbox` first. Each call starts a fresh inner container with a shared `/workspace`.
+Run the update, install and tool together. Read the output in the guest shell.
+
+```sh
+rootbox sh -ec 'apt-get update && apt-get install -y jq && jq --version > /workspace/jq-version.txt'
+cat /workspace/jq-version.txt
+```
+
+If the base lacks the helper, use rootless Docker with network access and a writable workspace.
+
+```sh
+docker run --rm -e http_proxy -e https_proxy -v /workspace:/workspace -w /workspace debian:trixie-slim \
+  sh -ec 'apt-get update && apt-get install -y jq && jq --version > /workspace/jq-version.txt'
+```
+
+For Playwright, match the image tag to the project's locked Playwright version.
+For example, run this in a trusted npm project under `/workspace` with Playwright 1.55.0.
+
+```sh
+rootbox --image mcr.microsoft.com/playwright:v1.55.0-noble sh -ec 'npm ci && npx playwright test'
+```
+
+`--image` changes only the inner container. `--keep` retains a stopped container. Later calls still start fresh.
+Installed packages stay inside the box. Export workspace results before releasing the guest.
 
 ## The tailnet node
 
@@ -99,12 +144,36 @@ See `TOOL-57` for the onboarding tests and build times.
 `bootstrap` checks the required steps before it trusts a saved digest and returns `current`.
 A fork inherits its source thread's skill list. The bridge supplies `start_skill_text()` in the worker instructions.
 
+A published snapshot can still have a running onboarding environment.
+`published_cleanup_pending` means publication succeeded and cleanup still needs confirmation.
+Check `cleanup.phase` and `cleanup.observation`. A stale observation cannot prove deletion.
+
+Follow `cleanup.recovery`. Use `dot_bridge env gc` to recheck pending cleanup.
+Never discard an approved draft or remove reservation files by hand.
+Check `dot_bridge doctor` for blocked profile and account reservations. Age alone cannot release them.
+
+Select by full name or complete scoped ID. Output uses hashes unless you request IDs.
+Run `dot_bridge cloudenv update` to resume interrupted approval with its original request key and operation.
+Keep the journal and lease. Run `dot_bridge env status --worker HANDLE` to inspect pending work.
+
+Pending leases cannot execute commands. Only verified deletion retires a provisioned lease.
+If an approved draft keeps running, ask cloud support to verify deletion. No expiry time is known.
+
+After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The server controls admission.
+
+
+Doctor checks approved drafts at 30-second intervals. Explicit garbage collection can check sooner.
+Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspection alone cannot release it.
+
+
 ## Commands
 
 ```sh
+
 dot_bridge cloudenv show                              # local spec, live configuration and selection
 dot_bridge cloudenv show --script                     # render locally
 dot_bridge cloudenv show --start-skill                # print the start skill locally
+
 dot_bridge cloudenv create                            # once; waits for a ready version, then builds
 dot_bridge cloudenv update                            # draft the sources, approve, build the snapshot
 dot_bridge cloudenv build                             # rebuild the snapshot of the current version

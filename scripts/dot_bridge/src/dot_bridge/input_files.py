@@ -219,7 +219,9 @@ def _embedded(raw, index):
     except ResultFileError as exc:
         raise InputFileError(str(exc)) from exc
     try:
-        data = decode_base64(source.get(field))
+        # An empty file has a canonical empty encoding. Keep media validation strict.
+        value = source.get(field)
+        data = b"" if field in ("data_base64", "blob") and value == "" else decode_base64(value)
     except MediaError as exc:
         location = f"files[{index}]." + ("resource." if kind == "resource" else "") + field
         reason = (
@@ -276,7 +278,7 @@ def prepare_inputs(files, managed, outputs=()):
                         "Retry agent_spawn or agent_send with UTF-8 text."
                     )
         if (
-            item.mime == "application/octet-stream"
+            (mime == "application/octet-stream" or (not item.data and mime.startswith("text/")))
             and managed
             and not item.detail
             and item.kind not in ("image", "audio")

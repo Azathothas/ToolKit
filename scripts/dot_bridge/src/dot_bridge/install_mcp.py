@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tomllib
 from contextlib import ExitStack, nullcontext
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -288,12 +289,143 @@ def _backup_file(path: Path) -> Path | None:
         return None
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
     backup = path.with_name(f"{path.name}.dot_bridge-backup-{stamp}")
+    # Pruning can leave gaps. Never reuse an earlier suffix within this second.
     counter = 1
-    while backup.exists():
+    for sibling in path.parent.glob(backup.name + "-*"):
+        suffix = sibling.name[len(backup.name) + 1 :]
+        if suffix.isdecimal():
+            counter = max(counter, int(suffix) + 1)
+    if counter > 1:
         backup = path.with_name(f"{path.name}.dot_bridge-backup-{stamp}-{counter}")
         counter += 1
-    shutil.copy2(path, backup)
+    while True:
+        try:
+            dest = os.fdopen(
+                os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb"
+            )
+        except FileExistsError:
+            backup = path.with_name(f"{path.name}.dot_bridge-backup-{stamp}-{counter}")
+            counter += 1
+        else:
+            break
+    with dest, path.open("rb") as source:
+        shutil.copyfileobj(source, dest)
+    shutil.copystat(path, backup)
     return backup
+
+
+DEFAULT_KEEP_BACKUPS = 5
+keep_backups = ContextVar("keep_backups", default=DEFAULT_KEEP_BACKUPS)
+
+
+def _backup_identity(path):
+    """Do not trust the name alone, or inspect the contents of old copies."""
+    info = path.lstat()
+    if not info.st_ino or info.st_nlink != 1 or path.is_symlink() or not path.is_file():
+        return None
+    return [
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        getattr(info, "st_birthtime_ns", 0),
+    ]
+
+
+def _backup_index(home):
+    path = registered_path(home, "D/backup-index.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf8"))
+        if not isinstance(data, dict) or path.is_symlink():
+            raise ValueError
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError):
+        raise ValidationError(
+            "Backup ownership is unknown. Check .dot_bridge/backup-index.json. Run dot_bridge backups list."
+        ) from None
+    return path, data
+
+
+def _tracked_backup(home, target):
+    """Record ownership before replacing the target. Only setup's locked writers call this."""
+    if not target.is_file():
+        return None
+    path, index = _backup_index(home)
+    backup = _backup_file(target)
+    if backup and (identity := _backup_identity(backup)):
+        index[backup.name] = identity
+        _atomic_write_text(path, json.dumps(index), mode=0o600)
+    return backup
+
+
+def backup_report(home, *, prune=False, dry_run=False, created=()):
+    """Caller holds config_lock for writes. Rotate only registered, unchanged copies of these two targets."""
+    keep = keep_backups.get()
+    if keep < 0:
+        raise ValidationError(
+            "Negative backup count. Run dot_bridge backups list with --keep-backups 0 for unlimited copies."
+        )
+    path, index = _backup_index(home)
+    prior = index.copy()
+    targets = {}
+    for target in (home / "config.toml", local_catalog_path(home)):
+        prefix = target.name + ".dot_bridge-backup-"
+        if created and not any(p and p.name.startswith(prefix) for p in created):
+            continue
+        pattern = re.compile(re.escape(prefix) + r"(\d{8}T\d{6}Z)(?:-([1-9]\d*))?")
+        found = {}
+        for item in target.parent.glob(prefix + "*"):
+            if match := pattern.fullmatch(item.name):
+                found[item.name] = (match[1], int(match[2] or 0))
+        owned = {}
+        for name in sorted(found, key=found.get):
+            item = target.parent / name
+            identity = _backup_identity(item)
+            if identity and index.get(name) == identity:
+                owned[name] = identity
+        # Protect both the chronological edges and any copy just returned by this write.
+        unverified = len(found) - len(owned)
+        candidates = list(owned)[1:-keep] if keep else []
+        candidates = [name for name in candidates if target.parent / name not in created]
+        if prune and not dry_run:
+            for name in candidates:
+                item = target.parent / name
+                if _backup_identity(item) != owned[name]:
+                    raise ValidationError("A backup changed. Run dot_bridge backups list before pruning again.")
+                item.unlink()
+                del owned[name]
+                del found[name]
+        targets[target.name] = dict(
+            count=len(found),
+            unverified=unverified,
+            files=sorted(found, key=found.get),
+            **({"removed" if prune and not dry_run else "would_remove": candidates}),
+        )
+        if prune and not dry_run:
+            index = {k: v for k, v in index.items() if not k.startswith(prefix)}
+            index.update(owned)
+    if prune and not dry_run and index != prior:
+        _atomic_write_text(path, json.dumps(index), mode=0o600)
+    return dict(keep_backups=keep, targets=targets, dry_run=dry_run)
+
+
+def _rotate(home, *created):
+    if any(created):
+        backup_report(home, prune=True, created=created)
+
+
+def _post_commit_rotation(home, *created):
+    # The provider and catalog are already committed. Never unwind a matching gateway port.
+    try:
+        _rotate(home, *created)
+    except (OSError, ValidationError):
+        return {
+            "status": "partial",
+            "warning": "Settings saved but backup rotation failed. Run dot_bridge backups list.",
+        }
+    return {}
 
 
 def _matches_header(header: str, table: str, name: str) -> bool:
@@ -543,6 +675,8 @@ def update_codex_config(
                 desired[key] = int(override)
             elif isinstance(current, dict) and key in current:
                 desired[key] = current[key]
+        if desired.get("env_vars") == []:
+            del desired["env_vars"]
         changed = current != desired
 
     mcp_changed = changed
@@ -586,8 +720,9 @@ def update_codex_config(
 
     backup_path: Path | None = None
     if changed and not dry_run:
-        backup_path = _backup_file(config_path)
+        backup_path = _tracked_backup(resolved_home, config_path)
         _write_config_text(config_path, rendered, bom=bom)
+        maintenance = _post_commit_rotation(resolved_home, backup_path)
 
     switching = None
     if desired and previous and Path(current["command"]) != Path(desired["command"]):
@@ -600,6 +735,7 @@ def update_codex_config(
         "provider_changed": provider is not None,
         "provider_changes": provider_changes,
         "status": "no change" if not changed else "would update" if dry_run else "updated",
+        **(maintenance if changed and not dry_run else {}),
         "changed": changed,
         "dry_run": dry_run,
         "action": "uninstall" if uninstall else "install",
@@ -773,6 +909,8 @@ def _setup_local(
         notices.append("No managed gateway port. Setup keeps the current backend.")
     if not dry_run:
         mcp = update_codex_config(home, **options)
+    warnings = [r["warning"] for r in ([mcp, result] if dots else [mcp]) if r.get("status") == "partial"]
+    notices.extend(dict.fromkeys(warnings))
     if mcp["mcp_changed"]:
         changes.append("MCP")
     if not dots:
@@ -789,7 +927,7 @@ def _setup_local(
                 changes.append(label)
     return {
         "changed": bool(changes),
-        "status": "no change" if not changes else "would update" if dry_run else "updated",
+        "status": "partial" if warnings else "no change" if not changes else "would update" if dry_run else "updated",
         "changes": changes,
         "dry_run": dry_run,
         "notices": notices,
@@ -837,18 +975,34 @@ def _fill_catalog(home: Path, auth: Any, port: int, max_models: bool) -> None:
 
 def _prepare_cloud(home: Path, auth: Any) -> None:
     from .asb import AsbClient
-    from .cloud_worker_env import ensure_config
+    from .cloud_worker_env import ensure_config, resolve, resolve_offline
     from .errors import BridgeError
 
     with AsbClient(auth) as asb:
         failed = []
         for offline in (True, False):
             try:
-                ensure_config(asb, home, offline=offline)
-            except (BridgeError, OSError):
-                failed.append("offline" if offline else "managed")
+                outcome = ensure_config(asb, home, offline=offline)
+                if not outcome:
+                    raise ValidationError("Missing setup receipt. Run dot_bridge cloudenv show.")
+                _, receipt = outcome
+                if (
+                    receipt.get("status") not in (None, "published")
+                    or (not offline and receipt.get("verify", {}).get("ok") is not True)
+                    or receipt.get("publication_pending")
+                    or receipt.get("previous_cleanup")
+                    or receipt.get("cleanup", {}).get("state", "released") != "released"
+                ):
+                    raise ValidationError(receipt.get("suggested_action") or "Check dot_bridge cloudenv verify.")
+                selection = (resolve_offline if offline else resolve)(asb, home, use_cache=False)
+                if selection.source == "fallback:base":
+                    raise ValidationError("Selection unavailable. Check dot_bridge cloudenv show.")
+            except (BridgeError, OSError) as exc:
+                mode = "offline" if offline else "managed"
+                message = str(exc) if isinstance(exc, BridgeError) else "Lookup failed. Run dot_bridge cloudenv show."
+                failed.append(f"{mode} setup failed. {message}")
         if failed:
-            raise ValidationError(f"Cloud setup incomplete for {', '.join(failed)}.")
+            raise ValidationError("Cloud setup incomplete. " + " ".join(failed))
 
 
 def _account_setup(
@@ -871,7 +1025,17 @@ def _account_setup(
     except (ValueError, OSError):
         last = None
     current = isinstance(last, dict) and last.get("account") == key
-    ready = current and last.get("ready") is True and not (root / "cloud-snapshot.pending").exists()
+    from .cloud_worker_env import _snapshot_pending, build_spec
+    from .env_access import Environments
+
+    fingerprint = build_spec().fingerprint
+    ready = (
+        current
+        and last.get("ready") is True
+        and last.get("fingerprint") == fingerprint
+        and not _snapshot_pending(home).exists()
+        and not any(row.get("snapshot") for row in Environments(home, None, None).records().values())
+    )
     if ready:
         ready = dt.datetime.now(dt.UTC).timestamp() - stamp.stat().st_mtime < 86400
     if ready and not catalog_pending:
@@ -896,7 +1060,7 @@ def _account_setup(
         if not ready:
             _atomic_write_text(stamp, json.dumps({"account": key, "ready": False}))
             _prepare_cloud(home, auth)
-            _atomic_write_text(stamp, json.dumps({"account": key, "ready": True}))
+            _atomic_write_text(stamp, json.dumps({"account": key, "ready": True, "fingerprint": fingerprint}))
     return ""
 
 
@@ -1149,6 +1313,46 @@ def build_model_provider_entry(
     return entry
 
 
+def _root_provider(text: str, provider: str | None) -> str:
+    """Replace a root key in place, or insert before the next table's leading comments."""
+    nl = _dominant_newline(text)
+    lines = text.splitlines(keepends=True)
+    value = tomli_w.dumps({"model_provider": provider}).strip() if provider is not None else ""
+    end = 0
+    for index, line in enumerate(lines):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        header = _TABLE_HEADER_RE.match(line)
+        key = _TOP_MODEL_PROVIDER_RE.match(line)
+        if header or key:
+            try:
+                tomllib.loads("".join(lines[:index]))
+            except tomllib.TOMLDecodeError:
+                # A header-shaped line inside a multiline value.
+                end = index + 1
+                continue
+            if header:
+                break
+            if value:
+                # Preserve quoting of the key, spacing and inline comments.
+                match = re.fullmatch(
+                    r"""(\s*)(?:"(?:[^"\\]|\\.)*"|'[^']*')([ \t]*(?:#[^\r\n]*)?\r?\n?)""", line[key.end() :]
+                )
+                if match:
+                    lines[index] = line[: key.end()] + match[1] + value.split(" = ", 1)[1] + match[2]
+                else:
+                    lines[index] = value + nl
+            else:
+                del lines[index]
+            return "".join(lines)
+        end = index + 1
+    if value:
+        if end and not lines[end - 1].endswith("\n"):
+            lines[end - 1] += nl
+        lines.insert(end, value + nl)
+    return "".join(lines)
+
+
 def _splice_provider_toml(
     original_text: str,
     *,
@@ -1158,29 +1362,22 @@ def _splice_provider_toml(
     clear_default: bool,
 ) -> str:
     """Insert, replace, or remove [model_providers.<id>] and top-level model_provider."""
+    if set_default or clear_default:
+        original_text = _root_provider(original_text, provider_id if set_default else None)
     lines = original_text.splitlines(keepends=True)
     new_lines: list[str] = []
     skip = False
     replaced_section = False
-    replaced_default = False
-    in_root = True
     nl = _dominant_newline(original_text)
     section_block = (
         _with_newline(tomli_w.dumps({"model_providers": {provider_id: entry}}).strip() + "\n", nl)
         if entry is not None
         else ""
     )
-    default_line = f'model_provider = "{provider_id}"{nl}'
 
     for line in lines:
         m = _TABLE_HEADER_RE.match(line)
         if m:
-            if in_root and set_default and not replaced_default:
-                if new_lines and not new_lines[-1].endswith("\n"):
-                    new_lines[-1] = new_lines[-1] + nl
-                new_lines.append(default_line)
-                replaced_default = True
-            in_root = False
             if _matches_header(m.group(1), "model_providers", provider_id):
                 if not replaced_section and entry is not None:
                     new_lines.append(section_block)
@@ -1190,20 +1387,7 @@ def _splice_provider_toml(
             skip = False
         if skip:
             continue
-        if in_root and _TOP_MODEL_PROVIDER_RE.match(line):
-            if set_default:
-                if not replaced_default:
-                    new_lines.append(default_line)
-                    replaced_default = True
-                continue
-            if clear_default:
-                continue
         new_lines.append(line)
-
-    if in_root and set_default and not replaced_default:
-        if new_lines and not new_lines[-1].endswith("\n"):
-            new_lines[-1] = new_lines[-1] + nl
-        new_lines.append(default_line)
 
     if entry is not None and not replaced_section:
         if new_lines and not new_lines[-1].endswith("\n"):
@@ -1234,6 +1418,7 @@ def update_codex_provider_config(
     set_default: bool = False,
     uninstall: bool = False,
     dry_run: bool = False,
+    _plan: dict | None = None,
 ) -> dict[str, Any]:
     """Safely wire or remove [model_providers.<id>] in `$CODEX_HOME/config.toml`.
 
@@ -1378,16 +1563,21 @@ def update_codex_provider_config(
                     changed = True
     elif uninstall and owned and clear_default:
         rendered = _drop_top_level_key(rendered, "model_catalog_json")
-    tomllib.loads(rendered)
+    parsed = tomllib.loads(rendered)
+    if _plan is not None:
+        _plan.update(parsed)
+    config_changed = changed
     backup_path: Path | None = None
     if not dry_run:
         if changed:
-            backup_path = _backup_file(config_path)
+            backup_path = _tracked_backup(resolved_home, config_path)
+        catalog_backup = None
         if catalog_changed and catalog_data is not None:
-            _backup_file(catalog_path)
+            catalog_backup = _tracked_backup(resolved_home, catalog_path)
             _atomic_write_text(catalog_path, catalog_data)
         if changed:
             _write_config_text(config_path, rendered, bom=bom)
+        maintenance = _post_commit_rotation(resolved_home, backup_path, catalog_backup)
     changed = changed or catalog_changed
 
     safe_entry = {key: desired[key] for key in public_keys} if desired is not None else None
@@ -1402,9 +1592,12 @@ def update_codex_provider_config(
         "codex_home": str(resolved_home),
         "config_path": str(config_path),
         "provider_id": pid,
+        **(maintenance if not dry_run else {}),
         "changed": changed,
         "dry_run": dry_run,
         "action": "uninstall" if uninstall else "install",
+        "config_changed": config_changed,
+        "catalog_changed": catalog_changed,
         "set_default": effective_set_default if not uninstall else False,
         "backup_path": str(backup_path) if backup_path else None,
         "entry": safe_entry,
@@ -1460,6 +1653,7 @@ def switch_default_provider(
     provider_id: str | None,
     *,
     drop_managed_catalog: bool = False,
+    _plan: dict | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Set (or, with None, remove) the top-level `model_provider`; optionally drop the managed
@@ -1472,32 +1666,8 @@ def switch_default_provider(
     except tomllib.TOMLDecodeError as exc:
         raise ValidationError(f"Could not parse {config_path}: {exc}") from exc
     rendered = original_text
-    nl = _dominant_newline(original_text)
     if data.get("model_provider") != provider_id:
-        lines = rendered.splitlines(keepends=True)
-        out: list[str] = []
-        placed = provider_id is None
-        line_text = f'model_provider = "{provider_id}"{nl}'
-        in_root = True
-        for line in lines:
-            if in_root and _TABLE_HEADER_RE.match(line):
-                in_root = False
-                if not placed:
-                    if out and not out[-1].endswith("\n"):
-                        out[-1] += nl
-                    out.append(line_text)
-                    placed = True
-            if in_root and _TOP_MODEL_PROVIDER_RE.match(line):
-                if not placed:
-                    out.append(line_text)
-                    placed = True
-                continue
-            out.append(line)
-        if not placed:
-            if out and not out[-1].endswith("\n"):
-                out[-1] += nl
-            out.append(line_text)
-        rendered = "".join(out)
+        rendered = _root_provider(original_text, provider_id)
     expected = dict(data)
     if provider_id is None:
         expected.pop("model_provider", None)
@@ -1507,11 +1677,15 @@ def switch_default_provider(
     if drop_managed_catalog and is_managed_catalog(resolved_home, data.get("model_catalog_json")):
         rendered = _drop_top_level_key(rendered, "model_catalog_json")
     changed = rendered != original_text
+    if _plan is not None:
+        _plan.update(tomllib.loads(rendered))
     backup_path = None
     if changed and not dry_run:
-        backup_path = _backup_file(config_path)
+        backup_path = _tracked_backup(resolved_home, config_path)
         _write_config_text(config_path, rendered, bom=bom)
+        maintenance = _post_commit_rotation(resolved_home, backup_path)
     return {
+        **(maintenance if changed and not dry_run else {}),
         "config_path": str(config_path),
         "changed": changed,
         "dry_run": dry_run,

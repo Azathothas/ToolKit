@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -37,6 +38,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager, suppress
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -51,6 +53,14 @@ MAX_PATH_CHARS = 400
 MAX_PARSE_CHARS = 32 * 1024 * 1024
 # Limit marker parsing independently of the answer size.
 MAX_MARKER_CHARS = MAX_PATH_CHARS + 64
+# Workers also write ```file name="a.txt" and ```file:a.txt.
+# Colon labels and ```file c.txt count only when they fill the info string.
+FENCE_PLAIN = re.compile(r"""file[ \t]+([^\s=`'"]+)""", re.IGNORECASE)
+FENCE_FILE_NAME = re.compile(r"^((?:[A-Za-z0-9_+.#-]+[ \t]+)?)file[ \t]+name[ \t]*=[ \t]*", re.IGNORECASE)
+FENCE_COLON = re.compile(
+    r"(?:(?P<tag>[A-Za-z0-9_+.#-]+)[ \t]+)?(?:file|path|filename):[ \t]*(?P<path>\"[^\"]+\"|'[^']+'|[^\s\"'`]+)",
+    re.IGNORECASE,
+)
 FENCE_OPEN = re.compile(r"^(?P<fence>`{3,}+|~{3,}+)(?P<info>.*)$")
 FENCE_LABEL = re.compile(r"(?:^|\s)(?:path|file|filename)\s*=")
 FENCE_PATH = re.compile(
@@ -341,7 +351,9 @@ class _PinnedParent:
             raise ResultFileError("A file changed during access.")
         self.verify()
 
-    def publish(self, leaf: str, data: bytes, overwrite: bool) -> None:
+    @contextmanager
+    def stage(self, leaf: str, data: bytes, overwrite: bool):
+        """Keep the temporary file and its directory pinned until commit or cleanup."""
         try:
             previous = self.inspect(leaf)
         except FileNotFoundError:
@@ -357,17 +369,22 @@ class _PinnedParent:
                 stream.write(data)
             if sys.platform != "win32":
                 os.fchmod(fd, stat.S_IMODE(previous.st_mode) if previous else NEW_FILE_MODE)
-            if previous and not _same_object(previous, self.inspect(leaf)):
-                raise ResultFileError("The overwrite target changed during export.")
-            self.verify_file(temp, fd, created)
-            if sys.platform == "win32":
-                _windows_publish(fd, leaf, previous is not None)
-            elif previous:
-                os.replace(temp, leaf, src_dir_fd=self.fd, dst_dir_fd=self.fd)
-            else:
-                os.link(temp, leaf, src_dir_fd=self.fd, dst_dir_fd=self.fd, follow_symlinks=False)
-            published = True
-            self.verify_file(leaf, fd, created)
+
+            def publish():
+                nonlocal published
+                if previous and not _same_object(previous, self.inspect(leaf)):
+                    raise ResultFileError("The overwrite target changed during export.")
+                self.verify_file(temp, fd, created)
+                if sys.platform == "win32":
+                    _windows_publish(fd, leaf, previous is not None)
+                elif previous:
+                    os.replace(temp, leaf, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+                else:
+                    os.link(temp, leaf, src_dir_fd=self.fd, dst_dir_fd=self.fd, follow_symlinks=False)
+                published = True
+                self.verify_file(leaf, fd, created)
+
+            yield publish, lambda: published
         finally:
             try:
                 if sys.platform == "win32":
@@ -439,6 +456,7 @@ class ResultWriter:
             self._root_info = self.root.lstat()
         except (OSError, RuntimeError) as exc:
             raise ResultFileError("The result root does not exist.") from exc
+        self._staged = {}
         if not self.root.is_dir():
             raise ResultFileError("The result root is not a folder.")
 
@@ -494,8 +512,15 @@ class ResultWriter:
     def write(self, rel: str, data: bytes, *, base: str | None = None, overwrite: bool = False) -> dict[str, Any]:
         name, node = self.target(rel, base, overwrite=overwrite)
         try:
-            with pinned_parent(self.root, name.split("/")[:-1], self._root_info, create=True) as parent:
-                parent.publish(node.name, data, overwrite)
+            if name in self._staged:
+                publish, _ = self._staged[name]
+                publish()
+            else:
+                with (
+                    pinned_parent(self.root, name.split("/")[:-1], self._root_info, create=True) as parent,
+                    parent.stage(node.name, data, overwrite) as (publish, _),
+                ):
+                    publish()
         except FileExistsError as exc:
             raise ResultFileError(f"{name!r} exists. Pass overwrite=true to replace it.") from exc
         except FileNotFoundError as exc:
@@ -505,7 +530,7 @@ class ResultWriter:
     def write_many(
         self, files: list[tuple[str, str | bytes]], *, base: str | None = None, overwrite: bool = False
     ) -> list[dict[str, Any]]:
-        _validated_names(files, base)
+        names = _validated_names(files, base)
         # Check every target on disk before starting the first write.
         for rel, _ in files:
             self.target(rel, base, overwrite=overwrite)
@@ -513,7 +538,37 @@ class ResultWriter:
             encoded = [(rel, body if isinstance(body, bytes) else body.encode("utf-8")) for rel, body in files]
         except UnicodeEncodeError as exc:
             raise ResultFileError("A file body is invalid UTF-8.") from exc
-        return [self.write(rel, data, base=base, overwrite=overwrite) for rel, data in encoded]
+        # Arbitrary targets can span directories and volumes. Stage the entire set,
+        # then switch each name atomically. Keep progress even if final verification fails.
+        batch = copy(self)
+        batch._staged = {}
+        written = []
+        try:
+            with ExitStack() as stack:
+                parents = {}
+                for name, (_, data) in zip(names, encoded, strict=True):
+                    folder, _, leaf = name.rpartition("/")
+                    if folder not in parents:
+                        parents[folder] = stack.enter_context(
+                            pinned_parent(self.root, name.split("/")[:-1], self._root_info, create=True)
+                        )
+                    batch._staged[name] = stack.enter_context(parents[folder].stage(leaf, data, overwrite))
+                for rel, data in encoded:
+                    written.append(batch.write(rel, data, base=base, overwrite=overwrite))
+        except (OSError, ResultFileError) as exc:
+            committed = [
+                _metadata(name, data)
+                for name, (_, data) in zip(names, encoded, strict=True)
+                if name in batch._staged and batch._staged[name][1]()
+            ]
+            if not committed and isinstance(exc, ResultFileError):
+                raise
+            raise ResultFileError(
+                f"Publication stopped after {len(committed)} of {len(files)} files ({type(exc).__name__}). "
+                "Check the destination before repeating agent_result.",
+                details={"written": committed, "status": "partial_failure" if committed else "failed"},
+            ) from exc
+        return written
 
 
 # --- parsing ---
@@ -548,9 +603,9 @@ def _marker_path(value: str) -> str:
 def file_marker(line: str) -> str | None:
     """The path of a `=== FILE: path ===` line, else None."""
     body = _marker_body(line)
-    if body is None or not body.startswith("FILE:"):
+    if body is None or not body.startswith(("FILE:", "FILE (base64):")):
         return None
-    path = _marker_path(body[5:])
+    path = _marker_path(body.split(":", 1)[1])
     return path or None
 
 
@@ -623,6 +678,15 @@ _ALIASES = {
 }
 
 
+def validation_scope(files):
+    """Describe only checks actually performed. Decoding base64 does not validate pixels."""
+    for path, _ in files:
+        ext = Path(path).suffix[1:].lower()
+        if _ALIASES.get(ext, ext) in _SIGNATURES:
+            return "signatures_only"
+    return "valid"
+
+
 def _check_signature(path: str, body: str | bytes) -> None:
     suffix = Path(path).suffix[1:].lower()
     kind = _ALIASES.get(suffix, suffix)
@@ -668,14 +732,17 @@ def file_blocks(text: str) -> list[FileBlock]:
                 continue
         else:
             marker = _marker_body(line)
-            if marker is not None and marker.startswith("FILE:"):
+            if marker is not None and marker.startswith(("FILE:", "FILE (base64):")):
                 if path is not None:
                     raise ResultFileError(
                         f"Missing END FILE for {path!r} before the next FILE marker. " + _literal_help(path)
                     )
                 path = file_marker(line)
-                binary = bool(path and path.endswith(" (base64)"))
-                if binary:
+                binary = marker.startswith("FILE (base64):")
+                if path and path.endswith(" (base64)"):
+                    if binary:
+                        raise ResultFileError("Duplicate base64 tag. Call agent_send to request one tag.")
+                    binary = True
                     path = path.removesuffix(" (base64)")
                 if not path:
                     raise ResultFileError("A FILE marker needs a path.")
@@ -701,6 +768,11 @@ def file_blocks(text: str) -> list[FileBlock]:
                     )
                 if path is None and (opened := FENCE_OPEN.match(bare)):
                     info = opened.group("info").strip()
+                    info = FENCE_FILE_NAME.sub(r"\1filename=", info, count=1)
+                    if plain := FENCE_PLAIN.fullmatch(info):
+                        info = "path=" + plain[1]
+                    if colon := FENCE_COLON.fullmatch(info):
+                        info = f"{colon['tag'] or ''} path={colon['path']}".strip()
                     if FENCE_LABEL.search(info):
                         found = FENCE_PATH.fullmatch(info)
                         if not found:
@@ -744,6 +816,9 @@ def extract_files(text: str) -> list[tuple[str, str | bytes]]:
 
 # Run in the managed Linux guest. Open every component relative to the previous
 # directory descriptor. The digest and bytes come from the very same file.
+CAPTURE_SINGLE_KIB = 512
+CAPTURE_MULTI_KIB = 736
+
 _CAPTURE = """
 import base64, hashlib, os, stat, sys
 offset, chunk, path, cap = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
@@ -768,7 +843,7 @@ print(hashlib.sha256(data).hexdigest(), base64.b64encode(data[offset:offset+chun
 """
 
 
-def capture_outputs(session, paths, *, missing=None):
+def capture_outputs(session, paths, *, missing=None, observed=None, commit=None, used=0):
     from .cloud_env import EnvService
     from .media import MAX_FILE_BYTES, MAX_TOTAL_BYTES, decode_base64
 
@@ -777,16 +852,23 @@ def capture_outputs(session, paths, *, missing=None):
     target = pool._managed_target(session)
     if not target:
         raise ResultFileError("No verified container for output.")
+    if observed and paths:
+        observed(paths[0], 0, None)
     service = EnvService(pool.asb)
-    remaining = MAX_TOTAL_BYTES
-    results = []
-    for path in paths:
+    remaining = MAX_TOTAL_BYTES - used
+    lock = threading.Lock()
+
+    def fetch(path):
+        nonlocal remaining
         name = "/".join(check_relative(path))
-        cap = min(MAX_FILE_BYTES, remaining)
+        with lock:
+            cap = min(MAX_FILE_BYTES, remaining)
         # Keep each ExecuteCommand below the guest's output limit. Each
         # chunk carries the digest of the entire file, so replacement or
         # truncation between reads fails verification.
-        chunk = 512 * 1024
+        # Multi-file captures amortize RPC overhead while leaving room for the digest and
+        # base64 expansion under the guest's 1 MiB response limit.
+        chunk = (CAPTURE_MULTI_KIB if len(paths) > 1 else CAPTURE_SINGLE_KIB) * 1024
         data = bytearray()
         expected = None
         while True:
@@ -799,8 +881,11 @@ def capture_outputs(session, paths, *, missing=None):
             # Only ENOENT on the first read means the declared file is absent.
             # Disappearance during a chunked transfer still fails verification.
             if res["exit_code"] == 44 and expected is None and missing is not None:
-                missing.append(name)
-                break
+                with lock:
+                    missing.append(name)
+                    if observed:
+                        observed(name, 0, None)
+                return None
             sha, sep, encoded = res["stdout"].rstrip("\r\n").partition(" ")
             if res["exit_code"] != 0 or not sep:
                 raise ResultFileError("Cannot safely capture managed output.")
@@ -809,21 +894,61 @@ def capture_outputs(session, paths, *, missing=None):
                 expected = sha
             if sha != expected or len(part) > chunk or len(data) + len(part) > cap:
                 raise ResultFileError("Managed output digest or length mismatch.")
-            data.extend(part)
+            with lock:
+                if len(part) > remaining:
+                    raise ResultFileError("Managed outputs exceed the total byte limit.")
+                remaining -= len(part)
+                data.extend(part)
+                if observed:
+                    observed(name, len(data), sha)
             if hashlib.sha256(data).hexdigest() == expected:
                 break
             if len(part) < chunk or len(data) >= cap:
                 raise ResultFileError("Managed output digest or length mismatch.")
-        if expected is not None:
-            remaining -= len(data)
-            results.append((name, bytes(data)))
+        return name, bytes(data)
+
+    results = []
+
+    def deliver(item):
+        if item is None:
+            return
+        if not commit:
+            results.append(item)
+            return
+        if pool._managed_target(session) != target or session.binding() != binding:
+            raise ResultFileError("Output target changed.")
+        with lock:
+            commit(*item)
+
+    # Establish a durable resume point before overlapping the remaining reads.
+    pending = list(paths)
+    if commit and pending:
+        deliver(fetch(pending.pop(0)))
+    if len(pending) < 2:
+        for path in pending:
+            deliver(fetch(path))
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        from contextvars import copy_context
+
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            tasks = [executor.submit(copy_context().run, fetch, path) for path in pending]
+            # Publish in declaration order so a crash cannot reorder the durable checkpoints.
+            failure = None
+            for task in tasks:
+                if error := task.exception():
+                    failure = failure or error
+                else:
+                    deliver(task.result())
+            if failure:
+                raise failure
     if pool._managed_target(session) != target or session.binding() != binding:
         raise ResultFileError("Output target changed.")
     return results
 
 
 class TurnArtifacts:
-    """Bounded private team cache. Never follow a path or URI from an answer."""
+    """Private turn storage. Only published agent records survive session shutdown."""
 
     def __init__(self, session, home):
         from .artifacts import ArtifactStore
@@ -832,12 +957,136 @@ class TurnArtifacts:
         self.store = ArtifactStore()
         self.session = session
         self.account = str(home)
+        self.root = Path(home) / ".dot_bridge" / "agents"
         self.entries = {}
+
+    def _blob(self, generation, turn, item):
+        # Never interpolate a worker name, assignment, path or artifact ID into the filename.
+        prefix = hashlib.sha256(generation.encode()).hexdigest()[:32]
+        key = json.dumps([turn, item], sort_keys=True).encode()
+        return self.root / f"{prefix}-{hashlib.sha256(key).hexdigest()}.blob"
+
+    def persist(self, generation, turn, item, data):
+        from .fileio import atomic_write_bytes
+
+        if len(data) != item["bytes"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise ResultFileError("Workspace bytes changed. Call agent_result for the original turn.")
+        path = self._blob(generation, turn, item)
+        atomic_write_bytes(path, data, private=True)
+        self.read({"generation_id": generation, "turn": turn}, item)
+
+    def available(self, generation, turn, item):
+        try:
+            self.read({"generation_id": generation, "turn": turn}, item)
+        except ResultFileError:
+            return False
+        return True
+
+    def verified(self, generation, turn, state):
+        """A manifest is a promise. Recheck the actual files before reporting delivery."""
+        return {
+            path: item
+            for path, item in state.get("items", {}).items()
+            if path in state["paths"] and item["path"] == path and self.available(generation, turn, item)
+        }
+
+    @staticmethod
+    def unpinned_history(row, turn, member, state, missing):
+        """A legacy path list proves names only. A subsequent admission can replace the bytes."""
+        newer = any(int(n) > turn and member in targets for n, targets in row.get("inflight", {}).items())
+        if not newer:
+            newer = any(
+                t["turn"] > turn
+                and t.get("follow_up") != "dropped"
+                and t.get("error_code") != "not_submitted"
+                and member in (t.get("helpers") or row["helpers"])
+                for t in row["turns"]
+            )
+        return [p for p in missing if p not in state.get("digests", {})] if newer else []
+
+    def capture(self, row, helper, session, state, publish):
+        """Resume a checkpoint. Never substitute newer workspace content for a known digest."""
+        from .analytics import _utc_now_iso
+
+        generation, turn = row["id"], row["turn"]
+        saved = self.verified(generation, turn, state)
+        pending = [p for p in state["paths"] if p not in saved]
+        unknown = self.unpinned_history(row, turn, helper, state, pending)
+        if unknown:
+            pending = [p for p in pending if p not in unknown]
+            if not pending:
+                state.update(active=False, files_done=len(saved))
+                publish(state)
+                return list(saved.values()), unknown
+        state.pop("changed_outputs", None)
+        inspected = []
+        started = time.monotonic()
+        prior = state.get("transfer_ms", 0)
+
+        def report(**fields):
+            state.update(fields, reported_s=time.time(), transfer_ms=prior + int((time.monotonic() - started) * 1000))
+            state["files_done"] = len(saved)
+            publish(state)
+
+        def observed(path, size, digest):
+            pins = state.setdefault("digests", {})
+            if digest:
+                pins.setdefault(path, digest)
+            report(
+                current_file=path,
+                current_bytes=size,
+                last_remote_observation=_utc_now_iso(),
+                workspace_reachable=True,
+            )
+
+        def commit(path, data):
+            if state["digests"][path] != hashlib.sha256(data).hexdigest():
+                # Other paths may still match. Leave this one pending without replacing the original pin.
+                state.setdefault("changed_outputs", []).append(path)
+                return
+            item = state.get("items", {}).get(path)
+            if item:
+                item = dict(item, durable=True)
+                self.persist(generation, turn, item, data)
+            else:
+                (item,) = self.collect(row, helper, [], [(path, data)], inspected=inspected)
+            saved[path] = state.setdefault("items", {})[path] = item
+            report(
+                current_file=next(iter(pending[pending.index(path) + 1 :]), None),
+                current_bytes=0,
+                last_durable_checkpoint=dict(path=path, sha256=item["sha256"], at=_utc_now_iso()),
+            )
+
+        report(active=True, current_bytes=0, current_file=pending[0] if pending else None, workspace_reachable=None)
+        try:
+            capture_outputs(
+                session(),
+                pending,
+                missing=[],
+                observed=observed,
+                commit=commit,
+                used=sum(item["bytes"] for item in saved.values()),
+            )
+            state.pop("capture_error", None)
+        except Exception as exc:
+            # The answer is final. A transfer failure must never trigger model retry or retirement.
+            state["capture_error"] = getattr(exc, "code", "result_file_refused")
+            if state["workspace_reachable"] is None or state["capture_error"] in (
+                "cloud_env_offline",
+                "cloud_env_expired",
+                "environment_unverified",
+                "upstream_unavailable",
+                "asb_rpc_error",
+                "worker_lost",
+            ):
+                state["workspace_reachable"] = False
+        report(active=False, current_file=None, current_bytes=0)
+        return [saved[p] for p in state["paths"] if p in saved], [p for p in state["paths"] if p not in saved]
 
     def scope(self, generation, turn, helper):
         return self.store.scope(f"{self.session}:{generation}:{turn}:{helper}", self.account)
 
-    def collect(self, row, helper, images, outputs=()):
+    def collect(self, row, helper, images, outputs=(), *, inspected=None):
         from .artifacts import TTL_SECONDS
         from .media import MediaError, binary_part, validate_parts
 
@@ -850,7 +1099,8 @@ class TurnArtifacts:
             if metadata["sha256"] != record.sha256:
                 raise ResultFileError("Generated image digest mismatch.")
             items.append((record.id + "-" + record.metadata()["filename"], record.data, record.mime))
-        inspected = []
+        if inspected is None:
+            inspected = []
         for name, data in outputs:
             mime = "application/octet-stream"
             if data:
@@ -869,9 +1119,10 @@ class TurnArtifacts:
             now = time.monotonic()
             self.entries = {k: v for k, v in self.entries.items() if v[0] > now}
             total = sum(len(v[-1]) for v in self.entries.values()) + sum(len(data) for _, data, _ in items)
-            if total > 128 * 1024 * 1024 or len(self.entries) + len(items) > 256:
+            durable = (row.get("environment") or {}).get("mode") == "managed"
+            if not durable and (total > 128 * 1024 * 1024 or len(self.entries) + len(items) > 256):
                 raise ResultFileError("Artifact cache full. Close finished workers.")
-            for path, data, mime in items:
+            for index, (path, data, mime) in enumerate(items):
                 entry = dict(
                     id=secrets.token_hex(16),
                     path=path,
@@ -880,11 +1131,33 @@ class TurnArtifacts:
                     mimeType=mime,
                     assignment=helper,
                 )
-                self.entries[entry["id"]] = (now + TTL_SECONDS, generation, turn, entry.copy(), data)
+                if durable:
+                    if index < len(images):
+                        entry["generated"] = True
+                    entry["durable"] = True
+                    entry["available"] = True
+                    self.persist(generation, turn, entry, data)
+                else:
+                    self.entries[entry["id"]] = (now + TTL_SECONDS, generation, turn, entry.copy(), data)
                 manifest.append(entry)
         return manifest
 
     def read(self, page, item):
+        if turns := page.get("member_turns"):
+            page = dict(page, turn=turns[item["assignment"]])
+        if item.get("durable"):
+            path = self._blob(page["generation_id"], page["turn"], item)
+            try:
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and not _is_link(info) and info.st_size == item["bytes"]:
+                    data = path.read_bytes()
+                    if len(data) == item["bytes"] and hashlib.sha256(data).hexdigest() == item["sha256"]:
+                        return data
+            except OSError:
+                pass
+            raise ResultFileError(
+                "The saved file is missing or corrupt. Call agent_result with turn and export_artifacts=true."
+            )
         with self.lock:
             found = self.entries.get(item["id"])
             if (
@@ -902,10 +1175,18 @@ class TurnArtifacts:
     def drop(self, generation=None):
         with self.lock:
             self.entries = {k: v for k, v in self.entries.items() if generation and v[1] != generation}
+            if generation:
+                prefix = hashlib.sha256(generation.encode()).hexdigest()[:32]
+                for pattern in (f"{prefix}-*.blob", f".{prefix}-*.blob.*.tmp"):
+                    for path in self.root.glob(pattern):
+                        with suppress(OSError):
+                            path.unlink()
         if not generation:
             self.store.close()
 
-    def export(self, page, writer, base, overwrite, *, strip_prefix=None, expected_files=None):
+    @staticmethod
+    def export_plan(page, *, strip_prefix=None, expected_files=None, require_match=True):
+        """Resolve and validate the entire manifest before reading blobs or writing destinations."""
         files = []
         batch = bool(page.get("assignments"))
         prefix = "/".join(check_relative(strip_prefix)) + "/" if strip_prefix is not None else None
@@ -917,7 +1198,7 @@ class TurnArtifacts:
                 matched = True
             if batch:
                 path = item["assignment"] + "/" + path
-            files.append((path, self.read(page, item)))
+            files.append((path, item))
         found = [path for path, _ in files]
         _check_conflicts(
             [(path, f"export_artifacts[{i}]") for i, path in enumerate(found)], argument="export_artifacts"
@@ -940,6 +1221,11 @@ class TurnArtifacts:
                 "(declare them with outputs=[paths] on an environment=managed worker) and generated images. "
                 "For '=== FILE: path ===' blocks in the answer, use extract_files=true."
             )
-        if prefix and not matched:
+        if prefix and not matched and require_match:
             raise ResultFileError("No artifact uses that folder. Call agent_result with a matching strip_prefix.")
+        return files
+
+    def export(self, page, writer, base, overwrite, *, strip_prefix=None, expected_files=None):
+        plan = TurnArtifacts.export_plan(page, strip_prefix=strip_prefix, expected_files=expected_files)
+        files = [(path, self.read(page, item)) for path, item in plan]
         return writer.write_many(files, base=base, overwrite=overwrite)

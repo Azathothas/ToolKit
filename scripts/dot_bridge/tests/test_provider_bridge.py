@@ -321,7 +321,8 @@ def test_failed_turn_streams_a_complete_response_failed(harness):
     assert set(last["response"]["error"]) == {"code", "message"}
     assert not any(e["type"] == "response.completed" for e in events)
     plain = harness.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hi"}, {"session-id": "np"})
-    assert plain.status_code == 502 and plain.json()["error"]["message"].endswith("model exploded")
+    assert plain.status_code == 502 and "Attach" in plain.json()["error"]["message"]
+    assert "model exploded" not in plain.text and "model exploded" not in r.text
 
 
 def test_tool_choice_none_offers_no_tools_and_required_says_so(harness):

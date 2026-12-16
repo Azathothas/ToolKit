@@ -121,7 +121,7 @@ def test_file_hints_and_anchored_roots(tmp_path, monkeypatch, transport):
     listing = d.handle_message({"id": 1, "method": "tools/list"}, profile_override=override)["result"]["tools"]
     result = next(t for t in listing if t["name"] == "agent_result")
     hints = result["annotations"]
-    assert hints["readOnlyHint"] is remote and hints["destructiveHint"] is not remote
+    assert hints["readOnlyHint"] is False and hints["destructiveHint"] is True
     assert "relative" in result["inputSchema"]["properties"]["dest"]["description"].lower()
     if not remote:
         assert read_inputs((Path("work"),), ["in"])[0].data == b"data"

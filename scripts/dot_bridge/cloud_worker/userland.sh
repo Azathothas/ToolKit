@@ -227,10 +227,35 @@ skills() {
   rm -rf "$s_tmp"
 }
 
-agents_md() { # /workspace/AGENTS.md, unless something else already owns that file
-  w=/workspace/AGENTS.md
-  if [ -f "$w" ] && ! grep -q 'dot-bridge cloud worker' "$w"; then w=/workspace/AGENTS.dot-bridge.md; fi
-  install -m 644 "$CW_DIR/AGENTS.md" "$w"
+agents_md() {
+  # Publish a complete file without replacing either workspace guide, even on a race.
+  python3 - "$CW_DIR/AGENTS.md" "$SHARE" <<'PY'
+import os, pathlib, sys, tempfile
+src, share = map(pathlib.Path, sys.argv[1:])
+data = src.read_bytes()
+workspace = pathlib.Path("/workspace")
+for target in (workspace / "AGENTS.md", workspace / "AGENTS.dot-bridge.md", share / "AGENTS.md"):
+    try:
+        if target.is_symlink():
+            continue
+        if target.exists():
+            if not target.is_file() or target.read_bytes() != data:
+                continue
+        else:
+            with tempfile.NamedTemporaryFile(dir=target.parent) as tmp:
+                tmp.write(data)
+                tmp.flush()
+                os.chmod(tmp.name, 0o644)
+                os.link(tmp.name, target)
+        break
+    except OSError:
+        continue
+else:
+    with tempfile.NamedTemporaryFile(dir=share, prefix="AGENTS-", suffix=".md", delete=False) as tmp:
+        tmp.write(data)
+        target = pathlib.Path(tmp.name)
+print(target)
+PY
 }
 
 : > "$LOG"
@@ -239,7 +264,8 @@ step shell-env shell_env
 step git git_defaults
 step tailbridge tailbridge_node
 step skills skills
-step agents-md agents_md
+instructions_path=$(agents_md 2>> "$LOG")
+step agents-md test -n "$instructions_path"
 for s in rg fd jq yq shellcheck ninja cmake soar; do step "$s" tool "$s"; done
 step go go_toolchain
 step rust rust_toolchain
@@ -267,12 +293,13 @@ CW_V_TMUX=$(version_of tmux -V)
 export CW_FAILED CW_DONE CW_USER CW_UID CW_TB_PIN CW_TB_STATE CW_SKILL_DIRS
 export CW_V_GO CW_V_RUST CW_V_CARGO CW_V_RG CW_V_FD CW_V_JQ CW_V_YQ CW_V_SHELLCHECK CW_V_CMAKE
 export CW_V_NINJA CW_V_SOAR CW_V_PYTHON CW_V_UV CW_V_NODE CW_V_GCC CW_V_DOCKER CW_V_TMUX
-python3 - "$STATE/setup.json" <<'PY'
+python3 - "$STATE/setup.json" "$instructions_path" <<'PY'
 import json, os, sys
 e = os.environ
 facts = {
     "version": 1,
     "setup": {
+        "instructions_path": sys.argv[2] or None,
         "uid": int(e["CW_SETUP_UID"]), "as_root": e["CW_AS_ROOT"] == "1", "user": e["CW_USER"],
         "user_uid": int(e["CW_UID"]), "sudo": e["CW_SUDO"], "apt": e["CW_APT"],
         "started_at": e["CW_STARTED"], "finished_at": e["CW_FINISHED"],

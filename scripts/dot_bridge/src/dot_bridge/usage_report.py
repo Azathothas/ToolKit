@@ -19,6 +19,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -26,12 +27,15 @@ from .analytics import (
     ATTEMPT_GROUPS,
     AnalyticsLedger,
     _aggregate_bucket,
+    _digest,
     _parse_since_ts,
     _parse_window_entry,
+    _percentile,
     client_scope,
     failure_summary,
     quota_fields,
 )
+from .credits import CODEX_CREDIT_NAMES
 from .errors import BridgeError, ValidationError, redact_mapping
 from .pricing import PriceBook, load_pricebook
 from .profiles import ProfileContext, discover_profiles
@@ -47,6 +51,7 @@ from .usage_sources import (
     UsageRecord,
     _int,
     discover_claude_dirs,
+    hash_id,
     read_bridge,
     read_claude,
     read_codex,
@@ -63,9 +68,22 @@ from .usage_table import (
     humanize_count,
     render_table,
 )
+from .usage_views import Display
 
 USAGE_SCHEMA_VERSION = 1
-GROUP_BY_CHOICES = ("model", "day", "month", "session", "source", "route", "profile", *ATTEMPT_GROUPS)
+GROUP_BY_CHOICES = (
+    "model",
+    "day",
+    "hour",
+    "month",
+    "session",
+    "effort",
+    "status",
+    "source",
+    "route",
+    "profile",
+    *ATTEMPT_GROUPS,
+)
 SOURCE_CHOICES = ("codex", "bridge", "claude", "all")
 DEFAULT_WINDOW = "30d"
 DEFAULT_SESSION_LIMIT = 25
@@ -187,7 +205,7 @@ class Group:
     measured_input: int = 0
     cache_write: int = 0
     output: int = 0
-    reasoning: int = 0
+    reasoning: int | None = 0
     total: int = 0
     requests: int = 0
     cost: float = 0.0
@@ -206,7 +224,7 @@ class Group:
     def partial(self) -> bool:
         return self.priced_tokens > 0 and self.unpriced_tokens > 0
 
-    def add(self, rec: UsageRecord, cost: float | None) -> None:
+    def add(self, rec: UsageRecord, cost: float | None, *, breakdown: bool = True) -> None:
         self.input += rec.input
         if rec.cache_known and not rec.estimated:
             self.measured_input += (
@@ -215,7 +233,10 @@ class Group:
             self.cached_input += rec.cached_input
         self.cache_write += rec.cache_write
         self.output += rec.output
-        self.reasoning += rec.reasoning
+        if self.reasoning is None or rec.reasoning is None:
+            self.reasoning = None
+        else:
+            self.reasoning += rec.reasoning
         self.total += rec.total
         self.requests += rec.requests
         if cost is None:
@@ -225,6 +246,8 @@ class Group:
             self.priced_tokens += rec.total
         if rec.estimated:
             self.estimated_tokens += rec.total
+        if not breakdown:
+            return
         self.first_ts = rec.ts if self.first_ts is None or rec.ts < self.first_ts else self.first_ts
         self.last_ts = rec.ts if self.last_ts is None or rec.ts > self.last_ts else self.last_ts
         m = self.models.setdefault(rec.model, [0, 0.0, 0])
@@ -263,37 +286,73 @@ class _AttemptUsage(UsageRecord):
     pool: str = ""
     surface: str = ""
     client: str = ""
+    event: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def to_dict(self):
         return {key: getattr(self, key) for key in (*UsageRecord.__slots__, *ATTEMPT_GROUPS)}
 
 
-def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]]):
+def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profile: str):
     # read_bridge emits a normalized record in ledger order for each row
     # with counters. Keep its pricing and cache rules, including for losers.
-    metered = (
-        row
-        for row in rows
-        if _int(row.get("input_tokens")) or _int(row.get("output_tokens")) or row.get("total_tokens")
-    )
-    for rec, row in zip(records, metered, strict=True):
+    all_metered = len(records) == len(rows)
+    counters = iter(records)
+    values = attrgetter(*UsageRecord.__slots__)
+    for row in rows:
+        metered = all_metered or bool(
+            _int(row.get("input_tokens")) or _int(row.get("output_tokens")) or row.get("total_tokens")
+        )
+        rec = next(counters) if metered else None
         if row.get("probe"):
             continue
+        if rec is None:
+            # A timeout without counters still contributes to activity and health.
+            rec = UsageRecord(
+                str(row.get("ts") or ""),
+                "bridge",
+                row.get("profile") or profile,
+                row.get("model") or UNKNOWN_MODEL,
+                row.get("effort"),
+                row.get("plane") or "unknown",
+                0,
+                0,
+                0,
+                0,
+                None,
+                0,
+                hash_id(row.get("thread_id")),
+                "",
+                requests=0,
+                cache_known=False,
+            )
+        attempt = _AttemptUsage(
+            *values(rec),
+            row.get("account") or "",
+            row.get("pool") or "",
+            row.get("surface") or "",
+            row.get("client") or "",
+            row,
+        )
         if row.get("winner") is False:
-            rec = replace(rec, requests=0, response_key="")
-        yield _AttemptUsage(**rec.to_dict(), **{key: row.get(key) or "" for key in ATTEMPT_GROUPS}), row
+            attempt.requests, attempt.response_key = 0, ""
+        yield attempt, row, metered
+    if next(counters, None) is not None:
+        raise ValueError("The ledger counters do not match the normalized records.")
 
 
 def group_key(rec: UsageRecord, by: str, tz: dt.tzinfo) -> tuple[str, str]:
     if by in ATTEMPT_GROUPS:
         value = getattr(rec, by, "") or "unknown"
         return value, value
-    if by in ("day", "month"):
+    if by in ("status", "effort"):
+        value = rec.effort if by == "effort" else getattr(rec, "event", {}).get("status")
+        return value or "unknown", value or "unknown"
+    if by in ("day", "month", "hour"):
         parsed = _parse_ts(rec.ts)
         local = parsed.astimezone(tz) if parsed else None
         if local is None:
             return "unknown", "unknown"
-        key = local.strftime("%Y-%m-%d" if by == "day" else "%Y-%m")
+        key = local.strftime({"day": "%Y-%m-%d", "hour": "%Y-%m-%d %H:00", "month": "%Y-%m"}[by])
         return key, key
     if by == "model":
         return rec.model, rec.model
@@ -311,7 +370,7 @@ def group_key(rec: UsageRecord, by: str, tz: dt.tzinfo) -> tuple[str, str]:
 
 
 def aggregate(
-    records: list[UsageRecord], by: str, book: PriceBook, *, tz: dt.tzinfo
+    records: list[UsageRecord], by: str, book: PriceBook, *, tz: dt.tzinfo, views: _Views | None = None
 ) -> tuple[list[Group], Group, list[str]]:
     """Groups (sorted for display), the grand total, and the unpriced model names."""
     groups: dict[str, Group] = {}
@@ -327,15 +386,20 @@ def aggregate(
             output=rec.output,
             ctx_tier=rec.ctx_tier or 0,
         )
+        # A total alone cannot be priced at different input and output rates.
+        if rec.total != rec.input + rec.output + rec.cache_write + rec.cached_input:
+            cost = None
         if cost is None:
             unpriced.add(rec.model)
         key, label = group_key(rec, by, tz)
         g = groups.get(key)
         if g is None:
             g = groups[key] = Group(key=key, label=label)
-        g.add(rec, cost)
-        total.add(rec, cost)
-    if by in ("day", "month"):
+        g.add(rec, cost, breakdown=views is None or views.breakdown or by == "session")
+        total.add(rec, cost, breakdown=views is None or views.breakdown)
+        if views is not None:
+            views.observe(rec, g, cost)
+    if by in ("day", "month", "hour"):
         ordered = sorted(groups.values(), key=lambda g: g.key)
     else:
         ordered = sorted(groups.values(), key=lambda g: (g.priced_tokens == 0, -g.cost, -g.total, g.key))
@@ -354,6 +418,415 @@ def share_of(g: Group, total: Group) -> tuple[float | None, str]:
     if total.total > 0:
         return g.total / total.total, "tokens"
     return None, "tokens"
+
+
+# Reporting views keep attribution after the rollout/transcript joins. Never expose
+# the raw ledger event in JSON, even for attempts with no counters.
+_TERMINAL = {"completed", "cancelled", "interrupted", "failed", "timeout", "error", "incomplete", "expired"}
+_FAILURE = {"failed", "timeout", "error"}
+
+
+_DOT_PLANES = {
+    "worker",
+    "dot_worker",
+    "dot_worker_shared",
+    "dot_coordinator",
+    "dot",
+    "room",
+    "dot_room",
+    "dots",
+    "forked_dot_thread",
+    "shared_dot_thread",
+    "dot_credits",
+}
+_CODEX_PLANES = CODEX_CREDIT_NAMES | {"codex-review", "codex-subagent", "codex_credits"}
+_HEDGE_DIGEST = _digest("attempt", "hedge")
+_PRIMARY_DIGEST = _digest("attempt", "primary")
+_ERROR_GROUPS = ("Limits", "Refused input", "Upstream faults", "Cancelled")
+_BAD_INPUT = {
+    "validation_error",
+    "invalid_input",
+    "invalid_request",
+    "invalid_request_error",
+    "bad_request",
+    "invalid_media",
+    "unsupported_effort",
+    "input_file_refused",
+    "result_file_refused",
+    "unknown_id",
+    "request_key_conflict",
+    "context_window_too_small",
+    "closed_generation",
+    "name_in_use",
+    "generation_mismatch",
+    "thread_not_found",
+}
+_CANCELLED = {"cancelled", "canceled", "interrupted", "client_disconnected", "client_cancelled"}
+
+
+def _error_group(code, status):
+    if code in _CANCELLED:
+        return "Cancelled"
+    if code in _BAD_INPUT or code.endswith("_refused"):
+        return "Refused input"
+    if (
+        code in {"busy", "cloud_env_busy", "throttled", "rate_limited", "quota_exceeded", "too_many_requests"}
+        or "limit" in code
+    ):
+        return "Limits"
+    return "Refused input" if status == "refused" and code == "unknown" else "Upstream faults"
+
+
+def _credit(rec):
+    # A gateway can use either backend. A configured pool digest proves neither.
+    event = rec.event if isinstance(rec, _AttemptUsage) else {}
+    hints = (
+        rec.route,
+        event.get("billing_basis"),
+        event.get("route"),
+        event.get("provider"),
+        event.get("model_provider"),
+    )
+    dot = codex = False
+    for value in hints:
+        if isinstance(value, str):
+            dot |= value in _DOT_PLANES
+            codex |= value in _CODEX_PLANES
+    if dot == codex:
+        return "Unknown"
+    return "Dot" if dot else "Codex"
+
+
+def _ratio(a, b):
+    return round(a / b, 8) if b else None
+
+
+@dataclass(slots=True)
+class _Metrics:
+    rows: int = 0
+    turns: int = 0
+    completed: int = 0
+    failed: int = 0
+    unknown_outcomes: int = 0
+    unknown_usage: int = 0
+    known: int = 0
+    paired_turns: int = 0
+    paired_tokens: int = 0
+    first: list[int] = field(default_factory=list)
+    rollout_turns: set = field(default_factory=set)
+    matched: set = field(default_factory=set)
+
+    def add(self, status, sample, partial, known, turn, tokens):
+        self.rows += 1
+        self.known += known
+        self.unknown_usage += partial
+        if status in _TERMINAL:
+            self.turns += 1
+            self.completed += status == "completed"
+            self.failed += status in _FAILURE
+            if turn:
+                self.matched.add(turn)
+            if known:
+                self.paired_turns += 1
+                self.paired_tokens += tokens
+        elif turn and status in (None, "tool_pause"):
+            self.rollout_turns.add(turn)
+            self.paired_tokens += tokens
+        elif status not in ("loser", "refused", "tool_pause"):
+            self.unknown_outcomes += 1
+        if sample is not None:
+            self.first.append(sample)
+
+    def report(self, g, total):
+        known = bool(self.known)
+        extra = len(self.rollout_turns - self.matched)
+        turns = self.turns + extra
+        outcomes = turns or (not self.unknown_outcomes and self.rows)
+        mix = known and g.input + g.cached_input + g.cache_write + g.output == g.total
+        return dict(
+            label=g.label,
+            records=self.rows,
+            tokens=g.total if known else None,
+            partial_tokens=bool(self.unknown_usage),
+            estimated_tokens=g.estimated_tokens,
+            input=g.input if mix else None,
+            cache_read=g.cached_input if g.measured_input else None,
+            cache_write=g.cache_write if mix else None,
+            output=g.output if mix else None,
+            cost_usd=g.cost if g.priced_tokens else None,
+            partial_cost=bool(g.partial or self.unknown_usage),
+            token_share=_ratio(g.total, total.total) if known else None,
+            cache_hit=_ratio(g.cached_input, g.measured_input),
+            turns=turns if outcomes else None,
+            partial_turns=bool(self.unknown_outcomes),
+            partial_outcomes=bool(self.unknown_outcomes or extra),
+            rollout_turns=extra,
+            known_outcomes=self.turns,
+            success_rate=_ratio(self.completed, self.turns),
+            failure_rate=_ratio(self.failed, self.turns),
+            failures=self.failed if self.turns or (outcomes and not extra) else None,
+            tokens_per_turn=_ratio(self.paired_tokens, self.paired_turns + extra),
+            partial_average=bool(self.unknown_outcomes or self.unknown_usage or self.paired_turns < self.turns),
+            first_samples=len(self.first),
+            first_p50_ms=_percentile(self.first, 50),
+            first_p95_ms=_percentile(self.first, 95),
+        )
+
+
+class _Views:
+    def __init__(self, by, tz, since, until, now, *, breakdown=True):
+        self.breakdown = breakdown
+        self.by, self.tz = by, tz
+        self.end = ((until - dt.timedelta(microseconds=1)) if until else now).astimezone(tz).date()
+        self.start = since.astimezone(tz).date() if since else None
+        self.days = Counter()
+        self.daily_tokens = {}
+        self.gaps = Counter()
+        self.hours = [0] * 24
+        self.sessions = set()
+        self.missing_session = False
+        self.metrics = _Metrics()
+        self.details = {}
+        self.models = {}
+        self.pools = {}
+        self.errors = {}
+        self.health = Counter()
+        self.ledger = 0
+        self.legacy = 0
+        self.unknown_codes = 0
+        self.coverage = Counter()
+        self.gateway_tokens = 0
+        self.invalid_dates = 0
+        self.contradictions = 0
+
+    def observe(self, rec, g, cost, *, metered=True):
+        event = rec.event if isinstance(rec, _AttemptUsage) else None
+        loser = not rec.requests and metered
+        status = None
+        sample = None
+        known = metered
+        partial = False
+        code = category = None
+        if event is not None:
+            self.ledger += 1
+            self.legacy += "usage_known" not in event
+            loser = event.get("winner") is False
+            status = "loser" if loser else event.get("status")
+            known = metered or event.get("usage_known") is True
+            contradictory = metered and event.get("usage_known") is False
+            self.contradictions += contradictory
+            partial = bool(event.get("usage_partial") or contradictory or (not known and status != "refused"))
+            reason = event.get("reason")
+            attempt = event.get("attempt_digest")
+            # A different attempt can also be a retry. Only the named hedge
+            # branch or its exact digest proves that a hedge ran.
+            hedge = reason == "hedge" or attempt == _HEDGE_DIGEST
+            if reason in ("primary", "retry", "failover") or hedge or attempt == _PRIMARY_DIGEST:
+                self.coverage["hedges"] += 1
+                self.health["hedges"] += hedge
+            if isinstance(event.get("winner"), bool):
+                self.coverage["losers"] += 1
+                self.health["losers"] += loser
+                if not loser or known:
+                    self.coverage["loser_tokens"] += 1
+                    self.health["loser_tokens"] += rec.total if loser else 0
+            if not loser:
+                ms = event.get("first_output_ms")
+                if type(ms) is int and ms >= 0:
+                    sample = ms
+                if isinstance(event.get("is_throttled"), bool):
+                    self.coverage["throttled"] += 1
+                    self.health["throttled"] += event["is_throttled"]
+                if "failover_from" in event or reason in ("primary", "retry", "hedge", "failover"):
+                    self.coverage["failovers"] += 1
+                    self.health["failovers"] += bool(event.get("failover_from") or reason == "failover")
+                if event.get("error_code") or status in _FAILURE or status in _CANCELLED or status == "refused":
+                    code = str(event.get("error_code") or (status if status in _CANCELLED else "unknown"))
+                    code = code.lower().removeprefix("codex_error_info_string_")
+                    category = _error_group(code, status)
+                    if category == "Refused input":
+                        status = "refused"
+                if status:
+                    self.coverage["refused"] += 1
+                    self.health["refused"] += category == "Refused input"
+        turn = (rec.profile, rec.session_key, rec.turn_key) if rec.source == "codex" and rec.turn_key else None
+        self.metrics.add(status, sample, partial, known, turn, rec.total)
+        credit = _credit(rec)
+        if credit == "Unknown" and rec.route == "gateway":
+            self.gateway_tokens += rec.total
+        # The configured pool digest (legacy JSON key) is independent of billing.
+        # One digest, especially the absent one, can span both credit systems.
+        if self.by == "pool":
+            key = (g.key, credit)
+            if key not in self.details:
+                self.details[key] = Group(g.key, g.label), _Metrics()
+            bucket, metrics = self.details[key]
+            bucket.add(rec, cost)
+        else:
+            if g.key not in self.details:
+                self.details[g.key] = g, _Metrics()
+            metrics = self.details[g.key][1]
+        metrics.add(status, sample, partial, known, turn, rec.total)
+        if self.by == "model":
+            self.models[rec.model] = g, metrics
+        else:
+            if rec.model not in self.models:
+                self.models[rec.model] = Group(rec.model, rec.model), _Metrics()
+            model, mm = self.models[rec.model]
+            model.add(rec, cost)
+            mm.add(status, sample, partial, known, turn, rec.total)
+        if credit not in self.pools:
+            self.pools[credit] = Group(credit, credit), _Metrics()
+        pool, pm = self.pools[credit]
+        pool.add(rec, cost, breakdown=False)
+        pm.add(status, sample, partial, known, turn, rec.total)
+        ts = _parse_ts(rec.ts)
+        local = ts.astimezone(self.tz) if ts else None
+        if local:
+            day = local.date()
+            if known:
+                if day not in self.daily_tokens:
+                    self.daily_tokens[day] = Counter()
+                self.daily_tokens[day][credit] += rec.total
+            if partial:
+                self.gaps[day] += 1
+        if loser:
+            return
+        if rec.session_key:
+            self.sessions.add((rec.source, rec.profile, rec.session_key))
+        else:
+            self.missing_session = True
+        if local:
+            count = rec.requests or 1
+            self.days[local.date()] += count
+            self.hours[local.hour] += count
+        else:
+            self.invalid_dates += 1
+        if code:
+            if code == "unknown":
+                self.unknown_codes += 1
+            item = self.errors.setdefault((category, code), [0, Counter(), None])
+            item[0] += 1
+            if local:
+                item[1][local.date()] += 1
+                if item[2] is None or local > item[2]:
+                    item[2] = local
+
+    def finish(self, groups, total, extras):
+        ordered = [g.key for g in groups]
+        for rec in extras:
+            key, label = group_key(rec, self.by, self.tz)
+            if self.by == "pool":
+                self.observe(rec, Group(key, label), None, metered=False)
+                continue
+            if key not in self.details:
+                ordered.append(key)
+                self.details[key] = Group(key, label), _Metrics()
+            self.observe(rec, self.details[key][0], None, metered=False)
+        if self.by in ("day", "month", "hour"):
+            ordered.sort()
+        if self.by == "pool":
+            ordered = sorted(self.details, key=lambda pair: (pair[1], pair[0]))
+        details = [self.details[k][1].report(self.details[k][0], total) for k in ordered]
+        if self.by == "session":
+            number = 0
+            for key, row in zip(ordered, details, strict=True):
+                if key.endswith(":-"):
+                    row["label"] = f"No session ({key.split(':', 1)[0]})"
+                    continue
+                number += 1
+                started = _parse_ts(self.details[key][0].first_ts or "")
+                date = started.astimezone(self.tz).strftime("%b %d") if started else ""
+                row["label"] = f"Session {number} {date}".rstrip()
+        if self.by in ("account", "pool"):
+            keys = [k[0] if self.by == "pool" else k for k in ordered]
+            aliases = {key: f"{self.by.title()} {i}" for i, key in enumerate(sorted(set(keys) - {"unknown"}), 1)}
+            for key, item, row in zip(keys, ordered, details, strict=True):
+                label = aliases.get(key, "unknown")
+                if self.by == "pool":
+                    label = item[1] if key == "unknown" else f"{item[1]} {label}"
+                row["label"] = label
+        start = self.start or min(self.days, default=self.end)
+        recent = [self.end - dt.timedelta(days=i) for i in reversed(range(14))]
+        streak = longest = 0
+        last = None
+        for day in sorted(self.days):
+            streak = streak + 1 if last and (day - last).days == 1 else 1
+            longest = max(longest, streak)
+            last = day
+        peak = max(sorted(self.days), key=self.days.get, default=None)
+        token_days = []
+        for day in recent:
+            pools = self.daily_tokens.get(day, {})
+            measured = day >= start and (pools or not self.gaps[day])
+            token_days.append(
+                dict(
+                    date=day.isoformat(),
+                    in_window=day >= start,
+                    pools=dict(pools),
+                    tokens=sum(pools.values()) if measured else None,
+                    partial=bool(self.gaps[day]),
+                )
+            )
+        activity = dict(
+            token_days=token_days,
+            token_peak=max((d for d in token_days if d["tokens"]), key=lambda d: d["tokens"], default=None),
+            start=start.isoformat(),
+            end=self.end.isoformat(),
+            days={day.isoformat(): n for day, n in sorted(self.days.items())},
+            hours=self.hours,
+            recent=[self.days[d] if d >= start else None for d in recent],
+            peak_day=peak.isoformat() if peak else None,
+            busiest_hour=self.hours.index(max(self.hours)) if peak else None,
+            longest_streak=longest if peak else None,
+        )
+        models = [m.report(g, total) for g, m in self.models.values()]
+        models.sort(key=lambda r: -(r["tokens"] or 0))
+        errors = []
+        count = sum(row[0] for row in self.errors.values())
+        for (category, code), (n, days, seen) in sorted(self.errors.items(), key=lambda kv: -kv[1][0]):
+            errors.append(
+                dict(
+                    code=code,
+                    category=category,
+                    count=n,
+                    share=_ratio(n, count),
+                    recent=[days[d] if d >= start else None for d in recent],
+                    last_seen=seen.isoformat() if seen else None,
+                )
+            )
+        health = dict(
+            errors=errors,
+            groups={c: sum(e["count"] for e in errors if e["category"] == c) for c in _ERROR_GROUPS},
+            partial={},
+            coverage=dict(self.coverage),
+            ledger_attempts=self.ledger,
+            slowest=sorted([r for r in models if r["first_samples"]], key=lambda r: -r["first_p95_ms"])[:5],
+        )
+        for key in ("hedges", "losers", "loser_tokens", "failovers", "throttled", "refused"):
+            eligible = (
+                self.ledger if key in ("hedges", "losers", "loser_tokens") else self.ledger - self.health["losers"]
+            )
+            health[key] = self.health[key] if self.coverage[key] else None
+            health["partial"][key] = self.coverage[key] < eligible
+        return dict(
+            missing_usage_rows=self.metrics.unknown_usage,
+            model_count=len(models),
+            gateway_tokens=self.gateway_tokens,
+            summary=dict(
+                self.metrics.report(total, total),
+                sessions=len(self.sessions) or None,
+                partial_sessions=self.missing_session,
+                active_days=len(self.days) or None,
+            ),
+            models=models[:5],
+            pools=[
+                self.pools[k][1].report(self.pools[k][0], total) for k in ("Dot", "Codex", "Unknown") if k in self.pools
+            ],
+            details=details,
+            activity=activity,
+            health=health,
+        )
 
 
 # ---------------------------------------------------------------------------- quota panel
@@ -615,6 +1088,8 @@ class Collected:
     records: list[UsageRecord]
     sources: dict[str, dict[str, Any]]
     warnings: list[str]
+    unmetered: list[_AttemptUsage] = field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)
 
 
 def _stats_dict(stats: ScanStats, **extra: Any) -> dict[str, Any]:
@@ -638,18 +1113,27 @@ def collect(
     config_path: str | None = None,
     since: dt.datetime | None = None,
     until: dt.datetime | None = None,
+    wire: str | None = None,
+    session_join: bool = False,
+    with_activity: bool = True,
 ) -> Collected:
     sdir = state_dir(pctx.codex_home)
     warnings: list[str] = []
     out_sources: dict[str, dict[str, Any]] = {}
     records: list[UsageRecord] = []
+    unmetered = []
+    gaps = []
 
     homes = [CodexHome(pctx.name, pctx.codex_home)]
     if all_profiles:
         seen = {str(pctx.codex_home).casefold()}
         for prof in discover_profiles(config_path):
             key = str(prof.codex_home).casefold()
-            if key in seen or not prof.codex_home.is_dir():
+            if not prof.codex_home.is_dir():
+                gaps.append("profiles")
+                warnings.append("Missing profile directory. Check the profiles selected by --all-profiles.")
+                continue
+            if key in seen:
                 continue
             seen.add(key)
             homes.append(CodexHome(prof.name, prof.codex_home))
@@ -664,6 +1148,8 @@ def collect(
         )
         scan = read_codex(homes, index)
         index.save()
+        if scan.stats.warnings:
+            gaps.append("codex")
         warnings += scan.stats.warnings
         out_sources["codex"] = _stats_dict(scan.stats, profiles=[h.profile for h in homes])
         if scan.stats.bad_lines:
@@ -675,22 +1161,55 @@ def collect(
             if record.response_key and profile_counts[record.profile] == 1:
                 rollouts.setdefault((origins[record.profile], record.response_key), []).append(index_in_report)
 
+    has_rollouts = bool(records)
+    messages = {}
     if "bridge" in sources:
         dropped = ambiguous = estimated = rows = 0
         scopes = []
         ledger_rows = []
         attempts = []
         claims = Counter()
-        for home in homes:
+        for number, home in enumerate(homes, 1):
             recs, bstats = read_bridge(home.codex_home, home.profile)
-            scopes.append({"home": str(home.codex_home), **bstats.scope})
-            ledger_rows.extend(row for row in bstats.ledger_rows if _in_window(row.get("ts"), since, until))
-            for rec, row in _attempt_usage(recs, bstats.ledger_rows):
+            invalid = sum(
+                _parse_ts(row.get("ts")) is None for row in bstats.ledger_rows if not wire or row.get("surface") == wire
+            )
+            if invalid:
+                warnings.append(f"Cannot date {invalid} ledger rows. Check ledger timestamps.")
+            scopes.append({"home": f"Home {number}", **bstats.scope, "invalid_dates": invalid})
+            if with_activity:
+                ledger_rows.extend(
+                    row
+                    for row in bstats.ledger_rows
+                    if (not wire or row.get("surface") == wire) and _in_window(row.get("ts"), since, until)
+                )
+            for rec, row, metered in _attempt_usage(recs, bstats.ledger_rows, home.profile):
+                if wire and rec.surface != wire:
+                    continue
+                if (session_join or "claude" in sources) and rec.surface == "messages":
+                    # The gateway's worker thread is not the Claude Code session.
+                    rec.session_key = ""
+                if not metered:
+                    if _in_window(rec.ts, since, until):
+                        unmetered.append(rec)
+                    continue
+                if rec.surface == "messages" and rec.response_key:
+                    # A transcript has no trusted account name. Require a unique
+                    # winner with a client home in the selected reporting scope.
+                    verified = (
+                        row.get("winner") is True
+                        and row.get("client_scope") in origins.values()
+                        and rec.profile == home.profile
+                        and profile_counts[home.profile] == 1
+                    )
+                    messages.setdefault(rec.response_key, []).append(rec if verified else None)
                 # Legacy unscoped rows can only match their own profile. Never
                 # infer a cross-home owner from the response id alone.
                 scope = row.get("client_scope") or origins[home.profile]
                 key = (scope, rec.response_key)
                 if rec.profile != home.profile or (scope != origins[home.profile] and row.get("winner") is not True):
+                    key = None
+                if rec.surface == "messages":
                     key = None
                 if key in rollouts:
                     claims[key] += 1
@@ -739,25 +1258,68 @@ def collect(
             "ambiguous_overlap": ambiguous + len(conflicts),
             "estimated_rows": estimated,
             "scope": scopes,
-            "activity": {k: v for k, v in _aggregate_bucket(ledger_rows).items() if k != "server_notices"},
-            "probe_tokens": sum(_int(r.get("total_tokens")) for r in ledger_rows if r.get("probe")),
         }
+        if with_activity:
+            out_sources["bridge"].update(
+                activity={k: v for k, v in _aggregate_bucket(ledger_rows).items() if k != "server_notices"},
+                probe_tokens=sum(_int(r.get("total_tokens")) for r in ledger_rows if r.get("probe")),
+            )
     if "codex" in sources:
-        out_sources["codex"]["homes"] = [str(h.codex_home) for h in homes]
+        out_sources["codex"]["homes"] = [f"Home {i}" for i in range(1, len(homes) + 1)]
 
-    if "claude" in sources:
-        dirs = discover_claude_dirs(claude_dirs)
+    if "claude" in sources or session_join:
+        prior = len(warnings)
+        dirs = discover_claude_dirs(claude_dirs, warnings=warnings)
         cindex = UsageIndex(
             sdir / CLAUDE_INDEX_FILENAME, kind="dot_bridge.usage-index.claude", parser_version=CLAUDE_PARSER_VERSION
         )
         crecs, cstats = read_claude(dirs, cindex)
         cindex.save()
-        records += crecs
+        counts = Counter(rec.response_key for rec in crecs if rec.response_key)
+        matched = 0
+        uncertain = cstats.unkeyed if "bridge" in sources and not wire else 0
+        for rec in crecs:
+            candidates = messages.get(rec.response_key, [])
+            if (
+                len(candidates) == 1
+                and candidates[0] is not None
+                and counts[rec.response_key] == 1
+                and rec.requests == 1
+            ):
+                winner = candidates[0]
+                winner.session_key = rec.session_key
+                if rec.session_key:
+                    matched += int(_in_window(winner.ts, since, until))
+                else:
+                    uncertain += 1
+                continue
+            if rec.response_key and "bridge" in sources and _in_window(rec.ts, since, until):
+                uncertain += 1
+            if "claude" in sources and not wire:
+                records.append(rec)
         warnings += cstats.warnings
-        out_sources["claude"] = _stats_dict(cstats, profiles=[d.profile for d in dirs])
+        out_sources["claude"] = _stats_dict(
+            cstats, profiles=[d.profile for d in dirs], matched_messages=matched, unverified_messages=uncertain
+        )
+        if uncertain:
+            warnings.append(
+                f"Cannot verify {uncertain} Claude message matches. Check the bridge home and transcript directories."
+            )
+        if session_join and any(
+            getattr(r, "surface", None) == "messages" and r.requests and not r.session_key for r in records
+        ):
+            warnings.append("Some Messages rows lack session evidence. Supply the matching --claude-dir.")
+        if cstats.bad_lines or cstats.files_total != cstats.files_parsed + cstats.files_cached:
+            warnings.append("Some Claude transcripts could not be read. Check the files under --claude-dir.")
         if not dirs:
-            warnings.append("no Claude Code transcript directories found")
-    return Collected(filter_window(records, since, until), out_sources, warnings)
+            warnings.append("No Claude Code transcripts found. Supply --claude-dir with a Claude config directory.")
+        if len(warnings) != prior:
+            gaps.append("claude")
+    # Unmatched bridge rows already passed the window filter. Only joined
+    # rollouts and transcripts can still fall outside the requested window.
+    if has_rollouts or "claude" in sources:
+        records = filter_window(records, since, until)
+    return Collected(records, out_sources, warnings, unmetered, gaps)
 
 
 def _in_window(raw, since, until):
@@ -782,6 +1344,7 @@ class ServerData:
     attachments: dict[str, Any] = field(default_factory=dict)
     daily: dict[str, Any] | None = None
     errors: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
 
 
 def _default_backend_factory(pctx: ProfileContext, args: argparse.Namespace) -> Any:
@@ -815,11 +1378,215 @@ def _fetch_server(backend: Any, args: argparse.Namespace) -> ServerData:
         sd.attachments["reset_credits"] = call("reset credits", backend.get_rate_limit_reset_credits)
     if args.server:
         sd.daily = call("daily usage breakdown", backend.get_daily_token_usage_breakdown)
+
+    def measured(row):
+        return isinstance(row, dict) and any(
+            type(row.get(key)) is int and row[key] >= 0
+            for key in ("tokens", "total_tokens", "input_tokens", "output_tokens")
+        )
+
+    def valid(label, payload):
+        if not isinstance(payload, dict):
+            return False
+        if label == "quota":
+            limit = payload.get("rate_limit")
+            return (
+                isinstance(limit, dict)
+                and isinstance(limit.get("allowed"), bool)
+                and isinstance(limit.get("limit_reached"), bool)
+            )
+        if label == "reset_credits":
+            return any(
+                type(payload.get(k)) is int and payload[k] >= 0 for k in ("available_count", "credits_remaining")
+            )
+        if label == "plan_limit_history":
+            return any(
+                isinstance(payload.get(k), list)
+                and all(isinstance(row, dict) and quota_fields(row) for row in payload[k])
+                for k in ("events", "history", "data")
+            )
+        days = payload.get("data")
+        if not isinstance(days, list):
+            return False
+        for day in days:
+            if not isinstance(day, dict) or _parse_ts(day.get("date")) is None:
+                return False
+            if label == "server_daily":
+                models = day.get("models")
+                if not isinstance(models, list) or any(
+                    not isinstance(m, dict) or type(m.get("credits")) not in (int, float) for m in models
+                ):
+                    return False
+            elif not measured(day):
+                groups = [day[k] for k in ("users", "models") if k in day]
+                if not groups or not all(isinstance(g, list) and all(map(measured, g)) for g in groups):
+                    return False
+        return True
+
+    requested = {"quota": sd.quota_raw, **sd.attachments}
+    if args.server:
+        requested["server_daily"] = sd.daily
+    for label, payload in requested.items():
+        if not valid(label, payload):
+            sd.missing.append(label)
+            sd.errors.append(f"Missing or invalid {label} data. Retry dot_bridge usage when the server is available.")
+            if label == "server_daily":
+                sd.daily = None
+            elif label == "quota":
+                if not isinstance(payload, dict):
+                    sd.quota_raw = None
+            else:
+                sd.attachments[label] = None
     if not args.raw:
         sd.daily = quota_fields(sd.daily)
         for key, payload in sd.attachments.items():
             sd.attachments[key] = quota_fields(payload)
     return sd
+
+
+def _data_notes(collected, total, unpriced, warnings, book, views, data, quota, now, server_errors):
+    bridge = collected.sources.get("bridge", {})
+    notes = []
+    flags = []
+    context = []
+    gaps = list(collected.gaps)
+    for name, info in collected.sources.items():
+        if name == "bridge":
+            notes.append(
+                f"Bridge ledger: {info['rows']} metered rows and {info['duplicates_dropped']} matched rollouts."
+            )
+            for scope in info["scope"]:
+                notes.append(_scope_header(scope["home"], scope))
+                if scope.get("missing"):
+                    notes.append("No ledger in this home. Check the selected profile.")
+                if any(
+                    scope.get(k)
+                    for k in (
+                        "missing",
+                        "read_error",
+                        "truncated_bytes",
+                        "truncated_rows",
+                        "malformed",
+                        "invalid_dates",
+                    )
+                ):
+                    gaps.append("bridge")
+        else:
+            notes.append(f"{name}: {info['files']} files. Profiles: {', '.join(info['profiles']) or 'none'}.")
+            if info["bad_lines"] or info["undecodable"] or info["files"] != info["parsed"] + info["cached"]:
+                gaps.append(name)
+    incomplete = bool(gaps)
+    if incomplete:
+        flags.append("Source gaps")
+        data["activity"]["incomplete"] = True
+        data["health"]["incomplete"] = True
+        for day in data["activity"]["token_days"]:
+            if day["in_window"]:
+                day["partial"] = True
+                if not day["pools"]:
+                    day["tokens"] = None
+        for key in data["health"]["partial"]:
+            data["health"]["partial"][key] = True
+    data["source_gaps"] = list(dict.fromkeys(gaps))
+    for name in data["source_gaps"]:
+        if name in collected.sources:
+            collected.sources[name]["status"] = "partial"
+    if bridge.get("ambiguous_overlap") or collected.sources.get("claude", {}).get("unverified_messages"):
+        flags.append("Possible overlap")
+    if any(s.get("conflicting_terminals") or s.get("conflicting_winners") for s in bridge.get("scope", [])):
+        flags.append("Ledger conflicts")
+    if views.legacy:
+        flags.append("Legacy rows")
+        notes.append(f"Legacy rows {views.legacy:,}. Older gateways omit some counters.")
+    if views.metrics.unknown_usage or incomplete:
+        flags.append("+ incomplete usage")
+        if views.metrics.unknown_usage:
+            notes.append(f"Unknown or partial usage on {views.metrics.unknown_usage} attempts.")
+        if incomplete:
+            for row in [data["summary"], *data["details"], *data["models"], *data["pools"]]:
+                row.update(
+                    partial_tokens=True,
+                    partial_cost=True,
+                    partial_outcomes=True,
+                    partial_turns=True,
+                    partial_sessions=True,
+                    partial_average=True,
+                )
+    if book.warnings:
+        flags.append("Check prices")
+    if unpriced:
+        if total.priced_tokens:
+            flags.append("+ priced only")
+        notes.append("Unpriced models or incomplete token mix: " + ", ".join(unpriced) + ".")
+    if total.estimated_tokens:
+        flags.append("~ estimates")
+        notes.append(f"Room estimates cover {total.estimated_tokens:,} tokens. We estimate four characters per token.")
+    if total.measured_input < total.input + total.cached_input + total.cache_write:
+        flags.append("Cache measured only")
+        notes.append("We price unclassified input as uncached. Cache percentages cover only measured input.")
+    if views.metrics.unknown_outcomes:
+        flags.append("Known turns only")
+        notes.append("Some events lack a turn boundary. Turn totals count only observed turns.")
+    if views.missing_session and views.sessions:
+        flags.append("+ known sessions")
+        notes.append("Some events lack a session. Session totals count distinct recorded sessions.")
+    notes.extend(
+        [
+            "Turns include ledger terminals and distinct Codex turn boundaries.",
+            "Events count selected exchanges and transcript requests.",
+            "Success and failure rates use known terminal outcomes. They exclude refusals for bad caller input.",
+            "Average tokens use only turns with counters. A plus marks incomplete coverage.",
+            "A plus on cost includes only known prices. When sources overlap, totals can include duplicate work.",
+            "Fail/known shows failures divided by recorded outcomes. Latencies show the first output.",
+            "Only explicit hedge branches count. Retries and other attempts alone cannot prove a hedge.",
+            "Throttled counts explicit throttle flags. Limits include quota errors even when no throttle flag appears.",
+            "Unassigned rows lack billing evidence. Older rows and gateway rollouts can omit the credit pool.",
+            "Failures count errors, timeouts and failed turns. First output uses nearest ranks on selected attempts.",
+            "Share uses known tokens. Losing attempts contribute tokens and cost only. Probes do not count.",
+            "Credit pools follow recorded billing evidence. Configured pools and accounts use anonymous labels.",
+            "Input excludes measured reads and writes. Output includes reasoning. API costs use list prices.",
+        ]
+    )
+    if collected.sources.get("claude"):
+        notes.append("Claude shows list prices. Bridge estimates use the served model.")
+    pricing = [d["detail"] + (" " + d["as_of"] if d["as_of"] else "") for d in book.describe() if d["models"]]
+    if pricing:
+        notes.append("Pricing: " + ". ".join(pricing))
+        if quota:
+            context.append("Pricing: " + pricing[0])
+    if quota:
+        context.append(render_quota(quota, Style(), tz=views.tz, now=now).splitlines()[0])
+        windows = []
+        for w in quota["windows"][:2]:
+            reset = _parse_ts(w["reset_at"]) if w.get("reset_at") else None
+            pct = format_pct(w["used_percent"], 0) if w["used_percent"] is not None else "?"
+            windows.append(f"{w['name']} {pct} used" + (" resets " + _relative(reset - now) if reset else ""))
+        if windows:
+            context.append("   ".join(windows))
+    context.extend(f"warning: {w}" for w in server_errors[:1])
+    notes.extend(f"warning: {w}" for w in warnings)
+    if bridge:
+        notes.append(_activity(bridge["activity"]) if "activity" in bridge else "Ledger activity")
+    data.update(
+        qualifiers=["   /   ".join(flags)] if flags else [], context=context, notes=notes, note_count=len(notes)
+    )
+    return bool(
+        incomplete
+        or warnings
+        or views.metrics.unknown_usage
+        or views.metrics.unknown_outcomes
+        or data["summary"]["rollout_turns"]
+        or any(data["health"]["partial"].values())
+        or views.unknown_codes
+        or views.invalid_dates
+        or "Unknown" in views.pools
+        or views.legacy
+        or not data["details"]
+        or unpriced
+        or total.estimated_tokens
+        or views.missing_session
+        or total.measured_input < total.input + total.cached_input + total.cache_write
+    )
 
 
 def run_usage(
@@ -837,11 +1604,19 @@ def run_usage(
     now = now or dt.datetime.now(dt.UTC)
     by = args.by or "model"
     online = not args.offline
+    wire = getattr(args, "wire", None)
+    if wire and (args.raw or args.source not in (None, "default", "bridge")):
+        raise ValidationError("Wire filtering needs the ledger. Run dot_bridge usage --source bridge --wire messages.")
     if args.raw and not online:
         raise ValidationError("--raw shows server data; it cannot be combined with --offline.")
 
     forbidden: set[str] = {pctx.email} if pctx.email else set()
     server = ServerData()
+    if not online:
+        for option in ("server", "history", "breakdown", "credits"):
+            if getattr(args, option):
+                server.missing.append(option)
+                server.errors.append(f"Skipped --{option} offline. Retry dot_bridge usage without --offline.")
     if online:
         backend = (backend_factory or _default_backend_factory)(pctx, args)
         try:
@@ -860,14 +1635,17 @@ def run_usage(
                 "usage": body,
                 **{k: redact_mapping(redact_server_payload(v)) for k, v in server.attachments.items()},
             }
+        if args.server:
+            body["server_daily"] = redact_mapping(redact_server_payload(server.daily))
         if server.errors:
             body["errors"] = server.errors
+            body["status"] = "partial"
         text = json.dumps(body, ensure_ascii=False, indent=2)
         assert_no_identifiers(text, forbidden)
         stream.write(text + "\n")
-        return 0 if server.quota_raw is not None else 1
+        return int(bool(server.errors))
 
-    src_arg = args.source or "default"
+    src_arg = "bridge" if wire else args.source or "default"
     if src_arg == "all":
         sources = {"codex", "bridge", "claude"}
     elif src_arg == "default":
@@ -884,28 +1662,48 @@ def run_usage(
     book = load_pricebook(
         state_dir(pctx.codex_home), offline=not online, refresh=args.refresh_pricing, now=now, http_get=http_get
     )
+    show_notes = getattr(args, "notes", False)
     collected = collect(
         pctx,
+        with_activity=args.as_json or show_notes,
         sources=sources,
         all_profiles=args.all_profiles,
         claude_dirs=args.claude_dir,
         config_path=getattr(args, "cg_config", None),
+        wire=wire,
+        session_join=bool(wire and by == "session"),
         since=since,
         until=until,
     )
     records = collected.records
-    groups, total, unpriced = aggregate(records, by, book, tz=tz)
+    views = _Views(by, tz, since, until, now, breakdown=args.as_json)
+    groups, total, unpriced = aggregate(records, by, book, tz=tz, views=views)
+    data = views.finish(groups, total, collected.unmetered)
     warnings = [*collected.warnings, *book.warnings, *server.errors]
+    if views.contradictions:
+        warnings.append(
+            f"{views.contradictions} ledger rows mark their counters unknown. Check the ledger before using totals."
+        )
     quota = None
     if isinstance(server.quota_raw, dict):
         quota = summarize_quota(server.quota_raw, now=now.timestamp())
-    offset = dt.datetime.now(tz).strftime("%z")
+    offset = now.astimezone(tz).strftime("%z")
     tz_label = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
 
+    stats = collected.sources.get("claude", {})
+    if (stats or wire) and any(s.get("missing") for s in collected.sources.get("bridge", {}).get("scope", [])):
+        warnings.append("A bridge ledger is missing. Check the selected profile before comparing usage.")
+    partial = _data_notes(collected, total, unpriced, warnings, book, views, data, quota, now, server.errors)
+    data["status"] = "partial" if partial else "complete"
+    data["scope"] = ", ".join(collected.sources)
+    if server.errors:
+        data["source_gaps"].extend(server.missing)
     if args.as_json:
         doc: dict[str, Any] = {
             "schema_version": USAGE_SCHEMA_VERSION,
             "kind": "dot_bridge.usage",
+            "status": "partial" if partial else "complete",
+            "views": data,
             "generated_at": now.astimezone(dt.UTC).isoformat().replace("+00:00", "Z"),
             "group_by": by,
             "window": {
@@ -921,6 +1719,10 @@ def run_usage(
             "quota": quota,
             "warnings": warnings,
         }
+        if stats or wire:
+            doc["claude_pricing"] = (
+                "Claude shows list prices. Bridge estimates use the served model, excluding Dot balances."
+            )
         for g in groups:
             row = g.to_dict()
             frac, basis = share_of(g, total)
@@ -936,30 +1738,18 @@ def run_usage(
         stream.write(text + "\n")
         return 0
 
-    style = Style.for_stream(stream, no_color=args.no_color)
-    parts: list[str] = [] if "bridge" in sources else [f"Home {pctx.codex_home}"]
-    for scope in collected.sources.get("bridge", {}).get("scope", []):
-        parts.append(_scope_header(scope["home"], scope))
-    if quota is not None:
+    display = Display(stream, args.no_color)
+    style = display.style
+    view = getattr(args, "view", None) or "overview"
+    name = f"By {by}" if args.by else ("Usage" if view == "overview" else view.title())
+    dates = data["activity"]
+    start = dt.date.fromisoformat(dates["start"])
+    end = dt.date.fromisoformat(dates["end"])
+    period = f"{start:%b %d} to {end:%b %d}" if start.year == end.year else f"{start} to {end}"
+    title = f"{name}   {period} ({tz_label})"
+    parts = [display.render(data, title, args.by, view, args.limit if by == "session" else None, show_notes)]
+    if show_notes and quota:
         parts.append(render_quota(quota, style, tz=tz, now=now))
-    window_txt = (
-        f"{since.astimezone(tz).strftime('%Y-%m-%d %H:%M') if since else 'all time'}"
-        f" to {until.astimezone(tz).strftime('%Y-%m-%d %H:%M') if until else 'now'}"
-    )
-    titles = {"model": "Breakdown by Model", "day": "Daily usage", "month": "Monthly usage"}
-    title = titles.get(by, f"Breakdown by {by.title()}")
-    parts.insert(0, style.paint(f"{title} - {window_txt} ({tz_label})", "bold"))
-    if not groups:
-        parts.append("No usage recorded in this window.")
-    elif by in ("day", "month"):
-        parts.append(render_period(groups, total, by, style))
-    else:
-        limit = args.limit if by == "session" else None
-        parts.append(render_breakdown(groups, total, by, style, limit=limit))
-        if limit and len(groups) > limit:
-            parts.append(f"({len(groups) - limit} more sessions not shown; raise --limit)")
-    if "bridge" in collected.sources:
-        parts.append(_activity(collected.sources["bridge"]["activity"]))
     if args.server:
         if server.daily:
             parts.append(render_server_daily(redact_server_payload(server.daily), style))
@@ -969,31 +1759,6 @@ def run_usage(
         if payload is not None:
             parts.append(style.paint(f"Server: {name} (redacted)", "bold"))
             parts.append(json.dumps(redact_mapping(redact_server_payload(payload)), ensure_ascii=False, indent=2))
-
-    foot: list[str] = []
-    src_bits = []
-    for name, info in collected.sources.items():
-        if name == "bridge":
-            src_bits.append(f"bridge ledger ({info['rows']} rows, {info['duplicates_dropped']} matched rollouts)")
-        else:
-            src_bits.append(f"{name} ({', '.join(info.get('profiles') or [])}; {info['files']} files)")
-    foot.append("Sources: " + "; ".join(src_bits))
-    foot.append(
-        "Input = uncached input; Total = Input + Output + Cache Create + Cache Read. Cost = API-equivalent list price."
-    )
-    price_bits = [f"{d['detail']}" + (f" {d['as_of']}" if d["as_of"] else "") for d in book.describe() if d["models"]]
-    foot.append("Pricing: " + "; ".join(price_bits) + (f". Unpriced: {', '.join(unpriced)}" if unpriced else ""))
-    if any(g.partial for g in [*groups, total]):
-        foot.append("+ cost covers priced models only; the row also has unpriced tokens.")
-    if total.priced_tokens and total.unpriced_tokens and by not in ("day", "month"):
-        foot.append("Share is of total cost; rows marked 'tok' are unpriced and show their share of tokens.")
-    if total.estimated_tokens:
-        foot.append("~ includes room estimates (characters / 4, rounded up per prompt and reply). Cache unknown.")
-    if total.measured_input < total.input + total.cached_input + total.cache_write:
-        foot.append("Cache reads cover measured input only. Unclassified input is priced as uncached.")
-    for w in warnings:
-        foot.append(f"warning: {w}")
-    parts.append("\n".join(style.paint(f, "dim") for f in foot))
 
     text = "\n\n".join(parts)
     assert_no_identifiers(text, forbidden)
@@ -1018,7 +1783,9 @@ def _scope_header(home, scope):
     state = "truncated by " + " and ".join(clipped) if clipped else "within limits"
     if scope.get("read_error"):
         state = "read failed"
-    header = f"Ledger {home} | {dates} | tail {limits} ({state}) | malformed {scope['malformed']}"
+    if scope.get("missing"):
+        state = "missing"
+    header = f"Ledger {home} | tail {limits} ({state}) | {dates} | malformed {scope['malformed']}"
     if scope["duplicate_terminals"] or scope["conflicting_terminals"]:
         header += (
             f" | duplicate terminals {scope['duplicate_terminals']}"
@@ -1146,7 +1913,7 @@ def run_analytics_table(args: argparse.Namespace, codex_home: Path, *, out: Text
         client=getattr(args, "client", None),
         surface=getattr(args, "surface", None),
     )
-    stream.write(_scope_header(ledger.codex_home, scope) + f" | since {args.since or 'all time'}\n")
+    stream.write(_scope_header("Home 1", scope) + f" | since {args.since or 'all time'}\n")
     style = Style.for_stream(stream, no_color=bool(getattr(args, "no_color", False)))
     stream.write(render_analytics(records, args.group_by, style) + "\n")
     return 0

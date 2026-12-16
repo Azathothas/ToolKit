@@ -2,18 +2,16 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=3246fe263e8d374f0f0a0deba260217b6a823e0d78fa9f3c543a25fbaac98879 -->
+<!-- bridge-sha256: PinnedSha256=e7c7c9b2a150583f33bee60477699a4c8a11d95f4af83d8e1d9b51c475c4e481 -->
 
 # dot-bridge-operator
 
-Read this index before choosing a tool. Check tools/list and agent_capabilities when offered. Verify profile, route, fallback, credits, model, effort and file roots. Run operator commands on the gateway host. Workers use their own shell.
-- dot-bridge: Delegation, agent_spawn and media. Check progress, needs_input, steering, recovery and close.
-- dot-bridge-operator: Gateway, Messages, pools, hedging and echo. Fleet, rooms, logs, doctor and usage.
-- dot-bridge-cloud: Managed slots, env start, transfers, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
-- dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
-- cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
+Skip these skills for ordinary local work.
+Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for containers. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.5#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
+
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.6#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -58,10 +56,18 @@ Use `dot_bridge fleet watch docs` for progress. Read the checkpoint before resum
 Send a file with `dot_bridge fleet send docs --message next.md`.
 Fleet passes the contents on stdin. Use `dot_bridge fleet stop docs` for cleanup.
 
+Fleet defaults to `xhigh`. Choose a supported effort. A follow-up inherits settings unless overridden.
+Fleet inherits the profile sandbox. Use `--sandbox workspace-write` for working directory writes.
+
+`--out` selects report paths. Check `dot_bridge replay status` before resending an uncertain submission.
+If the CLI rejects the directory, try a trusted repository. Use `--skip-git-repo-check` only in trusted folders.
+
 ## Gateway clients and routing
 
-Set ANTHROPIC_BASE_URL to the origin and supply ANTHROPIC_API_KEY privately.
+For Claude Code on Dot credits, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
+For a manual SDK client, set ANTHROPIC_BASE_URL to the origin. Supply ANTHROPIC_API_KEY privately.
 Use POST /v1/messages with an offered model or explicit alias. Count with /v1/messages/count_tokens.
+
 Upload a vision image at /v1/files. Pass its file_id to Responses input_image.
 Request Chat references with x-dot-bridge-artifacts set to references. Delete files after use.
 
@@ -81,6 +87,122 @@ Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
 Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedicated local credentials.
 Expect route echo and billing none. Never register an executable fixture action.
 
+
+### Gateway checks and streaming
+
+Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entries, Fleet and compute there.
+Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
+Use `dot_bridge status --live` to check the recorded loopback listener only. Dot publishes no remaining balance.
+
+A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
+Cached Codex windows become stale after reset or one hour.
+Check the version with `dot_bridge -V` or `dot_bridge --version`.
+
+Preview uses local catalog inputs. Apply can fetch a newer gateway catalog. Catalog repairs count as changes.
+Doctor explains Desktop fallback. A generic transport failure cannot establish a version refusal.
+
+Fleet uses the profile sandbox by default. Use `--sandbox workspace-write` to allow edits.
+The `--out` option selects report paths. Use `--skip-git-repo-check` only for a trusted directory.
+
+Fleet defaults to xhigh effort. A send inherits settings unless you override them.
+Check the selected account's model and effort before switching. Check replay status after an uncertain exit.
+
+Room jobs remain discoverable until process exit or history pruning.
+Only saved background subagents support restart recovery.
+An empty page cannot measure hidden threads. Treat message identifiers as opaque.
+Explicit room errors keep their classification.
+
+List configuration and catalog backups with `dot_bridge backups list`.
+Preview removals with `dot_bridge backups prune --dry-run`. Apply with `dot_bridge backups prune`.
+Rotation preserves the oldest verified copy and five newest copies.
+This default applies to each configuration and catalog.
+
+Use `--keep-backups 0` for unlimited retention on one invocation. The bridge checks `.dot_bridge/backup-index.json`.
+Legacy, replaced, edited and linked copies remain unverified. Rotation skips these and Claude restore copies.
+
+Check `dot_bridge gateway status`, `dot_bridge use status` or `dot_bridge doctor` before sending private requests.
+Check the port in a foreign listener warning. Look for the process ID and executable.
+A busy challenge alone cannot establish ownership. Managed HTTP calls verify the listener on the request connection.
+
+Codex CLI can still send a prompt after its helper fails. Close the client first.
+Choose a free port, for example `dot_bridge use dots --port 18427`.
+Check the failed gateway condition before reopening the client.
+
+Streaming waits up to eight seconds for confirmation before headers.
+Set `--confirm-wait-seconds` on `serve`, `gateway start` or `gateway configure --port PORT` to change the wait.
+Zero skips confirmation read-ahead. Admission and active hedge selection can still delay headers.
+The gateway waits through admission to preserve typed failures and `Retry-After`.
+
+Early failures can still return an HTTP error. After headers, inspect the stream for errors and late confirmation.
+
+Check the access log for `confirmed_effort` and `effort_evidence`.
+A recovered generic failure can retain `response.failed`. The gateway can stream buffered output.
+
+New gateway conversations share the profile fork limit with MCP.
+`x-dot-bridge-queue` and `x-dot-bridge-fork-queue-ms` report measured waits when headers go out.
+They cannot predict queue position. When measured, `queue_ms` includes `admission_queue_ms` and `fork_queue_ms`.
+
+Check `attempt_timings` for retries and hedges. Analytics and log review show stage percentiles.
+`attach_ms` measures turn startup. `first_output_ms` measures from the start of each try.
+For each try, check `acquire_ms`, `fork_ms` and `verify_ms` when present.
+
+Acquisition includes fork queue time, the fork call and verification. Reused sessions can skip acquisition.
+These intervals overlap. Missing timings remain unknown.
+
+### Reading the usage report
+
+Run `dot_bridge usage` for the combined overview. Check the pool rows to separate Dot and Codex activity.
+The headline shows API cost estimates, tokens, turns and sessions.
+It includes active days, cache reads and success rate.
+Model rows separate uncached input, cache reads, cache writes and output.
+
+Input excludes measured cache reads and writes. Output includes reasoning. Cache rates use measured input.
+
+API estimates use list prices. The route determines which credits paid for work. Unknown routes stay separate.
+Usage reports label each home anonymously. The terminal also labels accounts and configured pools anonymously.
+
+Pool details split by billing route. Partial reports name missing sources above the selected view.
+
+A question mark marks a day without coverage. A plus after worker completions marks a lower bound.
+Offline reports skip requested server checks and mark the result partial. Omit `--offline` to run them.
+
+Use `dot_bridge usage --view activity` for the calendar, peak day, longest streak and hourly profile.
+
+Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
+Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
+Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
+
+Choose a grouping instead with `dot_bridge usage --by effort` or `dot_bridge usage --by status`.
+Use either `--by` or `--view`. The default window spans 30 days. Monthly groups default to all time.
+An `--until` date includes that local day. Hour rows include the date.
+
+Activity groups dates by local hour. The calendar shows recent weeks.
+Events count selected exchanges and transcript requests. The longest streak counts consecutive active dates.
+Ties favor the earliest date or hour.
+
+Turns include selected ledger outcomes. Codex turns need recorded boundaries.
+Average tokens per turn uses turns with measured counters. Fail/known shows failures and the known outcome count.
+Rates use known terminal outcomes. They exclude caller input errors.
+
+Health groups limits, refused input, upstream faults and cancellations. Throttled counts explicit flags.
+The chart groups tokens by credit pool over 14 local days.
+Failures include failed, timeout and error outcomes. Health shares use selected errors.
+
+Each error trend scales to its own 14-day peak. Probes stay separate.
+Losing branches contribute only tokens and cost. Overview and detail shares use known tokens.
+First-output percentiles use nearest ranks for measured winners. Zero milliseconds counts.
+
+Add `--notes` for data limits, conflicts and pricing gaps. A plus sign marks an incomplete total.
+A question mark means unknown. A tilde marks estimated tokens or clipped labels. `Unpriced` means no price.
+
+The overview keeps compact quota details when available. Use `--offline` to skip online lookups.
+Wider terminals show more columns. Capable terminals use blocks. Pipes use ASCII across 100 columns.
+Set `NO_COLOR` or pass `--no-color` to disable color.
+
+For scripts, add `--json`. Schema v1 retains metered rows. Check `status` for incomplete coverage.
+Use `views` for the summary, models, pools, details, activity, health and notes.
+Read `views.details` for groups without token measurements. Fractions range from zero to one.
+
 ## Command reference
 
 Run on the operator host.
@@ -89,11 +211,9 @@ Replace sample IDs, folders and filenames before use. Read the selected profile 
 
 Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
 
-The tables give parser defaults. Runtime policy can override them.
+Shared options apply to each command. Brackets mark optional input. An ellipsis allows more values.
 
-Shared options apply to each command. An inherited option keeps an earlier value when omitted. A question mark means optional input.
-
-The plus sign requires one or more values. An ellipsis takes the remaining arguments. Each group permits one member.
+Explicit flags override saved settings. The tables name environment and profile defaults where applicable.
 
 ### Shared controls
 
@@ -103,17 +223,18 @@ The plus sign requires one or more values. An ellipsis takes the remaining argum
 dot_bridge --help
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `-h --help` | `help Help arity 0, default 'inherited or absent'` | `show this help message and exit` |
-| `--json` | `as_json StoreTrue arity 0, default False` | `Emit JSON output.` |
-| `--profile` | `profile Store arity 1, default None` | `Target cg_profile name or alias.` |
-| `--codex-home` | `codex_home Store arity 1, default None, local path` | `Explicit CODEX_HOME directory (never falls back if missing).` |
-| `--config` | `cg_config Store arity 1, default None, local path` | `Override ~/.cg_profiles.json path.` |
-| `--allow-cross-profile` | `allow_cross_profile StoreTrue arity 0, default False` | `Permit per-call cross-profile access.` |
-| `--allow-direct-refresh` | `allow_direct_refresh StoreTrue arity 0, default False` | `Allow auth.lock direct OAuth refresh.` |
-| `--base-url` | `base_url Store arity 1, default None` | `Override Plane 1 ChatGPT backend-api URL.` |
-| `--asb-url` | `asb_url Store arity 1, default None` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+| `-h, --help` | `optional` | `show this help message and exit` |
+| `--json` | `optional` | `Emit JSON output.` |
+| `--profile PROFILE` | `optional` | `Target cg_profile name or alias.` |
+| `--codex-home CODEX_HOME` | `optional, profile, then CODEX_HOME, then ~/.codex` | `Explicit CODEX_HOME directory (never falls back if missing).` |
+| `--config CG_CONFIG` | `optional` | `Override ~/.cg_profiles.json path.` |
+| `--allow-cross-profile` | `optional` | `Permit per-call cross-profile access.` |
+| `--allow-direct-refresh` | `optional` | `Allow auth.lock direct OAuth refresh.` |
+| `--base-url BASE_URL` | `optional` | `Override Plane 1 ChatGPT backend-api URL.` |
+| `--asb-url ASB_URL` | `optional` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+| `-V, --version` | `optional` | `Print dot_bridge version and exit.` |
 
 ### fleet
 
@@ -131,17 +252,19 @@ dot_bridge fleet list
 dot_bridge fleet run docs --brief brief.md
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `name` | `name Store arity 1, default None, required` | `name` |
-| `--brief` | `fleet_file Store/Path arity 1, default None, local path, required` | `UTF-8 instructions.` |
-| `--account` | `account Store arity 1, default None` | `Provider profile or absolute Codex home. Keep the session home.` |
-| `--effort` | `effort Store arity 1, default None, choices xhigh, max` | `Default xhigh, inherited on send.` |
-| `--model` | `model Store arity 1, default None` | `Default gpt-6.3-astra, inherited on send.` |
-| `--out` | `out Store/Path arity 1, default None, local path` | `Checkpoint and report directory. Defaults to the working directory.` |
-| `--idle-seconds` | `idle_seconds Store/int arity 1, default 900` | `Maximum time without a JSON event.` |
-| `--command-seconds` | `command_seconds Store/int arity 1, default 1800` | `Maximum time per command.` |
-| `--retries` | `retries Store/int arity 1, default 3` | `Automatic resumes per submission (0 to 10).` |
+| `NAME` | `required` | `name` |
+| `--brief FILE` | `required` | `UTF-8 instructions.` |
+| `--account ACCOUNT` | `optional` | `Provider profile or absolute Codex home. Keep the session home.` |
+| `--effort EFFORT` | `optional, default xhigh` | `Use a worker effort offered by the model.` |
+| `--model MODEL` | `optional, default gpt-6.3-astra` | `Select the worker model.` |
+| `--out OUT` | `optional` | `Checkpoint and report directory. Defaults to the working directory.` |
+| `--skip-git-repo-check` | `optional` | `Explicitly allow a non-repository working directory.` |
+| `--sandbox {read-only,workspace-write}` | `optional` | `Override the profile sandbox for the working directory. --out only selects report paths.` |
+| `--idle-seconds N` | `optional, default 900` | `Maximum time without a JSON event.` |
+| `--command-seconds N` | `optional, default 1800` | `Maximum time per command.` |
+| `--retries N` | `optional, default 3` | `Automatic resumes per submission (0 to 10).` |
 
 ### fleet send
 
@@ -151,13 +274,13 @@ dot_bridge fleet run docs --brief brief.md
 dot_bridge fleet send docs --message next.md
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `name` | `name Store arity 1, default None, required` | `name` |
-| `--message` | `fleet_file Store/Path arity 1, default None, local path, required` | `UTF-8 instructions.` |
-| `--account` | `account Store arity 1, default None` | `Provider profile or absolute Codex home. Keep the session home.` |
-| `--effort` | `effort Store arity 1, default None, choices xhigh, max` | `Default xhigh, inherited on send.` |
-| `--model` | `model Store arity 1, default None` | `Default gpt-6.3-astra, inherited on send.` |
+| `NAME` | `required` | `name` |
+| `--message FILE` | `required` | `UTF-8 instructions.` |
+| `--account ACCOUNT` | `optional` | `Provider profile or absolute Codex home. Keep the session home.` |
+| `--effort EFFORT` | `optional, inherits saved value` | `Use a worker effort offered by the model.` |
+| `--model MODEL` | `optional, inherits saved value` | `Select the worker model.` |
 
 ### fleet list
 
@@ -175,10 +298,10 @@ dot_bridge fleet list
 dot_bridge fleet watch docs
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `names` | `names Store arity *, default None` | `names` |
-| `--once` | `once StoreTrue arity 0, default False` | `Show a snapshot and exit.` |
+| `[NAME ...]` | `optional` | `names` |
+| `--once` | `optional` | `Show a snapshot and exit.` |
 
 ### fleet stop
 
@@ -188,21 +311,70 @@ dot_bridge fleet watch docs
 dot_bridge fleet stop docs
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `name` | `name Store arity 1, default None, required` | `name` |
+| `NAME` | `required` | `name` |
 
 ### version
 
-`Print dot_bridge version.`
+`Print dot_bridge version. The aliases are --version and -V.`
 
 ```sh
 dot_bridge version
 ```
 
+### status
+
+`Summarize local configuration, cached quota and activity without changing state.`
+
+```sh
+dot_bridge status --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--live` | `optional` | `Check the recorded local gateway port.` |
+
+Status reads local records. It labels stale quota and incomplete results. Use --live to check the local listener. Run dot_bridge gateway status to verify gateway health.
+
+### backups
+
+`Manage this home's config and catalog backups.`
+
+```sh
+dot_bridge backups list
+```
+
+Rotation protects the oldest and newest verified copies of each file. The bridge leaves unverified copies alone, including backups from older releases.
+
+### backups list
+
+`List backup names and rotation candidates.`
+
+```sh
+dot_bridge backups list
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
+
+### backups prune
+
+`Remove only verified older backups.`
+
+```sh
+dot_bridge backups prune --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--dry-run` | `optional` | `Preview removals without changing files.` |
+| `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
+
 ### replay
 
-`Check pending provider submissions and resolve verified refusals.`
+`Check pending submissions and request recovery.`
 
 ```sh
 dot_bridge replay status
@@ -212,9 +384,9 @@ The gateway automatically checks uncertain submissions on retry. Use the origina
 
 Check `ref`, `age_s`, `phase`, `lookup` and `remote_status`. Read `reconcile_after` in seconds. Wait for the retry interval. Repeat the same request on the same owner.
 
-Run `dot_bridge replay resolve REF` to clear a verified non-admission. The bridge rejects stale or ambiguous references. It rechecks the receipt and refuses active or admitted work.
+Run `dot_bridge replay resolve REF` to check one submission. The bridge clears verified non-admission. It rejects stale or ambiguous references. For admitted work or lost tool replies, request recovery. Retry the identical request.
 
-For unknown submissions, independently verify that the request never ran. Only then use `--confirm-not-admitted`. Clearing a receipt does not cancel remote work.
+Use `--confirm-not-admitted` to require proof of non-admission. This option cannot override uncertain evidence. The gateway retires unattended receipts after 24 hours. It blocks accidental resubmission.
 
 ### replay status
 
@@ -226,16 +398,16 @@ dot_bridge replay status --json
 
 ### replay resolve
 
-`Clear one verified non-admission.`
+`Request recovery or clear a verified refusal.`
 
 ```sh
 dot_bridge replay resolve REF
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `ref` | `ref Store arity 1, default None, required` | `Redacted reference from dot_bridge replay status.` |
-| `--confirm-not-admitted` | `confirm_not_admitted StoreTrue arity 0, default False` | `Clear an unknown submission only after you independently verify that it never ran.` |
+| `REF` | `required` | `Redacted reference from dot_bridge replay status.` |
+| `--confirm-not-admitted` | `optional` | `Require verified non-admission. This flag cannot override uncertain evidence.` |
 
 ### profiles
 
@@ -253,10 +425,10 @@ dot_bridge profiles
 dot_bridge watch-codex events.jsonl --once
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `log_file` | `log_file Store/Path arity +, default None, local path, required` | `log file` |
-| `--once` | `once StoreTrue arity 0, default False` | `Read existing events and exit.` |
+| `FILE ...` | `required` | `log file` |
+| `--once` | `optional` | `Read existing events and exit.` |
 
 ### logs
 
@@ -266,10 +438,10 @@ dot_bridge watch-codex events.jsonl --once
 dot_bridge logs review
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `action` | `action Store arity 1, default None, required, choices review` | `action` |
-| `--since` | `since Store arity 1, default None` | `Window start, e.g. 30m, 24h, 7d or ISO-8601 UTC.` |
+| `{review}` | `required` | `action` |
+| `--since SINCE` | `optional` | `Window start, e.g. 30m, 24h, 7d or ISO-8601 UTC.` |
 
 ### list
 
@@ -279,9 +451,9 @@ dot_bridge logs review
 dot_bridge list
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--refresh` | `refresh StoreTrue arity 0, default False` | `Bypass TTL cache.` |
+| `--refresh` | `optional` | `Bypass TTL cache.` |
 
 ### send
 
@@ -291,12 +463,12 @@ dot_bridge list
 dot_bridge send hello
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `text` | `text Store arity 1, default None, required` | `Message text to send.` |
-| `--dot` | `dot Store arity 1, default None` | `Dot display name or id.` |
-| `--reply-to` | `reply_to Store arity 1, default None` | `Message id to reply to.` |
-| `--idempotency-token` | `idempotency_token Store arity 1, default None` | `Caller-supplied idempotency token.` |
+| `TEXT` | `required` | `Message text to send.` |
+| `--dot DOT` | `optional` | `Dot display name or id.` |
+| `--reply-to REPLY_TO` | `optional` | `Message id to reply to.` |
+| `--idempotency-token IDEMPOTENCY_TOKEN` | `optional` | `Caller-supplied idempotency token.` |
 
 ### read
 
@@ -306,15 +478,15 @@ dot_bridge send hello
 dot_bridge read
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `Dot display name or id.` |
-| `--limit` | `limit Store/int arity 1, default 20` | `limit` |
-| `--after` | `after Store arity 1, default None` | `Return messages newer than this message id.` |
-| `--before` | `before Store arity 1, default None` | `Return messages older than this message id.` |
-| `--around` | `around Store arity 1, default None` | `Return messages around this message id.` |
-| `--reply-root` | `reply_root Store arity 1, default None` | `Filter by reply_root_message_id.` |
-| `--wait` | `wait Store/float arity 1, default 0.0` | `Wait up to N seconds for a Dot reply.` |
+| `--dot DOT` | `optional` | `Dot display name or id.` |
+| `--limit N` | `optional, default 20` | `limit` |
+| `--after AFTER` | `optional` | `Return messages newer than this message id.` |
+| `--before BEFORE` | `optional` | `Return messages older than this message id.` |
+| `--around AROUND` | `optional` | `Return messages around this message id.` |
+| `--reply-root REPLY_ROOT` | `optional` | `Filter by reply_root_message_id.` |
+| `--wait N` | `optional, default 0.0` | `Wait up to N seconds for a Dot reply.` |
 
 ### react
 
@@ -324,12 +496,12 @@ dot_bridge read
 dot_bridge react MSG_ID thumbs_up
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `message_id` | `message_id Store arity 1, default None, required` | `message id` |
-| `reaction` | `reaction Store arity 1, default None, required` | `reaction` |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--remove` | `remove StoreTrue arity 0, default False` | `remove` |
+| `MESSAGE_ID` | `required` | `message id` |
+| `REACTION` | `required` | `reaction` |
+| `--dot DOT` | `optional` | `dot` |
+| `--remove` | `optional` | `remove` |
 
 ### mark-read
 
@@ -339,10 +511,10 @@ dot_bridge react MSG_ID thumbs_up
 dot_bridge mark-read
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--last-read-at` | `last_read_at Store arity 1, default None` | `last read at` |
+| `--dot DOT` | `optional` | `dot` |
+| `--last-read-at LAST_READ_AT` | `optional` | `last read at` |
 
 ### upload
 
@@ -352,10 +524,10 @@ dot_bridge mark-read
 dot_bridge upload input.txt
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `path` | `path Store arity 1, default None, required` | `path` |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `PATH` | `required` | `path` |
+| `--dot DOT` | `optional` | `dot` |
 
 ### download
 
@@ -365,11 +537,11 @@ dot_bridge upload input.txt
 dot_bridge download FILE_ID report.txt
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `file_id` | `file_id Store arity 1, default None, required` | `file id` |
-| `dest` | `dest Store arity 1, default None, local path, required` | `dest` |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `FILE_ID` | `required` | `file id` |
+| `DEST` | `required` | `dest` |
+| `--dot DOT` | `optional` | `dot` |
 
 ### elicitation
 
@@ -379,11 +551,11 @@ dot_bridge download FILE_ID report.txt
 dot_bridge elicitation MSG_ID
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `message_id` | `message_id Store arity 1, default None, required` | `message id` |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--respond-json` | `respond_json Store arity 1, default None` | `JSON object payload to submit as elicitation response.` |
+| `MESSAGE_ID` | `required` | `message id` |
+| `--dot DOT` | `optional` | `dot` |
+| `--respond-json RESPOND_JSON` | `optional` | `JSON object payload to submit as elicitation response.` |
 
 ### threads
 
@@ -393,13 +565,13 @@ dot_bridge elicitation MSG_ID
 dot_bridge threads
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--thread-id` | `thread_id Store arity 1, default None` | `Reverse-lookup Dot by thread id.` |
-| `--root-only` | `root_only StoreTrue arity 0, default False` | `root only` |
-| `--start` | `start StoreTrue arity 0, default False` | `start` |
-| `--limit` | `limit Store/int arity 1, default 100` | `limit` |
+| `--dot DOT` | `optional` | `dot` |
+| `--thread-id THREAD_ID` | `optional` | `Reverse-lookup Dot by thread id.` |
+| `--root-only` | `optional` | `root only` |
+| `--start` | `optional` | `start` |
+| `--limit N` | `optional, default 100` | `limit` |
 
 ### computers
 
@@ -409,12 +581,12 @@ dot_bridge threads
 dot_bridge computers
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--include-cloud` | `include_cloud StoreTrue arity 0, default False` | `include cloud` |
-| `--action` | `action Store arity 1, default None, choices connect, connect-and-replace, disconnect` | `action` |
-| `--environment-id` | `environment_id Store arity 1, default None` | `environment id` |
+| `--dot DOT` | `optional` | `dot` |
+| `--include-cloud` | `optional` | `include cloud` |
+| `--action {connect,connect-and-replace,disconnect}` | `optional` | `action` |
+| `--environment-id ENVIRONMENT_ID` | `optional` | `environment id` |
 
 ### computer
 
@@ -442,9 +614,9 @@ Run `dot_bridge computer detach` to disconnect this computer. Stopping the servi
 dot_bridge computer register --display-name build-host
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--display-name` | `display_name Store arity 1, default None` | `Computer name in ChatGPT. Defaults to the host name.` |
+| `--display-name DISPLAY_NAME` | `optional` | `Computer name in ChatGPT. Defaults to the host name.` |
 
 ### computer serve
 
@@ -454,10 +626,10 @@ dot_bridge computer register --display-name build-host
 dot_bridge computer serve
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
-| `--allow-unsandboxed` | `allow_unsandboxed StoreTrue arity 0, default False` | `Allow commands with your full host permissions for this run. The sandbox check still applies.` |
+| `--dot DOT` | `optional` | `Dot name. Defaults to the primary Dot.` |
+| `--allow-unsandboxed` | `optional` | `Allow commands with your full host permissions for this run. The sandbox check still applies.` |
 
 ### computer attach
 
@@ -467,10 +639,10 @@ dot_bridge computer serve
 dot_bridge computer attach
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
-| `--replace` | `replace StoreTrue arity 0, default False` | `Replace existing attachments on this Dot.` |
+| `--dot DOT` | `optional` | `Dot name. Defaults to the primary Dot.` |
+| `--replace` | `optional` | `Replace existing attachments on this Dot.` |
 
 ### computer detach
 
@@ -480,9 +652,9 @@ dot_bridge computer attach
 dot_bridge computer detach
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
+| `--dot DOT` | `optional` | `Dot name. Defaults to the primary Dot.` |
 
 ### computer status
 
@@ -492,9 +664,9 @@ dot_bridge computer detach
 dot_bridge computer status
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
+| `--dot DOT` | `optional` | `Dot name. Defaults to the primary Dot.` |
 
 ### environment
 
@@ -504,10 +676,10 @@ dot_bridge computer status
 dot_bridge environment
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--action` | `action Store arity 1, default 'status', choices status, wake, recreate` | `action` |
+| `--dot DOT` | `optional` | `dot` |
+| `--action {status,wake,recreate}` | `optional, default status` | `action` |
 
 ### runtime
 
@@ -517,10 +689,10 @@ dot_bridge environment
 dot_bridge runtime pause
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `action` | `action Store arity 1, default None, required, choices pause, resume` | `action` |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
+| `{pause,resume}` | `required` | `action` |
+| `--dot DOT` | `optional` | `dot` |
 
 ### automations
 
@@ -530,11 +702,11 @@ dot_bridge runtime pause
 dot_bridge automations
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--action` | `action Store arity 1, default None, choices set_status, remove` | `action` |
-| `--payload-json` | `payload_json Store arity 1, default None` | `payload json` |
+| `--dot DOT` | `optional` | `dot` |
+| `--action {set_status,remove}` | `optional` | `action` |
+| `--payload-json PAYLOAD_JSON` | `optional` | `payload json` |
 
 ### activity
 
@@ -544,10 +716,10 @@ dot_bridge automations
 dot_bridge activity
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--topic-id` | `topic_id Store arity 1, default None` | `topic id` |
+| `--dot DOT` | `optional` | `dot` |
+| `--topic-id TOPIC_ID` | `optional` | `topic id` |
 
 ### plugins
 
@@ -557,36 +729,39 @@ dot_bridge activity
 dot_bridge plugins
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `Validate this Dot before listing account plugins. The list covers every Dot.` |
+| `--dot DOT` | `optional` | `Validate this Dot before listing account plugins. The list covers every Dot.` |
 
 ### usage
 
-`Token usage and cost by model, day, month, session, source, route or profile.`
+`Review token usage, API costs, activity and failures.`
 
 ```sh
 dot_bridge usage
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--by` | `by Store arity 1, default None, choices model, day, month, session, source, route, profile, account, pool, surface, client` | `Group rows by this key (default: model).` |
-| `--since` | `since Store arity 1, default None` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
-| `--until` | `until Store arity 1, default None` | `Window end (exclusive; a date includes that whole local day).` |
-| `--source` | `source Store arity 1, default None, choices codex, bridge, claude, all` | `Sources (default: codex rollouts + bridge ledger).` |
-| `--include-claude` | `include_claude StoreTrue arity 0, default False` | `Also read Claude Code transcripts.` |
-| `--claude-dir` | `claude_dir Append arity 1, default None, local path` | `Claude config or projects dir (repeatable; default: auto-discover).` |
-| `--all-profiles` | `all_profiles StoreTrue arity 0, default False` | `Read rollouts of every discovered cg_profile.` |
-| `--offline` | `offline StoreTrue arity 0, default False` | `No network: no quota panel, no pricing refresh.` |
-| `--refresh-pricing` | `refresh_pricing StoreTrue arity 0, default False` | `Re-fetch the LiteLLM price list now.` |
-| `--server` | `server StoreTrue arity 0, default False` | `Show the /wham daily per-model usage breakdown.` |
-| `--raw` | `raw StoreTrue arity 0, default False` | `Print the redacted /wham/usage JSON (old behaviour).` |
-| `--no-color` | `no_color StoreTrue arity 0, default False` | `Disable ANSI colour.` |
-| `--limit` | `limit Store/int arity 1, default 25` | `Rows shown for --by session.` |
-| `--history` | `history StoreTrue arity 0, default False` | `Attach redacted /wham/usage/plan_limit_history.` |
-| `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach redacted daily workspace token breakdown.` |
-| `--credits` | `credits StoreTrue arity 0, default False` | `Attach redacted /wham/rate-limit-reset-credits.` |
+| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
+| `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
+| `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
+| `--source {codex,bridge,claude,all}` | `optional` | `Sources (default: codex rollouts + bridge ledger).` |
+| `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
+| `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
+| `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
+| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
+| `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
+| `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--no-color` | `optional` | `Disable ANSI colour.` |
+| `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
+| `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
+| `--breakdown` | `optional` | `Attach redacted daily workspace token breakdown.` |
+| `--credits` | `optional` | `Attach redacted /wham/rate-limit-reset-credits.` |
 
 ### models
 
@@ -596,9 +771,9 @@ dot_bridge usage
 dot_bridge models
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--include-hidden` | `include_hidden StoreTrue arity 0, default False` | `Include hidden models from /wham/models.` |
+| `--include-hidden` | `optional` | `Include hidden models from /wham/models.` |
 
 ### quota
 
@@ -608,11 +783,11 @@ dot_bridge models
 dot_bridge quota
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--history` | `history StoreTrue arity 0, default False` | `Include plan limit history.` |
-| `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Include daily token breakdown.` |
-| `--flags` | `flags StoreTrue arity 0, default False` | `Include non-PII account plan flags.` |
+| `--history` | `optional` | `Include plan limit history.` |
+| `--breakdown` | `optional` | `Include daily token breakdown.` |
+| `--flags` | `optional` | `Include non-PII account plan flags.` |
 
 ### analytics
 
@@ -622,17 +797,17 @@ dot_bridge quota
 dot_bridge analytics
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
-| `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
-| `--client` | `client Store arity 1, default None, choices codex, claude, dot_bridge, unknown` | `Filter by advisory client family.` |
-| `--surface` | `surface Store arity 1, default None` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface, client` | `group by` |
-| `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
-| `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
-| `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
-| `--no-color` | `no_color StoreTrue arity 0, default False` | `Disable ANSI colour in the table.` |
+| `--since SINCE` | `optional` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
+| `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
+| `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
+| `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `group by` |
+| `--history` | `optional` | `Attach server plan_limit_history.` |
+| `--breakdown` | `optional` | `Attach server daily token breakdown.` |
+| `--table` | `optional` | `Print the human table even when stdout is not a terminal.` |
+| `--no-color` | `optional` | `Disable ANSI colour in the table.` |
 
 ### stats
 
@@ -642,17 +817,17 @@ dot_bridge analytics
 dot_bridge stats
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--since` | `since Store arity 1, default None` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
-| `--project` | `project Store arity 1, default None` | `Filter telemetry to one project_id.` |
-| `--client` | `client Store arity 1, default None, choices codex, claude, dot_bridge, unknown` | `Filter by advisory client family.` |
-| `--surface` | `surface Store arity 1, default None` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by` | `group_by Store arity 1, default None, choices model, project, profile, plane, effort, day, host, account, pool, surface, client` | `group by` |
-| `--history` | `history StoreTrue arity 0, default False` | `Attach server plan_limit_history.` |
-| `--breakdown` | `breakdown StoreTrue arity 0, default False` | `Attach server daily token breakdown.` |
-| `--table` | `table StoreTrue arity 0, default False` | `Print the human table even when stdout is not a terminal.` |
-| `--no-color` | `no_color StoreTrue arity 0, default False` | `Disable ANSI colour in the table.` |
+| `--since SINCE` | `optional` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
+| `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
+| `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
+| `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `group by` |
+| `--history` | `optional` | `Attach server plan_limit_history.` |
+| `--breakdown` | `optional` | `Attach server daily token breakdown.` |
+| `--table` | `optional` | `Print the human table even when stdout is not a terminal.` |
+| `--no-color` | `optional` | `Disable ANSI colour in the table.` |
 
 ### project
 
@@ -670,25 +845,25 @@ dot_bridge project --help
 dot_bridge project run alpha review
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `project_id` | `project_id Store arity 1, default None, required` | `Project identifier (1-64 chars matching [A-Za-z0-9._-]).` |
-| `prompt` | `prompt Store arity 1, default None, required` | `Prompt text for this project turn.` |
-| `--plane` | `plane Store arity 1, default 'room', choices room, subagent` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
-| `--dot` | `dot Store arity 1, default None` | `Dot display name or id (when plane=room or fallback-plane=room).` |
-| `--model` | `model Store arity 1, default None` | `Override model slug.` |
-| `--effort` | `effort Store arity 1, default None` | `Reasoning effort (low, medium, high, xhigh, max, ultra, persistent).` |
-| `--service-tier` | `service_tier Store arity 1, default None` | `Optional service tier (e.g. fast).` |
-| `--context-window` | `context_window Store arity 1, default None` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
-| `--fallback-plane` | `fallback_plane Store arity 1, default 'none', choices none, room` | `fallback plane` |
-| `--ephemeral` | `ephemeral StoreTrue arity 0, default False` | `Do not persist a remote thread.` |
-| `--timeout` | `timeout Store/float arity 1, default 240.0` | `timeout` |
-| `--sandbox-mode` | `sandbox_mode Store arity 1, default 'SANDBOX_MODE_READ_ONLY'` | `sandbox mode` |
-| `--approval-policy` | `approval_policy Store arity 1, default 'ASK_FOR_APPROVAL_STRING_ON_REQUEST'` | `approval policy` |
-| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `allow danger sandbox` |
-| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
-| `--workspace` | `workspace Store arity 1, default 'off', choices off, read, write` | `workspace` |
-| `--workspace-root` | `workspace_root Store/Path arity 1, default None, local path` | `workspace root` |
+| `PROJECT_ID` | `required` | `Project identifier (1-64 chars matching [A-Za-z0-9._-]).` |
+| `PROMPT` | `required` | `Prompt text for this project turn.` |
+| `--plane {room,subagent}` | `optional, default room` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
+| `--dot DOT` | `optional` | `Dot display name or id (when plane=room or fallback-plane=room).` |
+| `--model MODEL` | `optional` | `Override model slug.` |
+| `--effort EFFORT` | `optional` | `Reasoning effort (low, medium, high, xhigh, max, ultra, persistent).` |
+| `--service-tier SERVICE_TIER` | `optional` | `Optional service tier (e.g. fast).` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--fallback-plane {none,room}` | `optional, default none` | `fallback plane` |
+| `--ephemeral` | `optional` | `Do not persist a remote thread.` |
+| `--timeout N` | `optional, default 240.0` | `timeout` |
+| `--sandbox-mode SANDBOX_MODE` | `optional, default SANDBOX_MODE_READ_ONLY` | `sandbox mode` |
+| `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
+| `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--workspace {off,read,write}` | `optional, default off` | `workspace` |
+| `--workspace-root WORKSPACE_ROOT` | `optional, uses DOT_BRIDGE_WORKSPACE_ROOT when set` | `workspace root` |
 
 ### project fanout
 
@@ -698,20 +873,20 @@ dot_bridge project run alpha review
 dot_bridge project fanout --tasks-file tasks.json
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--tasks-json` | `tasks_json Store arity 1, default None` | `JSON array of {project_id, prompt, ...} objects.` |
-| `--tasks-file` | `tasks_file Store arity 1, default None, local path` | `Path to JSON file containing an array of fanout tasks.` |
-| `--max-workers` | `max_workers Store/int arity 1, default 6` | `max workers` |
-| `--plane` | `plane Store arity 1, default 'room', choices room, subagent` | `Default plane of each task: room (Dot credits, default) or subagent (needs --allow-codex-credits).` |
-| `--model` | `model Store arity 1, default None` | `model` |
-| `--effort` | `effort Store arity 1, default None` | `effort` |
-| `--fallback-plane` | `fallback_plane Store arity 1, default 'none', choices none, room` | `fallback plane` |
-| `--timeout` | `timeout Store/float arity 1, default 240.0` | `timeout` |
-| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `allow danger sandbox` |
-| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
-| `--workspace` | `workspace Store arity 1, default 'off', choices off, read, write` | `workspace` |
-| `--workspace-root` | `workspace_root Store/Path arity 1, default None, local path` | `workspace root` |
+| `--tasks-json TASKS_JSON` | `optional` | `JSON array of {project_id, prompt, ...} objects.` |
+| `--tasks-file TASKS_FILE` | `optional` | `Path to JSON file containing an array of fanout tasks.` |
+| `--max-workers N` | `optional, default 6` | `max workers` |
+| `--plane {room,subagent}` | `optional, default room` | `Default plane of each task: room (Dot credits, default) or subagent (needs --allow-codex-credits).` |
+| `--model MODEL` | `optional` | `model` |
+| `--effort EFFORT` | `optional` | `effort` |
+| `--fallback-plane {none,room}` | `optional, default none` | `fallback plane` |
+| `--timeout N` | `optional, default 240.0` | `timeout` |
+| `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--workspace {off,read,write}` | `optional, default off` | `workspace` |
+| `--workspace-root WORKSPACE_ROOT` | `optional, uses DOT_BRIDGE_WORKSPACE_ROOT when set` | `workspace root` |
 
 ### project list
 
@@ -729,9 +904,9 @@ dot_bridge project list
 dot_bridge project status alpha
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `project_id` | `project_id Store arity 1, default None, required` | `project id` |
+| `PROJECT_ID` | `required` | `project id` |
 
 ### project reset
 
@@ -741,10 +916,10 @@ dot_bridge project status alpha
 dot_bridge project reset alpha
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `project_id` | `project_id Store arity 1, default None, required` | `project id` |
-| `--no-archive-remote` | `no_archive_remote StoreTrue arity 0, default False` | `no archive remote` |
+| `PROJECT_ID` | `required` | `project id` |
+| `--no-archive-remote` | `optional` | `no archive remote` |
 
 ### project archive
 
@@ -754,10 +929,10 @@ dot_bridge project reset alpha
 dot_bridge project archive alpha
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `project_id` | `project_id Store arity 1, default None, required` | `project id` |
-| `--remove` | `remove StoreTrue arity 0, default False` | `Remove project record from sessions.json.` |
+| `PROJECT_ID` | `required` | `project id` |
+| `--remove` | `optional` | `Remove project record from sessions.json.` |
 
 ### project gc
 
@@ -767,10 +942,10 @@ dot_bridge project archive alpha
 dot_bridge project gc
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--max-age-hours` | `max_age_hours Store/float arity 1, default 168.0` | `max age hours` |
-| `--no-archive-remote` | `no_archive_remote StoreTrue arity 0, default False` | `no archive remote` |
+| `--max-age-hours N` | `optional, default 168.0` | `max age hours` |
+| `--no-archive-remote` | `optional` | `no archive remote` |
 
 ### delegate
 
@@ -780,24 +955,26 @@ dot_bridge project gc
 dot_bridge delegate review
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `task` | `task Store arity 1, default None, required` | `Task text, list, or status/wait/cancel followed by a delegation ID.` |
-| `delegation_id` | `delegation_id Store arity ?, default None` | `delegation id` |
-| `--no-wait` | `no_wait StoreTrue arity 0, default False` | `Submit a pinned, ephemeral MCP job.` |
-| `--name` | `name Store arity 1, default None` | `Optional one-shot worker label.` |
-| `--queue-timeout` | `queue_timeout Store/float arity 1, default None` | `Maximum seconds to wait for a worker slot.` |
-| `--mode` | `mode Store arity 1, default 'room', choices room, subagent` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
-| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--model` | `model Store arity 1, default None` | `model` |
-| `--effort` | `effort Store arity 1, default None` | `Reasoning effort override.` |
-| `--context-window` | `context_window Store arity 1, default None` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
-| `--service-tier` | `service_tier Store arity 1, default None` | `Optional service tier (e.g. fast).` |
-| `--timeout` | `timeout Store/float arity 1, default 240.0` | `timeout` |
-| `--sandbox-mode` | `sandbox_mode Store arity 1, default 'SANDBOX_MODE_READ_ONLY'` | `sandbox mode` |
-| `--approval-policy` | `approval_policy Store arity 1, default 'ASK_FOR_APPROVAL_STRING_ON_REQUEST'` | `approval policy` |
-| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `allow danger sandbox` |
+| `TASK` | `required` | `Task text, list, or status/wait/cancel followed by a delegation ID.` |
+| `[DELEGATION_ID]` | `optional` | `delegation id` |
+| `--no-wait` | `optional` | `Submit a pinned, ephemeral MCP job.` |
+| `--name NAME` | `optional` | `Optional one-shot worker label.` |
+| `--queue-timeout N` | `optional` | `Maximum seconds to wait for a worker slot.` |
+| `--mode {room,subagent}` | `optional, default room` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--dot DOT` | `optional` | `dot` |
+| `--model MODEL` | `optional` | `model` |
+| `--effort EFFORT` | `optional` | `Reasoning effort override.` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--service-tier SERVICE_TIER` | `optional` | `Optional service tier (e.g. fast).` |
+| `--timeout N` | `optional, default 240.0` | `timeout` |
+| `--sandbox-mode SANDBOX_MODE` | `optional, default SANDBOX_MODE_READ_ONLY` | `sandbox mode` |
+| `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
+| `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
+
+Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart.
 
 The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
 
@@ -811,13 +988,13 @@ Use `dot_bridge delegate list`, `dot_bridge delegate status JOB_ID`, `dot_bridge
 dot_bridge watch
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--route-to-thread` | `route_to_thread Store arity 1, default None` | `Deliver Dot replies into a local Codex thread id.` |
-| `--timeout` | `timeout Store/float arity 1, default None` | `Stop watching after N seconds.` |
-| `--heartbeat` | `heartbeat Store/float arity 1, default 30.0` | `heartbeat` |
-| `--max-events` | `max_events Store/int arity 1, default None` | `max events` |
+| `--dot DOT` | `optional` | `dot` |
+| `--route-to-thread ROUTE_TO_THREAD` | `optional` | `Deliver Dot replies into a local Codex thread id.` |
+| `--timeout N` | `optional` | `Stop watching after N seconds.` |
+| `--heartbeat N` | `optional, default 30.0` | `heartbeat` |
+| `--max-events N` | `optional` | `max events` |
 
 ### doctor
 
@@ -827,19 +1004,19 @@ dot_bridge watch
 dot_bridge doctor
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--local-only` | `local_only StoreTrue arity 0, default False` | `Report pending environments without running remote cleanup.` |
-| `--wire-test` | `wire_test StoreTrue arity 0, default False` | `Exercise installed clients on offline loopback echo.` |
-| `--probe-mcp` | `probe_mcp StoreTrue arity 0, default False` | `Probe the pinned bridge with initialize and tools/list.` |
-| `--claude-config-dir` | `claude_config_dir Append/Path arity 1, default None, local path` | `Claude Code folder to inspect (repeatable).` |
-| `--claude-desktop-dir` | `claude_desktop_dir Store/Path arity 1, default None, local path` | `Chat-tab folder opened by Desktop Edit Config.` |
-| `--all-claude-profiles` | `all_claude_profiles StoreTrue arity 0, default False` | `Also inspect ~/.claude and every ~/claude-profiles/*/.claude.` |
-| `--docs-only` | `docs_only StoreTrue arity 0, default False` | `Inspect installed documents without login or probes.` |
-| `--live` | `live StoreTrue arity 0, default False` | `Also ping ChatGPT backend (/tbo) live.` |
-| `--probe-worker` | `probe_worker StoreTrue arity 0, default False` | `With --live, create one Dot worker, run a marker turn, archive.` |
-| `--worker-strategy` | `worker_strategy Append arity 1, default None, choices prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
-| `--contract` | `contract StoreTrue arity 0, default False` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
+| `--local-only` | `optional` | `Report pending environments without running remote cleanup.` |
+| `--wire-test` | `optional` | `Exercise installed clients on offline loopback echo.` |
+| `--probe-mcp` | `optional` | `Probe the pinned bridge with initialize and tools/list.` |
+| `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional, repeatable` | `Claude Code folder to inspect (repeatable).` |
+| `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Desktop Edit Config.` |
+| `--all-claude-profiles` | `optional` | `Also inspect ~/.claude and every ~/claude-profiles/*/.claude.` |
+| `--docs-only` | `optional` | `Inspect installed documents without login or probes.` |
+| `--live` | `optional` | `Ping the backend and test MCP and gateway instructions with short Dot-credit turns.` |
+| `--probe-worker` | `optional` | `With --live, create one Dot worker, run a marker turn, archive.` |
+| `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
+| `--contract` | `optional` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
 
 ### contract
 
@@ -857,15 +1034,15 @@ dot_bridge contract
 dot_bridge acceptance
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--clients` | `clients Store arity 1, default 'desktop,codex-cli,mcp,openai'` | `Comma list of desktop, codex-cli, mcp, openai (default all).` |
-| `--live` | `live StoreTrue arity 0, default False` | `Also run real turns (Dot credits, a few small turns).` |
-| `--model` | `model Store arity 1, default None` | `Model for live turns (default: config.toml model).` |
-| `--effort` | `effort Store arity 1, default None` | `Override live effort. MCP uses the server default, other clients use model_reasoning_effort or low.` |
-| `--port` | `port Store/int arity 1, default None` | `Gateway port (default: the provider's base_url).` |
-| `--codex-bin` | `codex_bin Store arity 1, default None, local path` | `codex binary for the desktop and codex-cli clients (default: the app's).` |
-| `--timeout` | `timeout Store/float arity 1, default 240.0` | `Seconds per live turn (default 240).` |
+| `--clients CLIENTS` | `optional, default desktop,codex-cli,mcp,openai` | `Comma list of desktop, codex-cli, mcp, openai (default all).` |
+| `--live` | `optional` | `Also run real turns (Dot credits, a few small turns).` |
+| `--model MODEL` | `optional` | `Model for live turns (default: config.toml model).` |
+| `--effort EFFORT` | `optional` | `Override live effort. MCP uses the server default, other clients use model_reasoning_effort or low.` |
+| `--port N` | `optional` | `Gateway port (default: the provider's base_url).` |
+| `--codex-bin CODEX_BIN` | `optional` | `codex binary for the desktop and codex-cli clients (default: the app's).` |
+| `--timeout N` | `optional, default 240.0` | `Seconds per live turn (default 240).` |
 
 ### gateway
 
@@ -875,36 +1052,38 @@ dot_bridge acceptance
 dot_bridge gateway status --owner-only
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `action` | `action Store arity 1, default None, required, choices start, status, stop, token, configure` | `action` |
-| `--if-unused` | `if_unused StoreTrue arity 0, default False` | `Stop only an unused, unchanged managed gateway.` |
-| `--owner-only` | `owner_only StoreTrue arity 0, default False` | `For status, check only the managed child lease.` |
-| `--expected-owner` | `expected_owner Store arity 1, default None` | `Configure a port move only for the owner_revision returned by gateway status.` |
-| `--mode` | `mode Store arity 1, default None, choices worker, room, subagent, dots-only` | `Plane before client overrides (saved mode, otherwise worker, Dot credits). subagent spends Codex credits and needs --allow-codex-credits.` |
-| `--port` | `port Store/int arity 1, default None` | `Defaults to the saved port for start, status and stop. Required for configure.` |
-| `--fallback` | `fallback Store arity 1, default None, choices none, room, subagent` | `none (default) or room.` |
-| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default None` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
-| `--max-body-mib` | `max_body_mib Store/int arity 1, default None` | `max body mib` |
-| `--rate-limit-per-minute` | `rate_limit_per_minute Store/int arity 1, default None` | `rate limit per minute` |
-| `--idle-refresh-days` | `idle_refresh_days Store/_positive_days arity 1, default None, group 1 optional` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `idle_refresh_days StoreConst arity 0, default None, group 1 optional` | `Disable idle refresh.` |
-| `--default-model` | `default_model Store arity 1, default None` | `default model` |
-| `--default-effort` | `default_effort Store arity 1, default None` | `default effort` |
-| `--default-context-window` | `default_context_window Store/int arity 1, default None` | `default context window` |
-| `--codex-bin` | `codex_bin Store arity 1, default None, local path` | `codex binary tried first for token refresh (then the packaged app, then PATH).` |
-| `--rotate-token` | `rotate_token StoreTrue arity 0, default False` | `start: mint a new managed token (the gateway must be stopped).` |
-| `--worker-strategy` | `worker_strategy Append arity 1, default None, choices prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` | `serve --worker-strategy.` |
-| `--worker-max` | `worker_max Store/int arity 1, default None` | `serve --worker-max.` |
-| `--worker-environment` | `worker_environment Store arity 1, default None, choices none, managed` | `serve --worker-environment.` |
-| `--expose-cloud-models` | `expose_cloud_models StoreTrue arity 0, default None` | `serve --expose-cloud-models.` |
-| `--usage-passthrough --no-usage-passthrough` | `usage_passthrough BooleanOptional arity 0, default None` | `usage passthrough` |
-| `--no-max-models` | `no_max_models StoreTrue arity 0, default False` | `Hide -max picker entries.` |
-| `--worker-spares` | `worker_spares Store/int arity 1, default None` | `Warm spare workers (DOT_BRIDGE_WORKER_SPARES, 0..4).` |
-| `--worker-subagents` | `worker_subagents Store arity 1, default None, choices client, worker` | `Sub-agent policy (DOT_BRIDGE_WORKER_SUBAGENTS).` |
-| `--codex-cli-version` | `codex_cli_version Store arity 1, default None` | `Claimed Codex CLI version (DOT_BRIDGE_CODEX_CLI_VERSION).` |
-| `--desktop-version` | `desktop_version Store arity 1, default None` | `Claimed Codex Desktop version (DOT_BRIDGE_CODEX_DESKTOP_VERSION).` |
-| `--client-version` | `client_version Store arity 1, default None` | `Catalog client_version (DOT_BRIDGE_OAI_CLIENT_VERSION).` |
+| `{start,status,stop,token,configure}` | `required` | `action` |
+| `--if-unused` | `optional` | `Stop only an unused, unchanged managed gateway.` |
+| `--owner-only` | `optional` | `For status, check only the managed child lease.` |
+| `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
+| `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Plane before client overrides (saved mode, otherwise worker, Dot credits). subagent spends Codex credits and needs --allow-codex-credits.` |
+| `--port N` | `optional, uses saved settings when available` | `Defaults to the saved port for start, status and stop. Required for configure.` |
+| `--fallback {none,room,subagent}` | `optional` | `none (default) or room.` |
+| `--allow-codex-credits` | `optional` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
+| `--max-body-mib N` | `optional` | `max body mib` |
+| `--rate-limit-per-minute N` | `optional` | `rate limit per minute` |
+| `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
+| `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
+| `--default-model DEFAULT_MODEL` | `optional` | `default model` |
+| `--default-effort DEFAULT_EFFORT` | `optional` | `default effort` |
+| `--default-context-window N` | `optional` | `default context window` |
+| `--codex-bin CODEX_BIN` | `optional` | `codex binary tried first for token refresh (then the packaged app, then PATH).` |
+| `--rotate-token` | `optional` | `start: mint a new managed token (the gateway must be stopped).` |
+| `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `serve --worker-strategy.` |
+| `--worker-max N` | `optional` | `serve --worker-max.` |
+| `--worker-environment {none,managed}` | `optional` | `serve --worker-environment.` |
+| `--expose-cloud-models` | `optional` | `serve --expose-cloud-models.` |
+| `--usage-passthrough, --no-usage-passthrough` | `optional` | `usage passthrough` |
+| `--no-max-models` | `optional` | `Hide -max picker entries.` |
+| `--worker-spares N` | `optional` | `Warm spare workers (DOT_BRIDGE_WORKER_SPARES, 0..4).` |
+| `--worker-subagents {client,worker}` | `optional` | `Sub-agent policy (DOT_BRIDGE_WORKER_SUBAGENTS).` |
+| `--codex-cli-version CODEX_CLI_VERSION` | `optional` | `Claimed Codex CLI version (DOT_BRIDGE_CODEX_CLI_VERSION).` |
+| `--desktop-version DESKTOP_VERSION` | `optional` | `Claimed Codex Desktop version (DOT_BRIDGE_CODEX_DESKTOP_VERSION).` |
+| `--client-version CLIENT_VERSION` | `optional` | `Catalog client_version (DOT_BRIDGE_OAI_CLIENT_VERSION).` |
 
 ### acp
 
@@ -914,14 +1093,14 @@ dot_bridge gateway status --owner-only
 dot_bridge acp
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--mode` | `mode Store arity 1, default 'room', choices room, subagent` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
-| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
-| `--dot` | `dot Store arity 1, default None` | `dot` |
-| `--model` | `model Store arity 1, default None` | `model` |
-| `--effort` | `effort Store arity 1, default None` | `effort` |
-| `--context-window` | `context_window Store arity 1, default None` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--mode {room,subagent}` | `optional, default room` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
+| `--allow-codex-credits` | `optional` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--dot DOT` | `optional` | `dot` |
+| `--model MODEL` | `optional` | `model` |
+| `--effort EFFORT` | `optional` | `effort` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
 
 ### exec
 
@@ -939,15 +1118,15 @@ dot_bridge exec --help
 dot_bridge exec wrap --print-wiring
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--codex-bin` | `codex_bin Store arity 1, default None, local path` | `Explicit path to real codex binary.` |
-| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
-| `--read-only-fs` | `read_only_fs StoreTrue arity 0, default False` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
-| `--read-only-mode` | `read_only_mode Store arity 1, default 'strict', choices strict, advisory` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
-| `--deny-cmd-regex` | `deny_cmd_regex Append arity 1, default []` | `Regex blocking matching process/start commands.` |
-| `--print-wiring` | `print_wiring StoreTrue arity 0, default False` | `Print stock codex exec-server wiring commands and exit.` |
-| `exec_args` | `exec_args Store arity ..., default None` | `Arguments passed from Codex Desktop.` |
+| `--codex-bin CODEX_BIN` | `optional` | `Explicit path to real codex binary.` |
+| `--log-dir LOG_DIR` | `optional` | `Override daily JSONL log directory.` |
+| `--read-only-fs` | `optional` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
+| `--read-only-mode {strict,advisory}` | `optional, default strict` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
+| `--deny-cmd-regex DENY_CMD_REGEX` | `optional, repeatable` | `Regex blocking matching process/start commands.` |
+| `--print-wiring` | `optional` | `Print stock codex exec-server wiring commands and exit.` |
+| `-- EXEC_ARGS ...` | `optional` | `Arguments passed from Codex Desktop.` |
 
 ### exec proxy
 
@@ -957,15 +1136,15 @@ dot_bridge exec wrap --print-wiring
 dot_bridge exec proxy
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--listen` | `listen Store arity 1, default '127.0.0.1:18427'` | `Loopback bind HOST:PORT (default 127.0.0.1:18427).` |
-| `--upstream` | `upstream Store arity 1, default 'ws://127.0.0.1:18428'` | `Upstream loopback exec-server ws:// URL.` |
-| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
-| `--read-only-fs` | `read_only_fs StoreTrue arity 0, default False` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
-| `--read-only-mode` | `read_only_mode Store arity 1, default 'strict', choices strict, advisory` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
-| `--deny-cmd-regex` | `deny_cmd_regex Append arity 1, default []` | `Regex blocking matching process/start commands.` |
-| `--print-wiring` | `print_wiring StoreTrue arity 0, default False` | `Print stock codex exec-server wiring commands and exit.` |
+| `--listen LISTEN` | `optional, default 127.0.0.1:18427` | `Loopback bind HOST:PORT (default 127.0.0.1:18427).` |
+| `--upstream UPSTREAM` | `optional, default ws://127.0.0.1:18428` | `Upstream loopback exec-server ws:// URL.` |
+| `--log-dir LOG_DIR` | `optional` | `Override daily JSONL log directory.` |
+| `--read-only-fs` | `optional` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
+| `--read-only-mode {strict,advisory}` | `optional, default strict` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
+| `--deny-cmd-regex DENY_CMD_REGEX` | `optional, repeatable` | `Regex blocking matching process/start commands.` |
+| `--print-wiring` | `optional` | `Print stock codex exec-server wiring commands and exit.` |
 
 ### exec watch
 
@@ -975,13 +1154,13 @@ dot_bridge exec proxy
 dot_bridge exec watch
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
-| `--output` | `output StoreTrue arity 0, default False, local path` | `Include process output chunks.` |
-| `--all` | `show_all StoreTrue arity 0, default False` | `Replay today's file from start.` |
-| `--timeout` | `timeout Store/float arity 1, default None` | `Stop watching after N seconds.` |
-| `--max-events` | `max_events Store/int arity 1, default None` | `Stop after N events.` |
+| `--log-dir LOG_DIR` | `optional` | `Override daily JSONL log directory.` |
+| `--output` | `optional` | `Include process output chunks.` |
+| `--all` | `optional` | `Replay today's file from start.` |
+| `--timeout N` | `optional` | `Stop watching after N seconds.` |
+| `--max-events N` | `optional` | `Stop after N events.` |
 
 ### exec agents
 
@@ -991,10 +1170,10 @@ dot_bridge exec watch
 dot_bridge exec agents
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
-| `--days` | `days Store/int arity 1, default 3` | `days` |
+| `--log-dir LOG_DIR` | `optional` | `Override daily JSONL log directory.` |
+| `--days N` | `optional, default 3` | `days` |
 
 ### exec activity
 
@@ -1004,12 +1183,12 @@ dot_bridge exec agents
 dot_bridge exec activity THREAD_ID
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `thread_id` | `thread_id Store arity 1, default None, required` | `thread id` |
-| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
-| `--limit` | `limit Store/int arity 1, default 50` | `limit` |
-| `--days` | `days Store/int arity 1, default 3` | `days` |
+| `THREAD_ID` | `required` | `thread id` |
+| `--log-dir LOG_DIR` | `optional` | `Override daily JSONL log directory.` |
+| `--limit N` | `optional, default 50` | `limit` |
+| `--days N` | `optional, default 3` | `days` |
 
 ### exec output
 
@@ -1019,12 +1198,12 @@ dot_bridge exec activity THREAD_ID
 dot_bridge exec output CALL_ID
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `tool_call_id` | `tool_call_id Store arity 1, default None, required` | `tool call id` |
-| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
-| `--days` | `days Store/int arity 1, default 3` | `days` |
-| `--max-chars` | `max_chars Store/int arity 1, default 32768` | `max chars` |
+| `TOOL_CALL_ID` | `required` | `tool call id` |
+| `--log-dir LOG_DIR` | `optional` | `Override daily JSONL log directory.` |
+| `--days N` | `optional, default 3` | `days` |
+| `--max-chars N` | `optional, default 32768` | `max chars` |
 
 ### exec kill
 
@@ -1034,12 +1213,12 @@ dot_bridge exec output CALL_ID
 dot_bridge exec kill THREAD_ID --dry-run
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `thread_id` | `thread_id Store arity 1, default None, required` | `thread id` |
-| `--tool-call` | `tool_call_id Store arity 1, default None` | `Optional CODEX_TOOL_CALL_ID filter.` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `Report matched PIDs without terminating them.` |
-| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Exec log directory whose running proxy is asked to terminate first.` |
+| `THREAD_ID` | `required` | `thread id` |
+| `--tool-call TOOL_CALL_ID` | `optional` | `Optional CODEX_TOOL_CALL_ID filter.` |
+| `--dry-run` | `optional` | `Report matched PIDs without terminating them.` |
+| `--log-dir LOG_DIR` | `optional` | `Exec log directory whose running proxy is asked to terminate first.` |
 
 ### exec-recorder
 
@@ -1049,15 +1228,15 @@ dot_bridge exec kill THREAD_ID --dry-run
 dot_bridge exec-recorder
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--listen` | `listen Store arity 1, default '127.0.0.1:18427'` | `Loopback bind HOST:PORT.` |
-| `--upstream` | `upstream Store arity 1, default 'ws://127.0.0.1:18428'` | `Upstream loopback exec-server ws:// URL.` |
-| `--log-dir` | `log_dir Store arity 1, default None, local path` | `Override daily JSONL log directory.` |
-| `--read-only-fs` | `read_only_fs StoreTrue arity 0, default False` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
-| `--read-only-mode` | `read_only_mode Store arity 1, default 'strict', choices strict, advisory` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
-| `--deny-cmd-regex` | `deny_cmd_regex Append arity 1, default []` | `Regex blocking matching process/start commands.` |
-| `--print-wiring` | `print_wiring StoreTrue arity 0, default False` | `Print stock codex exec-server wiring commands and exit.` |
+| `--listen LISTEN` | `optional, default 127.0.0.1:18427` | `Loopback bind HOST:PORT.` |
+| `--upstream UPSTREAM` | `optional, default ws://127.0.0.1:18428` | `Upstream loopback exec-server ws:// URL.` |
+| `--log-dir LOG_DIR` | `optional` | `Override daily JSONL log directory.` |
+| `--read-only-fs` | `optional` | `Advisory: block mutating fs/* exec-server RPCs (shell commands can still write).` |
+| `--read-only-mode {strict,advisory}` | `optional, default strict` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
+| `--deny-cmd-regex DENY_CMD_REGEX` | `optional, repeatable` | `Regex blocking matching process/start commands.` |
+| `--print-wiring` | `optional` | `Print stock codex exec-server wiring commands and exit.` |
 
 ## Negotiated MCP tools
 
@@ -1561,7 +1740,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `asb.prewarm_label_fields` | `['client_metadata', 'product_metadata', 'service_name']` |
 | `asb.product_sku` | `codex` |
 | `asb.server_requests` | `['itemToolCall']` |
-| `asb.turn_statuses` | `['CANCELLED', 'COMPLETED', 'FAILED', 'INTERRUPTED', 'IN_PROGRESS', 'TURN_STATUS_CANCELLED', 'TURN_STATUS_COMPLETED', 'TURN_STATUS_FAILED', 'TURN_STATUS_INTERRUPTED', 'TURN_STATUS_IN_PROGRESS']` |
+| `asb.turn_statuses` | `['CANCELLED', 'COMPLETED', 'FAILED', 'INTERRUPTED', 'IN_PROGRESS', 'RUNNING', 'TURN_STATUS_CANCELLED', 'TURN_STATUS_COMPLETED', 'TURN_STATUS_FAILED', 'TURN_STATUS_INTERRUPTED', 'TURN_STATUS_IN_PROGRESS', 'TURN_STATUS_RUNNING']` |
 | `asb.unsupported_server_requests` | `('itemCommandExecutionRequestApproval', 'itemFileChangeRequestApproval', 'itemToolRequestUserInput', 'mcpServerElicitationRequest', 'itemPermissionsRequestApproval', 'accountChatgptAuthTokensRefresh', 'attestationGenerate', 'currentTimeRead', 'applyPatchApproval', 'execCommandApproval')` |
 | `backend.base_url` | `https://chatgpt.com/backend-api` |
 | `backend.dot_fields` | `['id', 'primary', 'room', 'root_thread', 'scope']` |
@@ -1588,6 +1767,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `EnvironmentConfigService/BeginConfigDraftApproval` |
 | `EnvironmentConfigService/BeginOnboardingDraftApproval` |
 | `EnvironmentConfigService/CompleteConfigDraftApproval` |
+| `EnvironmentConfigService/CompleteOnboardingDraftApproval` |
 | `EnvironmentConfigService/CreateConfig` |
 | `EnvironmentConfigService/CreateOnboardingDraft` |
 | `EnvironmentConfigService/DiscardConfigDraft` |
@@ -1777,6 +1957,13 @@ It removes other bridge variables before setting the managed instance. The child
 | Name | Reader | Purpose | Sensitive |
 | --- | --- | --- | --- |
 | `ALLUSERSPROFILE` | `PS` | `Clean mode session copy as ALLUSERSPROFILE` | `False` |
+| `ANTHROPIC_API_KEY` | `claude` | `Remove competing child credentials` | `True` |
+| `ANTHROPIC_AUTH_TOKEN` | `claude` | `Remove competing child credentials` | `True` |
+| `ANTHROPIC_BASE_URL` | `claude` | `Child loopback gateway` | `False` |
+| `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `claude` | `Haiku target` | `False` |
+| `ANTHROPIC_DEFAULT_OPUS_MODEL` | `claude` | `Opus target` | `False` |
+| `ANTHROPIC_DEFAULT_SONNET_MODEL` | `claude` | `Sonnet target` | `False` |
+| `ANTHROPIC_MODEL` | `claude` | `Child model` | `False` |
 | `APPDATA` | `PS` | `Path protection / Clean mode session copy as APPDATA` | `False` |
 | `BRIDGE_PROFILE_DIR` | `acceptance` | `Internal acceptance probe` | `False` |
 | `BRIDGE_PROFILE_SCRIPT` | `acceptance` | `Internal acceptance probe` | `False` |
@@ -1784,7 +1971,12 @@ It removes other bridge variables before setting the managed instance. The child
 | `CG_PROFILE_BRIDGE` | `distribution` | `Pin the bridge launcher for the profile shim` | `False` |
 | `CG_PROFILE_PROBE_PIDS` | `PS` | `Internal console probe` | `False` |
 | `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
-| `CLAUDE_CONFIG_DIR` | `hosts, usage_sources` | `Claude config, skills, repair commands and usage` | `False` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `claude` | `Remove competing child credentials` | `True` |
+| `CLAUDE_CODE_SUBAGENT_MODEL` | `claude` | `Detect competing subagent models` | `False` |
+| `CLAUDE_CODE_USE_BEDROCK` | `claude` | `Detect competing Bedrock routing` | `False` |
+| `CLAUDE_CODE_USE_FOUNDRY` | `claude` | `Detect competing Foundry routing` | `False` |
+| `CLAUDE_CODE_USE_VERTEX` | `claude` | `Detect competing Vertex routing` | `False` |
+| `CLAUDE_CONFIG_DIR` | `hosts, usage_sources, claude` | `Claude config, skills, repair and usage` | `False` |
 | `CLIENTNAME` | `PS` | `Clean mode session copy as CLIENTNAME` | `False` |
 | `CODEX_CA_CERTIFICATE` | `remote_mcp` | `Remote client public relay CA file` | `False` |
 | `CODEX_ELECTRON_RESOURCES_PATH` | `runtime_env` | `Codex resources discovery` | `False` |
@@ -1957,29 +2149,34 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `/etc/profile.d/dot-bridge-cloud-worker.sh` | `Worker installation` | `install.sh` | `Root branch` |
 | `/etc/sudoers.d/90-dot-bridge-agent` | `Worker installation` | `install.sh` | `Root branch` |
 | `/tmp/.dtn-id-helper` | `Tailnet` | `tailnet_worker` | `Compatibility staging` |
-| `/tmp/dot-bridge-cw-install.sh` | `Worker installation` | `cloud_worker_env` | `Bootstrap script` |
+| `/tmp/dot-bridge-cw-{run}.sh` | `Worker installation` | `cloud_worker_env` | `Bootstrap script` |
 | `/tmp/dot_bridge-pull.*/p.* and /tmp/dot_bridge-read.*/head` | `Workers and cloud` | `env_access` | `Split and bounded read scratch` |
 | `/workspace/.dot-bridge-inputs` | `Workers and cloud` | `input_files` | `Input readiness` |
-| `/workspace/AGENTS.md or /workspace/AGENTS.dot-bridge.md` | `Worker installation` | `userland.sh install.sh` | `Worker hint with alternate destination` |
+| `/workspace/AGENTS.md or /workspace/AGENTS.dot-bridge.md` | `Worker installation` | `userland.sh` | `Worker guide without replacing existing instructions` |
 | `/workspace/NOTES.md` | `Workers and cloud` | `agents` | `Optional continuity notes` |
 | `A/CLAUDE.md` | `Install` | `documentation` | `Claude Code instructions` |
 | `A/projects/**/*.jsonl and profile or --claude-dir variants` | `Sessions and reporting` | `usage_sources` | `Claude usage input` |
+| `A/settings.json` | `Setup and client` | `claude` | `Claude user settings` |
 | `A/skills/dot-bridge/SKILL.md` | `Setup and client` | `hosts` | `Claude Code install` |
 | `A/skills/{name}/SKILL.md` | `Install` | `documentation` | `Claude Code skills` |
 | `D/agents/export-{hash}.lock` | `Workers and cloud` | `agents` | `Export serialization` |
 | `D/agents/team.lock` | `Workers and cloud` | `agents` | `Team serialization` |
 | `D/agents/{custody-name-sha256}.closed` | `Workers and cloud` | `agents` | `Hash of custody and name. Close receipts and retired key hashes last seven days.` |
+| `D/agents/{generation-hash}-{artifact-hash}.blob` | `Workers and cloud` | `agents` | `Private verified turn bytes until worker close` |
 | `D/agents/{name-sha256}.closed` | `Workers and cloud` | `agents` | `Legacy close receipt. Check ownership before using it when the current receipt is missing.` |
 | `D/agents/{name-sha256}.json` | `Workers and cloud` | `agents` | `Worker, delivery receipts and claims until close` |
 | `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
 | `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
+| `D/backup-index.json` | `Setup and client` | `install_mcp` | `Ownership of config and catalog backups` |
 | `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
 | `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
 | `D/circuit-*.json` | `Setup and client` | `upstream` | `Open circuit expiry` |
+| `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
+| `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
 | `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
@@ -1994,6 +2191,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
+| `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
@@ -2054,7 +2252,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/workers/{hash}.acquire.lock` | `Workers and cloud` | `worker_plane` | `Binding acquisition` |
 | `D/workers/{owner}.owner` | `Workers and cloud` | `worker_plane` | `Pool lease` |
 | `Desktop or Programs/ChatGPT Profiles/ChatGPT (NAME).lnk` | `Profile` | `PS` | `Per-profile shortcuts` |
-| `F/bootstrap.{pid,out,rc}` | `Worker installation` | `cloud_worker_env` | `Bootstrap process, output, result` |
+| `F/bootstrap.{lock,out,tmp,rc,pid}` | `Worker installation` | `cloud_worker_env` | `Installer lock, output, temporary and final receipts, legacy process ID` |
 | `F/install.log or /var/log/dot-bridge-cloud-worker.log` | `Worker installation` | `install.sh` | `Install log` |
 | `F/script.sha256` | `Worker installation` | `cloud_worker_env` | `Bootstrap stamp` |
 | `F/setup.json and /workspace/.dot-bridge-setup.json` | `Worker installation` | `userland.sh` | `Installed facts and workspace copy` |
@@ -2075,6 +2273,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `H/{AGENTS.md,skills,rules,prompts} or selected seed` | `Profile` | `PS` | `Seed input and destination, blocked patterns in PS` |
 | `H/{sessions,archived_sessions}/**/rollout-*.jsonl[.zst]` | `Sessions and reporting` | `usage_sources` | `Codex usage input` |
 | `H/{sqlite,.sandbox,logs,plugins,vendor_imports}/` | `Profile` | `PS` | `Home activity input` |
+| `J/AGENTS.md or J/AGENTS-*.md` | `Worker installation` | `userland.sh` | `Fallback guide when workspace paths conflict. Check setup.instructions_path` |
 | `J/installed/{tool}` | `Worker installation` | `userland.sh` | `Installed version marks` |
 | `J/pins.tsv` | `Worker installation` | `userland.sh` | `Local pin data` |
 | `J/tailbridge.pin` | `Worker installation` | `userland.sh` | `Actual pin` |
@@ -2082,6 +2281,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `L/cg_profile.ps1.previous` | `Profile` | `PS` | `Previous launcher` |
 | `L/dot_bridge{,.cmd,.ps1}` | `Setup and client` | `install_mcp` | `Bridge shims` |
 | `L/dot_executor{,.cmd,.ps1}` | `Setup and client` | `install_mcp` | `Recorder shims` |
+| `OUT/.last-NAME.md.*.tmp` | `Fleet` | `fleet` | `Staged report for one Codex attempt` |
 | `OUT/last-NAME.md` | `Fleet` | `fleet` | `Latest Codex report under --out` |
 | `OUT/progress-NAME.md` | `Fleet` | `fleet` | `Worker checkpoints under --out` |
 | `P/backups/cg_profiles.{stamp}.{reason}.json` | `Profile` | `PS` | `Most recent 30` |
@@ -2129,6 +2329,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{Claude config}.dot_bridge-install.json` | `Setup and client` | `hosts` | `Installer record` |
 | `{H,A}/.dot_bridge/backups/skill-link-*` | `Setup and client` | `hosts` | `Detached directory link under the chosen host root` |
 | `{changed file}.dot_bridge-backup-{UTC}[-N]` | `Setup and client` | `install_mcp hosts` | `Configuration, catalog, hint or skill backup` |
+| `{cwd}/.claude/settings.json` | `Setup and client` | `claude` | `Claude project settings` |
+| `{cwd}/.claude/settings.local.json` | `Setup and client` | `claude` | `Claude local settings` |
 | `{cwd}/.mcp.json` | `Setup and client` | `hosts` | `Claude project config` |
 | `{data-home}/dot-bridge/tools/codex.lock` | `Install` | `post_install` | `Lock the private Unix CLI for replacement or removal. Use XDG_DATA_HOME or ~/.local/share.` |
 | `{data}/SKILL.md` | `Install` | `distribution` | `Packaged delegation skill` |
@@ -2142,6 +2344,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
 | `{remote-parent}/.dot_bridge-partial.*` | `Workers and cloud` | `env_access` | `Push/write staging` |
+| `{settings}.dot-bridge.lock` | `Setup and client` | `claude` | `Serialize writes to one Claude settings file` |
 | `{target-parent}/.workspace-* or .dot-bridge-*` | `Workers and cloud` | `workspace result_files` | `Workspace or result staging` |
 | `{task root}/{root,run}/` | `Sessions and reporting` | `workspace_exec` | `Podman storage under ~/.local/share/dot-tasks by default` |
 | `~/.agents/skills/{name}/SKILL.md` | `Install` | `documentation` | `Shared user skills` |
@@ -2174,33 +2377,34 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `batch_aborted` | `agent_spec` | `A sibling could not start. Check member_actions with agent_result on the batch.` |
 | `batch_failed` | `agent_spec` | `Every assignment failed. Causes differ. Inspect failed_members. Follow next_call.` |
 | `bridge_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
-| `busy` | `agent_spec` | `The session has no free worker slots or a follow-up already occupies the queue. Call agent_wait before retrying.` |
+| `busy` | `agent_spec` | `A worker slot, follow-up queue or file transfer is busy. Follow next_call or check agent_list before retrying.` |
 | `cancelled` | `agent_spec` | `The turn stopped before completion. Call agent_list to check for pending work.` |
 | `catalog_busy` | `catalog` | `Check pending work and retry only after the indicated delay.` |
 | `cleanup_pending` | `agent_spec` | `Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry agent_close or use env gc for standalone leases.` |
 | `client_disconnected` | `provider_bridge` | `Inspect worker status before starting another turn.` |
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
-| `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at. Call agent_spawn with a fresh request_key.` |
-| `cloud_env_busy` | `agent_spec` | `The account's cloud container is in use, reserved or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
+| `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call agent_spawn with a fresh request_key.` |
+| `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update.` |
 | `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
-| `cloud_env_expired` | `agent_spec` | `The worker's cloud container lease expired; it cannot be revived. Close this worker and spawn again.` |
+| `cloud_env_expired` | `agent_spec` | `The lease is unavailable or has ended. Check env status in the original session. Start a new environment for fresh compute.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check agent_wait.` |
 | `conflict` | `errors` | `The request conflicts with the current state. Check the resource's status.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |
+| `context_window_too_large` | `agent_spec` | `The context_window exceeds the model limit. Call agent_capabilities with refresh=true for model bounds.` |
 | `context_window_too_small` | `agent_spec` | `That context_window leaves no room above the worker's preamble. Use at least 56000.` |
-| `conversation_conflict` | `provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
+| `conversation_conflict` | `provider_bridge replay` | `Conversation or delivery evidence conflicts. Check the prior result and replay status before resending.` |
 | `delegation_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `destructive_tool_disabled` | `agent_spec` | `This server blocks mutations. Ask the operator to enable the required tools.` |
 | `disabled` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `discovery_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `dot_worker_limit` | `agent_spec` | `Dot refused this turn at a worker limit. The Dot reset time is unknown. Check quota.limits and honor retry_after when present. Retry later on Dot credits. agent_capabilities reset windows apply only to Codex credits.` |
-| `dots_declined` | `agent_spec` | `The Dot room refused the fallback request. Retry once, then report.` |
-| `dots_incomplete` | `agent_spec` | `The Dot room returned a partial report. Retry once, then report.` |
-| `dots_room_changed` | `agent_spec` | `The Dot room changed while a report was being recovered. Spawn again.` |
-| `dots_unconfirmed` | `agent_spec` | `The Dot room did not confirm the request. Check agent_list before retrying.` |
+| `dots_declined` | `agent_spec` | `The room refused the request. Call agent_list. Retry only members proven unsubmitted.` |
+| `dots_incomplete` | `agent_spec` | `The room report is incomplete. Call agent_list for the existing job. Keep completed answers with agent_result. Retry only members proven unsubmitted.` |
+| `dots_room_changed` | `agent_spec` | `Room changed. Call agent_list. Keep answers. Retry only proven unsubmitted members.` |
+| `dots_unconfirmed` | `agent_spec` | `The room did not confirm the request. Call agent_list. Retry only members proven unsubmitted.` |
 | `duplicate_job` | `mcp_stdio` | `Inspect the redacted cause and operation status before retrying.` |
 | `echo_error` | `echo` | `Check the selected offline fixture.` |
 | `edge_blocked` | `agent_spec` | `Upstream edge challenge. Check egress, VPN and client version before retrying.` |
@@ -2211,7 +2415,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `env_target_is_directory` | `env_access` | `Choose a file destination in the remote folder.` |
 | `environment` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `environment_not_found` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
-| `environment_not_ready` | `env_access mcp_stdio` | `Inspect the redacted cause and operation status before retrying.` |
+| `environment_not_ready` | `env_access mcp_stdio` | `The lease cannot run commands yet. Check env status in the owning session.` |
 | `environment_unsupported` | `agent_spec` | `That environment is not available to workers. Use environment=managed or none.` |
 | `environment_unverified` | `agent_spec` | `The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run dot_bridge cloudenv verify. Check pending items after dot_bridge env gc.` |
 | `error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2231,14 +2435,14 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `forbidden` | `agent_spec` | `Access denied. Check permissions and workspace sharing.` |
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |
 | `forbidden_origin` | `http_server` | `Use an authorized native client for the loopback endpoint.` |
-| `gateway_busy` | `gateway` | `Check pending work and retry only after the indicated delay.` |
+| `gateway_busy` | `gateway` | `The gateway is busy. Retry gateway status before sending work.` |
 | `gateway_record_invalid` | `gateway` | `Check ownership and the managed record before repair.` |
 | `gateway_running` | `gateway` | `Check the lease and active requests before changing gateway settings.` |
 | `gateway_settings_changed` | `gateway` | `Compare saved and effective settings before a conditional stop.` |
 | `gateway_start_failed` | `gateway` | `Read the managed child log. Verify the configured port is free.` |
 | `gateway_stop_timeout` | `gateway` | `Check the managed PID and active requests before another stop.` |
-| `gateway_unhealthy` | `gateway` | `Check the selected port, ownership and recent child log.` |
-| `generation_mismatch` | `agent_spec` | `The worker generation changed. Check agent_list.` |
+| `gateway_unhealthy` | `gateway` | `The gateway failed verification. Check the selected port, ownership and recent child log.` |
+| `generation_mismatch` | `agent_spec` | `expected_generation_id does not match. Call agent_list for generation_id.` |
 | `image_generation_failed` | `result_recovery` | `Verify inline bytes and file scope. Try a client tool or managed render.` |
 | `incomplete` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `incomplete_body` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2246,9 +2450,11 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `input_file_refused` | `agent_spec` | `Check the root, paths, media format and input limits.` |
 | `input_upload_failed` | `agent_spec` | `The input files could not be written into the container. Close and spawn again.` |
 | `inputs_not_ready` | `agent_spec` | `File staging has not finished. inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.` |
+| `instructions_not_delivered` | `agent_spec` | `The bridge could not encode developer instructions. Check the message wire map.` |
+| `instructions_unconfirmed` | `agent_spec` | `Developer instruction delivery is unconfirmed. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
 | `insufficient_quota` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `internal_error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
-| `interrupted` | `asb env_access agents` | `Work stopped or the owner exited. Check agent_result for worker progress. Do not resend while admission remains unknown.` |
+| `interrupted` | `agent_spec` | `The worker lost contact. Call agent_list to reconcile the existing turn before repeating work.` |
 | `invalid_argument` | `asb` | `Correct the input or enable the required server feature.` |
 | `invalid_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_binding` | `provider_bridge replay` | `The binding or turn receipt is invalid. Verify the original result before retrying.` |
@@ -2272,7 +2478,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `method_not_allowed` | `http_server` | `Read the Allow header and select a supported HTTP method.` |
 | `missing_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
 | `missing_host` | `http_server` | `Correct the input or enable the required server feature.` |
-| `model_not_found` | `catalog http_server` | `Read the live catalog for this profile before selecting a model.` |
+| `model_not_found` | `catalog http_server` | `The selected route cannot resolve this model. Check the profile catalog and aliases.` |
 | `name_in_use` | `agent_spec` | `That name is taken. Pick another name for agent_spawn. For recovery, call agent_adopt on the parent after its owner exits.` |
 | `network_isolation_unsupported` | `agent_spec` | `The offline config could not be verified. The worker did not start.` |
 | `newer_turn_pending` | `agent_spec` | `Older servers refused exports while work was pending. Wait or pin a completed turn.` |
@@ -2280,7 +2486,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `no_source` | `worker_plane` | `Check available fork sources and the selected seed policy.` |
 | `not_found` | `worker_plane errors` | `The backend has no such resource or route. Run dot_bridge doctor.` |
 | `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
-| `not_owner` | `agent_spec` | `Another session owns this worker. After the owner exits, call agent_adopt.` |
+| `not_owner` | `agent_spec` | `The worker or its owner changed. Check agent_list. After the owner exits, call agent_adopt.` |
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check agent_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
@@ -2307,8 +2513,9 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `refresh_timeout` | `auth` | `Check pending work and retry only after the indicated delay.` |
 | `refresh_unavailable` | `auth runtime_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `registry_busy` | `agent_spec` | `Another process holds the worker registry. Retry shortly.` |
-| `registry_unavailable` | `agent_spec` | `The local worker registry could not be written. Retry shortly.` |
+| `registry_unavailable` | `agent_spec` | `The bridge could not save worker state. Restore storage access. End this session and use agent_adopt from a new session.` |
 | `request_key_conflict` | `agent_spec` | `This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with agent_spawn or agent_send.` |
+| `request_key_retired` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Call agent_spawn with a fresh request_key.` |
 | `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |
 | `result_file_refused` | `agent_spec` | `The bridge refused a file operation. Check paths, FILE markers and limits. Retry agent_result with corrected arguments.` |
 | `room_busy` | `agent_spec` | `Another Dot room turn is running. Retry shortly.` |
@@ -2347,7 +2554,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `tool_timeout` | `asb` | `Check pending work and retry only after the indicated delay.` |
 | `turn_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_finished` | `asb provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
-| `turn_stalled` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `turn_stalled` | `asb` | `Three checks could not confirm the turn. Check the original result before retrying the same request.` |
 | `turn_timeout` | `agent_spec` | `Startup or execution timed out. Check submission and next_call before retrying. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `unconfirmed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected` | `contract` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2358,7 +2565,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `unknown_turn_status` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `unsupported` | `worker_plane` | `Correct the input or enable the required server feature.` |
 | `unsupported_content_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
-| `unsupported_effort` | `agent_spec` | `The model or worker cannot use that effort. Dot workers refuse ultra and persistent. Check agent_capabilities for supported efforts.` |
+| `unsupported_effort` | `agent_spec` | `The model or worker cannot use that effort. Dot workers refuse ultra and persistent. Call agent_capabilities with refresh=true for supported efforts.` |
 | `unsupported_media` | `agent_spec` | `Use managed storage or a client tool for unsupported media.` |
 | `unsupported_server_request` | `asb` | `Correct the input or enable the required server feature.` |
 | `unsupported_service_tier` | `agent_spec` | `Dot routes cannot confirm Fast. Omit service_tier or use default.` |
@@ -2369,7 +2576,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `validation_error` | `agent_spec` | `An argument or combination is invalid. Check the named fields and retry.` |
 | `wait_deadline` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
 | `worker_closing` | `agent_spec` | `The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close.` |
-| `worker_failed` | `agent_spec` | `The worker gave no reason for the failure. Check agent_list before retrying.` |
+| `worker_failed` | `agent_spec` | `The worker gave no reason for the failure. Call agent_list. Do not resend unknown work.` |
 | `worker_lost` | `agent_spec` | `The worker cannot continue its history. Follow next_call. Check agent_list before repeating work.` |
 | `worker_released` | `agent_spec` | `The worker was released while the turn started. Spawn again.` |
 | `worker_unavailable` | `agent_spec` | `No Dot worker could be forked. Tell the user; do not switch backend silently.` |

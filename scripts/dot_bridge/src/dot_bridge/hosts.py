@@ -201,17 +201,28 @@ def claude_desktop_cli(environ=None):
     return str(max(bundled, key=lambda p: _cli_version_key(p.parent.parent))) if bundled else None
 
 
-def find_claude_cli(explicit=None):
-    """Resolve a launchable Claude CLI from the option, PATH or Desktop."""
+def claude_candidate(explicit=None):
+    """Discover without executing the client outside the caller's environment."""
     if explicit is not None:
         path, source = Path(explicit).expanduser().resolve(), "option"
     elif found := shutil.which("claude"):
-        path, source = Path(found).absolute(), "path"
+        path, source = Path(found), "path"
+        if path.is_file():
+            path = path.absolute()
     elif found := claude_desktop_cli():
         path, source = Path(found).absolute(), "desktop"
     else:
         return None
 
+    return path, source
+
+
+def find_claude_cli(explicit=None):
+    candidate = claude_candidate(explicit)
+    if not candidate:
+        return None
+    path, source = candidate
+    path = path.absolute()
     retry = "Retry install-mcp with --claude-cli PATH."
     if not path.is_file():
         raise ValidationError(f"Claude CLI path {path} is not a file. {retry}")
@@ -589,7 +600,7 @@ def install_skill(home, target, directory, dry_run, *, uninstall=False, detach_l
     )
 
 
-def claude_env(origin: str, *, api_key: str, model: str) -> dict[str, str]:
+def claude_env(origin: str, *, api_key: str | None, model: str) -> dict[str, str]:
     """Private overrides for a clean Claude child environment. Never log or persist this mapping."""
     from urllib.parse import urlsplit
 
@@ -606,17 +617,39 @@ def claude_env(origin: str, *, api_key: str, model: str) -> dict[str, str]:
     ):
         raise ValidationError("Use a gateway origin without /v1. Plain HTTP requires loopback.")
     if (
-        not isinstance(api_key, str)
-        or not re.fullmatch(r"[!-~]+", api_key)
+        (api_key is not None and (not isinstance(api_key, str) or not re.fullmatch(r"[!-~]+", api_key)))
         or not isinstance(model, str)
         or not re.fullmatch(r"[a-zA-Z0-9_.+/~@-]{1,160}", model)
     ):
         raise ValidationError("Supply a gateway key and an explicit model or profile alias.")
     return {
         "ANTHROPIC_BASE_URL": origin.rstrip("/"),
-        "ANTHROPIC_API_KEY": api_key,
+        **({"ANTHROPIC_API_KEY": api_key} if api_key is not None else {}),
         "ANTHROPIC_MODEL": model,
         "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
         "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
         "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
     }
+
+
+def checked_model(home, model, effort, *, explicit=True):
+    """Validate against the selected account before changing any client state."""
+    from .catalog import base_rows, cached_models, local_catalog_path, read_local_catalog, resolve_alias
+    from .dots_workers import validate_dots
+    from .model_aliases import profile_aliases
+
+    rows = base_rows(cached_models(home)) or base_rows(read_local_catalog(local_catalog_path(home)) or [])
+    if not rows:
+        raise ValidationError(
+            "No model catalog for this profile. Run dot_bridge use dots to populate the managed catalog."
+        )
+    try:
+        base, level, _ = resolve_alias(model, effort, rows, configured=profile_aliases(home))
+        target, actual, _, _ = validate_dots({"model": base, "effort": level}, home, lambda: rows)
+    except ValidationError as exc:
+        raise ValidationError(
+            f"{exc} Run dot_bridge models and choose an offered model and effort.", code=exc.code
+        ) from exc
+    if explicit and effort and actual != effort.lower():
+        raise ValidationError(f"The model pins {actual} effort. Retry with {actual} effort.")
+    return target, actual

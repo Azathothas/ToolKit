@@ -125,9 +125,6 @@ workspace_files() { # root: /workspace can belong to root; give the agent's copi
   mkdir -p /workspace
   f=$CW_HOME/.local/state/dot-bridge-cloud-worker/setup.json
   [ -f "$f" ] && install -m 644 -o "$CW_USER" "$f" /workspace/.dot-bridge-setup.json
-  if [ ! -f /workspace/AGENTS.md ] || grep -q 'dot-bridge cloud worker' /workspace/AGENTS.md; then
-    install -m 644 -o "$CW_USER" "$CW_DIR/AGENTS.md" /workspace/AGENTS.md
-  fi
 }
 
 if [ "$CW_AS_ROOT" = 1 ]; then

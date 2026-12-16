@@ -45,6 +45,7 @@ from .artifacts import FileScope
 from .auth import AccountPin, AuthManager
 from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
+    GRPC_NAMES,
     AsbRpcError,
     AuthError,
     BackendError,
@@ -123,7 +124,7 @@ class WorkerStartup:
     peak_attempts: int = 1
     admitted_at: float | None = None
     turn_timeout_s: float | None = None
-    checkpoint: Callable[[str, str, str | None], None] | None = None
+    checkpoint: Callable[[str, str, str | None], str | None] | None = None
     queue_timeout_s: float | None = None
 
     @property
@@ -596,6 +597,18 @@ def _diagnostic_text(response: httpx.Response) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _rpc_code(*values):
+    # HTTP envelope codes can coexist with a gRPC enum in a nested status.
+    for value in values:
+        if isinstance(value, str) and value.upper() in GRPC_NAMES:
+            return value.upper()
+        if type(value) in (int, str):
+            number = str(value)
+            if len(number) <= 2 and number.isascii() and number.isdigit() and int(number) < len(GRPC_NAMES):
+                return value
+    return next((v for v in values if type(v) in (str, int) and v), None)
+
+
 def _unwrap_asb_error(
     method: str,
     status_code: int | None,
@@ -619,12 +632,12 @@ def _unwrap_asb_error(
     limit_message = None
     if parsed is not None:
         err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+        rpc_code = _rpc_code(err_obj.get("code"), parsed.get("code"), err_obj.get("status"), parsed.get("status"))
         if dot_limits.daily_notice(parsed, err_obj):
-            daily = AsbRpcError(dot_limits.DAILY_MESSAGE, method=method, status_code=status_code)
+            daily = AsbRpcError(dot_limits.DAILY_MESSAGE, method=method, status_code=status_code, rpc_code=rpc_code)
             daily.code = dot_limits.DAILY
             return daily
         codex_error_info = _extract_codex_error_info(err_obj) or _extract_codex_error_info(parsed)
-        rpc_code = err_obj.get("code") or parsed.get("code")
         msg = err_obj.get("message") or parsed.get("message") or err_obj.get("detail")
         if isinstance(msg, str) and msg.strip():
             stripped = msg.strip()
@@ -634,7 +647,13 @@ def _unwrap_asb_error(
                     if isinstance(inner, dict):
                         inner_err = inner.get("error") if isinstance(inner.get("error"), dict) else inner
                         msg = str(inner_err.get("message") or inner.get("detail") or msg)
-                        rpc_code = rpc_code or inner_err.get("code")
+                        rpc_code = _rpc_code(
+                            rpc_code,
+                            inner_err.get("code"),
+                            inner_err.get("status"),
+                            inner.get("code"),
+                            inner.get("status"),
+                        )
                         codex_error_info = codex_error_info or _extract_codex_error_info(inner_err)
                 except ValueError:
                     pass
@@ -862,25 +881,257 @@ def _tool_items(items: list[dict]) -> list[dict]:
     return result or [{"inputText": {"text": ""}}]
 
 
+HISTORY_PAGES = 50
+
+
+def _item_id(entry: dict):
+    """The id of one history entry, typed (`agentMessage: {id}`) or flat."""
+    item = entry.get("item", entry)
+    for body in (item, *item.values()):
+        if isinstance(body, dict) and isinstance(body.get("id"), str):
+            return body["id"]
+    return None
+
+
 def scoped_items(client, thread_id: str, turn_id: str) -> list[dict]:
-    """Only accept a complete, turn-scoped history. Never fetch an item's savedPath."""
-    page = client.list_items(thread_id, turn_id=turn_id, limit=200)
-    data = page.get("data")
-    items = data.get("values") if isinstance(data, dict) else page.get("items")
+    """Only accept a complete, turn-scoped history, page by page. Never fetch an item's savedPath."""
+    collected: list[dict] = []
+    cursors: list[str] = []
+    ids: set[str] = set()
+    for _ in range(HISTORY_PAGES):
+        page = client.list_items(thread_id, turn_id=turn_id, limit=200, **({"cursor": cursors[-1]} if cursors else {}))
+        data = page.get("data")
+        items = data.get("values") if isinstance(data, dict) else page.get("items")
+        envelopes = [envelope for envelope in (page, data) if isinstance(envelope, dict)]
+        if (
+            not isinstance(items, list)
+            or not all(isinstance(item, dict) and isinstance(item.get("item", item), dict) for item in items)
+            or any(
+                _scope_id("thread", envelope) not in (None, thread_id)
+                or _scope_id("turn", envelope) not in (None, turn_id)
+                for envelope in envelopes
+            )
+        ):
+            break
+        found = {ident for item in items if (ident := _item_id(item))}
+        # An item on two pages means that the sequence moved between the calls.
+        if found & ids:
+            break
+        ids |= found
+        collected.extend(items)
+        more = [v for envelope in envelopes for k in ("nextCursor", "next_cursor") if (v := envelope.get(k))]
+        if not more:
+            return collected
+        if not items or any(v != more[0] for v in more) or not isinstance(more[0], str) or more[0] in cursors:
+            break
+        cursors.append(more[0])
+    raise AsbRpcError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
+
+
+_STREAM_MISMATCH = "The confirmed result differs from the stream. Check the original turn before retrying."
+
+
+def _message_snapshot(item, envelope, *, direct=False):
+    """Unlike the answer projection, stream validation also needs commentary and empty messages."""
+    if not isinstance(item, dict):
+        return None
+    message = item.get("agentMessage", item.get("assistantMessage", item))
+    if not isinstance(message, dict) or message.get("role", "assistant") != "assistant":
+        return None
     if (
-        not isinstance(items, list)
-        or not all(isinstance(item, dict) and isinstance(item.get("item", item), dict) for item in items)
-        or any(
-            envelope.get("nextCursor")
-            or envelope.get("next_cursor")
-            or _scope_id("thread", envelope) not in (None, thread_id)
-            or _scope_id("turn", envelope) not in (None, turn_id)
-            for envelope in (page, data)
-            if isinstance(envelope, dict)
-        )
+        message is item
+        and not direct
+        and item.get("type") not in ("agentMessage", "assistantMessage")
+        and item.get("role") != "assistant"
     ):
-        raise AsbRpcError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
-    return items
+        return None
+    if "text" not in message and "content" not in message:
+        return None
+    phase = message.get("phase")
+    if isinstance(phase, dict):
+        phase = phase.get("string")
+    commentary = phase in ("commentary", "MESSAGE_PHASE_STRING_COMMENTARY")
+    text = _message_text({**message, "phase": None}, direct=True)
+    return _message_id(item, envelope), text, commentary
+
+
+class _TurnText:
+    """Match Attach deltas to their own completed items. Keep the answer projection separate."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.answer = MessageLog()
+        self.fragments = ""
+        self.pending = ""
+        self.ident = None
+        self.closed: dict[str, str] = {}
+        self.anonymous: list[tuple[str, bool]] = []
+        self.after_tool = False
+        self.replaying = False
+        self.replay = deque()
+        self.offset = 0
+        self.invalid = False
+        self.result_text = None
+        self.visible: list[tuple[str | None, str]] = []
+        self.emitted: list[str] = []
+
+    @property
+    def text(self):
+        if self.result_text is not None:
+            return self.result_text
+        tail = self.fragments + self.pending
+        return self.answer.prefix + tail if tail.strip() else self.answer.text
+
+    def begin_replay(self):
+        # Attach can replay completed messages first, then the open message in new chunks.
+        self.replaying = True
+        self.replay = deque(text for text, _ in self.anonymous)
+        self.offset = 0
+
+    def _send(self, delta, ident):
+        if delta and self.emit:
+            self.emitted.append(delta)
+            self.emit(delta, ident)
+
+    def delta(self, delta, ident):
+        if not delta or ident in self.closed:
+            return
+        if self.replaying:
+            prior = self.replay[0] if self.replay and not ident else self.fragments + self.pending
+            part = prior[self.offset : self.offset + len(delta)]
+            if not delta.startswith(part):
+                raise BridgeError(_STREAM_MISMATCH, code="stream_lost")
+            self.offset += len(part)
+            delta = delta[len(part) :]
+            if not delta:
+                return
+            self.replaying = False
+        if self.ident and ident and self.ident != ident:
+            self.boundary()
+        self.ident = ident or self.ident
+        self.pending += delta
+        self._send(delta, ident)
+
+    def boundary(self):
+        # A tool pause separates validation scopes, but is not a server
+        # confirmation. Without any snapshots, callers get every delta.
+        self.after_tool = True
+        self.fragments += self.pending
+        self.pending = ""
+        self.ident = None
+
+    def confirm(self, ident, text, commentary=False):
+        if ident in self.closed:
+            self.invalid |= self.closed[ident] != text
+            return
+        if self.replaying and self.replay and not ident:
+            self.invalid |= self.replay.popleft() != text
+            self.offset = 0
+            return
+        # A delta ID correlates delivery, but only an item ID commits a durable
+        # message to MessageLog. Legacy unkeyed snapshots replace one another.
+        item_id = ident
+        ident = ident or self.ident
+        if self.ident and ident != self.ident:
+            self.invalid = True
+        draft = self.pending
+        if not self.after_tool and not draft and not ident and not commentary and text and self.answer.draft == text:
+            # Only an adjacent anonymous snapshot with no intervening event is a duplicate.
+            return
+        self.after_tool = False
+        self.fragments = ""
+        if not self.invalid and (draft.strip() or text.strip()):
+            if not text.startswith(draft):
+                self.invalid = True
+            elif not commentary or draft:
+                self._send(text[len(draft) :], ident)
+        if ident:
+            self.closed[ident] = text
+        else:
+            self.anonymous.append((text, commentary))
+        if text.strip() and not commentary:
+            self.answer.accept(item_id, text)
+            self.visible.append((ident, text))
+        self.pending = ""
+        self.ident = None
+        self.offset = 0
+        self.replaying = False
+
+    def history_writer(self, history):
+        # Attach and ListItems do not always supply the same IDs. Match the earlier
+        # visible positions first, reserving the last item for any open draft.
+        count = sum(bool(row.text) for row in history) - bool(self.pending.strip())
+        prior = deque(self.visible[-count:] if count > 0 else ())
+
+        def write(text, ident):
+            self.replaying = False
+            if prior:
+                previous, expected = prior.popleft()
+                if not ident or not previous or previous == ident:
+                    self.invalid |= expected != text
+                    return
+            if ident not in self.closed:
+                self.answer.boundary()
+            self.confirm(ident, text)
+
+        return write
+
+    def verify(self, history):
+        last = next((row for row in reversed(history.history) if row.text), None)
+        if self.pending.strip() or self.fragments.strip():
+            self.invalid = True
+        if self.visible:
+            ident, text = self.visible[-1]
+            if last is None or text != last.text or (ident and last.ident and ident != last.ident):
+                self.invalid = True
+        self.result_text = history.text
+
+    def mismatch(self):
+        if self.replaying:
+            tail = self.fragments + self.pending
+            return self.invalid or (self.offset < len(tail) and bool(tail.strip()))
+        return self.invalid
+
+
+class _TurnItems(GeneratedImages):
+    """Validate repeated confirmations before the answer projection drops commentary or empty items."""
+
+    def __init__(self, messages, files, emit=None):
+        super().__init__(files, emit)
+        self.messages = messages
+
+    def snapshot(self, turn, turn_id, thread_id):
+        super().snapshot(turn, turn_id, thread_id)
+        items = turn.get("items")
+        if isinstance(items, dict):
+            items = items.get("values")
+        if not isinstance(items, list):
+            return
+        commentary_texts = []
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            snapshot = _message_snapshot(entry.get("item", entry), entry)
+            if snapshot:
+                ident, text, commentary = snapshot
+                if not ident and commentary:
+                    commentary_texts.append(text)
+                elif ident in self.messages.closed:
+                    self.messages.invalid |= self.messages.closed[ident] != text
+                elif (
+                    not text.strip()
+                    and not commentary
+                    and not self.text
+                    and (self.messages.pending.strip() or self.messages.visible)
+                ):
+                    self.messages.invalid = True
+        if commentary_texts and not self.incomplete:
+            prior = [text for text, commentary in self.messages.anonymous if commentary]
+            if len(prior) == len(commentary_texts):
+                self.messages.invalid |= prior != commentary_texts
+
+    def finish(self, emit_text=None):
+        super().finish(emit_text or self.messages.history_writer(self.history))
 
 
 def _recover_items(client, thread_id: str, turn_id: str, images: GeneratedImages) -> str:
@@ -1400,7 +1651,21 @@ class AsbClient:
                 sandbox_policy=sandbox_policy,
             )
         )
-        return self.unary(RPC_METHODS["ADD_USER_MESSAGE"], req, deadline=deadline)
+        if developer_instructions is not None and req.get("developerInstructions") != developer_instructions:
+            error = ValidationError("Cannot encode developer instructions.", code="instructions_not_delivered")
+            error.before_dispatch = True
+            raise error
+        response = self.unary(RPC_METHODS["ADD_USER_MESSAGE"], req, deadline=deadline)
+        if (
+            developer_instructions is not None
+            and isinstance(response, dict)
+            and "clientUserMessageId" in response
+            and response["clientUserMessageId"] != req["clientUserMessageId"]
+        ):
+            raise BridgeError(
+                "Mismatched admission receipt for developer instructions.", code="instructions_unconfirmed"
+            )
+        return response
 
     def fork_thread(
         self,
@@ -1537,10 +1802,15 @@ class AsbClient:
             req["sortDirection"] = "SORT_DIRECTION_" + sort_direction.upper()
         return self.unary(RPC_METHODS["LIST_TURNS"], req)
 
-    def list_items(self, thread_id: str, *, turn_id: str | None = None, limit: int = 100) -> dict[str, Any]:
+    def list_items(
+        self, thread_id: str, *, turn_id: str | None = None, limit: int = 100, cursor: str | None = None
+    ) -> dict[str, Any]:
+        """One ListItems page in the order of the turn. `scoped_items` reads a complete history."""
         req: dict[str, Any] = {"threadId": thread_id, "limit": max(1, min(limit, 200))}
         if turn_id:
             req["turnId"] = turn_id
+        if cursor:
+            req["cursor"] = cursor
         return self.unary(RPC_METHODS["LIST_ITEMS"], req)
 
     def archive_thread(self, thread_id: str) -> dict[str, Any]:
@@ -1731,7 +2001,7 @@ class AsbClient:
                 if isinstance(envelope, dict):
                     _check_scope(envelope, expected_turn_id, thread_id)
             status_class = turn_status_class(turn.get("status"))
-            if verify_history and status_class == "in_progress":
+            if (verify_history or propagate_error) and status_class == "in_progress":
                 return "running", "", None, None
             dur = turn.get("durationMs")
             dur_int = int(dur) if isinstance(dur, (int, float)) else None
@@ -1787,7 +2057,8 @@ class AsbClient:
         for tool in dynamic_tools or ():
             if isinstance(tool, dict):
                 check_generation_tool(tool)
-        images = GeneratedImages(files)
+        messages = _TurnText((lambda delta, _: on_delta(delta)) if on_delta else None)
+        images = _TurnItems(messages, files)
         _validate_policy(sandbox_mode, approval_policy, allow_danger_sandbox=allow_danger_sandbox)
         resolver = getattr(self, "model_resolver", None)
         if resolver is not None:
@@ -1881,10 +2152,6 @@ class AsbClient:
 
         expected_turn_id: str | None = None
         pre_existing_turn_ids: set[str] = set()
-        chunks: list[str] = []
-
-        snapshot_end = 0
-        messages = MessageLog()
 
         def recover(*, terminal_received=False):
             found = self._try_recover_completed_turn(active_thread_id, expected_turn_id, images=images)
@@ -1894,32 +2161,14 @@ class AsbClient:
                 # outcome confirmation. An EOF still requires verified history.
                 if terminal_received and not files and not images.pending and not images.incomplete:
                     images.finish()
+                    if images.text:
+                        messages.verify(images)
                 else:
                     text = _verified_history(self, active_thread_id, expected_turn_id, images)
+                    messages.verify(images)
                 return status, text, duration, err
             return found
 
-        def accept_snapshot(text: str | None, *, terminal: bool = False) -> None:
-            nonlocal snapshot_end
-            if not text or not text.strip():
-                if terminal and snapshot_end:
-                    # Match recover_result when a later message has only deltas.
-                    pending = "".join(chunks[snapshot_end:])
-                    if pending.strip():
-                        chunks[:snapshot_end] = [messages.prefix]
-                    else:
-                        del chunks[snapshot_end:]
-                return
-            previous = "".join(chunks)
-            if snapshot_end and len(chunks) > snapshot_end and not text.startswith(previous):
-                previous = "".join(chunks[snapshot_end:])
-            chunks[:] = [text]
-            snapshot_end = len(chunks)
-            if on_delta and text.startswith(previous) and len(text) > len(previous):
-                on_delta(text[len(previous) :])
-
-        prior_text_before_reattach: str = ""
-        reattach_stream_accum: str = ""
         meter = TurnUsage(baseline=None if thread_id else {})
         tool_calls_log: list[dict[str, Any]] = []
         handled_requests = set()
@@ -2055,7 +2304,10 @@ class AsbClient:
                             if rec_status == "failed":
                                 raise _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, rec_err or {})
                             status = rec_status
-                            accept_snapshot(rec_text, terminal=status == "completed")
+                            if status == "cancelled" and rec_text.strip():
+                                # An interrupted turn can still supply a longer partial answer.
+                                messages.confirm(None, rec_text)
+                                messages.result_text = rec_text
                             if rec_dur is not None:
                                 server_duration_ms = rec_dur
                             break
@@ -2078,8 +2330,7 @@ class AsbClient:
                         reconnects_used += 1
                         reattached = True
                         meter.begin_replay()
-                        prior_text_before_reattach = "".join(chunks)
-                        reattach_stream_accum = ""
+                        messages.begin_replay()
                         next_ready = threading.Event()
                         next_conn = threading.Event()
                         end = _spawn_reader(next_ready, next_conn, stream_cancel)
@@ -2112,7 +2363,7 @@ class AsbClient:
                 if ev_type in ("itemCompleted", "item/completed", "rawResponseItemCompleted") and images.item(
                     ev_body.get("item", ev_body), ev_turn_id, active_thread_id, envelope=ev_body
                 ):
-                    messages.boundary()
+                    messages.answer.boundary()
 
                 if ev_type in (
                     "itemAgentMessageDelta",
@@ -2121,32 +2372,15 @@ class AsbClient:
                     "textDelta",
                     "output_text_delta",
                 ):
-                    if _message_id(ev_body, ev_body) in messages.seen:
-                        continue
                     delta = str(ev_body.get("delta") or ev_body.get("text") or "")
-                    if delta:
-                        if prior_text_before_reattach:
-                            # Deduplicate any already-emitted prefix if server replays deltas on re-attach.
-                            prev_len = len(reattach_stream_accum)
-                            reattach_stream_accum += delta
-                            if prior_text_before_reattach.startswith(reattach_stream_accum):
-                                continue
-                            if prev_len < len(prior_text_before_reattach) and reattach_stream_accum.startswith(
-                                prior_text_before_reattach
-                            ):
-                                delta = reattach_stream_accum[len(prior_text_before_reattach) :]
-                                prior_text_before_reattach = ""
-                            else:
-                                prior_text_before_reattach = ""
-                        if delta:
-                            chunks.append(delta)
-                            if on_delta:
-                                on_delta(delta)
+                    messages.delta(delta, _message_id(ev_body, ev_body))
                 elif ev_type in ("itemCompleted", "agentMessage", "item/completed", "assistantMessage"):
                     item = ev_body.get("item", ev_body)
-                    content = _message_text(item, direct=ev_type in ("agentMessage", "assistantMessage"))
-                    if content.strip() and messages.accept(_message_id(item, ev_body), content):
-                        accept_snapshot(messages.text)
+                    snapshot = _message_snapshot(item, ev_body, direct=ev_type in ("agentMessage", "assistantMessage"))
+                    if snapshot:
+                        messages.confirm(*snapshot)
+                        if on_delta and messages.invalid:
+                            raise BridgeError(_STREAM_MISMATCH, code="stream_lost")
                 elif ev_type in ("threadTokenUsageUpdated", "tokenUsage", "thread/tokenUsage/updated"):
                     meter.update(ev_body)
                 elif ev_type in ("itemToolCall", "serverRequest", "dynamicToolCall") or "dynamicToolCall" in ev_body:
@@ -2156,6 +2390,7 @@ class AsbClient:
                     if req_id in handled_requests:
                         continue
                     handled_requests.add(req_id)
+                    messages.boundary()
                     unaliased = unalias_tool_name(raw_tool)
                     tool_calls_log.append({"request_id": req_id, "tool": unaliased, "raw_tool": raw_tool})
                     if on_progress:
@@ -2213,12 +2448,10 @@ class AsbClient:
                                 method=RPC_METHODS["ATTACH"],
                                 details={"code": "unknown_turn_status"},
                             )
-                        rec_status, rec_text, _rec_dur, rec_err = recovered
+                        rec_status, _, _rec_dur, rec_err = recovered
                         if rec_status == "failed":
                             raise _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, rec_err or {})
                         status_class = "completed" if rec_status == "completed" else "interrupted"
-                        if rec_status == "completed" and rec_text.strip():
-                            accept_snapshot(rec_text, terminal=True)
                     if status_class == "failed":
                         images.snapshot(turn_meta, expected_turn_id, active_thread_id)
                         err_obj = turn_meta.get("error") or {"message": "Turn failed."}
@@ -2227,7 +2460,8 @@ class AsbClient:
                     if status == "completed":
                         images.snapshot(turn_meta, expected_turn_id, active_thread_id)
                         _finish_images(self, active_thread_id, expected_turn_id, images)
-                        accept_snapshot(images.text, terminal=True)
+                        if images.text:
+                            messages.verify(images)
                     if not meter.calls and isinstance(ev_body.get("usage"), dict):
                         meter.update(ev_body["usage"])
                     break
@@ -2276,10 +2510,12 @@ class AsbClient:
                 method=RPC_METHODS["ATTACH"],
             )
 
+        if on_delta and status == "completed" and messages.mismatch():
+            raise BridgeError(_STREAM_MISMATCH, code="stream_lost")
         return AsbTurnResult(
             thread_id=active_thread_id,
             turn_id=expected_turn_id,
-            text="".join(chunks),
+            text=messages.text,
             status=status,
             model=effective_model,
             effort=effective_effort,
@@ -2427,7 +2663,14 @@ def _extract_usage(body: dict[str, Any]) -> dict[str, Any]:
         or last.get("cache_write_tokens")
         or 0
     )
-    reasoning = int(last.get("reasoningOutputTokens") or last.get("reasoning_tokens") or 0)
+    reasoning = next(
+        (
+            last[k]
+            for k in ("reasoningOutputTokens", "reasoning_tokens", "reasoning_output_tokens")
+            if last.get(k) is not None
+        ),
+        None,
+    )
     mcw_raw = tu.get("modelContextWindow") or body.get("modelContextWindow") or last.get("modelContextWindow")
     mcw = int(mcw_raw) if isinstance(mcw_raw, (int, float, str)) and str(mcw_raw).isdigit() else None
 
@@ -2438,7 +2681,7 @@ def _extract_usage(body: dict[str, Any]) -> dict[str, Any]:
         else None,
         "cache_write_tokens": cache_write,
         "output_tokens": out,
-        "reasoning_tokens": reasoning,
+        "reasoning_tokens": int(reasoning) if reasoning is not None else None,
         "total_tokens": total,
     }
     if mcw is not None and mcw > 0:
@@ -2469,6 +2712,7 @@ class TurnUsage:
         self.cumulative = {}
         self.seen = set()
         self.incomplete = False
+        self.baseline_gap = False
         self.history = []
         self.replay = []
 
@@ -2506,13 +2750,14 @@ class TurnUsage:
             if replay and reset:
                 return {}
             self.baseline = total
+            gap, self.baseline_gap = self.baseline_gap, False
             if not isinstance(tu.get("last"), dict):
-                if previous is None or reset:
+                if previous is None or reset or gap:
                     self.incomplete = True
                     return {}
                 for key, value in total.items():
                     if key.endswith("_tokens"):
-                        prior = previous.get(key, 0)
+                        prior = previous.get(key, None if key == "reasoning_tokens" else 0)
                         usage[key] = (
                             value - prior if value is not None and prior is not None and value >= prior else None
                         )
@@ -2521,7 +2766,7 @@ class TurnUsage:
                         100 * usage["input_tokens"] / usage["model_context_window"], 2
                     )
             usage["total"] = {k: v for k, v in total.items() if k.endswith("_tokens")}
-        elif self.baseline is not None:
+        elif self.baseline is not None and not self.baseline_gap:
             add_usage(self.baseline, usage)
         if not usage.get("total_tokens"):
             return {}
@@ -2825,7 +3070,7 @@ class AsbTurnDriver:
         tool_resolver: ToolResolver | None = None,
         tool_deadline_s: float = DEFAULT_TOOL_DEADLINE_S,
         turn_timeout_s: float | None = None,
-        idle_timeout_s: float = 600.0,
+        idle_timeout_s: float | None = None,
         attach_timeout_s: float = 300.0,
         connect_timeout_s: float = 15.0,
         max_reconnects: int = 3,
@@ -2835,7 +3080,12 @@ class AsbTurnDriver:
     ) -> None:
         self.asb = asb
         self.deadline = deadline
-        self.generated = GeneratedImages(files, lambda data: self._emit(TurnEvent(type="image_generation", data=data)))
+        self._messages = _TurnText(
+            lambda text, ident: self._emit(TurnEvent(type="text_delta", text=text, data={"item_id": ident}))
+        )
+        self.generated = _TurnItems(
+            self._messages, files, lambda data: self._emit(TurnEvent(type="image_generation", data=data))
+        )
         self.drift_home = drift_home or getattr(getattr(asb, "auth", None), "codex_home", None)
         self.thread_id = thread_id
         self.turn_id: str | None = None
@@ -2846,7 +3096,13 @@ class AsbTurnDriver:
             turn_timeout_s = client_cap if isinstance(client_cap, (int, float)) else DEFAULT_TURN_TIMEOUT_S
         # Compared with busy_s (server time), never with wall time.
         self.turn_timeout_s = float(turn_timeout_s)
-        self.idle_timeout_s = float(idle_timeout_s)
+        # Silence schedules a pinned state read. Only the turn budget caps confirmed running work.
+        self.idle_timeout_s = float(replay.SILENCE_S if idle_timeout_s is None else idle_timeout_s)
+        self._last_probe_at = 0.0
+        self._missing_checks = 0
+        self._running_seen = False
+        self._pinned_running = False
+        self._reader_lost = False
         self.attach_timeout_s = float(attach_timeout_s)
         self.connect_timeout_s = float(connect_timeout_s)
         self.max_reconnects = int(max_reconnects)
@@ -2881,12 +3137,6 @@ class AsbTurnDriver:
         # pending: Attach takes no cursor (AttachRequest has thread_id only), so every re-attach
         # replays the thread's history, and a long tool pause would otherwise re-download it per timeout.
         self._reattach_deferred = False
-        self._replaying = False
-        self._replay_accum = ""
-        self._messages = MessageLog()
-        self._emitted_text = ""
-        self._stream_text = ""
-        self._final_text = ""
         self.usage: dict[str, Any] = {}
         self.signals: dict[str, Any] = {}
         # Context accounting across every model request of the turn (a tool loop sends one per call):
@@ -2993,14 +3243,17 @@ class AsbTurnDriver:
                 if cancel_event is not None and cancel_event.is_set():
                     raise CancelledError
                 startup = worker_startup.get()
+                message_id = None
                 if startup:
                     startup.remaining(self.connect_timeout_s)
                     self._checkpoint = startup.checkpoint
                     if self._checkpoint:
-                        self._checkpoint("dispatching", self.thread_id, None)
+                        message_id = self._checkpoint("dispatching", self.thread_id, None)
                     startup.turn_created = None  # The response can be lost after commit.
                 receipt = replay.current_receipt.get()
-                identity = {"client_user_message_id": receipt.dispatch()} if receipt else {}
+                if receipt:
+                    message_id = receipt.dispatch()
+                identity = {"client_user_message_id": message_id} if message_id else {}
                 before_dispatch = False
                 added = self.asb.add_user_message(
                     self.thread_id,
@@ -3023,11 +3276,17 @@ class AsbTurnDriver:
                     **({"sandbox_policy": sandbox_policy} if sandbox_policy is not None else {}),
                 )
                 self.turn_id = _scope_id("turn", added)
+                if not self.turn_id and "instructions" in self.signals:
+                    # The stream can still name the turn and carry its answer. Only the delivery lacks proof.
+                    self.signals["instructions"] = "unverified"
                 if receipt and self.turn_id:
                     receipt.admitted(self.turn_id)
                 if startup:
                     startup.turn_created = True
             except BaseException as exc:
+                if developer_instructions is not None and isinstance(exc, BridgeError):
+                    rejected = before_dispatch or getattr(exc, "before_dispatch", False) or rejected_before_commit(exc)
+                    exc.details["instructions"] = "not_delivered" if rejected else "unconfirmed"
                 if before_dispatch:
                     exc.before_dispatch = True
                 startup = worker_startup.get()
@@ -3042,6 +3301,8 @@ class AsbTurnDriver:
                     self._terminal_consumed = True
                 raise
         admission = added.get("admissionOutcome")
+        # It names the turn of the first submission. That turn is not ours to stop.
+        duplicate = str(admission).endswith("_DUPLICATE")
         if admission is not None:
             outcome = ADMISSION_OUTCOMES.get(str(admission))
             if outcome is None:
@@ -3059,7 +3320,7 @@ class AsbTurnDriver:
                 self._reader_cancel.set()
                 self._close_streams()
                 label = str(admission).rsplit("_", 1)[-1].lower() if outcome == "refused" else "unknown"
-                if outcome is None and self.turn_id:
+                if outcome is None and self.turn_id and not duplicate:
                     # An outcome in no table may still have started a turn; never leave it running unseen.
                     self._safe_interrupt_remote()
                 with self._lock:
@@ -3068,7 +3329,14 @@ class AsbTurnDriver:
                 raise BridgeError(
                     f"The server did not start the turn (admission outcome {str(admission)[:80]!r}).",
                     code=f"admission_{label}",
-                    details={"admission": str(admission)[:80]},
+                    details={
+                        "admission": str(admission)[:80],
+                        **(
+                            {"instructions": "not_delivered" if outcome == "refused" else "unconfirmed"}
+                            if developer_instructions is not None
+                            else {}
+                        ),
+                    },
                 )
         self._busy_tick = self._last_event_at = self._admitted_at = self._clock()
         if startup:
@@ -3259,26 +3527,42 @@ class AsbTurnDriver:
             self._cond.notify_all()
 
     @property
+    def terminal_pending(self) -> bool:
+        # _finish sets status before running its hook and queuing the terminal event.
+        with self._lock:
+            return self._status in TERMINAL_TURN_STATES and not self._terminal_consumed
+
+    @property
     def text_complete(self) -> bool:
         return self.status == TURN_COMPLETED
 
     @property
+    def _emitted_text(self):
+        return "".join(self._messages.emitted)
+
+    @property
     def partial_text(self) -> str:
         """What the model wrote so far (also on an interrupted or failed turn)."""
-        return self.text or self._stream_text or self._final_text or self._emitted_text
+        return self.text or self._messages.text or self._emitted_text
 
     def _finish(self, status: str, *, code: str | None = None, message: str | None = None) -> None:
         with self._cond:
             if self._status in TERMINAL_TURN_STATES:
                 return
+            if self._interrupt_reason == "turn_timeout":
+                status, code = TURN_INTERRUPTED, "turn_timeout"
+                self.upstream_error = None
+                message = "The configured turn time limit ended this turn."
+            if status == TURN_COMPLETED:
+                if self._messages.mismatch():
+                    status, code, message = TURN_FAILED, "stream_lost", _STREAM_MISMATCH
+                else:
+                    self.text = self._messages.text
             self._status = status
             self._pending.clear()
             self.error_code = code
             self.error_message = message
             self.finished_at = self._clock()
-            if status == TURN_COMPLETED:
-                # Trailing deltas without a completed item win, as in result_recovery.recover_result.
-                self.text = self._messages.prefix + self._stream_text if self._stream_text.strip() else self._final_text
         self._reader_cancel.set()
         self._close_streams()
         # The hook runs before the terminal event is visible, so a consumer that saw the event also
@@ -3345,8 +3629,13 @@ class AsbTurnDriver:
             ):
                 self.signals["turn_timeout_busy_s"] = int(self.busy_s)
                 self.interrupt("turn_timeout")
-            elif not self._pending and now - self._last_event_at >= self.idle_timeout_s and not self._recover():
-                self.interrupt("turn_stalled")
+            elif (
+                not self._pending
+                and now - max(self._last_event_at, self._last_probe_at) >= self.idle_timeout_s
+                and self._raw.empty()
+            ):
+                self._check_silence(now)
+                continue
             try:
                 kind, payload = self._raw.get(timeout=0.1)
             except queue.Empty:
@@ -3358,6 +3647,29 @@ class AsbTurnDriver:
                     self._handle(payload)
                 continue
             self._on_stream_end(payload if kind == "error" else None)
+
+    def _check_silence(self, now: float) -> None:
+        """The pump alone reconciles Attach and ListTurns, preserving the original busy clock."""
+        self._last_probe_at = now
+        with request_deadline(time.monotonic() + 5):
+            if self._recover(probe=True):
+                return
+        if self._interrupt_reason or not self._raw.empty():
+            return
+        if self._pinned_running:
+            if self._reader_lost or (self._readers and not self._readers[-1].is_alive()):
+                self._reattach()
+            return
+        self._missing_checks += 1
+        if self._missing_checks >= replay.MAX_CHECKS:
+            if self.turn_id:
+                with request_deadline(time.monotonic() + 2):
+                    self._safe_interrupt_remote()
+            self._finish(
+                TURN_FAILED,
+                code="turn_stalled",
+                message="Three checks could not confirm the turn. Retry the same request to recover it.",
+            )
 
     def _check_tool_deadlines(self, now: float) -> None:
         expired: list[str] = []
@@ -3407,6 +3719,8 @@ class AsbTurnDriver:
                 time.sleep(wait)
                 self._reattach()
                 return
+            if not self._interrupt_reason and self.turn_id and (self._recover() or self._defer_lost_reader()):
+                return
             self.upstream_error = exc
             self._finish(TURN_FAILED, code=exc.code, message=str(exc))
             return
@@ -3423,6 +3737,8 @@ class AsbTurnDriver:
         if self._recover():
             return
         if self._reconnects >= self.max_reconnects:
+            if self._defer_lost_reader():
+                return
             code, message = "stream_lost", "Attach stream ended before the turn finished."
             if exc is not None:
                 self.upstream_error = exc
@@ -3435,10 +3751,20 @@ class AsbTurnDriver:
         self._reconnects += 1
         delay = backoff(self._reconnects - 1, getattr(exc, "retry_after", None), cap=2)
         if delay > min(10, self.turn_timeout_s - self.busy_s):
+            if self._defer_lost_reader():
+                return
             self._finish(TURN_FAILED, code="upstream_unavailable", message="Attach unavailable. Check turn status.")
             return
         time.sleep(delay)
         self._reattach()
+
+    def _defer_lost_reader(self) -> bool:
+        # Avoid a hot reconnect loop. The next pinned check can reopen a dead attachment.
+        if not self._running_seen:
+            return False
+        self._reader_lost = True
+        self._last_probe_at = self._clock()
+        return True
 
     def recover_existing(self, turn_id: str, answered=()):
         """Rebuild the stream from ListTurns or full Attach replay. Never AddUserMessage."""
@@ -3458,19 +3784,20 @@ class AsbTurnDriver:
     def _reattach(self) -> None:
         if self._reader_cancel.is_set():
             return
+        self._reader_lost = False
         # A retried lookup is no longer the terminal cause.
         self.upstream_error = None
         self.signals["reattached"] = self.signals.get("reattached", 0) + 1
-        self._replaying = True
+        self._messages.begin_replay()
         self.meter.begin_replay()
-        self._replay_accum = ""
         ready, _, _ = self._spawn_reader()
         _wait_reader(
             ready, min(self.deadline or float("inf"), time.monotonic() + self.connect_timeout_s), self._reader_cancel
         )
 
-    def _recover(self) -> bool:
+    def _recover(self, *, probe=False) -> bool:
         """Finish from ListTurns (text from ListItems) when the turn already ended. True when finished."""
+        self._pinned_running = False
         if not self.turn_id:
             return False
         try:
@@ -3481,7 +3808,7 @@ class AsbTurnDriver:
             self._finish(TURN_FAILED, code=exc.code, message=str(exc))
             return True
         except Exception as exc:
-            if isinstance(exc, BridgeError) and exc.code == "stream_lost":
+            if not probe and isinstance(exc, BridgeError) and exc.code == "stream_lost":
                 self._finish(TURN_FAILED, code=exc.code, message=str(exc))
                 return True
             # A status-less completion can fail on the first confirmation request.
@@ -3490,13 +3817,18 @@ class AsbTurnDriver:
         if recovered is None:
             return False
         status, text, duration, error = recovered
+        self._missing_checks = 0
+        self.upstream_error = None
+        if status == "running":
+            self._pinned_running = self._running_seen = True
+            return False
         if duration is not None:
             self.server_duration_ms = duration
         self.signals["recovered"] = True
         if status == "completed":
             self.signals["remote_status"] = status
             try:
-                text = _verified_history(self.asb, self.thread_id, self.turn_id, self.generated, self._history_writer())
+                _verified_history(self.asb, self.thread_id, self.turn_id, self.generated)
             except GenerationError as exc:
                 self._finish(TURN_FAILED, code=exc.code, message=str(exc))
                 return True
@@ -3504,9 +3836,7 @@ class AsbTurnDriver:
                 self.upstream_error = exc.__cause__ or exc
                 self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified.")
                 return True
-            # A verified empty answer supersedes any earlier streamed draft.
-            self._final_text = text
-            self._stream_text = ""
+            self._messages.verify(self.generated)
             self._finish(TURN_COMPLETED)
         elif status == "failed":
             self.upstream_error = _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, error or {})
@@ -3516,39 +3846,10 @@ class AsbTurnDriver:
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
         return True
 
-    def _history_writer(self):
-        # Anonymous entries in a complete history have distinct positions. Match
-        # only the prefix actually delivered before this batch began.
-        delivered = self._messages.text
-
-        def write(text: str, ident: str | None):
-            nonlocal delivered
-            if delivered.startswith(text):
-                delivered = delivered[len(text) :]
-                if ident is None:
-                    return
-            else:
-                delivered = ""
-            self._messages.boundary()
-            self._set_snapshot(text, ident)
-
-        return write
-
-    def _set_snapshot(self, text: str, ident: str | None = None) -> None:
-        """Accept a completed agent message; stream any part the deltas did not carry."""
-        if not self._messages.accept(ident, text):
-            return
-        if not self._stream_text:
-            rest = text
-        elif text.startswith(self._stream_text):
-            rest = text[len(self._stream_text) :]
-        else:
-            rest = ""
-        if rest:
-            self._emitted_text += rest
-            self._emit(TurnEvent(type="text_delta", text=rest, data={"item_id": ident}))
-        self._final_text = self._messages.text
-        self._stream_text = ""
+    def _set_snapshot(self, text: str, ident: str | None = None, *, commentary=False) -> None:
+        self._messages.confirm(ident, text, commentary)
+        if self._messages.invalid:
+            self._finish(TURN_FAILED, code="stream_lost", message=_STREAM_MISMATCH)
 
     def _handle(self, event: dict[str, Any]) -> None:
         family, key, body = _classify_envelope(event, home=self.drift_home)
@@ -3570,6 +3871,7 @@ class AsbTurnDriver:
             if self._checkpoint:
                 self._checkpoint("admitted", self.thread_id, turn_id)
         self.events_count += 1
+        self._missing_checks = 0
         self._last_event_at = self._clock()
         if self.first_event_ms is None:
             self.first_event_ms = max(0, int((self._last_event_at - self._admitted_at) * 1000))
@@ -3599,32 +3901,19 @@ class AsbTurnDriver:
         if handler in ("item_completed", "raw_item") and self.generated.item(
             body.get("item", body), turn_id, self.thread_id, envelope=body
         ):
-            self._messages.boundary()
+            self._messages.answer.boundary()
         getattr(self, "_on_" + handler)(body)
 
     def _on_text_delta(self, body: dict[str, Any]) -> None:
-        if _message_id(body, body) in self._messages.seen:
-            return
         delta = body.get("delta")
-        if not isinstance(delta, str) or not delta:
-            return
-        if self._replaying:
-            self._replay_accum += delta
-            if self._emitted_text.startswith(self._replay_accum):
-                return
-            delta = (
-                self._replay_accum[len(self._emitted_text) :]
-                if self._replay_accum.startswith(self._emitted_text)
-                else delta
-            )
-            self._replaying = False
-            self._replay_accum = ""
-            self._reconnects = 0
-            if not delta:
-                return
-        self._stream_text += delta
-        self._emitted_text += delta
-        self._emit(TurnEvent(type="text_delta", text=delta, data={"item_id": body.get("itemId")}))
+        if isinstance(delta, str) and delta:
+            replaying = self._messages.replaying
+            try:
+                self._messages.delta(delta, _message_id(body, body))
+            except BridgeError as exc:
+                self._finish(TURN_FAILED, code=exc.code, message=str(exc))
+            if replaying and not self._messages.replaying:
+                self._reconnects = 0
 
     def _on_reasoning_delta(self, body: dict[str, Any]) -> None:
         delta = body.get("delta")
@@ -3660,15 +3949,10 @@ class AsbTurnDriver:
             self.signals.setdefault("subAgentActivity", []).append(data)
             self._emit(TurnEvent(type="signal", kind="subAgentActivity", data=data))
             return
-        text = _message_text(body.get("item", body))
-        if not text.strip():
-            return
-        ident = _message_id(item, body)
-        if not ident and self._replaying and self._emitted_text.endswith(text):
-            self._final_text = text
-            self._stream_text = ""
-            return
-        self._set_snapshot(text, ident)
+        snapshot = _message_snapshot(body.get("item", body), body)
+        if snapshot:
+            ident, text, commentary = snapshot
+            self._set_snapshot(text, ident, commentary=commentary)
 
     def _on_compacted(self) -> None:
         self._compactions += 1
@@ -3688,6 +3972,13 @@ class AsbTurnDriver:
             self._input_drops += 1
         self._last_input = inp
         self._peak_input = max(self._peak_input, inp)
+
+    @property
+    def compacted(self) -> bool:
+        # A compaction event can arrive even without a subsequent token usage sample.
+        return bool(
+            self._compactions or self._compaction_items or self._input_drops or self.signals.get("raw_compaction")
+        )
 
     def context_report(self) -> dict[str, Any]:
         """Per-turn context facts: requests made, the context at the end (`context_tokens`), the first
@@ -3709,7 +4000,7 @@ class AsbTurnDriver:
 
     def _on_usage(self, body: dict[str, Any]) -> None:
         tu = body.get("tokenUsage") if isinstance(body.get("tokenUsage"), dict) else body
-        usage = self.meter.update(body, replay=self._replaying)
+        usage = self.meter.update(body, replay=self._messages.replaying)
         # Window evidence can arrive without a billable usage sample.
         window = _int_or_none(tu.get("modelContextWindow"))
         if window:
@@ -3720,6 +4011,8 @@ class AsbTurnDriver:
         self._account(usage)
         self.usage = usage
         data = dict(usage)
+        if self._checkpoint:
+            data["turn_usage"] = self.meter.report()
         if self.meter.incomplete:
             data["usage_partial"] = True
         duration = _int_or_none(tu.get("durationMs"))
@@ -3729,6 +4022,8 @@ class AsbTurnDriver:
 
     def _on_raw_item(self, body: dict[str, Any]) -> None:
         item = body.get("item")
+        if isinstance(item, dict) and isinstance(item.get("contextCompaction"), dict):
+            self.signals["raw_compaction"] = True
         if not isinstance(item, dict) or not isinstance(item.get("configurationUpdate"), dict):
             return
         update = item["configurationUpdate"]
@@ -3772,10 +4067,9 @@ class AsbTurnDriver:
         if status_class in ("completed", "failed"):
             self.generated.snapshot(turn, self.turn_id, self.thread_id)
         if status_class == "completed":
-            _finish_images(self.asb, self.thread_id, self.turn_id, self.generated, self._history_writer())
+            _finish_images(self.asb, self.thread_id, self.turn_id, self.generated)
             if self.generated.text:
-                self._final_text = self.generated.text
-                self._stream_text = ""
+                self._messages.verify(self.generated)
             self._finish(TURN_COMPLETED)
         elif status_class == "interrupted":
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")
@@ -3783,7 +4077,7 @@ class AsbTurnDriver:
             # Missing, unknown or still in progress: never count it as completed. ListTurns decides.
             note_drift("turnStatus", [], home=self.drift_home)
             self.signals["turn_status_unknown"] = "unknown" if raw_status else "<missing>"
-            if not self._recover():
+            if not self._recover() and not self._pinned_running:
                 self._finish(
                     TURN_FAILED,
                     code="unknown_turn_status",
@@ -3830,6 +4124,7 @@ class AsbTurnDriver:
         if request_id in self._seen_requests:
             return
         self._seen_requests.add(request_id)
+        self._messages.boundary()
         raw_name = str(params.get("tool") or params.get("name") or "")
         raw_ns = params.get("namespace")
         try:

@@ -213,7 +213,12 @@ def test_managed_defaults_require_signed_in_dots(tmp_path):
 
 
 def test_doctor_and_acceptance_use_matching_gateway(relay, tmp_path, monkeypatch):
+    from provider_harness import TOKEN
+
     h, _, received, _, _ = relay
+    # Provide the missing lease and key for the real loopback challenge.
+    monkeypatch.setattr(gateway, "_active", lambda root: root == h.home / ".dot_bridge")
+    monkeypatch.setattr(gateway, "_reusable_token", lambda _: TOKEN)
     section, issues, notes = desktop.doctor_section(h.home, {"allowed": False})
     assert not issues and notes and section["send"]["send_enabled"]
     assert not gateway.passthrough_health(h.server.server_port, "b" * 32)["healthy"]

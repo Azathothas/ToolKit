@@ -231,7 +231,7 @@ def test_the_profile_lock_queues_a_second_server_through_cooldown(tmp_path, mana
         lock.note_refused()
         closed = tool(first, "close", name="holder")["structuredContent"]
         assert closed["container"] == "stopped" and lock.holder() is None
-        cap = tool(second, "capabilities")["structuredContent"]["managed_slot"]
+        cap = tool(second, "capabilities", refresh=True)["structuredContent"]["managed_slot"]
         assert cap["free"] is False and 0 < cap["retry_after_s"] <= 181
         assert len(managed.asb.forks) == 1
         monkeypatch.setattr(ContainerLock, "cooldown_left", lambda self: 0)
@@ -280,7 +280,7 @@ def test_skill_and_capabilities_state_the_round3_facts(tmp_path, dots):
     for needle in ("turn_timeout", "context_window_too_small", "timeout_s", "about 4 KB", "managed-container.json"):
         assert needle in skill
     d = server(tmp_path, dots)
-    lim = tool(d, "capabilities")["structuredContent"]["limits"]
+    lim = tool(d, "capabilities", refresh=True)["structuredContent"]["limits"]
     assert lim["timeout_s"]["default_managed"] == spec_mod.MANAGED_TIMEOUT_DEFAULT_S
     assert lim["timeout_s"]["max"] == spec_mod.SPAWN_TIMEOUT_MAX_S and "4 KB" in lim["managed_tool_output"]
     d.close()

@@ -22,7 +22,11 @@ Leave `backend` out, or pass `backend="dots"`. Do not switch to `codex` when a D
 On the client, pass `effort` to `agent_spawn` or a single assignment.
 The gateway operator sets the default with `--default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`. The flag takes priority.
 
-Call `agent_capabilities()` once. Check the enabled backends, models, efforts, context windows, limits and managed container slot. Only Codex reports reset windows. The Dot reset time is unknown.
+For delegation, call `agent_capabilities()`. Check enabled backends, models, efforts, context windows and limits.
+Check `status` for pending, stale or partial results. Check `models_age_s` for catalog age. For a large catalog, check `model_names` for other models.
+
+Call `agent_capabilities(refresh=true)` for full model rows, overhead, examples, cloud checks and the managed container slot. Only Codex reports reset windows. The Dot reset time is unknown.
+
 
 Check `quota.limits` for recent Dot refusals. A success on that plane clears the refusal. Evidence expires after a day.
 
@@ -90,7 +94,11 @@ agent_result(name="build-core", extract_files=true, dest="textstats")   # writes
 agent_result(name="notes", save_to="notes.md")                      # the whole answer to one file
 ```
 
-Combine `save_to` and `extract_files=true` to save both the answer and its files. The bridge checks all destinations before writing.
+With `save_to`, a positive `offset` or any `limit` sets `save_scope: page_only`.
+If `eof=false`, pass `next_offset` as `offset` with a new destination. Even `eof=true` only confirms you reached the end.
+For `save_scope: full_answer`, omit both parameters.
+
+Combine `save_to` and `extract_files=true` to save text and extract files from the whole answer. The bridge checks all destinations before writing.
 Use base64 for binary files or literal FILE markers in documentation. Each `\n` below represents a line break.
 
 - Text block - `=== FILE: a.txt ===\nhi\n=== END FILE ===`
@@ -104,7 +112,11 @@ Use `strip_prefix="work"` with `dest="work/round"` to export `work/copy` as `wor
 The bridge strips the folder from matching paths only. It keeps each assignment folder.
 If no path matches or two paths would collide, the bridge refuses the export.
 
-Check `missing_outputs` for absent files. The worker can still return its answer and the other files.
+During `phase=capture`, check `capture.files_done`, `files_total`, `bytes`, `last_remote_observation` and `workspace_reachable`.
+For `outputs_incomplete`, inspect `missing_outputs`. Follow `next_call` to collect the original bytes without a model turn.
+After owner exit, use `agent_adopt` with the batch name. Keep the workspace open until the bridge verifies every output.
+
+Closing with `discard_unread=true` can lose the only copy.
 Exports and text saves report each path, byte count and SHA-256 hash in `written` under `result_root`.
 
 For a queued or running export, check `written` and repeat the export after completion.
@@ -113,12 +125,15 @@ If `newer_pending` appears, call `agent_wait` for the later turn. Use `last_comp
 {fact:agents.last_successful_rule}
 Add `extract_files=true` to select the latest completed turn with matching valid files. The tool has no separate `last_extractable` option.
 
-Each entry in `assignments` gives the turn and text, or `no_success`.
+A batch read can combine different turns. Check each source in `assignments[].turn`.
+Use `all=true` with the batch name. A pinned turn can report `not_in_this_turn` with another turn number.
+`no_success` means the member lacks a successful result. `signatures_only` checks headers without decoding file contents.
 For longer answers, call `agent_result` with the member name, turn and next offset.
 Use `expected_files` with `export_artifacts=true` to require all declared outputs and an exact path match after prefix removal, before `dest`.
 
 Extraction reads the entire answer, even for a short page. For nested Markdown examples, use a longer outer fence with a path label.
 Use standard base64. Wrap encoded lines with CR or LF only.
+The bridge also accepts `=== FILE (base64): path ===`. Empty `data_base64` represents a zero-byte file.
 
 The effective window is often 95% of the request. Check `effective_window_percent` and `context_window_evidence` in verbose worker results.
 
@@ -144,7 +159,7 @@ agent_list()
 - An ordinary acknowledgement collects the result for your session. It gives no exclusive claim. Use `next_offset` with `agent_result` for more pages.
 - A follow-up goes to the same worker, which keeps its history. Follow-ups to distinct direct workers can run together. One follow-up can queue per target during a turn. `interrupt=true` stops the turn and replaces a queued follow-up. Interrupting a managed upload releases its container. Check `agent_wait` for a numbered `follow_up: dropped` result if the worker closes or loses its container.
 - A follow-up inherits the spawn's timeout unless it passes `timeout_s`. {fact:agents.turn_clock} {fact:agents.startup_rule}
-- After `turn_timeout`, use `allow_partial=true` with `save_to` to save a draft.
+- After timeout or cancellation, check `terminal_state` and `next_call`. If a draft exists, use `allow_partial=true` with `save_to`.
 - Set `queue_timeout_s` separately. An expired queue wait returns `queue_timeout`.
 - Use the batch name to close or adopt a batch. `agent_close` archives the remote threads and reports `remote_archive` as `confirmed`, `not_needed`, `failed` or `pending`. Collect outstanding results with `agent_wait`. For pending fork cleanup, check `agent_list`. Follow `retry_advice` after `retry_after_s` seconds. Only `container=stopped` confirms a stop.
 - For fork cleanup, `unknown` means the bridge lacks evidence. `ambiguous` means it cannot identify the fork safely. With `fork_final=true`, review the warning before repeating work. Otherwise repeat `agent_close` after the indicated delay.

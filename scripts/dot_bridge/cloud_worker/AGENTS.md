@@ -37,6 +37,10 @@ for a clean Debian. It is not root on this machine: the box cannot change this m
 files. Files it writes in `/workspace` can show another owner here; fix that from inside with
 `rootbox chown -R 1000:1000 PATH`.
 
+Each call starts fresh. Run the install and tool together.
+Use `rootbox sh -ec 'apt-get update && apt-get install -y jq && jq --version > /workspace/jq-version.txt'`.
+Read `/workspace/jq-version.txt` from the guest. Check `docker system df` before large builds.
+
 ## Tailnet
 
 Setup leaves the rootless Tailscale node at `~/.dtn` logged out.

@@ -559,7 +559,8 @@ def test_header_selects_managed_only_when_enabled_and_never_dot_workspace(tmp_pa
             "/v1/responses", {"model": "gpt-6.3-astra", "input": "x"}, {"x-dot-bridge-environment": "dot_workspace"}
         )
         assert r.status_code == 400 and r.json()["error"]["code"] == "environment_unsupported"
-        row = [x for x in h.log(1) if x.get("status") == 200][0]
+        # Both early refusals may reach the log before the completed worker.
+        [row] = [x for x in h.log(3) if x.get("status") == 200]
         assert row["environment"] == "managed" and "ccarenv" not in h.log_path.read_text(encoding="utf-8")
     finally:
         h.stop()

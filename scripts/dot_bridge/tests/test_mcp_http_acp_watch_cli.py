@@ -539,7 +539,8 @@ def test_install_mcp_atomic_toml_and_launcher_shims(two_profiles_env: dict[str, 
     assert parsed["model"] == "gpt-5.3-codex"
     srv = parsed["mcp_servers"]["dot_bridge"]
     assert srv["command"] == "/opt/dot_bridge"
-    assert srv["env_vars"] == [key for key in ("UV_PYTHON_INSTALL_DIR", "UV_OFFLINE") if os.environ.get(key)]
+    forwarded = [key for key in ("UV_PYTHON_INSTALL_DIR", "UV_OFFLINE") if os.environ.get(key)]
+    assert srv.get("env_vars") == (forwarded or None)
     assert "--codex-home" in srv["args"]
     assert str(two_profiles_env["alpha"].resolve()) in srv["args"]
     assert srv["tool_timeout_sec"] == 300

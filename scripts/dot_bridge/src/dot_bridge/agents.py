@@ -11,6 +11,7 @@ import re
 import secrets
 import threading
 import time
+import uuid
 from collections import Counter, deque
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
@@ -96,6 +97,37 @@ def _reported_calls(settings):
     return sum(counts) if counts and all(isinstance(n, int) for n in counts) else None
 
 
+def _since_queue(row):
+    """Elapsed time to one observation. Staging, execution and transfer can overlap."""
+    return max(0, int((time.monotonic() - row["_queued_at"]) * 1000))
+
+
+def _member_usage(row, members, settings, status):
+    """Pair observations with their own confirmation before discarding worker state."""
+    confirmed = (settings or {}).get("confirmed") or {}
+    samples = row.get("_member_usage") or {}
+    entries = []
+    for member in members:
+        own = confirmed.get(member) or {}
+        requested = helper_settings(row, member)
+        sample = samples.get(member) or {}
+        context = own.get("context") or {}
+        entries.append(
+            {
+                "model": own.get("model") or requested["model"],
+                "effort": own.get("effort") or requested["effort"],
+                "model_source": "confirmed" if own.get("model") else "requested",
+                "effort_source": "confirmed" if own.get("effort") else "requested",
+                "status": _member_status(own, status),
+                "wall_ms": own.get("duration_ms"),
+                "model_calls": sample.get("model_calls", context.get("requests")),
+                "usage_partial": bool(sample.get("usage_partial") or context.get("usage_partial")),
+                "usage": sample,
+            }
+        )
+    return entries
+
+
 def _batch_usage(samples):
     """Combine measured counters, keeping missing usage separate from missing cache coverage."""
     totals = {}
@@ -126,6 +158,8 @@ def _batch_usage(samples):
         if type(cached) is int and type(inputs) is int:
             totals["cached_input_tokens"] = totals.get("cached_input_tokens", 0) + cached
             totals["cache_input_tokens"] = totals.get("cache_input_tokens", 0) + inputs
+    if any(not sample or sample.get("reasoning_tokens") is None or sample.get("usage_unknown") for sample in samples):
+        totals.pop("reasoning_tokens", None)
     if not known:
         totals["usage_unknown"] = True
     elif partial or known < len(samples):
@@ -287,13 +321,23 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "message": TEXT,
                 "interrupt": BOOL,
                 "steer": BOOL,
-                "files": FILES,
+                "files": {k: v for k, v in FILES.items() if k != "description"},
                 "outputs": {k: v for k, v in OUTPUTS.items() if k != "description"},
                 "timeout_s": TIMEOUT_S,
             },
             ("name", "message"),
         ),
-        tool("list", spec_mod.LIST_DESCRIPTION, {"compact": BOOL, "mine": BOOL}),
+        tool(
+            "list",
+            spec_mod.LIST_DESCRIPTION,
+            {
+                "compact": BOOL,
+                "mine": BOOL,
+                "name": {"type": "string"},
+                "generation_id": {"type": "string"},
+                "current": BOOL,
+            },
+        ),
         tool(
             "wait",
             spec_mod.wait_description(),
@@ -332,8 +376,10 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "root_index": root_index,
                 "extract_files": BOOL,
                 "export_artifacts": BOOL,
+                "snapshot": BOOL,
+                "inline_artifacts": BOOL,
                 "strip_prefix": TEXT,
-                "dest": {**TEXT, "description": "Relative folder."},
+                "dest": {**TEXT, "description": "Relative dir."},
                 "overwrite": BOOL,
                 "verbose": VERBOSE,
             },
@@ -437,7 +483,11 @@ def _check_managed_budget(queue, size, *, replacing=None):
             jobs += 1
             total += item["pending_bytes"]
     if jobs > MAX_MANAGED_JOBS or total > MAX_MANAGED_BYTES:
-        raise BridgeError("Managed queue full for this profile. Wait for a completion.", code="busy")
+        raise BridgeError(
+            "Managed queue full for this profile. Call agent_list before retrying.",
+            code="busy",
+            details=dict(retryable=True, retry_safe=True, request_key_reusable=True),
+        )
 
 
 _schedulers = {}
@@ -498,9 +548,19 @@ def error_message(exc: BaseException, code: str) -> str:
     return message
 
 
+RECOVERY_NOTE = (
+    "Turn history lacks usage and may omit settings. "
+    "Only saved confirmations appear here. Check agent_result with verbose=true for details."
+)
+
+
 def _compact_one(c: dict) -> str:
     if not isinstance(c, dict):
         return "?"
+    if c.get("recovered") and not c.get("model") and not c.get("effort"):
+        return "Recovered without model or effort confirmation." + (
+            " Instructions unverified." if c.get("instructions") == "unverified" else ""
+        )
     model = c.get("model") or "?"
     effort = c.get("effort") or "?"
     if c.get("settings_mismatch") or c.get("context_window_mismatch") or c.get("rerouted_to"):
@@ -512,6 +572,8 @@ def _compact_one(c: dict) -> str:
     else:
         mark = "? effort unverified"
     out = f"{model}/{effort} {mark}"
+    if c.get("instructions") in ("unverified", "not_delivered", "unconfirmed"):
+        out += f" instructions={c['instructions']}"
     if c.get("context_window"):
         out += f" window {c['context_window']}"
     context = c.get("context") if isinstance(c.get("context"), dict) else {}
@@ -640,10 +702,19 @@ def _key_conflict(old, fields, expires=None):
     )
     if changed:
         reason += " Changed fields include " + ", ".join(changed) + "."
+    tool = "agent_send" if "message" in fields else "agent_spawn"
+    hint = f"Call {tool} with a new request_key for new work."
     raise BridgeError(
-        reason + " Call agent_spawn or agent_send with a new request_key for new work.",
-        code="request_key_conflict",
-        details={"changed_fields": changed, **({"key_expires_at": _key_expiry(expires)} if expires else {})},
+        reason + " " + hint,
+        code="request_key_retired" if expires else "request_key_conflict",
+        details={
+            "changed_fields": changed,
+            "suggested_action": hint,
+            "request_key_reusable": False,
+            "retryable": False,
+            "retry_safe": False,
+            **({"key_expires_at": _key_expiry(expires)} if expires else {}),
+        },
     )
 
 
@@ -774,6 +845,8 @@ def _normalize_timing(record, timeout_s):
 
 
 def _member_error(info):
+    if info.get("status") == "cancelled":
+        return "cancelled"
     if info.get("error_code"):
         return info["error_code"]
     if info.get("partial") or info.get("text_complete") is False:
@@ -781,6 +854,14 @@ def _member_error(info):
     if info.get("status", "completed") not in ("completed", "needs_input"):
         return "worker_failed"
     return None
+
+
+def _member_status(info, default="completed"):
+    """Use the same member outcome for billing, roster entries and individual reads."""
+    status = info.get("status") or default
+    if status in ("completed", "partial_failure") and _member_error(info):
+        return "failed"
+    return status
 
 
 def _member_error_text(info):
@@ -813,12 +894,22 @@ def _turn_error(t, advice):
     code = t.get("error_code")
     if t.get("status") == "interrupted":
         return advice.get("suggested_action") or t.get("error")
-    if not code or code == "cancelled":
+    if code == "cloud_env_busy" and not t.get("failed_members"):
+        return t.get("error") or spec_mod.error_text(code)
+    if code == "queue_timeout":
+        cause = "The queue wait expired."
+        if advice.get("submission") == "rejected":
+            cause = "The queue wait expired before admission."
+        return cause + " " + advice.get("suggested_action", "Check agent_list.")
+    if code == "cancelled" and advice.get("suggested_action"):
+        if advice.get("terminal_state") == "dropped":
+            return "The follow-up never reached admission. " + advice["suggested_action"]
+        return advice["suggested_action"]
+    if not code:
         return t.get("error")
     if t.get("failed_members") and not t.get("assignment"):
-        if t["status"] == "failed":
-            return f"Every assignment failed ({code}). Check member_actions before taking further action."
-        return t.get("error")
+        cause = f"Every assignment failed ({code})." if t["status"] == "failed" else "Some assignments failed."
+        return cause + " " + advice.get("suggested_action", "Check member_actions before repeating work.")
     if code == "turn_timeout":
         if advice.get("submission") in ("rejected", "unknown"):
             return "Startup timed out before confirmed admission. " + advice.get(
@@ -826,7 +917,8 @@ def _turn_error(t, advice):
             )
         message = t.get("error") or ""
         reason = message if spec_mod.TURN_CLOCK in message else spec_mod.turn_timeout_text()
-        return f"{reason} {spec_mod.STARTUP_RULE}"
+        cause = reason.replace(spec_mod.DRAFT_RECOVERY, "").strip()
+        return f"{cause} {spec_mod.STARTUP_RULE} {advice.get('suggested_action', '')}".strip()
     if advice.get("submission") == "unknown" or code in (
         "stream_lost",
         "asb_rpc_error",
@@ -834,7 +926,7 @@ def _turn_error(t, advice):
         "worker_failed",
         "upstream_unavailable",
     ):
-        cause = {"stream_lost": spec_mod.error_text("stream_lost")}
+        cause = {"stream_lost": "The bridge could not verify the final answer."}
         return (
             cause.get(code, f"The worker failed ({code}).") + " " + advice.get("suggested_action", "Check agent_list.")
         )
@@ -892,6 +984,23 @@ def _batch_failure(row, number, parts, settings):
     )
 
 
+def _batch_status(status, parts, settings):
+    """A successful batch still needs a reply if any selected member asked for one."""
+    if status == "completed" and parts:
+        confirmed = (settings or {}).get("confirmed") or {}
+        if any((confirmed.get(h) or {}).get("status") == "needs_input" for h in parts):
+            return "needs_input"
+    return status
+
+
+def _batch_view(row, number, parts, settings):
+    """Build the text labels and status from the same member failures."""
+    failure = _batch_failure(row, number, parts, settings)
+    labels = {m["name"]: m["error_code"] for m in failure.get("failed_members", ())}
+    status = _batch_status("completed", parts, settings)
+    return {"parts": parts, "text": batch_text(parts, labels), "status": status, **failure}
+
+
 def _later_turns(row, t, member):
     """Later activity is metadata, never evidence that two requests were related."""
     number = t["turn"]
@@ -911,8 +1020,27 @@ def _retry_action(row, member, t, delay):
     call = send_template(member)
     original = t.get("retry_target") or (member if t.get("helpers") == [member] else row["name"])
     reusable = bool(t.get("request_key_reusable") and original == member)
-    if reusable:
+    if reusable or t.get("follow_up") == "dropped":
         call["required"].append("request_key")
+        call["arguments"].update(t.get("retry_arguments", {}))
+        call["required"].extend(t.get("retry_required", ()))
+    if reusable:
+        evidence = next(iter((t.get("submission_evidence") or {}).values()), {})
+        fields = row.get("request_fields", {}).get(evidence.get("request_key"), {})
+        for option in ("queue_timeout_s", "timeout_s"):
+            if option in fields and option in evidence:
+                call["arguments"][option] = evidence[option]
+        if "expected_generation_id" in fields and "expected_generation_id" not in call["required"]:
+            call["arguments"]["expected_generation_id"] = row["id"]
+        defaults = {"files": [], "outputs": None, "root_index": 0, "interrupt": False, "steer": False}
+        for option, default in defaults.items():
+            if (
+                option in fields
+                and fields[option] != _digest(default)
+                and option not in call["arguments"]
+                and option not in call["required"]
+            ):
+                call["required"].append(option)
         if t.get("retry_timeout_s"):
             call["arguments"]["timeout_s"] = t["retry_timeout_s"]
     item = dict(name=member, action="retry", next_call=call, request_key_reusable=reusable)
@@ -921,30 +1049,185 @@ def _retry_action(row, member, t, delay):
     return item
 
 
-def _member_action(row, t, member, info, *, waited=False):
+# Terminal receipts must not inherit the next call chosen at admission.
+_TERMINAL_ACTION = {
+    "dropped": "retry",
+    "queue_expired": "retry",
+    "not_submitted": "retry",
+    spec_mod.CANCELLED_BY_REQUEST: "none",
+    "timeout_draft": "draft",
+    "stream_draft": "draft",
+    "timeout_empty": "none",
+    "superseded": "inspect",
+    "delivered": "none",
+    "undelivered": "wait",
+    "owner_lost": "adopt",
+}
+
+
+def _owner_advice(row):
+    name = row["name"]
+    tool = "agent_" + _TERMINAL_ACTION["owner_lost"]
+    return {
+        "terminal_state": "owner_lost",
+        "next_call": {"tool": tool, "arguments": {"name": name}},
+        "suggested_action": f"The owner exited. Call {tool}(name={name!r}).",
+        "retry_safe": False,
+        "retryable": False,
+    }
+
+
+def _dropped_advice(row, member=None):
+    """Surface an abandoned follow-up even when recovery returned a good earlier answer."""
+    for turn in row.get("turns", ()):
+        if (
+            turn.get("follow_up") == "dropped"
+            and (not row.get("closing") or turn["turn"] in row.get("dropped_turns", ()))
+            and (member is None or member in turn.get("helpers", ()))
+            and turn.get("outcome") != spec_mod.CANCELLED_BY_REQUEST
+            and not _retry_turn(row, turn, row["name"])
+        ):
+            hint = f"Call agent_result for dropped turn {turn['turn']} before retrying."
+            return dict(
+                status="partial_failure",
+                error_code=turn["error_code"],
+                error="A follow-up never reached admission. " + hint,
+                retry_safe=False,
+                retryable=False,
+                request_key_reusable=False,
+                next_call=read_call(row, turn.get("retry_target", row["name"]), turn["turn"]),
+                suggested_action=hint,
+            )
+    return {}
+
+
+def _retry_turn(row, t, member):
+    """Only a verified reservation links two submissions. Later text is never proof."""
+    evidence = t.get("submission_evidence") or {}
+    key = (evidence.get(member) or {}).get("request_key")
+    if not key and member == row["name"] and evidence:
+        key = next(iter(evidence.values())).get("request_key")
+    if not key:
+        return None
+    number = (row.get("send_receipts", {}).get(key) or {}).get("turn")
+    if number and number > t["turn"]:
+        return number
+    return next(
+        (
+            other["turn"]
+            for other in reversed(row.get("turns", ()))
+            if other["turn"] > t["turn"]
+            and any(entry.get("request_key") == key for entry in other.get("submission_evidence", {}).values())
+        ),
+        None,
+    )
+
+
+def _terminal_state(row, t, member, info, waited, code, decision):
+    receipt = info.get("diagnostics") or {}
+    if not code:
+        return None
+    if info.get("outcome") == spec_mod.CANCELLED_BY_REQUEST or t.get("outcome") == spec_mod.CANCELLED_BY_REQUEST:
+        return spec_mod.CANCELLED_BY_REQUEST
+    if t.get("follow_up") == "dropped" and _retry_turn(row, t, member):
+        return "superseded"
+    if t.get("follow_up") == "dropped":
+        return "queue_expired" if code == "queue_timeout" else "dropped"
+    if code == "cancelled" and not (info.get("recovered") or t.get("recovered")):
+        return spec_mod.CANCELLED_BY_REQUEST
+    rejected = code in ("not_submitted", "queue_timeout") or decision == "retry"
+    if rejected and _retry_turn(row, t, member):
+        return "superseded"
+    if code == "not_submitted":
+        return "not_submitted"
+    if decision == "reconcile":
+        return None
+    if (
+        code == "queue_timeout"
+        and receipt.get("submission") == "rejected"
+        and receipt.get("remote_turn_created") is False
+        and receipt.get("remote_archive") in ("confirmed", "not_needed")
+    ):
+        return "queue_expired"
+    if receipt.get("submission") == "rejected":
+        return None
+    if code in ("turn_timeout", "stream_lost"):
+        body = t["parts"].get(member) if t.get("parts") else t.get("text")
+        if body and body.strip():
+            return "timeout_draft" if code == "turn_timeout" else "stream_draft"
+    if decision == "wait" or code in ("turn_timeout", "stream_lost"):
+        if not waited and row.get("id") and not delivery_ledger.confirmed(row, t, member):
+            return "undelivered"
+        return "timeout_empty" if code == "turn_timeout" else "delivered"
+    return None
+
+
+def _member_action(row, t, member, info, *, waited=False, writable=True):
     """Resolve one member against its own evidence, never another member's receipt."""
     receipt = info.get("diagnostics") or {}
     code = _member_error(info)
     item = {"name": member}
     if code:
         item["error_code"] = code
+    if code in ("dots_incomplete", "dots_unconfirmed", "dots_room_changed", "dots_declined"):
+        return dict(
+            item,
+            action="reconcile",
+            suggested_action=spec_mod.error_text(code),
+            next_call={"tool": "agent_list", "arguments": {"name": row["name"], "generation_id": row["id"]}},
+        )
     if later := _later_turns(row, t, member):
         item["later_turns"] = later
-    if info.get("status") == "interrupted":
-        if code == "not_submitted":
-            return dict(item, action="retry", next_call=send_template(member), retry_safe=True)
+    decision = admission_action(receipt)
+    state = _terminal_state(row, t, member, info, waited, code, decision)
+    if state:
+        item.update(terminal_state=state, action=_TERMINAL_ACTION[state], retry_safe=False, retryable=False)
+        if state == "superseded":
+            number = _retry_turn(row, t, member)
+            return dict(
+                item,
+                superseded_by=number,
+                request_key_reusable=False,
+                next_call=read_call(row, member, number),
+                suggested_action=f"Turn {number} superseded this submission. Call agent_result for turn {number}.",
+            )
+        if state == spec_mod.CANCELLED_BY_REQUEST:
+            return dict(item, next_call=None, suggested_action="The caller stopped this turn. Do not resend it.")
+        if state == "timeout_empty":
+            return dict(item, next_call=None, suggested_action="The turn ended. agent_result has no draft to save.")
+        if state == "delivered":
+            return dict(item, next_call=None, suggested_action="The turn ended. Do not resend this work.")
+        if state == "undelivered":
+            call, text = admission_guidance("wait", member)
+            return dict(item, next_call=call, suggested_action=text)
+        if item["action"] == "draft":
+            call = read_call(row, member, t["turn"])
+            if writable:
+                call["arguments"]["allow_partial"] = True
+                call.update(template=True, required=["save_to"])
+                hint = f"Call agent_result for {member!r} with save_to and allow_partial=true to save the draft."
+            else:
+                hint = f"Call agent_result for {member!r} on turn {t['turn']} to read the draft."
+            return dict(item, next_call=call, suggested_action=hint)
+        decision = item["action"]
+    if info.get("status") == "interrupted" and code != "not_submitted":
         return dict(
             item,
             action="reconcile",
             next_call=read_call(row, member, t["turn"], verbose=True),
             suggested_action=f"Progress unknown. Call agent_result for {member!r} on turn {t['turn']}. Do not resend.",
         )
-    decision = admission_action(receipt)
-    if code == "cancelled" or (code and decision == "wait" and waited):
-        return dict(item, action="none", next_call=None)
     if code and (decision == "reconcile" or (decision == "wait" and not later)):
         call, text = admission_guidance(decision, member)
         return dict(item, action=decision, next_call=call, suggested_action=text)
+    if later and state in ("dropped", "queue_expired", "not_submitted"):
+        return dict(
+            item,
+            action="inspect",
+            request_key_reusable=False,
+            next_call=read_call(row, member, later[-1]),
+            suggested_action=f"Later work exists. Call agent_result for turn {later[-1]} before repeating this task.",
+        )
     if later:
         if code:
             return dict(item, action="inspect", next_call=read_call(row, member, t["turn"], verbose=True))
@@ -962,13 +1245,42 @@ def _member_action(row, t, member, info, *, waited=False):
         return dict(item, action="answer", next_call=send_template(member))
     if not code:
         return dict(item, action="collect", next_call=read_call(row, member, t["turn"]))
-    if decision == "retry" and (member in (row.get("workers") or {}) or _can_replace(row, member)):
+    if decision == "retry" and (
+        state == "not_submitted"
+        or t.get("follow_up") == "dropped"
+        or member in (row.get("workers") or {})
+        or _can_replace(row, member)
+    ):
         delay = receipt.get("retry_after_ms") or int((info.get("retry_after_s") or t.get("retry_after_s") or 0) * 1000)
-        return {**item, **_retry_action(row, member, t, delay)}
+        target = member
+        if t.get("follow_up") == "dropped":
+            # Even a member read must repeat the original target of an undispatched broadcast.
+            target = t.get("retry_target") or (t["helpers"][0] if len(t.get("helpers", ())) == 1 else row["name"])
+        retry = _retry_action(row, target, t, delay)
+        if state == "queue_expired" and not retry["request_key_reusable"]:
+            timeout = max(QUEUE_TIMEOUT_S, row.get("queue_timeout_s", 0))
+            if "request_key" not in retry["next_call"]["required"]:
+                retry["next_call"]["required"].append("request_key")
+            retry["next_call"]["arguments"]["queue_timeout_s"] = timeout
+            retry["suggested_action"] = (
+                f"Call agent_send for {target!r} with the original message, "
+                f"queue_timeout_s={timeout} and a fresh request_key."
+            )
+        return {**item, **retry, "retry_safe": True, "retryable": True}
+    if state in ("dropped", "queue_expired"):
+        return dict(
+            item,
+            action="respawn",
+            retry_safe=True,
+            retryable=True,
+            request_key_reusable=False,
+            next_call={"tool": "agent_spawn", "arguments": {}, "template": True, "required": ["name", "prompt"]},
+            suggested_action="Call agent_spawn with a new name, a fresh request_key and the original prompt.",
+        )
     return dict(item, action="inspect", next_call=read_call(row, member, t["turn"], verbose=True))
 
 
-_ACTION_ORDER = ("reconcile", "answer", "retry", "wait", "respawn", "inspect", "collect")
+_ACTION_ORDER = ("reconcile", "draft", "answer", "retry", "wait", "respawn", "inspect", "collect")
 _ACTION_TEXT = {
     "answer": "Supply the answer as message in agent_send(name={name!r}, message=...).",
     "retry": "Repeat the original message with agent_send(name={name!r}, message=...) and a fresh request_key{delay}.",
@@ -994,7 +1306,7 @@ def _action_text(action):
     )
 
 
-def _batch_advice(row, t, data, *, waited=False):
+def _batch_advice(row, t, data, *, waited=False, writable=True):
     confirmed = (t.get("settings") or {}).get("confirmed") or {}
     members = list(t.get("helpers") or row.get("helpers") or t["parts"])
     actions = []
@@ -1004,7 +1316,16 @@ def _batch_advice(row, t, data, *, waited=False):
                 call = {"tool": "agent_wait", "arguments": {"names": [member]}}
                 actions.append({"name": member, "action": "wait", "next_call": call})
             continue
-        actions.append(_member_action(row, t, member, confirmed.get(member) or {}, waited=waited))
+        source = t
+        if number := (t.get("member_turns") or {}).get(member):
+            source = next((r for r in row.get("turns", ()) if r["turn"] == number), dict(t, turn=number))
+        action = _member_action(row, source, member, confirmed.get(member) or {}, waited=waited, writable=writable)
+        if action.get("error_code"):
+            retry = action["action"] in ("retry", "respawn")
+            action.update(retryable=retry, retry_safe=retry)
+            action.setdefault("request_key_reusable", False)
+            action["suggested_action"] = _action_text(action)
+        actions.append(action)
     later = sorted({n for a in actions for n in a.get("later_turns", ())})
     if later:
         data["later_turns"] = later
@@ -1013,28 +1334,39 @@ def _batch_advice(row, t, data, *, waited=False):
     ranked = sorted(
         (a for a in actions if a["action"] in _ACTION_ORDER), key=lambda a: _ACTION_ORDER.index(a["action"])
     )
-    data.update(member_actions=actions, retry_safe=False, retryable=False, next_call=None)
+    data.update(member_actions=actions, retry_safe=False, retryable=False, next_call=None, request_key_reusable=False)
     if not ranked:
         data["suggested_action"] = "No further action is required."
         return data
     lead = ranked[0]
+    replacement = lead.get("superseded_by")
+    if replacement and all(a.get("superseded_by") == replacement for a in actions):
+        return dict(
+            data,
+            terminal_state="superseded",
+            superseded_by=replacement,
+            next_call=read_call(row, row["name"], replacement, all=True),
+            suggested_action=_action_text(lead),
+        )
     # An identical broadcast can reuse its key only if every target rejected it.
     if all(a["action"] == "retry" for a in actions) and t.get("request_key_reusable"):
         delay = max(a.get("retry_after_ms", 0) for a in actions)
         lead = _retry_action(row, t.get("retry_target", row["name"]), t, delay)
         data.update(retry_safe=True, retryable=True, request_key_reusable=True)
-        ranked = [lead]
-    data.update(next_call=lead["next_call"], suggested_action=" ".join(_action_text(a) for a in ranked))
+    data.update(next_call=lead["next_call"], suggested_action=_action_text(lead))
     return data
 
 
 def _failure_fields(t):
-    if not t.get("failed_members") or t.get("assignment"):
+    if t.get("assignment") or not (t.get("failed_members") or t.get("omitted_members")):
         return {}
     return {
         key: t[key]
         for key in ("status", "error", "error_code", "failed_members", "failed_count", "turn", "generation_id")
     } | {"partial": _has_answer_text(t)}
+
+
+PERSIST_TIMEOUT_S = 5.0
 
 
 class AgentTeam:
@@ -1087,6 +1419,7 @@ class AgentTeam:
         except OSError:
             self._local_user = self.session
         self.artifacts = TurnArtifacts(self.session, home)
+        self._capturing = set()
         self.host = "unknown"
         self.version = ""
         self.started = _utc_now_iso()
@@ -1095,6 +1428,7 @@ class AgentTeam:
         self.jobs = {}
         self.gateway_activity = gateway_activity
         self._persisting = set()
+        self._storage_failures = {}
         self._member_stops = {}
         # The transport reads immutable snapshots without blocking its input loop on team.lock.
         self.batch_members = {}
@@ -1103,6 +1437,9 @@ class AgentTeam:
         self._controls = {}
         # Workers each running job drives (a batch spawn runs one per assignment).
         self.job_workers = {}
+        from .worker_plane import ForkQueue
+
+        self._fork_queue = ForkQueue()
         self._queue_samples = {False: deque(maxlen=32), True: deque(maxlen=32)}
         self.pending = {}
         self._transfers = {}
@@ -1281,6 +1618,13 @@ class AgentTeam:
                     if turn.get("assignment") or (turn.get("helpers") or row.get("helpers")) == [row["name"]]:
                         continue
                     failure = _batch_failure(row, turn["turn"], turn["parts"], turn.get("settings"))
+                    if (
+                        not failure
+                        and _batch_status(turn["status"], turn["parts"], turn.get("settings")) == "needs_input"
+                    ):
+                        turn["status"] = "needs_input"
+                        if row["status"] == "completed" and row["turn"] == turn["turn"]:
+                            row.update(status="needs_input", phase="needs_input")
                     if failure and failure["status"] != turn["status"]:
                         turn.update(failure)
                         turn["text"] = batch_text(
@@ -1293,6 +1637,47 @@ class AgentTeam:
                                 error_code=failure["error_code"],
                                 error=failure["error"],
                             )
+                if (row.get("environment") or {}).get("mode") == "managed":
+                    # Older keyed submissions may retain only the hash of the requested path list.
+                    for request, fields in row.get("request_fields", {}).items():
+                        receipt = row.get("send_receipts", {}).get(request, {})
+                        origin = row.get("request_origins", {}).get(request, {})
+                        spawn = origin.get("action") == "spawn" or fields.get("action") == _digest("spawn")
+                        if not receipt and not spawn:
+                            continue
+                        number = str(receipt.get("turn", 1))
+                        if any(
+                            str(t["turn"]) == number
+                            and (t.get("follow_up") == "dropped" or t.get("error_code") == "not_submitted")
+                            for t in row["turns"]
+                        ):
+                            continue
+                        digest = fields.get("outputs")
+                        if not digest or digest == _digest([]):
+                            continue
+                        targets = [receipt["name"]] if receipt.get("batch") else row["helpers"]
+                        plans = row.setdefault("captures", {}).setdefault(number, {})
+                        for member in targets:
+                            plans.setdefault(member, dict(paths=[], manifest_hash=digest))
+                    for turn in row["turns"]:
+                        key = str(turn["turn"])
+                        for h, info in ((turn.get("settings") or {}).get("confirmed") or {}).items():
+                            plan = row.get("captures", {}).get(key, {}).get(h)
+                            # A receipt can outlive the capture index. Generated media has no workspace path.
+                            items = {i["path"]: i for i in info.get("artifacts", []) if not i.get("generated")}
+                            paths = [*items, *info.get("missing_outputs", [])]
+                            if paths and not (plan and plan["paths"]):
+                                plan = row.setdefault("captures", {}).setdefault(key, {}).setdefault(h, {})
+                                # A surviving subset cannot prove the original declaration.
+                                if not plan.get("manifest_hash") or plan["manifest_hash"] == _digest(paths):
+                                    plan["paths"] = paths
+                            if plan:
+                                # Recover lost pins before synchronizing a stale terminal receipt.
+                                for path_name, item in items.items():
+                                    plan.setdefault("items", {}).setdefault(path_name, item)
+                                    plan.setdefault("digests", {}).setdefault(path_name, item["sha256"])
+                                if plan["paths"]:
+                                    self._sync_outputs(info, plan)
                 return row
         except OSError as exc:
             raise BridgeError("Unreadable worker record. Preserve it for recovery.", code="invalid_registry") from exc
@@ -1302,6 +1687,14 @@ class AgentTeam:
 
     def _save(self, row):
         row["heartbeat_at"] = _utc_now_iso()
+        # Delivery receipts are reusable. Keep the original operation identity independently.
+        for key, receipt in row.get("send_receipts", {}).items():
+            row.setdefault("request_origins", {}).setdefault(
+                key,
+                dict(
+                    action="spawn" if receipt.get("retry_spawn") else "send", turn=receipt["turn"], name=receipt["name"]
+                ),
+            )
         _atomic_write_json(self._path(row["name"]), row)
         self._changes.wake()
         if row.get("helpers") and row["helpers"] != [row["name"]]:
@@ -1354,11 +1747,268 @@ class AgentTeam:
         except Timeout:
             return False
 
+    @staticmethod
+    def _sync_outputs(info, plan):
+        items = plan.get("items", {})
+        extra = [item for item in info.get("artifacts", []) if item["path"] not in plan["paths"]]
+        info["artifacts"] = [items[p] for p in plan["paths"] if p in items] + extra
+        info.pop("missing_outputs", None)
+        if missing := [p for p in plan["paths"] if p not in items]:
+            info["missing_outputs"] = missing
+
+    def _capture_view(self, row, number=None, helper=None):
+        """Show transfer progress and verify completed manifests, including older turns on close."""
+        result = {}
+        for key, states in reversed(list(row.get("captures", {}).items())):
+            if number is not None and int(key) != number:
+                continue
+            turn = next((t for t in row["turns"] if t["turn"] == int(key)), None)
+            partial = row.get("partial_batch") or {}
+            if not turn and partial.get("turn") == int(key):
+                turn = partial
+            for member, state in states.items():
+                if helper and helper != member:
+                    continue
+                info = (((turn or {}).get("settings") or {}).get("confirmed") or {}).get(member, {})
+                if turn and turn.get("partial") and not info and not state.get("active"):
+                    continue
+                if turn and not self._declared_turn(turn, member, info):
+                    continue
+                paths = state["paths"]
+                saved = self.artifacts.verified(row["id"], int(key), state)
+                missing = [p for p in paths if p not in saved]
+                active = self._collecting(row, state)
+                never = [p for p in missing if p not in state.get("items", {})]
+                damaged = [p for p in missing if p not in never]
+                facts = dict(
+                    answer_status=info.get("status", (turn or {}).get("status", row["status"])),
+                    answer_error_code=info.get("error_code", (turn or {}).get("error_code")),
+                    files_status="collecting" if active else "complete" if paths and not missing else "incomplete",
+                    never_captured=never,
+                    damaged_outputs=damaged,
+                )
+                gone = (row.get("released") or {}).get("container") in ("stopped", "not_provisioned")
+                gone = gone or state.get("capture_error") in ("worker_lost", "cloud_env_expired")
+                snapshot = dict(
+                    turn=int(key),
+                    assignment=member,
+                    available=bool(paths) and not missing,
+                    files_done=len(saved),
+                    files_total=len(paths) if paths else None,
+                    bytes=sum(i["bytes"] for i in saved.values()),
+                    current_file=state.get("current_file"),
+                    current_bytes=state.get("current_bytes", 0),
+                    transfer_ms=state.get("transfer_ms", 0),
+                    last_remote_observation=state.get("last_remote_observation"),
+                    remote_status=state.get("remote_status"),
+                    last_durable_checkpoint=state.get("last_durable_checkpoint"),
+                    workspace_reachable=False if gone else state.get("workspace_reachable"),
+                )
+                if state.get("capture_error"):
+                    snapshot["capture_error"] = state["capture_error"]
+                if state.get("remote_status") == "running" and key in row.get("recovering", {}):
+                    snapshot["next_poll_at"] = state.get("next_poll_at")
+                if state.get("changed_outputs"):
+                    snapshot["changed_outputs"] = state["changed_outputs"]
+                if active:
+                    snapshot["transfer_ms"] += max(0, int((time.time() - state.get("reported_s", time.time())) * 1000))
+                    if never and snapshot["workspace_reachable"]:
+                        facts["collection_note"] = "The container is running. Collecting files never captured before."
+                    # An explicit recollection has no new inbox delivery. Poll the pinned read.
+                    if turn:
+                        return dict(
+                            **facts,
+                            phase="capture",
+                            capture=snapshot,
+                            status="running",
+                            available=False,
+                            retry_after_s=2,
+                            suggested_action=f"Call agent_result for {member!r} on turn {key} in 2 seconds.",
+                            next_call=read_call(row, member, int(key)),
+                            retryable=False,
+                            retry_safe=False,
+                        )
+                    return {**facts, "phase": "capture", "capture": snapshot, "status": "running", "available": False}
+                if not result and (number is not None or int(key) == row["turn"]):
+                    result.update(facts, capture=snapshot, available=snapshot["available"])
+                if (paths and not missing) or not turn:
+                    continue
+                unverifiable = self.artifacts.unpinned_history(row, int(key), member, state, missing)
+                cause = "The bridge never captured some declared files. " if never else ""
+                if damaged:
+                    cause += "The stored copy is damaged or missing. "
+                    facts["files_status"] = "damaged"
+                if unverifiable or state.get("changed_outputs"):
+                    facts["files_status"] = "unverified_history"
+                    call = None if unverifiable else read_call(row, member, int(key), export_artifacts=True)
+                    snapshot["unverified_history"] = unverifiable or state["changed_outputs"]
+                    action = (
+                        "A later turn used this workspace. The bridge lacks the original hashes. "
+                        "Call agent_result for the later turn to inspect its files."
+                        if unverifiable
+                        else "Workspace bytes changed. Restore the original bytes before retrying the pinned export."
+                    )
+                elif gone:
+                    if not damaged:
+                        facts["files_status"] = "unavailable"
+                    call = None
+                    action = (
+                        "The original workspace is unavailable. "
+                        "Call agent_close with discard_unread=true only to abandon recovery."
+                    )
+                elif self._absent(row):
+                    call = {"tool": "agent_adopt", "arguments": {"name": row["name"]}}
+                    action = "The owner exited. Call agent_adopt to recover the files."
+                elif turn.get("unresolved") and not state.get("files_terminal"):
+                    call = None
+                    action = (
+                        "Remote completion remains unknown. Investigate the workspace. "
+                        "Call agent_close with discard_unread=true only to abandon recovery."
+                    )
+                elif facts["answer_status"] not in ("completed", "needs_input") and not state.get("files_terminal"):
+                    facts["files_status"] = "pending"
+                    call = read_call(row, member, int(key))
+                    action = f"Call agent_result for {member!r} with turn={key} to check the remote turn."
+                elif not paths and self.http and self.result_root is None:
+                    call = None
+                    action = (
+                        "This server has no result root. Restore the manifest in a session with a result root. "
+                        "Call agent_close with discard_unread=true only to abandon recovery."
+                    )
+                elif not paths:
+                    call = read_call(row, member, int(key), export_artifacts=True)
+                    call.update(template=True, required=["expected_files"])
+                    action = (
+                        f"Call agent_result for {member!r} with turn={key} and export_artifacts=true. "
+                        "Set expected_files to the original outputs in order."
+                    )
+                elif self.http and self.result_root is None:
+                    if state.get("stalled_attempts", 0) >= 2 or state.get("changed_outputs"):
+                        call = None
+                        action = (
+                            "Collection stalled. Restore the workspace before calling agent_adopt. "
+                            "Call agent_close with discard_unread=true only to abandon recovery."
+                        )
+                    else:
+                        call = {"tool": "agent_adopt", "arguments": {"name": row["name"]}}
+                        action = "Wait two seconds. Call agent_adopt to retry collection without a model turn."
+                else:
+                    call = read_call(row, member, int(key), export_artifacts=True)
+                    action = (
+                        f"Call agent_result for {member!r} with turn={key} and export_artifacts=true "
+                        "to recollect without a model turn."
+                    )
+                    if facts["answer_status"] not in ("completed", "needs_input"):
+                        call = read_call(row, member, int(key))
+                        action = f"Call agent_result for {member!r} with turn={key} to collect the files."
+                return dict(
+                    **facts,
+                    status="failed"
+                    if not saved and state.get("capture_error") and not state.get("items")
+                    else "outputs_incomplete",
+                    phase="outputs_incomplete",
+                    outputs_incomplete=True,
+                    available=False,
+                    capture=snapshot,
+                    missing_outputs=missing if paths else None,
+                    partial=True,
+                    error_code="result_file_refused",
+                    error=(
+                        cause or "The bridge could not verify all required outputs. "
+                        if paths
+                        else "The old worker record lacks the output names. "
+                    )
+                    + action,
+                    suggested_action=action,
+                    next_call=call,
+                    retryable=call is not None and not state.get("changed_outputs"),
+                    retry_safe=call is not None and not state.get("changed_outputs"),
+                    **(
+                        {"retry_after_s": 2} if call and call["tool"] == "agent_adopt" and not self._absent(row) else {}
+                    ),
+                )
+        # Generated images have no workspace path to recollect. Check their blobs separately.
+        if (row.get("environment") or {}).get("mode") == "managed":
+            for turn in reversed(row["turns"]):
+                if number is not None and turn["turn"] != number:
+                    continue
+                for member, info in ((turn.get("settings") or {}).get("confirmed") or {}).items():
+                    if helper and helper != member:
+                        continue
+                    images = [i for i in info.get("artifacts", []) if i.get("generated")]
+                    missing = [i["path"] for i in images if not self.artifacts.available(row["id"], turn["turn"], i)]
+                    if missing:
+                        return self._unavailable_artifacts(missing, len(images) - len(missing))
+        return result
+
+    @staticmethod
+    def _unavailable_artifacts(missing, done, *, peer=False):
+        action = (
+            "Call agent_result with export_artifacts=true in the original session."
+            if peer
+            else "Restore the original bytes from an independent copy before using these files."
+        )
+        cause = "The artifacts belong to another session. " if peer else "Stored artifacts are missing or corrupt. "
+        return dict(
+            status="outputs_incomplete",
+            phase="outputs_incomplete",
+            outputs_incomplete=True,
+            partial=True,
+            available=False,
+            missing_outputs=missing,
+            capture=dict(available=False, files_total=done + len(missing), files_done=done),
+            error_code="result_file_refused",
+            error=cause + action,
+            next_call=None,
+            suggested_action=action,
+            retryable=False,
+            retry_safe=False,
+        )
+
     def _view(self, row, *, queue=None):
         absent = self._absent(row)
         assignment_view = self._assignment_view(row)
+        live = self._live_view(row, self._queue_view(row, queue))
+        terminal = row["turns"][-1] if row.get("turns") else None
+        if row["status"] in ("completed", "needs_input", "failed", "cancelled", "partial_failure") and row.get(
+            "helpers"
+        ) != [row["name"]]:
+            sources = self._selected_turns(row, None, {})
+            if len({source["turn"] for source in sources.values()}) > 1:
+                terminal = self._compose_batch(row, sources)
+                live.update(_failure_fields(terminal))
+                live["status"] = terminal["status"]
+                live["confirmed"] = compact_settings(terminal["settings"])
+                live["member_turns"] = terminal["member_turns"]
+        if (
+            not absent
+            and terminal
+            and live.get("status", row["status"]) in ("failed", "cancelled", "interrupted", "partial_failure")
+            and terminal["turn"] == row["turn"]
+            and terminal.get("error_code")
+        ):
+            writable = bool(self.client_roots if self.client_roots is not None else self.result_root)
+            advice = self._turn_advice(row, terminal, compact=True, writable=writable)
+            live["error"] = _turn_error(terminal, advice)
+            for field in (
+                "terminal_state",
+                "superseded_by",
+                "next_call",
+                "retry_safe",
+                "retryable",
+                "request_key_reusable",
+                "suggested_action",
+            ):
+                if field in advice:
+                    live[field] = advice[field]
+        if not absent and live.get("status", row["status"]) == "completed":
+            live.update(_dropped_advice(row))
+        warning = row.get("release_warning") or {}
+        if "release_after_s" in warning:
+            remaining = max(0, math.ceil(warning["release_after_s"] - time.time()))
+            live["release_warning"] = dict(warning, release_after_s=remaining)
         undelivered = bool(self._undelivered_turns(row))
-        if any(name == row["name"] for name, _ in self._persisting):
+        if any(name == row["name"] for name, _ in self._persisting.copy()):
             row = {**row, "phase": "retrying terminal persistence", "retry_after_s": 1}
         return {
             **{
@@ -1404,6 +2054,7 @@ class AgentTeam:
                 {
                     "staging": {
                         "phase": row["staging"]["phase"],
+                        **{k: row["staging"][k] for k in ("files_done", "files_total", "bytes") if k in row["staging"]},
                         "elapsed_s": max(0, int(time.time() - row["staging"]["started_s"])),
                         "timeout_s": row["staging"]["timeout_s"],
                     }
@@ -1420,9 +2071,11 @@ class AgentTeam:
             ),
             **assignment_view,
             **(_window_view(row) if queue is None or row["helpers"] != [row["name"]] else {}),
-            **self._live_view(row, self._queue_view(row, queue)),
+            **live,
             **(
-                {"exec_ready": bool(row.get("exec_ready") and not row.get("released") and not absent)}
+                {"exec_ready": False, "inputs_ready": False}
+                if "inputs_ready" in row and (row.get("recovering") or absent)
+                else {"exec_ready": bool(row.get("exec_ready") and not row.get("released"))}
                 if "inputs_ready" in row
                 else {}
             ),
@@ -1435,7 +2088,7 @@ class AgentTeam:
                     **(
                         {
                             "recovery": f"The owner exited. Call agent_adopt(name={row['name']!r}).",
-                            "next_call": {"tool": "agent_adopt", "arguments": {"name": row["name"]}},
+                            **_owner_advice(row),
                         }
                         if absent and row["status"] != "cleanup_pending"
                         else {"recovery": f"Cleanup remains pending. Call agent_close(name={row['name']!r})."}
@@ -1446,7 +2099,9 @@ class AgentTeam:
                 if row["owner"] != self.session
                 else {}
             ),
-            "status": "orphaned" if row["status"] != "cleanup_pending" and absent else row["status"],
+            "status": "orphaned"
+            if row["status"] != "cleanup_pending" and absent
+            else live.get("status", row["status"]),
             **({"dropped_turns": row["dropped_turns"]} if row.get("dropped_turns") else {}),
             # The owner settles cleanup (an uncertain fork included) by repeating close.
             **(
@@ -1458,6 +2113,7 @@ class AgentTeam:
             **(fork_doubts(self.root.parent / "workers", row) if row.get("backend") == "dots" else {}),
             "unread": undelivered,  # Legacy clients
             "undelivered": undelivered,
+            **self._capture_view(row),
         }
 
     def _live_view(self, row, queued):
@@ -1706,15 +2362,55 @@ class AgentTeam:
         )
 
     def _queue_estimate(self, state, *, managed):
-        """One managed slot or serialized forks. Use observed service times, never a made-up cold ETA."""
+        """One managed slot or parallel fork slots. Use observed service times, never a made-up cold ETA."""
         samples = self._queue_samples[managed]
         position = state["queue_position"]
         state["queue_ahead"] = position - 1
         if samples:
-            estimate = math.ceil(position * median(samples) / 1000)
+            slots = 1 if managed else self._fork_limit()
+            estimate = math.ceil(math.ceil(position / slots) * median(samples) / 1000)
             state["queue_estimate_s"] = max(1, estimate, state.get("retry_after_s") or 0)
         else:
             state["queue_estimate_s"] = None
+
+    def _fork_limit(self):
+        from .worker_plane import fork_concurrency
+
+        limit = getattr(self._pool, "fork_concurrency", None)
+        return limit if type(limit) is int else fork_concurrency()
+
+    def _fork_view(self, row, states):
+        """Rank observed waiters from the same owner. File locks do not promise FIFO."""
+        if not any(s.get("stage") == "queue" for s in states.values()):
+            return
+        rows = [row]
+        if row.get("owner"):
+            rows.extend(
+                other
+                for other in self._rows()
+                if other["owner"] == row["owner"] and other["name"] != row["name"] and other["status"] in ACTIVE
+            )
+        waiting = sorted(
+            (item.get("turn_started_s", state.get("queued_at", 0)), item["name"], item["helpers"].index(name), name)
+            for item in rows
+            for name, state in (item.get("assignment_status") or item.get("helper_progress") or {}).items()
+            if state.get("stage") == "queue"
+        )
+        for position, (_, batch, _, name) in enumerate(waiting, 1):
+            if batch != row["name"] or name not in states:
+                continue
+            state = states[name]
+            since = state.pop("queued_at", row.get("turn_started_s", time.time()))
+            state.update(
+                status="queued",
+                phase="queued",
+                queue_position=position,
+                queue_scope="session_observed",
+                queue_reason="fork",
+                queue_timeout_s=row.get("turn_queue_timeout_s", QUEUE_TIMEOUT_S),
+                queued_s=max(0, int(time.time() - since)),
+            )
+            self._queue_estimate(state, managed=False)
 
     @staticmethod
     def _worker_state(row, target):
@@ -1723,7 +2419,7 @@ class AgentTeam:
         if progress := row.get("helper_progress", {}).get(target):
             return progress
         if row.get("backend") == "dots" and row.get("route") != ROUTE_COORDINATOR:
-            return {"stage": "queue", "phase": "queued"}
+            return {"stage": "acquire", "phase": "acquiring"}
         return {}
 
     def _queue_view(self, row, queue=None):
@@ -1744,28 +2440,24 @@ class AgentTeam:
                         **self._worker_state(row, target),
                     }
             for target, info in (partial.get("settings") or {}).get("confirmed", {}).items():
-                states.setdefault(target, {"status": info.get("status", "completed"), "turn": partial["turn"]})
-            position = 0
-            for state in states.values():
-                if state.get("stage") == "queue":
-                    position += 1
-                    state.update(
-                        status="queued",
-                        queue_position=position,
-                        queued_s=max(
-                            0, int(time.time() - state.get("queued_at", row.get("turn_started_s", time.time())))
-                        ),
-                    )
-                    state.update(queue_reason="fork", queue_timeout_s=row.get("turn_queue_timeout_s", QUEUE_TIMEOUT_S))
-                    self._queue_estimate(state, managed=False)
-                state.pop("queued_at", None)
+                states.setdefault(target, {"status": _member_status(info), "turn": partial["turn"]})
+            self._fork_view(row, states)
             return self._batch_progress(row, {n: {**state, **_routing(row)} for n, state in states.items()})
         states = {k: dict(row["assignment_status"][k]) for k in row["helpers"] if k in row["assignment_status"]}
-        for state in states.values():
-            if state.get("stage") == "queue":
-                state["status"] = "queued"
-            state.setdefault("route", row.get("route") if state["status"] != "queued" else None)
-            state.setdefault("fallback", state["route"] == ROUTE_COORDINATOR)
+        for name, state in states.items():
+            if state["status"] in ACTIVE:
+                state.setdefault("route", row.get("route") if state["status"] != "queued" else None)
+                state.setdefault("fallback", None)
+                continue
+            for turn in reversed(row.get("turns", ())):
+                info = ((turn.get("settings") or {}).get("confirmed") or {}).get(name)
+                if info:
+                    state.update(_routing(turn, info), turn=turn["turn"])
+                    break
+            else:
+                state.setdefault("route", None)
+                state.setdefault("fallback", None)
+        self._fork_view(row, states)
         if row["status"] in ACTIVE:
             position = sum(
                 state["status"] == "queued"
@@ -1774,12 +2466,12 @@ class AgentTeam:
                 for state in other["assignment_status"].values()
             )
             for state in states.values():
-                if state["status"] == "queued":
+                if state["status"] == "queued" and state.get("stage") != "queue":
                     position += 1
                     state["queue_position"] = position
                     since = row.get("queue_started_s", row.get("turn_started_s", time.time()))
                     state["queued_s"] = max(0, int(time.time() - state.pop("queued_at", since)))
-                    state.setdefault("queue_reason", "fork" if state.get("stage") == "queue" else "managed_fifo")
+                    state.setdefault("queue_reason", "managed_fifo")
                     state["queue_timeout_s"] = row.get("turn_queue_timeout_s", QUEUE_TIMEOUT_S)
                     self._queue_estimate(state, managed=True)
         return self._batch_progress(row, states)
@@ -1787,10 +2479,14 @@ class AgentTeam:
     @staticmethod
     def _batch_progress(row, states):
         out = {"assignment_status": states}
+        if row["status"] == "queued" and (row.get("environment") or {}).get("mode") == "managed":
+            out["capacity_hint"] = spec_mod.DRAFT_HINT
         if len(states) == 1 or row["status"] == "queued":
             first = next((state for state in states.values() if "queue_position" in state), None)
             if first:
                 out.update({k: v for k, v in first.items() if k.startswith("queue_") or k == "queued_s"})
+                if len(states) == 1 and row["status"] in ("running", "queued"):
+                    out.update(status="queued", phase="queued")
         if len(states) > 1 and row["status"] in ("queued", "running"):
             stages = {name: state.get("stage", state["status"]) for name, state in states.items()}
             out["phase"] = batch_phase(stages, stages)
@@ -1823,6 +2519,8 @@ class AgentTeam:
                 worker=row["name"],
                 stopped="stopped" in states,
                 provisioned="stopped" in states,
+                slot_id=row.get("slot_id"),
+                generation=row.get("id") if row.get("slot_id") else None,
             )
         except (OSError, Timeout):
             return False
@@ -1835,19 +2533,37 @@ class AgentTeam:
     def _persist(self, job, transaction):
         """Retry registry I/O outside the lock. Never repeat remote work or accounting."""
         delay = 0.05
-        while True:
-            with self.lock.acquire(timeout=-1):
+        deadline = time.monotonic() + PERSIST_TIMEOUT_S
+        try:
+            while True:
                 try:
-                    result = transaction()
-                except (OSError, BridgeError) as exc:
-                    if isinstance(exc, BridgeError) and not isinstance(exc.__cause__, OSError):
+                    with self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
+                        result = transaction()
+                        self._storage_failures.pop(job, None)
+                        return result
+                except (OSError, Timeout, BridgeError) as exc:
+                    if (
+                        isinstance(exc, BridgeError)
+                        and exc.code != "registry_unavailable"
+                        and not isinstance(exc.__cause__, OSError)
+                    ):
                         raise
                     self._persisting.add(job)
-                else:
-                    self._persisting.discard(job)
-                    return result
-            time.sleep(delay)
-            delay = min(1, delay * 2)
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        error = BridgeError(
+                            "The bridge could not save worker progress. Restore registry access. "
+                            "End this session and call agent_adopt from a new session. Do not resend.",
+                            code="registry_unavailable",
+                            details=dict(retry_safe=False, retryable=False, next_call=None),
+                        )
+                        self._storage_failures[job] = error
+                        self._changes.wake()
+                        raise error from exc
+                    time.sleep(min(delay, left))
+                    delay = min(1, delay * 2)
+        finally:
+            self._persisting.discard(job)
 
     def _finish_managed_attempt(self, pool, row, helper, retry, stop, files):
         """Bind the release to the published generation. Only retry the local receipt."""
@@ -1909,8 +2625,7 @@ class AgentTeam:
             transfer = self._transfers.get(generation)
             if transfer:
                 transfer.join()
-            with self.lock.acquire(timeout=-1):
-                self._transfers.pop(generation, None)
+            self._transfers.pop(generation, None)
             current = self._persist(job, pending)
             if not current:
                 return
@@ -1931,17 +2646,26 @@ class AgentTeam:
                 self._save(current)
 
             self._persist(job, settle)
+        except BridgeError as exc:
+            if exc.code != "registry_unavailable":
+                raise
         finally:
-            with self.lock.acquire(timeout=-1):
-                self._retirements.pop(generation, None)
-                if self.gateway_activity:
-                    self.gateway_activity.background(-1)
+            self._retirements.pop(generation, None)
+            if self.gateway_activity:
+                self.gateway_activity.background(-1)
 
     def _watch_idle(self, pool, name, job_id, turn):
+        try:
+            self._watch_slot(pool, name, job_id, turn)
+        except (Timeout, OSError):
+            # Preserve custody on storage failure. An explicit close can recheck the binding.
+            return
+
+    def _watch_slot(self, pool, name, job_id, turn):
         """Preserve a single worker's conversation until a different job actually needs its slot."""
         path = self._path(name)
         while not self._shutdown.wait(0.5):
-            with self.lock.acquire(timeout=-1):
+            with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
                 if not path.exists() or self.closed:
                     return
                 current = self._load(path)
@@ -1970,13 +2694,15 @@ class AgentTeam:
                     continue
                 if time.time() < warning["release_after_s"]:
                     continue
+                if self._capture_view(current).get("status"):
+                    continue
                 current["yielding"] = True
                 self._save(current)
             try:
                 released = self._release_managed(pool, current)
             except Exception as exc:
                 released = {"remote_archive": "failed", **getattr(exc, "details", {})}
-            with self.lock.acquire(timeout=-1):
+            with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
                 current = self._load(path)
                 if (current["id"], current["owner"], current["turn"]) != (job_id, self.session, turn):
                     return
@@ -2035,7 +2761,14 @@ class AgentTeam:
                 if current["owner"] != self.session or current["id"] != row["id"]:
                     raise BridgeError("Ownership changed before admission.", code="not_owner")
                 _queue_left(row)
-                slot.acquire(client=row.get("owner_host") or self.host, session=self.session, worker=name, timeout=0)
+                reservation = slot.acquire(
+                    client=row.get("owner_host") or self.host,
+                    session=self.session,
+                    worker=name,
+                    timeout=0,
+                    generation=row["id"],
+                )
+                current["slot_id"] = row["slot_id"] = reservation["slot_id"]
                 current["slot_owner"] = row["slot_owner"] = self.session
                 current.pop("released", None)
                 current.pop("released_s", None)
@@ -2047,10 +2780,10 @@ class AgentTeam:
         except Timeout:
             return 0.05
         except CloudEnvBusyError as exc:
-            with self.lock.acquire(timeout=-1):
+            with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
                 current = self._load(self._path(name))
                 if current["status"] != "stopping":
-                    retry = min(exc.retry_after or 1, math.ceil(_queue_left(row)))
+                    retry = min(2, exc.retry_after or 1, math.ceil(_queue_left(row)))
                     current.update(status="queued", phase="queued", retry_after_s=retry, exec_ready=False)
                     current["assignment_status"][row["helpers"][0]] = {
                         "status": "queued",
@@ -2098,6 +2831,8 @@ class AgentTeam:
                             current.update(status=status, phase=extra.get("phase", status))
                         elif batch:
                             # A later assignment may spend minutes in cooldown or be cancelled.
+                            if helper in confirmed:
+                                confirmed[helper]["member_ready_ms"] = _since_queue(row)
                             current["partial_batch"] = {
                                 "turn": row["turn"],
                                 "parts": parts,
@@ -2127,6 +2862,7 @@ class AgentTeam:
                     # The snapshot selects a new fork. An existing session uses its
                     # bound environment and pool.acquire verifies its generation.
                     resume = row["turn"] > 1 and helper in (one.get("workers") or {})
+                    config = {}
                     if not resume and hasattr(pool, "prepare_managed"):
                         config = prepare(
                             pool,
@@ -2143,12 +2879,20 @@ class AgentTeam:
                         raise CancelledError
                     preparing = False
                     started = time.time()
-                    text, info, counts, workers, answers = self._run_dots(
-                        bundle, one, prompts[helper], None, stop, progress, files
-                    )
+                    try:
+                        text, info, counts, workers, answers = self._run_dots(
+                            bundle, one, prompts[helper], None, stop, progress, files
+                        )
+                    except Exception as exc:
+                        if getattr(files, "outputs", ()):
+                            keep = self._capture_after_failure(one, helper, exc, batch)
+                        raise
                     one["_observed_usage"] = counts
                     if info["route"] != ROUTE_COORDINATOR and not resume:
                         setup = self._post_provision(bundle, one)
+                        if config.get("cleanup"):
+                            setup = {**(setup or {}), "snapshot_cleanup": config["cleanup"]}
+                            settings["note"] = config["cleanup"]["recovery"]
                         if setup is not None:
                             setups[helper] = setup
                         if info["confirmed"][helper].get("environment_activity"):
@@ -2175,9 +2919,17 @@ class AgentTeam:
                         **(info.get("confirmed") or {}).get(helper, {"status": "completed"}),
                     }
                     parts[helper] = (answers or {}).get(helper, text)
+                    if confirmed[helper].get("missing_outputs"):
+                        # A managed batch shares one slot. Releasing it would destroy the only copy.
+                        keep = True
+                        for remaining in helpers[helpers.index(helper) + 1 :]:
+                            parts[remaining] = ""
+                            failed[remaining] = "not_submitted"
+                            confirmed[remaining] = dict(status="failed", error_code="not_submitted")
+                        break
                     if _expects_question(row, helper, confirmed[helper]):
                         confirmed[helper]["status"] = "needs_input"
-                    update(confirmed[helper].get("status", "completed"), **_routing({"settings": info}))
+                    update(_member_status(confirmed[helper]), **_routing({"settings": info}))
                     break
                 except CancelledError:
                     # A soft boundary stops only the turn. Keep a provisioned
@@ -2202,10 +2954,16 @@ class AgentTeam:
                     parts[helper] = getattr(exc, "partial", "")
                     evidence = (getattr(exc, "settings", None) or {}).get("confirmed", {}).get(helper, {})
                     confirmed[helper] = {**evidence, "status": "failed", "error_code": exc.code}
-                    update("failed", error_code=exc.code)
+                    update("failed", error_code=exc.code, **_routing(one, evidence))
+                    if keep:
+                        for remaining in helpers[helpers.index(helper) + 1 :]:
+                            parts[remaining] = ""
+                            failed[remaining] = "not_submitted"
+                            confirmed[remaining] = dict(status="failed", error_code="not_submitted")
                     break
                 finally:
                     observations[helper] = one.pop("_observed_usage", None)
+                    row["_member_usage"] = observations
                     usage = _batch_usage(observations.values()) if batch else observations[helper]
                     row["_observed_usage"] = usage
                     if not keep:
@@ -2220,6 +2978,8 @@ class AgentTeam:
                     remaining = _queue_left(one)
                     update("queued", retry_after_s=min(retry, math.ceil(remaining)), queue_reason="capacity")
                     stop.wait(min(retry, remaining))
+            if batch and keep:
+                break
         if not settings.get("route"):
             settings["route"] = "dot_worker"
         return (
@@ -2241,6 +3001,8 @@ class AgentTeam:
         detail = {}
         if held:
             detail = {"state": held["state"], "reason": "profile_slot"}
+            if held["state"] == "stopping":
+                detail["recovery"] = "dot_bridge env gc"
             retry = lock._busy(held).retry_after
         elif wait > 0:
             return {"free": False, "state": "cooldown", "retry_after_s": int(wait) + 1}
@@ -2443,6 +3205,7 @@ class AgentTeam:
         for t in workers:
             t.join()
         samples = [outcomes[h].get("usage") for h in helpers]
+        row["_member_usage"] = dict(zip(helpers, samples, strict=True))
         usage = _batch_usage(samples) if len(helpers) > 1 else samples[0] or {}
         row["_observed_usage"] = usage
         if stop.is_set():
@@ -2500,7 +3263,7 @@ class AgentTeam:
                 info = {**info, "status": "needs_input"}
             current.get("settings_warnings", {}).pop(helper, None)
             partial["parts"][helper] = text
-            partial["settings"]["confirmed"][helper] = info
+            partial["settings"]["confirmed"][helper] = dict(info, member_ready_ms=_since_queue(row))
             partial["settings"]["requested"][helper] = helper_settings(row, helper)
             current["route"] = route
             if ref:
@@ -2572,8 +3335,20 @@ class AgentTeam:
             # A replay reads the original submission even if its container has since closed.
             # The caller still checks the owner and request fingerprint.
             return
+        if any(turn.get("unresolved") for turn in row["turns"]):
+            raise BridgeError(
+                "Remote completion remains unknown. Inspect the original work with agent_result and verbose=true.",
+                code="interrupted",
+                details=dict(retryable=False, retry_safe=False),
+            )
         if row.get("released") and row["status"] not in ACTIVE:
             raise BridgeError("The managed container was released. Spawn a new worker.", code="worker_lost")
+        if row.get("captures") and row["status"] not in ACTIVE:
+            capture = self._capture_view(row)
+            if capture.get("outputs_incomplete"):
+                raise BridgeError(capture["error"], code="result_file_refused", details=capture)
+            if capture.get("phase") == "capture":
+                raise BridgeError("A transfer is running. " + capture["suggested_action"], code="busy", details=capture)
         if row.get("closing"):
             raise BridgeError(spec_mod.error_text("worker_closing"), code="worker_closing")
 
@@ -2581,6 +3356,9 @@ class AgentTeam:
         if row.get("request_hashes", {}).get(key) != fingerprint:
             _key_conflict(row.get("request_fields", {}).get(key), fields)
         replay = self._replay(row, key)
+        if row.get("owner") and self._absent(row):
+            replay.update(_owner_advice(row), status="orphaned", phase="orphaned", request_key_reusable=False)
+            replay["error"] = replay["suggested_action"]
         return {
             **replay,
             **_window_view(row, replay["name"] if replay.get("batch") else None),
@@ -2591,6 +3369,8 @@ class AgentTeam:
     def _replay(self, row, key):
         """Describe the original turn after the key has been verified."""
         receipt = row.get("send_receipts", {}).get(key)
+        if not receipt and (origin := row.get("request_origins", {}).get(key)) and origin["action"] == "send":
+            receipt = dict(origin, batch=origin["name"] != row["name"])
         routing = _routing(row)
         if receipt and receipt.get("route"):
             routing = {"route": receipt["route"], "fallback": receipt.get("fallback", _routing(receipt)["fallback"])}
@@ -2607,7 +3387,8 @@ class AgentTeam:
             summary = compact_settings(completed.get("settings"))
             status = completed["status"]
             evidence = _routing(completed)
-            advice = self._turn_advice(row, completed, compact=True)
+            writable = bool(self.client_roots if self.client_roots is not None else self.result_root)
+            advice = self._turn_advice(row, completed, compact=True, writable=writable)
             return {
                 **receipt,
                 "status": status,
@@ -2618,6 +3399,7 @@ class AgentTeam:
                 **({"confirmed": summary} if summary else {}),
                 **{k: completed[k] for k in ("error_code", "retry_after_s", "follow_up") if completed.get(k)},
                 **({"error": _turn_error(completed, advice)} if completed.get("error_code") else {}),
+                **self._capture_view(row, number, completed.get("assignment")),
             }
         queued = any(item[3] == number for item in self.pending.get(row["name"], {}).values())
         status = "queued" if queued else "running" if str(number) in row.get("inflight", {}) else "cancelled"
@@ -2660,8 +3442,30 @@ class AgentTeam:
         for number in numbers:
             info = row.get("pending_queue", {}).pop(str(number), None)
             helpers = row["pending_turns"].pop(str(number))
+            retry = {}
+            if not requested and not row.get("closing"):
+                row["dropped_turns"] = sorted(set(row.get("dropped_turns", [])) | {number})
+                retry.update(
+                    retry_target=helpers[0] if len(helpers) == 1 else row["name"],
+                    retry_arguments=(info or {}).get("arguments", {}),
+                    retry_required=(info or {}).get("required", []),
+                )
+                # Only a local, undispatched reservation can be released. Keep its
+                # fingerprint so a changed message still conflicts with the key.
+                for key, receipt in row.get("send_receipts", {}).items():
+                    if receipt["turn"] != number or receipt.get("delivery") or key not in row["requests"]:
+                        continue
+                    row["requests"].remove(key)
+                    del row["send_receipts"][key]
+                    retry.update(
+                        request_key_reusable=True,
+                        retry_target=receipt["name"],
+                        submission_evidence={h: {"request_key": key, "state": "prepared"} for h in helpers},
+                    )
+                    break
             row["turns"].append(
                 {
+                    **retry,
                     "turn": number,
                     "helpers": helpers,
                     "status": "failed" if expired else "cancelled",
@@ -2699,6 +3503,9 @@ class AgentTeam:
             self._drop_pending(current, "The managed container was released. Spawn a new worker.")
             return running
         pending = self.pending.get(name, {})
+        if pending and self._capture_view(current).get("outputs_incomplete"):
+            self._drop_pending(current, "Required outputs remain in the workspace. Call agent_result to collect them.")
+            return running
         for target in list(pending):
             if running and (
                 target is None
@@ -2833,14 +3640,23 @@ class AgentTeam:
             row.setdefault("send_receipts", {})[request_key] = {**identity, "turn": row["turn"]}
         # This reservation reaches disk before dispatch, even for a queued send.
         number_key = str(row["turn"])
+        submission = secrets.token_hex(16)
         if not recover:
+            if outputs := getattr(files, "outputs", ()):
+                row.setdefault("captures", {})[number_key] = {h: {"paths": list(outputs)} for h in targets}
             reserved = request_key or next(
                 (k for k, r in row.get("send_receipts", {}).items() if r["turn"] == row["turn"]), None
             )
             if row["turn"] == 1 and row["requests"]:
                 reserved = row["requests"][0]
             row.setdefault("submissions", {})[number_key] = {
-                h: {"state": "prepared", "request_key": reserved, "timeout_s": timeout_s or row["timeout"]}
+                h: {
+                    "state": "prepared",
+                    "submission_id": submission,
+                    "request_key": reserved,
+                    "timeout_s": timeout_s or row["timeout"],
+                    **({"queue_timeout_s": queue_timeout_s} if queue_timeout_s is not None else {}),
+                }
                 for h in targets
             }
         # A queued assignment may start after a later, independent turn.
@@ -2849,12 +3665,15 @@ class AgentTeam:
         row["_fork_queue_budget"] = max(0, row["_queue_deadline"] - time.monotonic())
         self._controls[job] = row["_controls"] = {h: Steering() for h in targets}
         row["_artifacts"] = self.artifacts
+        row["_capture"] = self._capture_outputs
         row["recaps"] = recaps
         row["prompt"] = kept_prompt[:PROMPT_KEEP_CHARS]
         if assignments:
             row["assignment_prompts"] = {a["name"]: a["prompt"][:PROMPT_KEEP_CHARS] for a in assignments}
 
         def checkpoint(helper, state, thread_id, turn_id):
+            message_id = str(uuid.uuid4()) if state == "dispatching" else None
+
             def publish():
                 current = self._load(self._path(name))
                 if current["id"] != row["id"] or current["owner"] != self.session:
@@ -2862,9 +3681,16 @@ class AgentTeam:
                 evidence = current.get("submissions", {}).get(number_key, {}).get(helper)
                 if evidence is not None:
                     evidence.update(state=state, thread_id=thread_id, turn_id=turn_id)
+                    if message_id:
+                        evidence.update(client_message_id=message_id, deadline_s=time.time() + evidence["timeout_s"])
+                    if turn_id and not evidence.get("admitted_at"):
+                        evidence.update(admitted_at=_utc_now_iso(), deadline_s=time.time() + evidence["timeout_s"])
+                    if plan := current.get("captures", {}).get(number_key, {}).get(helper):
+                        plan.update(last_remote_observation=_utc_now_iso(), remote_status=state)
                     self._save(current)
 
             self._persist(job, publish)
+            return message_id
 
         row["_checkpoint"] = checkpoint
 
@@ -2894,9 +3720,52 @@ class AgentTeam:
             staging=None,
             helper_phase=None,
             settings_warning=None,
+            confirmed_update=None,
         ):
             with self.lock:
                 current = self._load(self._path(name))
+                if confirmed_update:
+                    helper, event, signal = confirmed_update
+                    evidence = current.get("submissions", {}).get(number_key, {}).get(helper)
+                    if evidence and evidence.get("turn_id"):
+                        confirmed = evidence.setdefault("confirmed", {})
+                        if event == "modelContextWindow" and type(signal.get("model_context_window")) is int:
+                            confirmed["context_window"] = signal["model_context_window"]
+                        if event == "usage":
+                            meter = signal.get("turn_usage") or signal
+                            confirmed["observed_usage"] = dict(meter, usage_partial=True)
+                        if event == "model_finished":
+                            context = signal.get("context") or {}
+                            if context.get("cumulative"):
+                                confirmed["usage"] = dict(
+                                    context["cumulative"],
+                                    model_calls=context.get("requests"),
+                                    usage_partial=context.get("usage_partial", True),
+                                )
+                                confirmed["meter_complete"] = True
+                            for field in (
+                                "model",
+                                "effort",
+                                "effort_evidence",
+                                "context_window",
+                                "run_ms",
+                                "instructions",
+                                "instruction_tokens_estimate",
+                            ):
+                                if signal.get(field) is not None:
+                                    confirmed[field] = signal[field]
+                        if plan := current.get("captures", {}).get(number_key, {}).get(helper):
+                            plan.update(last_remote_observation=_utc_now_iso(), remote_status=event)
+                        if event == "modelRerouted" and signal.get("to_model"):
+                            confirmed["model"] = signal["to_model"]
+                        elif event == "configurationUpdate":
+                            for key in ("model", "effort"):
+                                if signal.get(key):
+                                    confirmed[key] = signal[key]
+                            if signal.get("effort"):
+                                confirmed["effort_evidence"] = "configuration_update"
+                        self._save(current)
+                    return
                 if helper_phase:
                     helper, stage, attempt = helper_phase
                     progress_by_member = current.setdefault("helper_progress", {})
@@ -2961,7 +3830,7 @@ class AgentTeam:
                             state["phase"] = phase
                 current["dot_receipt"] = receipt
                 if helper_phase:
-                    self._activity[name].add(helper, "phase", stage)
+                    self._activity[name].add(helper, "phase", "finalizing result" if stage == "completed" else stage)
                 elif phase:
                     for target in targets.copy():
                         self._activity[name].add(target, "phase", phase)
@@ -2996,7 +3865,6 @@ class AgentTeam:
             row.update(_kind=kind or ("spawn" if row["turn"] == 1 else "send"), _queued_at=queued_at, _diagnostics={})
             failure = None
             started_at = _utc_now_iso()
-            submission = secrets.token_hex(16)
             try:
                 bundle.ledger.record_turn(
                     client_home=self.root.parent.parent,
@@ -3036,6 +3904,7 @@ class AgentTeam:
             except WorkersCancelled as exc:
                 status = "cancelled"
                 cancel_archive = exc.archive
+                text, settings, parts = exc.partial, exc.settings, exc.parts
             except TurnTimeoutError as exc:
                 status, error_code = "failed", "turn_timeout"
                 text, settings = exc.partial, exc.settings
@@ -3051,6 +3920,8 @@ class AgentTeam:
                 error_code = exc.code if isinstance(exc, BridgeError) else "worker_failed"
                 settings = getattr(exc, "settings", None)
                 text = getattr(exc, "partial", "") or ""
+                if error_code == "dots_incomplete":
+                    parts = getattr(exc, "parts", None)
                 if error_code in ("cloud_env_offline", "cloud_env_connecting"):
                     error_code, retry_after = "cloud_env_connecting", 5
                 error = error_message(exc, error_code)
@@ -3061,13 +3932,21 @@ class AgentTeam:
                         # The platform still held the slot: learn from it, and say how long to wait.
                         retry_after = max(retry_after, self._container_lock().note_refused())
                     error = spec_mod.error_text(error_code).replace("retry_after_s seconds", f"{retry_after} seconds")
+                    if managed:
+                        error += " " + spec_mod.DRAFT_HINT
+            members = row.get("turn_helpers") or row.get("helpers") or [name]
             if status == "cancelled":
                 error_code = "cancelled"
                 error = spec_mod.error_text(error_code)
-            # A single assignment still has an aggregate view. The backends raise for a
-            # lone failure, so capture its evidence before publishing the batch receipt.
-            members = row.get("turn_helpers") or row.get("helpers") or [name]
-            # The ledger records what these targets asked for (an assignment's own model and effort).
+                settings = settings or {"route": row.get("route")}
+                for helper in members:
+                    info = settings.setdefault("confirmed", {}).setdefault(helper, {})
+                    if info.get("status") in ("completed", "needs_input"):
+                        continue
+                    info.update(status="cancelled", error_code="cancelled")
+                    info.pop("diagnostics", None)
+                    if (row["_diagnostics"].get(helper) or {}).get("error_code") != "cancelled":
+                        row["_diagnostics"].pop(helper, None)
             own = {(s["model"], s["effort"]) for s in (helper_settings(row, h) for h in members)}
             pick = own.pop() if len(own) == 1 else (row["model"], row["effort"])
             asked = {"model": pick[0], "effort": pick[1]}
@@ -3100,7 +3979,8 @@ class AgentTeam:
                 for h in row["question_targets"]:
                     info = confirmations.setdefault(h, {})
                     if not _member_error(info):
-                        info["status"] = status = "needs_input"
+                        info["status"] = "needs_input"
+            status = _batch_status(status, parts or members, settings)
             outcome_failure = {}
             if parts and row.get("helpers") != [name]:
                 outcome_failure = _batch_failure(row, row["turn"], parts, settings)
@@ -3126,6 +4006,7 @@ class AgentTeam:
                     remote_turn_created=False,
                     remote_archive="not_needed",
                     retry_safe=True,
+                    retryable=True,
                     suggested_action=QUEUE_ERROR,
                 )
             if error_code == dot_limits.WORKER and diagnostics.get("retry_after"):
@@ -3151,6 +4032,9 @@ class AgentTeam:
                     client_home=self.root.parent.parent,
                     diagnostics=diagnostics,
                     model_calls=usage.get("model_calls", _reported_calls(settings)),
+                    member_usage=_member_usage(row, members, settings, status)
+                    if len(members) > 1 and not coordinator
+                    else None,
                     submission_id=submission,
                     profile=bundle.profile_name,
                     plane="room" if coordinator else "dot_worker" if dots else "subagent",
@@ -3189,7 +4073,7 @@ class AgentTeam:
                                     ]
                     else:
                         parts = partial["parts"]
-                        if error_code == "turn_timeout":
+                        if error_code in ("turn_timeout", "cancelled"):
                             available = {h: body for h, body in parts.items() if body}
                             text = batch_text(available, {}) if available else ""
                         settings = settings or partial["settings"]
@@ -3209,17 +4093,29 @@ class AgentTeam:
                             helper,
                             {"status": status, "error_code": own or error_code},
                         )
+                batch_times = {}
                 if settings and isinstance(settings.get("confirmed"), dict):
+                    if row["helpers"] != [name] and not recover:
+                        batch_times["batch_collection_ms"] = _since_queue(row)
                     for helper, info in settings["confirmed"].items():
+                        if batch_times and isinstance(info, dict):
+                            early = partial if partial and partial["turn"] == row["turn"] else {}
+                            published = (early.get("settings") or {}).get("confirmed", {}).get(helper, {})
+                            info.update(batch_times)
+                            info["member_ready_ms"] = published.get(
+                                "member_ready_ms", batch_times["batch_collection_ms"]
+                            )
                         if helper in row["_diagnostics"] and isinstance(info, dict):
                             info["diagnostics"] = row["_diagnostics"][helper]
+                            if batch_times:
+                                info["diagnostics"].update(batch_times, member_ready_ms=info["member_ready_ms"])
                 members_failed = outcome_failure
                 if not members_failed and status == "failed" and parts and row.get("helpers") != [name]:
                     # A batch that failed as a whole still names each failed member.
                     members_failed = _batch_failure(row, row["turn"], parts, settings)
                 if error_code == "queue_timeout":
                     view = self._queue_view(current)
-                    for key in ("queue_reason", "queued_s", "queue_position", "queue_timeout_s"):
+                    for key in ("queue_reason", "queued_s", "queue_position", "queue_scope", "queue_timeout_s"):
                         if key in view:
                             diagnostics[key] = view[key]
                 if managed:
@@ -3253,6 +4149,8 @@ class AgentTeam:
                     current["tailnet"] = tailnet
                 if cancel_archive:
                     current["cancel_archive"] = cancel_archive
+                for plan in current.get("captures", {}).get(number_key, {}).values():
+                    plan.pop("answer", None)
                 current["turns"].append(
                     dict(
                         turn=row["turn"],
@@ -3273,6 +4171,7 @@ class AgentTeam:
                         **{k: current[k] for k in ("guarantees", "note") if current.get(k)},
                         completed_at=completed_at,
                         duration_ms=duration_ms,
+                        **batch_times,
                         **({"retry_after_s": retry_after} if retry_after else {}),
                         **({"helpers": row["turn_helpers"]} if row.get("turn_helpers") else {}),
                         **({"parts": parts} if parts and row.get("helpers") != [name] else {}),
@@ -3346,9 +4245,8 @@ class AgentTeam:
                         self._queue_samples[True].append(duration_ms / max(1, len(row["assignment_status"])))
                     else:
                         for receipt in diagnostics.get("helper_diagnostics", [diagnostics]):
-                            acquire = (receipt.get("latency") or {}).get("acquire_ms")
-                            if acquire is not None:
-                                self._queue_samples[False].append(acquire)
+                            if (fork := receipt.get("fork_ms")) is not None:
+                                self._queue_samples[False].append(fork)
                 self.jobs.pop(job)
                 self.job_workers.pop(name if managed else job, None)
                 self._member_stops.pop(job, None)
@@ -3401,16 +4299,26 @@ class AgentTeam:
             try:
                 with client_context(client):
                     work()
+            except BridgeError as exc:
+                if exc.code != "registry_unavailable":
+                    raise
             finally:
                 # Even a failure preparing diagnostics must not leak a heartbeat or
                 # strand shutdown waiting for a dead thread.
-                if not finished.is_set():
+                for ticket in row.get("_fork_tickets", {}).values():
+                    ticket.finish()
+                if job in self.jobs:
                     finished.set()
-                    with self.lock.acquire(timeout=-1):
-                        self.jobs.pop(job, None)
-                        self.job_workers.pop(name if managed else job, None)
-                        self._controls.pop(job, None)
+                    # This thread owns these entries. A failed file lock must not strand a dead job.
+                    self.jobs.pop(job, None)
+                    self.job_workers.pop(name if managed else job, None)
+                    self._controls.pop(job, None)
+                    self._member_stops.pop(job, None)
+                    if self.gateway_activity:
+                        self.gateway_activity.background(-1)
 
+        if dots and not managed and not recover:
+            row["_fork_tickets"] = self._fork_queue.reserve(h for h in row["helpers"] if h in targets)
         thread = threading.Thread(target=run, name="bridge-agent-" + name, daemon=False)
         self._activity.setdefault(name, LiveActivity(self._changes))
         self.jobs[job] = (stop, thread, targets)
@@ -3465,24 +4373,91 @@ class AgentTeam:
         }
 
     @staticmethod
-    def _turn_advice(row, t, *, verbose=False, compact=False, waited=False):
+    def _turn_advice(row, t, *, verbose=False, compact=False, waited=False, writable=True):
         data = result_diagnostics(t, verbose=verbose, compact=compact)
         for field in ("timing", "requested_timeout_ms", "timeout_overrun_ms", "outcome"):
             if field in t:
                 data[field] = t[field]
         if t.get("recovered"):
             data["recovered"] = True
-        if t.get("error_code") == "not_submitted" and t["status"] == "interrupted":
+            confirmed = (t.get("settings") or {}).get("confirmed") or {}
+            data["missing_evidence"] = {
+                h: info["missing_evidence"] for h, info in confirmed.items() if info.get("missing_evidence")
+            }
+            own = confirmed.get(t.get("assignment")) or {}
+            usage = own.get("usage") if t.get("assignment") else t.get("usage")
+            if not usage or usage.get("usage_unknown"):
+                data.update(usage_unknown=True, measurement_note=RECOVERY_NOTE)
+        member = t.get("assignment") or row["name"]
+        if (t.get("usage") or {}).get("usage_partial"):
+            data["usage_partial"] = True
+        if t.get("error_code") in ("dots_incomplete", "dots_unconfirmed", "dots_room_changed", "dots_declined"):
+            return dict(
+                data,
+                retryable=False,
+                retry_safe=False,
+                suggested_action=spec_mod.error_text(t["error_code"]),
+                next_call={"tool": "agent_list", "arguments": {"name": row["name"], "generation_id": row["id"]}},
+            )
+        if t.get("unresolved") and t["status"] == "interrupted":
+            unresolved = [h for h, info in t["settings"]["confirmed"].items() if info.get("unresolved")]
+            if unresolved and member != unresolved[0]:
+                member = unresolved[0]
+                verbose = False
+            action = (
+                "Remote completion remains unknown. Investigate the original work. Do not resend. "
+                "Call agent_close with discard_unread=true only to abandon recovery."
+                if verbose
+                else f"Progress unknown. Call agent_result for {member!r} with verbose=true. Do not resend."
+            )
+            return dict(
+                data,
+                terminal_state="unresolved",
+                retryable=False,
+                retry_safe=False,
+                next_call=None if verbose else read_call(row, member, t["turn"], verbose=True),
+                suggested_action=action,
+            )
+        if t.get("follow_up") == "dropped" and len(t.get("helpers", ())) == 1:
+            member = t["helpers"][0]
+        if (
+            t.get("error_code") == "not_submitted"
+            and t["status"] == "interrupted"
+            and not _retry_turn(row, t, member)
+            and not _later_turns(row, t, member)
+        ):
             tool = "agent_spawn" if t.get("retry_spawn") else "agent_send"
             target = t.get("retry_target") or t.get("assignment") or row["name"]
             reusable = bool(t.get("request_key_reusable"))
-            required = ["message"]
+            if tool == "agent_spawn" and not reusable and row["helpers"] != [row["name"]]:
+                return dict(
+                    data,
+                    terminal_state="not_submitted",
+                    submission="rejected",
+                    remote_turn_created=False,
+                    retry_safe=False,
+                    retryable=False,
+                    request_key_reusable=False,
+                    suggested_action=(
+                        "The batch never started. Call agent_close for the interrupted generation. "
+                        "Then call agent_spawn with a fresh name and the original assignments."
+                    ),
+                    next_call=dict(
+                        tool="agent_close", arguments=dict(name=row["name"], expected_generation_id=row["id"])
+                    ),
+                )
             if tool == "agent_spawn":
                 required = ["assignments" if row["helpers"] != [row["name"]] else "prompt"]
-            if reusable:
-                required.append("request_key")
+                if reusable:
+                    required.append("request_key")
+                else:
+                    required.insert(0, "name")
+                call = dict(tool=tool, arguments={"name": target} if reusable else {}, template=True, required=required)
+            else:
+                call = _retry_action(row, target, t, None)["next_call"]
             return dict(
                 data,
+                terminal_state="not_submitted",
                 submission="rejected",
                 remote_turn_created=False,
                 retry_safe=True,
@@ -3490,17 +4465,13 @@ class AgentTeam:
                 request_key_reusable=reusable,
                 suggested_action=f"Repeat {tool} with the original arguments and the same request_key."
                 if reusable
+                else "Call agent_spawn with a fresh name and the original arguments."
+                if tool == "agent_spawn"
                 else f"Call {tool} with the original message.",
-                next_call={
-                    "tool": tool,
-                    "arguments": {"name": target},
-                    "template": True,
-                    "required": required,
-                },
+                next_call=call,
             )
         if t.get("parts") and not t.get("assignment") and row.get("helpers") != [row["name"]]:
-            return _batch_advice(row, t, data, waited=waited)
-        member = t.get("assignment") or row["name"]
+            return _batch_advice(row, t, data, waited=waited, writable=writable)
         info = ((t.get("settings") or {}).get("confirmed") or {}).get(member) or {}
         info = {
             **info,
@@ -3508,9 +4479,12 @@ class AgentTeam:
             "error_code": t.get("error_code") or info.get("error_code"),
             "diagnostics": data,
         }
-        action = _member_action(row, t, member, info, waited=waited)
-        if action.get("later_turns"):
-            data["later_turns"] = action["later_turns"]
+        action = _member_action(row, t, member, info, waited=waited, writable=writable)
+        for key in ("later_turns", "terminal_state", "superseded_by"):
+            if key in action:
+                data[key] = action[key]
+        if action.get("terminal_state") in ("queue_expired", "dropped"):
+            data.update(submission="rejected", remote_turn_created=False)
         if action["action"] == "collect":
             data.pop("next_call", None)
             data.pop("suggested_action", None)
@@ -3522,13 +4496,16 @@ class AgentTeam:
                 and (data.get("next_call") or {}).get("tool") == "agent_close"
             ):
                 return data
-            if verbose:
+            if verbose and action["next_call"]["arguments"].get("turn") == t["turn"]:
                 action.update(action="none", next_call=None)
-        data.update(next_call=action["next_call"], suggested_action=_action_text(action))
-        if action.get("request_key_reusable"):
-            data["request_key_reusable"] = True
-        if action["action"] != "retry":
-            data.update(retry_safe=False, retryable=False)
+        retry = action["action"] in ("retry", "respawn")
+        data.update(
+            next_call=action["next_call"],
+            suggested_action=_action_text(action),
+            retry_safe=retry,
+            retryable=retry,
+            request_key_reusable=retry and bool(action.get("request_key_reusable")),
+        )
         return data
 
     @staticmethod
@@ -3543,16 +4520,82 @@ class AgentTeam:
                 details={"total_chars": size, "total_bytes": len(text.encode("utf-8"))},
             )
 
-    def _page(self, row, t, offset=0, limit=None, *, full_settings=None, verbose=False, waited=False):
+    def _delivery_outputs(self, row, t, assignments):
+        """Verify each selected member's own turn before counting or exporting its output."""
+        confirmed = (t.get("settings") or {}).get("confirmed") or {}
+        members = {
+            part["name"]: part for part in assignments if part["status"] not in ("not_in_this_turn", "no_success")
+        }
+        if not assignments:
+            members[t.get("assignment") or row["name"]] = None
+        artifacts, captures = [], []
+        for member, part in members.items():
+            number = t.get("member_turns", {}).get(member, t["turn"])
+            info = confirmed.get(member) or {}
+            if (info or t).get("error_code") == "not_submitted":
+                # The worker never ran, so no file is lost. The page already names the call to repeat.
+                continue
+            view = self._capture_view(row, number, member)
+            plan = row.get("captures", {}).get(str(number), {}).get(member)
+            if plan and plan["paths"]:
+                info = dict(info)
+                self._sync_outputs(info, plan)
+            missing = list(info.get("missing_outputs") or [])
+            available, unavailable = [], []
+            for item in info.get("artifacts", []):
+                if self.artifacts.available(row["id"], number, item):
+                    available.append(item)
+                else:
+                    missing.append(item["path"])
+                    if not item.get("durable") and row.get("owner", self.session) != self.session:
+                        unavailable.append(dict(item, unavailable=True, available=False))
+            artifacts.extend(available + unavailable)
+            if missing and not view.get("status"):
+                view = self._unavailable_artifacts(
+                    missing, len(available), peer=bool(unavailable) and not self._absent(row)
+                )
+            if part is not None and view:
+                part.update(view)
+            if view:
+                captures.append(view)
+        # One actionable failure leads the page. Each assignment keeps its own missing paths.
+        capture = next((c for c in captures if c.get("status")), captures[0] if captures else {})
+        if capture:
+            capture.update(answer_status=t["status"], answer_error_code=t.get("error_code"))
+        return artifacts, capture
+
+    def _page(self, row, t, offset=0, limit=None, *, full_settings=None, verbose=False, waited=False, ack=False):
         """One page of a turn, `text` first. Compact by default: the full `settings` block goes out once,
         with the worker's first turn that has settings, or with verbose=true; every page carries the
         one-line `confirmed` summary, `completed_at` and `duration_ms`."""
-        incomplete = t.get("error_code") in ("turn_timeout", "stream_lost")
-        advice = self._turn_advice(row, t, verbose=verbose, waited=waited, compact=full_settings is False)
+        if not t.get("parts") and t["status"] in ("completed", "needs_input"):
+            member = t.get("assignment") or row["name"]
+            info = ((t.get("settings") or {}).get("confirmed") or {}).get(member) or {}
+            if code := _member_error(info) or _member_error(t):
+                t = dict(t, status="cancelled" if code == "cancelled" else "failed", error_code=code)
+        incomplete = t.get("error_code") in ("turn_timeout", "stream_lost", "cancelled")
+        writable = bool(self.client_roots if self.client_roots is not None else self.result_root)
+        advice = self._turn_advice(
+            row, t, verbose=verbose, waited=waited or ack, compact=full_settings is False, writable=writable
+        )
+        if advice.get("next_call") and row.get("owner") and self._absent(row):
+            advice.update(_owner_advice(row), request_key_reusable=False)
         error = _turn_error(t, advice)
         text = t["text"] or ("" if incomplete else error) or ""
         self._validate_page(text, offset, limit)
         end = min(len(text), offset + min(self.max_chars, limit or self.max_chars))
+        if (
+            not writable
+            and not waited
+            and advice.get("terminal_state") in ("timeout_draft", "stream_draft")
+            and (advice.get("next_call") or {}).get("tool") == "agent_result"
+        ):
+            if end < len(text):
+                advice["next_call"]["arguments"]["offset"] = end
+                advice["suggested_action"] = f"Call agent_result with offset={end} for the rest of this draft."
+            else:
+                advice.update(next_call=None, suggested_action="Review the returned draft.")
+            error = _turn_error(t, advice)
         if verbose:
             full_settings = True
         elif full_settings is None:
@@ -3564,7 +4607,13 @@ class AgentTeam:
             confirmed = {}
             for name, info in settings["confirmed"].items():
                 if isinstance(info, dict) and info.get("diagnostics"):
-                    info = dict(info, diagnostics=receipt_evidence(info["diagnostics"]))
+                    evidence = receipt_evidence(info["diagnostics"])
+                    actions = advice.get("member_actions", ())
+                    current = next((a for a in actions if a["name"] == name), advice if not actions else {})
+                    for flag in ("retry_safe", "retryable", "request_key_reusable"):
+                        if flag in current or flag in evidence:
+                            evidence[flag] = bool(current.get(flag))
+                    info = dict(info, diagnostics=evidence)
                 confirmed[name] = info
             settings = dict(settings, confirmed=confirmed)
         elif full_settings and settings and settings.get("confirmed"):
@@ -3587,29 +4636,24 @@ class AgentTeam:
             turn_id = f"{row['id']}:{t['turn']}"
             identity = {"generation_id": row["id"], "turn_id": turn_id}
             for part in assignments:
-                if part["status"] == "no_success" or part["status"] in ACTIVE:
+                if part["status"] in ("no_success", "not_in_this_turn") or part["status"] in ACTIVE:
                     continue
-                part["completion_id"] = f"{turn_id}:{part['name']}"
+                part["turn"] = t.get("member_turns", {}).get(part["name"], t["turn"])
+                part["completion_id"] = self._completion_id(row, part, part["name"])
                 if window := row.get("windows", {}).get(part["name"]):
                     part.update(window_policy=window["policy"], resolved_context_window=window["resolved"])
             identity["completion_id"] = self._completion_id(row, t)
-        artifacts = [
-            item
-            for info in ((t.get("settings") or {}).get("confirmed") or {}).values()
-            if isinstance(info, dict)
-            for item in info.get("artifacts", [])
-        ]
-        if row.get("owner", self.session) != self.session:
-            artifacts = [dict(item, unavailable=True) for item in artifacts]
-        missing = [
-            path
-            for info in ((t.get("settings") or {}).get("confirmed") or {}).values()
-            if isinstance(info, dict)
-            for path in info.get("missing_outputs", [])
-        ]
+        artifacts, capture = self._delivery_outputs(row, t, assignments)
+        if capture.get("outputs_incomplete") and full_settings and (settings or {}).get("confirmed"):
+            checked = {}
+            for member, info in settings["confirmed"].items():
+                items = [
+                    item if item in artifacts else dict(item, available=False) for item in info.get("artifacts", [])
+                ]
+                checked[member] = dict(info, artifacts=items) if items else info
+            settings = dict(settings, confirmed=checked)
         return {
             "text": text[offset:end],
-            **({"missing_outputs": missing} if missing else {}),
             **({"artifacts": artifacts} if artifacts else {}),
             **(
                 {"question": (_question(text, {}) or text)[offset:end]}
@@ -3628,7 +4672,8 @@ class AgentTeam:
             **_failure_fields(t),
             "name": row["name"],
             "turn": t["turn"],
-            "status": t["status"],
+            "status": _batch_status(t["status"], t.get("parts"), settings),
+            **({"has_answer_text": _has_answer_text(t)} if incomplete or t.get("failed_members") else {}),
             **_routing(t),
             "backend": row.get("backend", "codex"),
             "error_code": t.get("error_code") or ("cancelled" if t["status"] == "cancelled" else None),
@@ -3654,6 +4699,7 @@ class AgentTeam:
             **{k: t[k] for k in ("guarantees", "note") if t.get(k)},
             **({"confirmed": summary} if summary else {}),
             **({k: t[k] for k in ("duration_ms", "completed_at") if t.get(k) is not None}),
+            **{k: t[k] for k in ("member_ready_ms", "batch_collection_ms") if k in t},
             **(
                 {"started_at": t["started_at"], "batch_started_at": t["started_at"]}
                 if verbose and t.get("started_at")
@@ -3679,6 +4725,7 @@ class AgentTeam:
             "eof": end == len(text),
             "next_offset": end if end < len(text) else None,
             "error": error,
+            **capture,
         }
 
     @staticmethod
@@ -3713,8 +4760,7 @@ class AgentTeam:
     def _assignment_status(t, name, pending=()):
         info = ((t.get("settings") or {}).get("confirmed") or {}).get(name) or {}
         if info or name in (t.get("parts") or {}):
-            status = info.get("status", "completed")
-            return "failed" if status == "completed" and _member_error(info) else status
+            return _member_status(info)
         if name in pending:
             return "running"
         if t.get("status") in ("failed", "interrupted", "cancelled") and (not t.get("helpers") or name in t["helpers"]):
@@ -3751,7 +4797,7 @@ class AgentTeam:
         for index, member in enumerate(assignments):
             name = member["name"]
             state = states[name]
-            if state.get("turn", number) != number:
+            if state["status"] in ACTIVE or (member["status"] == "no_success" and state.get("turn", number) != number):
                 assignments[index] = {"name": name, **state}
 
     @classmethod
@@ -3768,6 +4814,18 @@ class AgentTeam:
             c = confirmed.get(n) if isinstance(confirmed.get(n), dict) else {}
             status = cls._assignment_status(t, n, pending)
             if n not in parts and not c:
+                if status == "no_success" and t.get("turn") and not t.get("member_turns"):
+                    available = cls._member_numbers(row, n)
+                    if available and t["turn"] not in available:
+                        rows.append(
+                            dict(
+                                name=n,
+                                status="not_in_this_turn",
+                                turn=available[-1],
+                                note=f"Not in this turn. Call agent_result for {n!r} on turn {available[-1]}.",
+                            )
+                        )
+                        continue
                 rows.append({"name": n, "status": status, "total_chars": 0, "total_bytes": 0})
                 continue
             code = None if c.get("status") in ACTIVE else _member_error(c)
@@ -3782,7 +4840,20 @@ class AgentTeam:
                     "partial": bool(code and x),
                     **({"error_code": code} if code else {}),
                     **({"confirmed": _compact_one(c)} if c else {}),
-                    **{k: c[k] for k in ("duration_ms", "completed_at", "timing", "recovered") if k in c},
+                    **{
+                        k: c[k]
+                        for k in (
+                            "duration_ms",
+                            "member_ready_ms",
+                            "batch_collection_ms",
+                            "completed_at",
+                            "timing",
+                            "recovered",
+                            "usage_unknown",
+                            "measurement_note",
+                        )
+                        if k in c
+                    },
                     **{
                         k: c["diagnostics"][k]
                         for k in ("requested_timeout_ms", "timeout_overrun_ms")
@@ -3820,6 +4891,8 @@ class AgentTeam:
         from .result_files import ResultWriter, check_relative
 
         save, extract, dest = (args.get("save_to"), args.get("extract_files"), args.get("dest"))
+        if "inline_artifacts" in args and not args.get("export_artifacts"):
+            raise ValidationError("inline_artifacts needs an export. Call agent_result with export_artifacts=true.")
         if args.get("export_artifacts"):
             conflicts = [k for k in ("save_to", "extract_files", "offset", "limit") if args.get(k)]
             if conflicts:
@@ -3834,9 +4907,9 @@ class AgentTeam:
                 raise BridgeError("Artifact export requires a result root.", code="file_output_disabled")
             return roots
         if args.get("strip_prefix") is not None:
-            raise ValidationError(
-                "strip_prefix requires artifact export. Call agent_result with export_artifacts=true."
-            )
+            if not extract:
+                raise ValidationError("Call agent_result with extract_files or export_artifacts to strip a prefix.")
+            check_relative(args["strip_prefix"].rstrip("/"))
         if args.get("expected_files") is not None and not extract:
             raise ValidationError(
                 "expected_files needs a file operation. Call agent_result with extract_files or export_artifacts."
@@ -3885,6 +4958,8 @@ class AgentTeam:
         expected = args.get("expected_completion_id")
         if "expected_completion_id" in args and not expected:
             raise ValidationError(spec_mod.error_text("completion_mismatch"), code="completion_mismatch")
+        if args.get("last_successful") and (number or expected or args.get("last_completed")):
+            raise ValidationError("Conflicting selectors. Call agent_result with last_successful alone.")
         if args.get("last_completed") and (number or expected):
             raise ValidationError("Choose last_completed or a specific turn.")
         if not expected:
@@ -3904,9 +4979,245 @@ class AgentTeam:
                     return n
         raise ValidationError(spec_mod.error_text("completion_mismatch"), code="completion_mismatch")
 
+    def _capture_outputs(self, row, helper, session, outcome):
+        self._transfer(row, row["turn"], helper, lambda: session, outcome)
+
+    def _capture_after_failure(self, row, member, exc, batch):
+        """Check admission before releasing the workspace, even if the answer reader failed."""
+        number = row["turn"]
+        with self.lock:
+            current = self._load(self._path(row["name"]))
+            if current["id"] != row["id"] or current["owner"] != self.session:
+                return True
+            evidence = current.get("submissions", {}).get(str(number), {}).get(member, {})
+        if not evidence or evidence.get("state") in ("prepared", "rejected"):
+            return False
+        settings = getattr(exc, "settings", None) or {}
+        info = settings.setdefault("confirmed", {}).setdefault(member, {})
+        info.setdefault("status", "failed")
+        turn = dict(turn=number, status="failed", settings=settings, submission_evidence={member: evidence})
+        self._repair_outputs(current, turn, member)
+        return not batch or not info.get("artifacts") or bool(info.get("missing_outputs"))
+
+    def _collecting(self, row, state):
+        return state.get("active") and not self._absent({"owner": state.get("collector", row["owner"])})
+
+    def _transfer(self, row, number, helper, session, outcome, *, terminal="completed"):
+        """Serialize checkpoints across same-principal readers. Never hold team.lock over a remote read."""
+        name, key = row["name"], str(number)
+        job = (row["id"], number, helper)
+        binding = (row.get("workers") or {}).get(helper)
+
+        def owned():
+            current = self._load(self._path(name))
+            if (
+                current["id"] != row["id"]
+                or current["owner"] != row["owner"]
+                or current.get("yielding")
+                or current.get("discard_outputs")
+                or (binding and (current.get("workers") or {}).get(helper) != binding)
+            ):
+                raise BridgeError("The worker changed during capture. Call agent_list.", code="not_owner")
+            return current
+
+        def save_checkpoint(current):
+            if current["owner"] == self.session:
+                self._save(current)
+            else:
+                # A peer can checkpoint bytes, but cannot renew the owner's heartbeat.
+                _atomic_write_json(self._path(name), current)
+                self._changes.wake()
+
+        def publish(state):
+            if not state["active"] and self.http and self.result_root is None and "text" not in outcome:
+                fingerprint = _digest([state["paths"], sorted(state.get("items", {}))])
+                repeats = state.get("stalled_attempts", 0) if state.get("last_attempt") == fingerprint else 0
+                state.update(last_attempt=fingerprint, stalled_attempts=repeats + 1)
+
+            def commit():
+                current = owned()
+                current["captures"][key][helper] = state
+                if state["active"]:
+                    live = current.get("assignment_status", {}).get(helper)
+                    if live and live["status"] in ACTIVE:
+                        live.update(phase="capture", stage="capture")
+                    stream = self._activity.setdefault(name, LiveActivity(self._changes))
+                    stream.add(helper, "phase", f"capture {state['files_done']}/{len(state['paths'])}")
+                save_checkpoint(current)
+
+            self._persist((name, number), commit)
+
+        with self.lock:
+            current = owned()
+            state = current["captures"][key][helper]
+            if job in self._capturing or self._collecting(current, state):
+                return
+            if "text" not in outcome and len(self.artifacts.verified(row["id"], number, state)) == len(state["paths"]):
+                self._sync_outputs(outcome, state)
+                return
+            if not self.lease.is_locked:
+                self.lease.acquire(timeout=0)
+            state.update(
+                active=True,
+                collector=self.session,
+                remote_status=terminal,
+                files_terminal=terminal,
+                last_remote_observation=_utc_now_iso(),
+            )
+            save_checkpoint(current)
+            self._capturing.add(job)
+        try:
+            if "text" in outcome:
+                state["answer"] = outcome["text"]
+                state["images"] = [item for item in outcome.get("artifacts", []) if item.get("generated")]
+
+            def protected_session():
+                worker = session()
+                worker.pool.pending_outputs.add(worker.key)
+                return worker
+
+            saved, missing = self.artifacts.capture(
+                dict(current, turn=number), helper, protected_session, state, publish
+            )
+            if not missing and self._pool:
+                self._pool.pending_outputs.discard(worker_key(row, helper))
+            extra = [item for item in outcome.get("artifacts", []) if item["path"] not in state["paths"]]
+            outcome["artifacts"] = saved + extra
+            outcome.pop("missing_outputs", None)
+            if missing:
+                outcome["missing_outputs"] = missing
+        finally:
+            with self.lock:
+                self._capturing.discard(job)
+
+    def _repair_outputs(self, row, turn, helper=None):
+        number = turn["turn"]
+        states = row.get("captures", {}).get(str(number), {})
+        for member, state in states.items():
+            if helper and helper != member:
+                continue
+            info = ((turn.get("settings") or {}).get("confirmed") or {}).get(member) or {}
+            if not self._declared_turn(turn, member, info) or self._collecting(row, state):
+                continue
+            saved = self.artifacts.verified(row["id"], number, state)
+            missing = [p for p in state["paths"] if p not in saved]
+            if not missing or len(self.artifacts.unpinned_history(row, number, member, state, missing)) == len(missing):
+                continue
+            binding = (row.get("workers") or {}).get(member)
+            if binding is None:
+                continue
+            terminal = self._file_terminal(turn, member, info, state)
+            if not terminal:
+                continue
+
+            def session(member=member, binding=binding):
+                thread = turn.get("submission_evidence", {}).get(member, {}).get("thread_id")
+                if thread and binding.get("thread_hash", short_hash(thread, 32)) != short_hash(thread, 32):
+                    raise BridgeError("The worker changed after admission. Call agent_list.", code="worker_lost")
+                pool = self._worker_pool(self.clients())
+                return pool.capture_session(worker_key(row, member), binding)
+
+            self._transfer(row, number, member, session, info, terminal=terminal)
+
+    @staticmethod
+    def _declared_turn(turn, member, info):
+        evidence = turn.get("submission_evidence", {}).get(member, {})
+        return (
+            info.get("status", turn["status"]) not in ACTIVE
+            and (info.get("error_code") or turn.get("error_code")) != "not_submitted"
+            and evidence.get("state") not in ("prepared", "rejected")
+            and turn.get("follow_up") != "dropped"
+        )
+
+    def _file_terminal(self, turn, member, info, state):
+        """Answer verification can fail after a terminal event. Inspect only the pinned status."""
+        if state.get("files_terminal"):
+            return state["files_terminal"]
+        status = info.get("status", turn["status"])
+        if status in ("completed", "needs_input") or info.get("remote_status") == "completed":
+            return "completed"
+        if info.get("recovered") and status in ("failed", "cancelled"):
+            return status
+        evidence = turn.get("submission_evidence", {}).get(member, {})
+        thread = evidence.get("thread_id")
+        if thread and (evidence.get("turn_id") or evidence.get("client_message_id")):
+            from .replay import lookup
+
+            try:
+                observed = lookup(self.clients().asb, thread, dict(evidence, thread_hash=short_hash(thread, 32)))
+            except (BridgeError, OSError):
+                return None
+            if observed.outcome == "admitted" and observed.status in ("completed", "interrupted", "failed"):
+                return observed.status
+        return None
+
+    def _restore_manifest(self, row, number, helper, expected):
+        """Accept a lost manifest only when the caller proves the complete original declaration."""
+        from .input_files import prepare_inputs
+
+        states = row.get("captures", {}).get(str(number), {})
+        for member, plan in states.items():
+            if (helper and helper != member) or plan["paths"] or plan.get("manifest_hash") != _digest(expected):
+                continue
+            paths = list(prepare_inputs([], True, expected).outputs)
+            with self.lock:
+                current = self._load(self._path(row["name"]))
+                self._check_generation(current, {"expected_generation_id": row["id"]})
+                current_plan = current["captures"][str(number)][member]
+                if current["owner"] != row["owner"] or current_plan != plan:
+                    raise BridgeError("The manifest changed. Call agent_result again.", code="busy")
+                current_plan["paths"] = paths
+                if current["owner"] == self.session:
+                    self._save(current)
+                else:
+                    _atomic_write_json(self._path(current["name"]), current)
+                    self._changes.wake()
+                plan["paths"] = paths
+
+    def _recollect(self, row, number=None, helper=None):
+        if not row.get("captures"):
+            return row
+        for turn in row["turns"]:
+            if number is not None and turn["turn"] != number:
+                continue
+            self._repair_outputs(row, turn, helper)
+        with self.lock:
+            current = self._load(self._path(row["name"]))
+            self._check_generation(current, {"expected_generation_id": row["id"]})
+            return current
+
     def _recover_member(self, row, number, member, evidence):
         """Read only the pinned turn. A missing history entry never proves non-submission."""
         thread, remote = evidence.get("thread_id"), evidence.get("turn_id")
+        state = row.get("captures", {}).get(str(number), {}).get(member, {})
+        # Legacy answer checkpoints preceded image discovery. Replay only the pinned history.
+        if (
+            "answer" in state
+            and "images" in state
+            and all(self.artifacts.available(row["id"], number, item) for item in state["images"])
+        ):
+            return state["answer"], dict(
+                status="needs_input" if _expects_question(dict(row, turn=number), member, {}) else "completed",
+                recovered=True,
+                artifacts=[*state.get("items", {}).values(), *state["images"]],
+                diagnostics=dict(submission="admitted", remote_turn_created=True),
+            )
+        if (
+            thread
+            and not remote
+            and evidence.get("client_message_id")
+            and evidence.get("state") not in ("prepared", "rejected")
+        ):
+            from .replay import lookup
+
+            match = lookup(
+                self.clients().asb, thread, dict(evidence, phase="dispatching", thread_hash=short_hash(thread, 32))
+            )
+            if match.outcome == "admitted" and match.turn_id:
+                remote = match.turn_id
+                evidence.update(state="admitted", turn_id=remote)
+            elif match.outcome == "not_admitted":
+                evidence["state"] = "rejected"
         if not remote and evidence.get("state") in ("prepared", "rejected"):
             return "", dict(
                 status="interrupted",
@@ -3918,6 +5229,10 @@ class AgentTeam:
                     retryable=True,
                 ),
             )
+        deadline = evidence.setdefault(
+            "deadline_s",
+            row.get("turn_started_s", time.time()) + (evidence.get("timeout_s") or row.get("timeout") or 60),
+        )
         if thread and remote:
             from .result_recovery import GeneratedImages
 
@@ -3930,7 +5245,9 @@ class AgentTeam:
                     status, text, duration, _ = found
                     info = {"status": status, "diagnostics": {"submission": "admitted", "remote_turn_created": True}}
                     if status == "running":
-                        return "", info
+                        if time.time() < deadline:
+                            return "", info
+                        return "", dict(info, status="interrupted", error_code="interrupted", unresolved=True)
                     if status == "completed":
                         images.finish()
                         if images.images:
@@ -3947,8 +5264,14 @@ class AgentTeam:
                 if not evidence.get("state") and isinstance(exc, BridgeError) and exc.code == "stream_lost":
                     # Preserve the 0.1.4 failure contract for legacy Codex records.
                     return "", dict(status="failed", error_code="stream_lost", diagnostics={"submission": "unknown"})
-                # Transport errors leave the exact same read available to a later caller.
+                # Allow two pinned rechecks after a transient history failure.
+        evidence["lookup_failures"] = evidence.get("lookup_failures", 0) + 1
         return "", dict(
+            unresolved=(
+                not (thread and (remote or evidence.get("client_message_id")))
+                or time.time() >= deadline
+                or evidence["lookup_failures"] >= 3
+            ),
             status="interrupted",
             error_code="interrupted",
             diagnostics=dict(submission="unknown", remote_turn_created=None, retry_safe=False),
@@ -3957,7 +5280,8 @@ class AgentTeam:
     def _recover_turn(self, row, number, previous, targets):
         """Merge independently verified members with durable partial answers in original roster order."""
         key = str(number)
-        evidence = previous.get("submission_evidence") or row.get("submissions", {}).get(key, {})
+        saved = previous.get("submission_evidence") or row.get("submissions", {}).get(key, {})
+        evidence = {h: dict(entry) for h, entry in saved.items()}
         if not evidence and number == row["turn"] and row.get("remote_turn") and row["helpers"] == [row["name"]]:
             evidence = {row["name"]: {"thread_id": row.get("thread_id"), "turn_id": row["remote_turn"]}}
         old = previous.get("settings") or {}
@@ -3973,6 +5297,25 @@ class AgentTeam:
                 parts[h] = (previous.get("parts") or {}).get(h, previous.get("text") or "")
             else:
                 parts[h], confirmed[h] = self._recover_member(row, number, h, evidence.get(h, {}))
+                if confirmed[h].get("recovered") or evidence.get(h, {}).get("confirmed"):
+                    confirmed[h].update(evidence.get(h, {}).get("confirmed", {}))
+                    info = confirmed[h]
+                    info.setdefault("instructions", "unverified")
+                    if info["status"] == "cancelled" and evidence.get(h, {}).get("cancel_requested"):
+                        info["outcome"] = spec_mod.CANCELLED_BY_REQUEST
+                    if not info.pop("meter_complete", False) and (
+                        sample := info.get("observed_usage") or info.get("usage")
+                    ):
+                        info["usage"] = dict(sample, usage_partial=True)
+                    if not info.get("usage"):
+                        info.update(usage_unknown=True, measurement_note=RECOVERY_NOTE)
+                    if evidence.get(h, {}).get("admitted_at"):
+                        info["admitted_at"] = evidence[h]["admitted_at"]
+                    info["missing_evidence"] = [
+                        field
+                        for field in ("model", "effort", "context_window", "usage", "admitted_at", "run_ms")
+                        if info.get(field) is None
+                    ]
         route = old.get("route") or row.get("route")
         settings = dict(old, route=route, confirmed=confirmed)
         record = dict(
@@ -3985,6 +5328,8 @@ class AgentTeam:
         )
         if any(info.get("recovered") for info in confirmed.values()):
             record["recovered"] = True
+        if record.get("recovered") or any(i.get("usage") for i in confirmed.values()):
+            record["usage"] = _batch_usage([info.get("usage") for info in confirmed.values()])
         if evidence:
             record["timeout_s"] = next(iter(evidence.values())).get("timeout_s")
         statuses = {info["status"] for info in confirmed.values()}
@@ -3999,13 +5344,14 @@ class AgentTeam:
             if info.get("duration_ms") is not None:
                 record["duration_ms"] = info["duration_ms"]
         else:
-            failed = {h: code for h, info in confirmed.items() if (code := _member_error(info))}
-            record.update(parts=parts, text=batch_text(parts, failed), status="completed")
-            record.update(_batch_failure(row, number, parts, settings))
+            record.update(_batch_view(row, number, parts, settings))
+        if all(i.get("outcome") == spec_mod.CANCELLED_BY_REQUEST for i in confirmed.values()):
+            record["outcome"] = spec_mod.CANCELLED_BY_REQUEST
         if "running" in statuses:
             record.update(status="running", error=None, error_code=None)
         elif "interrupted" in statuses:
             safe = all(info.get("error_code") == "not_submitted" for info in confirmed.values())
+            record["unresolved"] = any(info.get("unresolved") for info in confirmed.values())
             record.update(
                 status="interrupted",
                 error_code="not_submitted" if safe else "interrupted",
@@ -4018,24 +5364,55 @@ class AgentTeam:
         return record
 
     def _recover_snapshot(self, row):
+        from copy import deepcopy
+
+        row = dict(row, submissions=deepcopy(row.get("submissions", {})))
         partial = row.get("partial_batch") or {}
         records = {}
         if row["status"] in ACTIVE:
             for key, targets in (row.get("inflight") or {str(row["turn"]): row.get("turn_helpers")}).items():
                 number = int(key)
+                # Earlier owners saved intent only on the queued replacement.
+                for pending, meta in row.get("pending_queue", {}).items():
+                    if int(pending) > number and meta.get("arguments", {}).get("interrupt"):
+                        for member in row.get("pending_turns", {}).get(pending, []):
+                            if entry := row.get("submissions", {}).get(key, {}).get(member):
+                                entry["cancel_requested"] = True
                 previous = row.get("recovering", {}).get(key) or (partial if partial.get("turn") == number else {})
                 records[number] = self._recover_turn(row, number, previous, targets)
         for old in row["turns"]:
-            if old["status"] == "interrupted" and old.get("error_code") != "not_submitted":
+            if (
+                old["status"] == "interrupted"
+                and old.get("error_code") != "not_submitted"
+                and not old.get("unresolved")
+            ):
                 records[old["turn"]] = self._recover_turn(row, old["turn"], old, old.get("helpers"))
         return records
 
-    def _store_recovery(self, row, record):
+    def _store_recovery(self, row, record, *, poll_in=1):
         number = record["turn"]
         key = str(number)
         prior = next((t for t in row["turns"] if t["turn"] == number), None)
         if prior:
             row["turns"].remove(prior)
+        if record.get("recovered") and record["status"] not in ("running", "interrupted"):
+            entry = next(iter(record.get("submission_evidence", {}).values()), {})
+            if submission := entry.get("submission_id"):
+                try:
+                    bundle = self.clients()
+                    usage = record.get("usage") or {}
+                    bundle.ledger.record_turn(
+                        client_home=self.root.parent.parent,
+                        profile=bundle.profile_name,
+                        plane="dot_worker" if row.get("backend") == "dots" else "subagent",
+                        submission_id=submission,
+                        model=row.get("model"),
+                        status=record["status"],
+                        usage=usage,
+                        model_calls=usage.get("model_calls"),
+                    )
+                except Exception:
+                    record["measurement_note"] = "The bridge could not reconcile the recovered usage ledger."
         row.get("submissions", {}).pop(key, None)
         if (row.get("partial_batch") or {}).get("turn") == number:
             row.pop("partial_batch")
@@ -4066,6 +5443,7 @@ class AgentTeam:
             row["turns"].append(record)
             row["turns"].sort(key=lambda t: t["turn"])
             if record.get("error_code") == "not_submitted":
+                record["retry_spawn"] = number == 1 and row["helpers"] != [row["name"]]
                 evidence = next(iter(record["submission_evidence"].values()))
                 reserved = evidence.get("request_key")
                 if reserved and reserved in row["requests"]:
@@ -4076,10 +5454,26 @@ class AgentTeam:
                         row["retry_spawn"] = reserved
                         record["retry_spawn"] = True
         for h, info in record["settings"]["confirmed"].items():
+            if plan := row.get("captures", {}).get(key, {}).get(h):
+                if info.get("status") == "running":
+                    plan.update(
+                        remote_status="running",
+                        last_remote_observation=_utc_now_iso(),
+                        next_poll_at=datetime.fromtimestamp(time.time() + poll_in, UTC).isoformat(),
+                        workspace_reachable=None,
+                    )
+                elif info.get("status") in ("completed", "needs_input"):
+                    plan.pop("answer", None)
+                    self._sync_outputs(info, plan)
             state = row.get("assignment_status", {}).get(h)
-            if state and state["status"] in ACTIVE:
-                state.update(status=info["status"])
+            if state and (state["status"] in ACTIVE or state.get("turn", number) == number):
+                state.pop("stage", None)
+                state.update(
+                    status=info["status"],
+                    phase="recovering" if info["status"] == "running" else info["status"],
+                )
         if row.get("inflight"):
+            row["exec_ready"] = False
             row.update(status="running", phase="recovering", error=None, error_code=None)
         elif row["status"] not in ("cleanup_pending", "archiving"):
             latest = next(t for t in reversed(row["turns"]) if not t.get("follow_up"))
@@ -4111,7 +5505,7 @@ class AgentTeam:
                     return
                 current = self._load(self._path(name))
                 if current["id"] == row["id"] and current["owner"] == self.session:
-                    self._store_recovery(current, latest)
+                    self._store_recovery(current, latest, poll_in=min(5, interval * 2))
                     self._save(current)
                     if latest["status"] != "running":
                         self.jobs.pop(job, None)
@@ -4128,17 +5522,21 @@ class AgentTeam:
                         if stop.is_set():
                             break
                         updated = self._recover_turn(row, number, latest, latest["helpers"])
-                        if updated != latest:
+                        if updated["status"] != "running":
+                            self._repair_outputs(row, updated)
+                        if updated != latest or row.get("captures", {}).get(str(number)):
                             latest = updated
                             self._persist(job, commit)
                             if latest["status"] != "running":
                                 break
                         interval = min(5, interval * 2)
+            except BridgeError as exc:
+                if exc.code != "registry_unavailable":
+                    raise
             finally:
-                with self.lock.acquire(timeout=-1):
-                    if self.jobs.get(job, (None,))[0] is stop:
-                        self.jobs.pop(job, None)
-                        self.job_workers.pop(job, None)
+                if self.jobs.get(job, (None,))[0] is stop:
+                    self.jobs.pop(job, None)
+                    self.job_workers.pop(job, None)
 
         thread = threading.Thread(target=observe, name="recover-" + name, daemon=True)
         self.jobs[job] = (stop, thread, targets)
@@ -4154,6 +5552,8 @@ class AgentTeam:
             row = self._load(path)
             self._check_generation(row, args)
             requested = self._result_number(row, helper, args)
+            if args.get("save_to") or args.get("extract_files") or args.get("export_artifacts"):
+                self._check_publication(row, helper, args)
             old = next(
                 (
                     t
@@ -4164,7 +5564,12 @@ class AgentTeam:
                 ),
                 None,
             )
-            if not old or old["status"] != "interrupted" or old.get("error_code") == "not_submitted":
+            if (
+                not old
+                or old["status"] != "interrupted"
+                or old.get("error_code") == "not_submitted"
+                or old.get("unresolved")
+            ):
                 return row, self._queued_targets(row)
         record = self._recover_turn(row, old["turn"], old, old.get("helpers"))
         with self.lock:
@@ -4185,49 +5590,418 @@ class AgentTeam:
                     self._follow_recovery(current, record)
             return current, self._queued_targets(current)
 
+    def _live_snapshot(self, name, helper, args):
+        """Read only declared paths. An observation never substitutes for a terminal checkpoint."""
+        from .result_files import capture_outputs, client_files
+
+        if not args.get("turn") or set(args) - {"name", "turn", "snapshot", "expected_generation_id"}:
+            raise ValidationError("Call agent_result with name, turn and snapshot=true only.")
+        number = args["turn"]
+        key = str(number)
+        member = helper or name
+        with self.lock:
+            if not self._path(name).exists():
+                raise self._unknown(name)
+            row = self._load(self._path(name))
+            self._check_generation(row, args)
+            if row["owner"] != self.session:
+                raise self._not_owner(row)
+            paths = row.get("captures", {}).get(key, {}).get(member, {}).get("paths")
+            if not paths or member not in row.get("inflight", {}).get(key, []):
+                raise ValidationError(
+                    "No active output declaration matches. Call agent_result for the assignment and its running turn."
+                )
+            binding = row.get("workers", {}).get(member)
+            evidence = row.get("submissions", {}).get(key) or (
+                row.get("recovering", {}).get(key, {}).get("submission_evidence", {})
+            )
+            if not binding or not evidence.get(member, {}).get("turn_id") or row.get("inputs_ready") is False:
+                # The previous turn may still own the paths while this one queues or stages inputs.
+                return dict(
+                    name=member,
+                    turn=number,
+                    generation_id=row["id"],
+                    status="queued" if row["status"] == "queued" else "running",
+                    phase=row["phase"],
+                    available=False,
+                    snapshot=False,
+                    suggested_action="The new turn has no verified workspace yet. Call agent_wait.",
+                    next_call={"tool": "agent_wait", "arguments": {"names": [member]}},
+                )
+        try:
+            session = self._worker_pool(self.clients()).capture_session(worker_key(row, member), binding)
+            missing = []
+            captured = capture_outputs(session, paths, missing=missing)
+            files = client_files(captured)
+        except (BridgeError, OSError) as exc:
+            raise BridgeError(
+                "The bridge could not verify a live snapshot within the inline limit. Call agent_wait for collection.",
+                code="result_file_refused",
+                details={"next_call": {"tool": "agent_wait", "arguments": {"names": [member]}}},
+            ) from exc
+        with self.lock:
+            current = self._load(self._path(name))
+            self._check_generation(current, {"expected_generation_id": row["id"]})
+            if (
+                member not in current.get("inflight", {}).get(key, [])
+                or current.get("workers", {}).get(member) != binding
+                or current["owner"] != self.session
+            ):
+                raise BridgeError(
+                    "The turn changed during the snapshot. Call agent_result with the pinned turn.",
+                    code="busy",
+                    details={"next_call": read_call(row, member, number), "retry_safe": False, "retryable": False},
+                )
+        return dict(
+            name=member,
+            turn=number,
+            generation_id=row["id"],
+            status="running",
+            phase="snapshot",
+            snapshot=True,
+            available=not missing,
+            consistency="per_file",
+            observed_at=_utc_now_iso(),
+            files=files,
+            missing_outputs=missing,
+            partial=bool(missing),
+            next_call={"tool": "agent_wait", "arguments": {"names": [member]}},
+        )
+
+    def _check_publication(self, row, helper, args, out=None):
+        """Only pins or explicit history can bypass a pending or dropped follow-up.
+
+        Unverified outputs require partial consent and cannot satisfy a strict manifest.
+        Apply the same rule before selection and again inside the destination lock.
+        """
+        from .result_files import ResultFileError
+
+        if not any(args.get(k) for k in ("turn", "expected_completion_id", "last_completed", "last_successful")):
+            if drop := _dropped_advice(row, helper):
+                raise ResultFileError(
+                    drop["error"], details=dict(drop, written=[], dropped_turns=row.get("dropped_turns", []))
+                )
+            if out is not None and self._active_turns(row, helper, self._queued_targets(row)):
+                hint = "Call agent_wait before publishing this result."
+                raise ResultFileError(
+                    "Newer work is pending. " + hint,
+                    details=dict(
+                        status="running",
+                        written=[],
+                        suggested_action=hint,
+                        next_call={"tool": "agent_wait", "arguments": {"names": [helper or row["name"]]}},
+                        retry_safe=False,
+                        retryable=False,
+                    ),
+                )
+        if out is None:
+            return
+        if (
+            args.get("export_artifacts")
+            and not out.get("outputs_incomplete")
+            and out["status"] not in ("completed", "needs_input")
+            and not (args.get("allow_partial") and ("failed_members" in out or out.get("files_status") == "complete"))
+        ):
+            if out.get("files_status") == "complete":
+                hint = "To export verified files from this turn, call agent_result with allow_partial=true."
+                raise ResultFileError(
+                    "The answer did not complete. " + hint,
+                    details=dict(
+                        status=out["status"],
+                        answer_status=out["answer_status"],
+                        answer_error_code=out.get("answer_error_code"),
+                        files_status="complete",
+                        written=[],
+                        suggested_action=hint,
+                        next_call=dict(
+                            tool="agent_result",
+                            arguments=dict(
+                                args, name=helper or row["name"], expected_generation_id=row["id"], allow_partial=True
+                            ),
+                        ),
+                        retry_safe=False,
+                        retryable=False,
+                    ),
+                )
+            if out.get("terminal_state") == "not_submitted" and out.get("suggested_action"):
+                fields = ("suggested_action", "next_call", "retry_safe", "retryable", "request_key_reusable")
+                raise ResultFileError(
+                    "This turn was never submitted, so it has no files. " + out["suggested_action"],
+                    details=dict({k: out[k] for k in fields if k in out}, status=out["status"], written=[]),
+                )
+            hint = "Call agent_result without export_artifacts to inspect this turn."
+            raise ResultFileError(
+                "The worker did not complete the selected answer. " + hint,
+                details=dict(
+                    status=out["status"],
+                    written=[],
+                    suggested_action=hint,
+                    next_call=read_call(row, helper or row["name"], out["turn"]),
+                    retry_safe=False,
+                    retryable=False,
+                ),
+            )
+        if out.get("outputs_incomplete") and (
+            not args.get("allow_partial")
+            or args.get("expected_files")
+            or (args.get("export_artifacts") and not out.get("artifacts"))
+        ):
+            fields = (
+                "status",
+                "phase",
+                "outputs_incomplete",
+                "available",
+                "missing_outputs",
+                "capture",
+                "next_call",
+                "suggested_action",
+                "retryable",
+                "retry_safe",
+                "error_code",
+            )
+            fields += ("answer_status", "answer_error_code", "files_status", "never_captured", "damaged_outputs")
+            details = {k: out[k] for k in fields if k in out}
+            message = out["error"]
+            if (
+                args.get("export_artifacts")
+                and args.get("turn")
+                and (details.get("next_call") or {}).get("tool") == "agent_result"
+                and not details["next_call"].get("template")
+                and details["next_call"]["arguments"].get("export_artifacts")
+            ):
+                # The caller already followed the export instruction. Another identical
+                # request cannot fix a missing file, changed digest or inaccessible workspace.
+                action = (
+                    "Restore access to the original files. Retry agent_result with this turn and export_artifacts=true."
+                )
+                details.update(next_call=None, suggested_action=action, retry_safe=False, retryable=False)
+                message = message.removesuffix(out["suggested_action"]) + "The bridge wrote nothing. " + action
+            if args.get("expected_files"):
+                message = "The export cannot satisfy expected_files. " + message
+            raise ResultFileError(message, details=dict(details, written=[]))
+
+    @classmethod
+    def _active_turns(cls, row, helper, queued):
+        active = [
+            int(n)
+            for n, targets in row.get("inflight", {}).items()
+            if (waiting := cls._waiting(row, n, targets)) and (not helper or helper in waiting)
+        ]
+        active.extend(n for n, targets in queued.items() if not helper or helper in targets)
+        return active
+
+    @classmethod
+    def _publication_evidence(cls, row, helper, number):
+        """Compare only records that can affect this selector while it waits for the lock."""
+        turns = {}
+        for item in [*row["turns"], row.get("partial_batch")]:
+            if not item or (number and number != item["turn"]):
+                continue
+            if helper and not cls._includes(row, item, helper):
+                continue
+            states = row.get("captures", {}).get(str(item["turn"]), {})
+            turns[item["turn"]] = (item, states.get(helper) if helper else states)
+        return turns
+
+    @contextmanager
+    def _publication(self, row, t, args, ctx, root, page):
+        """Serialize publication by root. Release team.lock before staging file contents."""
+        from .result_files import ResultFileError, ResultWriter
+
+        target = t.get("assignment") or row["name"]
+        destination = hashlib.sha256(os.fsencode(os.path.normcase(root))).hexdigest()
+        if ctx.progress_token is not None:
+            ctx.emit_progress(0, 1, f"Writing under {root}")
+        try:
+            with FileLock(str(self.root / f"export-{destination}.lock"), timeout=5):
+                with self.lock:
+                    path = self._path(row["name"])
+                    if not path.exists():
+                        raise self._unknown(row["name"])
+                    current = self._load(path)
+                    self._check_generation(current, {"expected_generation_id": row["id"]})
+                    helper = t.get("assignment")
+                    self._check_publication(current, helper, args, page)
+                    number = self._result_number(current, helper, args)
+                    before = self._publication_evidence(row, helper, number)
+                    if before != self._publication_evidence(current, helper, number):
+                        hint = "Call agent_result again to check the selected turns."
+                        raise ResultFileError(
+                            "The result changed before publication. " + hint,
+                            details=dict(
+                                status="failed",
+                                written=[],
+                                suggested_action=hint,
+                                next_call={"tool": "agent_result", "arguments": {"name": target}},
+                                retry_safe=False,
+                                retryable=False,
+                            ),
+                        )
+                if ctx.cancel_event.is_set():
+                    raise CancelledError
+                yield ResultWriter(root)
+        except Timeout:
+            hint = "Retry agent_result after the other publication finishes."
+            raise BridgeError(
+                "The result destination is busy. " + hint,
+                code="busy",
+                details=dict(
+                    status="failed",
+                    error_code="busy",
+                    written=[],
+                    suggested_action=hint,
+                    next_call={"tool": "agent_result", "arguments": dict(args, name=target)},
+                    retry_safe=True,
+                    retryable=True,
+                ),
+            ) from None
+        except ResultFileError as exc:
+            if exc.details.get("written"):
+                # Multiple independently selected turns cannot be pinned in one call.
+                if t.get("member_turns"):
+                    hint = "Call agent_result for each listed member turn before replacing the partial export."
+                    member, turn = next(iter(t["member_turns"].items()))
+                    call = read_call(row, member, turn)
+                    exc.details["member_turns"] = t["member_turns"]
+                else:
+                    hint = "Check the written paths. Repeat the pinned agent_result call with overwrite=true."
+                    selectors = {"name", "ack", "turn", "last_successful", "last_completed"}
+                    options = {k: v for k, v in args.items() if k not in selectors}
+                    call = read_call(row, target, t["turn"], **dict(options, overwrite=True))
+                exc.details.update(
+                    result_root=str(root),
+                    next_call=call,
+                    suggested_action=hint,
+                    retry_safe=False,
+                    retryable=False,
+                )
+                raise ResultFileError(f"The bridge could not finish publication. {hint}", details=exc.details) from exc
+            raise
+        except OSError as exc:
+            raise ResultFileError(
+                f"Write failed ({type(exc).__name__}). Check the destination before repeating agent_result."
+            ) from exc
+
     def _result(self, name, helper, args, ctx):
+        # Keep the same selection evidence when validation or publication refuses a write.
+        selection = {}
+        try:
+            page = self._read_result(name, helper, args, ctx, selection)
+        except BridgeError as exc:
+            if "dropped_turns" in exc.details or (exc.code == "busy" and "written" in exc.details):
+                return dict(exc.details, name=helper or name, code=exc.code, error=str(exc), **selection)
+            if selection:
+                exc.details.update(selection)
+            raise
+        page.update(selection)
+        return page
+
+    def _read_result(self, name, helper, args, ctx, selection):
+        if args.get("snapshot"):
+            return self._live_snapshot(name, helper, args)
         roots = self._result_destinations(args, ctx)
         path = self._path(name)
         if args.get("all") and helper:
             raise ValidationError("Use the batch name for all=true.")
         row, queued = self._result_snapshot(name, helper, args)
-        if args.get("last_successful"):
-            conflicts = set(args) - {"name", "expected_generation_id", "last_successful", "all"}
-            if args.get("extract_files"):
-                conflicts -= {"extract_files", "expected_files", "dest", "overwrite", "root_index", "verbose"}
-            if conflicts:
-                raise ValidationError(
-                    f"last_successful conflicts with {', '.join(sorted(conflicts))}. "
-                    "Call agent_result with name and last_successful=true."
+        if row.get("captures"):
+            selected = self._result_number(row, helper, args)
+            if not selected and not args.get("last_successful") and (helper or row["helpers"] == [name]):
+                selected = next(
+                    (
+                        turn["turn"]
+                        for turn in reversed(row["turns"])
+                        if turn.get("follow_up") != "dropped" and (not helper or self._includes(row, turn, helper))
+                    ),
+                    None,
                 )
-            if not args.get("extract_files"):
-                return self._last_successful(row, helper)
-            requested = self._extractable_number(row, helper, args)
-        else:
-            requested = self._result_number(row, helper, args)
-        default_summary = not requested and not args.get("last_completed") and roots is None
+            if selected and args.get("export_artifacts") and args.get("expected_files"):
+                self._restore_manifest(row, selected, helper, args["expected_files"])
+            row = self._recollect(row, selected, helper)
+            queued = self._queued_targets(row)
+        successful = args.get("last_successful")
+        historical = successful or args.get("last_completed")
+        requested = self._result_number(row, helper, args)
+        drop = _dropped_advice(row, helper) if not requested else {}
+        default_summary = not requested and not historical and roots is None
+        batch = helper is None and row["helpers"] != [name]
+        sources = {}
+        skipped = []
+        if not requested and (batch or successful):
+            sources = self._selected_turns(row, helper, args, skipped)
+            if successful and sources and not batch:
+                requested = next(iter(sources.values()))["turn"]
         with self.lock:
-            active = [
-                int(n)
-                for n, targets in row.get("inflight", {}).items()
-                if not helper or helper in self._waiting(row, n, targets)
-            ]
-            active.extend(n for n, targets in queued.items() if not helper or helper in targets)
+            active = self._active_turns(row, helper, queued)
+            if default_summary and active and str(max(active)) in row.get("captures", {}):
+                # An older completed file cannot stand in for a pending version at the same path.
+                requested = max(active)
             exporting = roots is not None
+            if successful:
+                for number in sorted(set(active), reverse=True):
+                    targets = queued.get(number, row.get("inflight", {}).get(str(number), ()))
+                    for member in targets:
+                        if helper and member != helper:
+                            continue
+                        if number > sources.get(member, {}).get("turn", 0):
+                            entry = {"turn": number, "reason": "queued" if number in queued else "running"}
+                            if batch:
+                                entry["name"] = member
+                            skipped.append(entry)
+                skipped.sort(key=lambda item: item["turn"], reverse=True)
+                numbers = {member: source["turn"] for member, source in sources.items()}
+                selected = numbers if len(set(numbers.values())) > 1 else next(iter(numbers.values()), None)
+                selection.update(selected_turn=selected, skipped_turns=skipped)
+            if successful and not sources and not active:
+                if skipped:
+                    latest = skipped[0]
+                    target = latest.get("name", helper or name)
+                    call = read_call(row, target, latest["turn"], verbose=True)
+                    hint = f"Call agent_result for {target!r} on turn {latest['turn']} to inspect the latest answer."
+                    if latest["reason"] == "invalid_files":
+                        # The raw history selector reports FILE validation without attempting a write.
+                        call["arguments"].pop("turn")
+                        call["arguments"]["last_successful"] = True
+                        hint = f"Call agent_result for {target!r} with last_successful=true and no extraction."
+                else:
+                    call = {"tool": "agent_list", "arguments": {"name": name}}
+                    hint = "Call agent_list to check worker status."
+                details = dict(next_call=call, suggested_action=hint, retryable=False, retry_safe=False)
+                if exporting:
+                    raise BridgeError(
+                        "No matching exportable answer. " + hint,
+                        code="result_file_refused",
+                        details=dict(details, status="failed", written=[]),
+                    )
+                return dict(
+                    name=helper or name,
+                    generation_id=row["id"],
+                    status="failed",
+                    error_code="worker_failed",
+                    error="No matching completed answer. " + hint,
+                    **({"batch": name} if helper else {}),
+                    **({"assignments": [{"name": h, "status": "no_success"} for h in row["helpers"]]} if batch else {}),
+                    **details,
+                )
             finished = list(row["turns"])
             if helper and row.get("partial_batch"):
                 finished.append(row["partial_batch"])
-            if not requested and row.get("dropped_turns") and not args.get("last_completed"):
+            if not requested and row.get("dropped_turns") and not sources:
                 visible = [
                     item["turn"]
                     for item in finished
                     if item.get("follow_up") != "dropped" and (not helper or self._includes(row, item, helper))
                 ]
-                requested = max([*visible, *active], default=None)
+                requested = max(visible if historical and visible else [*visible, *active], default=None)
             if active and (
                 requested in active
-                or (exporting and not requested and not args.get("last_completed"))
-                or (requested is None and not any(not helper or self._includes(row, item, helper) for item in finished))
+                or (successful and not sources)
+                or (exporting and not requested and not historical)
+                or (
+                    requested is None
+                    and not (historical and sources)
+                    and not any(not helper or self._includes(row, item, helper) for item in finished)
+                )
             ):
                 number = requested or min(active)
                 target = helper or name
@@ -4258,15 +6032,22 @@ class AgentTeam:
                     **({"dropped_turns": row["dropped_turns"]} if row.get("dropped_turns") else {}),
                     "status": "queued" if number in queued else "running",
                     "phase": row["phase"],
+                    **self._capture_view(row, number, helper),
                     "retry_after_s": row.get("retry_after_s") or 2,
-                    "next_call": {"tool": "agent_adopt", "arguments": {"name": name}}
-                    if absent
-                    else {"tool": "agent_wait", "arguments": {"names": [target]}},
-                    **({"suggested_action": f"The owner exited. Call agent_adopt(name={name!r})."} if absent else {}),
+                    **(
+                        _owner_advice(row)
+                        if absent
+                        else {"next_call": {"tool": "agent_wait", "arguments": {"names": [target]}}}
+                    ),
                     **_routing(row),
                 }
             if helper is not None:
                 t = self._helper_turn(row, helper, requested)
+            elif batch and sources:
+                t = self._compose_batch(row, sources)
+            elif batch and requested and (row.get("partial_batch") or {}).get("turn") == requested:
+                published = row["partial_batch"]
+                t = self._compose_batch(row, {h: published for h in published["parts"]})
             else:
                 t = next(
                     (item for item in reversed(row["turns"]) if requested is None or item["turn"] == requested), None
@@ -4274,23 +6055,24 @@ class AgentTeam:
                 if t is None:
                     raise ValidationError("No completed result for that turn.")
         if args.get("export_artifacts"):
-            from .result_files import ResultWriter
-
-            if t["status"] not in ("completed", "needs_input") and not (
-                args.get("allow_partial") and _failure_fields(t)
-            ):
-                raise ValidationError("Select a completed result to export.")
-            out = self._page(row, t, full_settings=False, verbose=args.get("verbose", False))
+            out = self._page(row, t, full_settings=False, verbose=args.get("verbose", False), ack=args.get("ack"))
+            if out.get("phase") == "capture":
+                return dict(out, written=[])
+            if out.get("artifacts"):
+                out["artifacts"] = [item for item in out["artifacts"] if not item.get("unavailable")]
             dest = args.get("dest")
             out["result_root"] = str(roots[0])
-            out["written"] = self.artifacts.export(
-                out,
-                ResultWriter(roots[0]),
-                None if dest == "." else dest,
-                args.get("overwrite", False),
-                strip_prefix=args["strip_prefix"].rstrip("/") if args.get("strip_prefix") is not None else None,
-                expected_files=args.get("expected_files"),
-            )
+            if t.get("member_turns"):
+                out["member_turns"] = t["member_turns"]
+            with self._publication(row, t, args, ctx, roots[0], out) as writer:
+                out["written"] = self.artifacts.export(
+                    out,
+                    writer,
+                    None if dest == "." else dest,
+                    args.get("overwrite", False),
+                    strip_prefix=args["strip_prefix"].rstrip("/") if args.get("strip_prefix") is not None else None,
+                    expected_files=args.get("expected_files"),
+                )
             if not args.get("verbose"):
                 out.pop("text")
                 out.pop("capped_at", None)
@@ -4299,10 +6081,22 @@ class AgentTeam:
             self._validate_page(t.get("text") or "", args.get("offset", 0), args.get("limit"))
             out = self._save_result(row, t, args, ctx, roots)
         else:
-            out = self._page(row, t, args.get("offset", 0), args.get("limit"), verbose=args.get("verbose") is True)
+            out = self._page(
+                row,
+                t,
+                args.get("offset", 0),
+                args.get("limit"),
+                verbose=args.get("verbose") is True,
+                ack=args.get("ack"),
+            )
         if default_summary:
+            if active and out.get("assignments"):
+                self._current_assignments(row, t["turn"], out["assignments"])
+                out["status"] = "running"
             newer = any(n > t["turn"] for n in active)
             if newer or (active and out.get("assignments")):
+                if out["status"] == "completed":
+                    out["status"] = "queued" if max(active) in queued else "running"
                 out.update(
                     pending_turns=sorted(active),
                     suggested_action="Call agent_wait for newer work. Use last_completed=true to read this turn."
@@ -4312,9 +6106,58 @@ class AgentTeam:
                 )
                 if newer:
                     out["newer_pending"] = True
+            elif out["status"] == "completed":
+                out.update(drop)
         if helper is not None:
-            out.update(name=helper, batch=row["name"])
-        targets = self._completion_targets(row, t)
+            out.update(name=helper, batch=row["name"], available_turns=self._member_numbers(row, helper))
+        if successful:
+            self._history_details(row, sources, out, args, skipped)
+        if historical and drop and out["status"] in ("completed", "historical"):
+            out.update(drop, status="historical")
+        if historical and active and out["status"] in ("completed", "historical"):
+            out.update(
+                status="historical",
+                pending_turns=sorted(set(active)),
+                retry_safe=False,
+                retryable=False,
+                suggested_action="This result predates pending work. Call agent_wait before using it.",
+                next_call={"tool": "agent_wait", "arguments": {"names": [helper or name]}},
+            )
+        if active and out.get("next_call") and self._absent(row):
+            out.update(_owner_advice(row))
+        multi = t.get("member_turns")
+        if multi:
+            out.pop("completion_id", None)
+            out.pop("turn_id", None)
+            out["member_turns"] = multi
+        missing = [m for m in out.get("assignments", ()) if m["status"] in ("not_in_this_turn", "no_success")]
+        if missing and out["status"] != "outputs_incomplete" and t.get("follow_up") != "dropped":
+            target = missing[0]
+            call = (
+                read_call(row, target["name"], target["turn"])
+                if "turn" in target
+                else {"tool": "agent_list", "arguments": {}}
+            )
+            hint = (
+                f"Call agent_result for {target['name']!r} on turn {target['turn']}."
+                if "turn" in target
+                else "Call agent_list to check worker status."
+            )
+            out.update(
+                status="partial_failure",
+                error_code="partial_failure",
+                partial=True,
+                error="Some assignments are absent from this result. " + hint,
+                suggested_action=hint,
+                next_call=call,
+                retry_safe=False,
+                retryable=False,
+            )
+        if multi:
+            pages_by_member = {item["name"]: item for item in out["assignments"] if item.get("completion_id")}
+            deliveries = [(source, [member], pages_by_member.get(member, {})) for member, source in sources.items()]
+        else:
+            deliveries = [(t, self._completion_targets(row, t), out)]
         if args.get("ack"):
             # Rendering and exports run outside team.lock. Recheck the generation and
             # use the latest receipts before the conditional write.
@@ -4325,19 +6168,22 @@ class AgentTeam:
                 if current["id"] != row["id"]:
                     raise ValidationError(spec_mod.error_text("generation_mismatch"), code="generation_mismatch")
                 claim = "expected_completion_id" in args
-                out["acknowledged"] = self._collect([(current, t, targets, out)], ctx, [], claim=claim)
+                pages = [(current, source, targets, page) for source, targets, page in deliveries]
+                out["acknowledged"] = bool(pages) and self._collect(pages, ctx, [], claim=claim)
+                if not out["acknowledged"] and out.get("member_actions"):
+                    # A mixed claim leaves some members unread. Recheck actual deliveries.
+                    fresh = self._turn_advice(current, t, writable=bool(self.client_roots or self.result_root))
+                    out["member_actions"] = fresh.get("member_actions", [])
+                    if not out.get("outputs_incomplete") and not missing:
+                        for key in ("next_call", "suggested_action", "retry_safe", "retryable", "request_key_reusable"):
+                            if key in fresh:
+                                out[key] = fresh[key]
+                        out["error"] = _turn_error(t, fresh)
         else:
-            delivery_ledger.describe(row, t["turn"], targets, out)
-            if default_summary and out.get("assignments"):
-                self._current_assignments(row, t["turn"], out["assignments"])
-                for member in out["assignments"]:
-                    if member.get("turn") and member["status"] == "interrupted":
-                        out.update(
-                            retry_safe=False,
-                            suggested_action="A sibling turn remains unresolved. Call the pinned agent_result.",
-                            next_call=read_call(row, member["name"], member["turn"], verbose=True),
-                        )
-                        break
+            for source, targets, page in deliveries:
+                delivery_ledger.describe(row, source["turn"], targets, page)
+        if multi and (states := [item["delivery"] for _, _, item in deliveries if "delivery" in item]):
+            out["delivery"] = "redelivered" if "redelivered" in states else "first"
         return out
 
     @staticmethod
@@ -4361,11 +6207,28 @@ class AgentTeam:
                 blocks = file_blocks(body)
             except ResultFileError as exc:
                 raise ResultFileError(f"Assignment {helper!r}: {exc}", code=exc.code) from exc
+            if not blocks and len(answers) > 1:
+                raise ResultFileError(
+                    f"Assignment {helper!r} supplied no files in a supported block. "
+                    "Read that answer with agent_result by member name. "
+                    "Call agent_send to request '=== FILE: path ===' blocks, or extract the other members by name."
+                )
             for block in blocks:
                 parsed.append((block.path, block.content))
-                spans.append({"name": helper, "start": block.start, "end": block.end})
+                span = {"name": helper, "start": block.start, "end": block.end}
+                if t.get("parts"):
+                    span["turn"] = t.get("member_turns", {}).get(helper, t["turn"])
+                spans.append(span)
         if not parsed:
             return parsed, spans
+        if args.get("strip_prefix") is not None:
+            from .result_files import check_relative
+
+            prefix = "/".join(check_relative(args["strip_prefix"].rstrip("/"))) + "/"
+            paths = ["/".join(check_relative(path)) for path, _ in parsed]
+            if not any(path.startswith(prefix) for path in paths):
+                raise ResultFileError("No file uses that folder. Call agent_result with a matching strip_prefix.")
+            parsed = [(path.removeprefix(prefix), body) for path, (_, body) in zip(paths, parsed, strict=True)]
         expected = args.get("expected_files")
         check_extraction_paths(parsed, spans, args)
         if expected is not None and sorted(expected) != sorted(path for path, _ in parsed):
@@ -4380,71 +6243,190 @@ class AgentTeam:
 
     @classmethod
     def _artifact_validation(cls, row, answer, args):
-        from .result_files import ResultFileError
+        from .result_files import ResultFileError, validation_scope
 
         try:
             parsed, _ = cls._parse_files(row, answer, args)
         except ResultFileError:
             return "invalid"
-        return "valid" if parsed else "no_files"
+        return validation_scope(parsed) if parsed else "no_files"
 
-    def _extractable_number(self, row, helper, args):
-        turns = list(row["turns"])
-        if helper and row.get("partial_batch"):
-            turns.append(row["partial_batch"])
-        for t in sorted(turns, key=lambda t: t["turn"], reverse=True):
-            if helper and not self._includes(row, t, helper):
-                continue
-            answer = self._member_answer(t, helper) if helper else t
-            if answer["status"] == "completed" and self._artifact_validation(row, answer, args) == "valid":
-                return t["turn"]
-        raise ValidationError("No completed turn has matching valid files. Call agent_result without extract_files.")
+    def _skip_reason(self, row, member, answer, args, batch):
+        """Check only stored evidence. Never recollect a mutable workspace during a history search."""
+        from .result_files import ResultFileError, TurnArtifacts
 
-    def _last_successful(self, row, helper):
-        """Read successes by turn number, including a finished member of a still-active batch."""
-        members = [helper] if helper else row["helpers"]
+        if answer.get("follow_up") == "dropped":
+            return "dropped"
+        if answer["status"] != "completed":
+            return answer["status"]
+        info = ((answer.get("settings") or {}).get("confirmed") or {}).get(member) or {}
+        if _member_error(info) or _member_error(answer):
+            return "incomplete_answer"
+        number = answer["turn"]
+        capture = self._capture_view(row, number, member)
+        if capture.get("status") or info.get("missing_outputs"):
+            return "outputs_incomplete"
+        artifacts = info.get("artifacts") or []
+        if any(not self.artifacts.available(row["id"], number, item) for item in artifacts):
+            return "artifact_unavailable"
+        if args.get("export_artifacts"):
+            if not artifacts:
+                return "no_artifacts"
+            expected = args.get("expected_files")
+            if batch and expected:
+                expected = [path for path in expected if path.startswith(member + "/")]
+            try:
+                TurnArtifacts.export_plan(
+                    {"artifacts": artifacts, "assignments": batch},
+                    strip_prefix=(args.get("strip_prefix") or "").rstrip("/") or None,
+                    expected_files=expected,
+                    require_match=not batch,
+                )
+            except ResultFileError:
+                return "manifest_mismatch"
+        elif args.get("extract_files") and not batch:
+            # Batch FILE paths share one namespace. Validate the manifest once after assembly.
+            validation = self._artifact_validation(row, answer, {})
+            if validation == "invalid":
+                return "invalid_files"
+            if validation == "no_files":
+                return "no_files"
+            # A local path conflict must fail the write, never switch to different content.
+            manifest = {k: args[k] for k in ("expected_files", "strip_prefix") if k in args}
+            if manifest and self._artifact_validation(row, answer, manifest) == "invalid":
+                return "manifest_mismatch"
+        return None
+
+    def _selected_turns(self, row, helper, args, skipped=None):
+        """Select independently in submission order, even if completions arrived out of order."""
+        sources = {}
         turns = list(row["turns"])
         if row.get("partial_batch"):
             turns.append(row["partial_batch"])
-        turns.sort(key=lambda t: t["turn"], reverse=True)
-        answers = []
-        left = self.max_chars
-        for index, member in enumerate(members):
-            for t in turns:
-                if row["helpers"] == [row["name"]]:
-                    answer = t
-                elif self._includes(row, t, member):
-                    answer = self._member_answer(t, member)
-                else:
+        turns.sort(key=lambda item: item["turn"], reverse=True)
+        single = row["helpers"] == [row["name"]]
+        batch = not helper and not single
+        for member in [helper] if helper else row["helpers"]:
+            for turn in turns:
+                if not single and not self._includes(row, turn, member):
                     continue
-                if answer["status"] != "completed":
+                if args.get("last_successful"):
+                    answer = turn if single else self._member_answer(turn, member)
+                    if reason := self._skip_reason(row, member, answer, args, batch):
+                        if skipped is not None:
+                            entry = {"turn": turn["turn"], "reason": reason}
+                            if batch:
+                                entry["name"] = member
+                            skipped.append(entry)
+                        continue
+                elif turn.get("follow_up") == "dropped":
                     continue
-                text = answer.get("text") or ""
-                end = min(len(text), left // (len(members) - index))
-                answers.append(
-                    {
-                        "name": member,
-                        "turn": t["turn"],
-                        "completion_id": self._completion_id(row, answer),
-                        "status": "completed",
-                        "artifact_validation": self._artifact_validation(row, answer, {}),
-                        "text": text[:end],
-                        "total_chars": len(text),
-                        "total_bytes": len(text.encode("utf-8")),
-                        "eof": end == len(text),
-                        "next_offset": end if end < len(text) else None,
-                    }
-                )
-                delivery_ledger.describe(row, t["turn"], [member], answers[-1])
-                left -= end
+                sources[member] = turn
                 break
+        return sources
+
+    def _compose_batch(self, row, sources):
+        """Build a view only. The original records remain the delivery and claim boundaries."""
+        numbers = {h: t["turn"] for h, t in sources.items()}
+        if len(set(numbers.values())) == 1 and len(sources) == len(row["helpers"]):
+            source = next(iter(sources.values()))
+            if not source.get("partial"):
+                status = _batch_status(source["status"], source.get("parts"), source.get("settings"))
+                return dict(source, status=status)
+        parts, confirmed = {}, {}
+        for member, source in sources.items():
+            own = self._member_answer(source, member)
+            parts[member] = own["text"]
+            info = ((own.get("settings") or {}).get("confirmed") or {}).get(member) or {}
+            confirmed[member] = dict(info, status=own["status"], error_code=own.get("error_code"))
+        number = max(numbers.values())
+        settings = {"confirmed": confirmed}
+        result = _batch_view(row, number, parts, settings)
+        result.update(turn=number, member_turns=numbers, helpers=list(parts), settings=settings)
+        for failure in result.get("failed_members", []):
+            member = failure["name"]
+            failure["completion_id"] = self._completion_id(row, sources[member], member)
+        if len(sources) < len(row["helpers"]):
+            result.setdefault("failed_members", [])
+            result.setdefault("failed_count", 0)
+            result.update(
+                generation_id=row["id"],
+                omitted_members=[h for h in row["helpers"] if h not in sources],
+                status="partial_failure",
+                error_code="partial_failure",
+                error=(
+                    "Some members have no completed answer. Call agent_result with allow_partial=true to save the rest."
+                ),
+            )
+        return result
+
+    def _history_details(self, row, sources, out, args, skipped):
+        """Keep member reads flat. Only batch selectors need a roster of independent answers."""
+        items = out.get("assignments", [])
+        left = self.max_chars
+        invalid = False
+        for index, (member, source) in enumerate(sources.items()):
+            answer = source if row["helpers"] == [row["name"]] else self._member_answer(source, member)
+            if args.get("export_artifacts"):
+                validation = "digest_verified"
+                out["artifact_validation"] = validation
             else:
-                answers.append({"name": member, "status": "no_success"})
-        return {"name": row["name"], "generation_id": row["id"], "assignments": answers}
+                validation = self._artifact_validation(row, answer, {})
+            invalid |= validation == "invalid"
+            if not items:
+                out["artifact_validation"] = validation
+                if out.get("batch"):
+                    continue
+                # Preserve the legacy standalone success preview while exposing the flat fields.
+                items = [
+                    dict(
+                        name=member,
+                        turn=out["turn"],
+                        status="completed",
+                        completion_id=out["completion_id"],
+                        total_chars=out["total_chars"],
+                        total_bytes=out["total_bytes"],
+                    )
+                ]
+                out["assignments"] = items
+            item = next(part for part in items if part["name"] == member)
+            item["artifact_validation"] = validation
+            if validation == "invalid":
+                item["status"] = "invalid_files"
+            if out.get("text_omitted") or "offset" in args or "limit" in args:
+                continue
+            text = answer.get("text") or ""
+            end = min(len(text), left // (len(sources) - index))
+            item.update(text=text[:end], eof=end == len(text), next_offset=end if end < len(text) else None)
+            left -= end
+        if out["status"] != "completed":
+            return
+        if invalid:
+            hint = "Review the malformed FILE blocks before using this answer."
+            out.update(
+                status="invalid_files",
+                artifact_validation="invalid",
+                error_code="result_file_refused",
+                error="The answer contains invalid files. " + hint,
+                suggested_action=hint,
+                next_call=None,
+                retryable=False,
+                retry_safe=False,
+            )
+        elif skipped:
+            out.update(
+                status="historical",
+                suggested_action=(
+                    "The bridge skipped newer turns. Check selected_turn and skipped_turns before using this result."
+                ),
+                next_call=None,
+                retryable=False,
+                retry_safe=False,
+            )
 
     def _save_result(self, row, t, args, ctx, roots=None):
         """Extract for a remote client or write under an explicitly available root."""
-        from .result_files import ResultFileError, ResultWriter, client_files
+        from .result_files import ResultFileError, client_files, validation_scope
 
         if roots is None:
             roots = self._result_destinations(args, ctx)
@@ -4456,6 +6438,10 @@ class AgentTeam:
         partial_save = False
         if failure := _failure_fields(t):
             if not args.get("allow_partial"):
+                advice = self._turn_advice(row, t, writable=bool(roots))
+                if any(a.get("action") == "draft" for a in advice.get("member_actions", ())):
+                    failure.update({k: advice[k] for k in ("suggested_action", "next_call", "retryable", "retry_safe")})
+                    failure["error"] = f"Some assignments failed. {advice['suggested_action']}"
                 raise ValidationError(failure["error"], code=failure["error_code"], details=failure)
             partial_save = True
             if args.get("extract_files") and failure["status"] == "failed":
@@ -4475,7 +6461,7 @@ class AgentTeam:
         if not failure and not terminal:
             partial_save = args.get("save_to") and args.get("allow_partial") and not args.get("extract_files")
         if not t.get("text") or (not terminal and not partial_save):
-            advice = self._turn_advice(row, t, verbose=args.get("verbose", False))
+            advice = self._turn_advice(row, t, verbose=args.get("verbose", False), writable=bool(roots))
             details = {
                 k: advice[k]
                 for k in (
@@ -4488,7 +6474,10 @@ class AgentTeam:
                 )
                 if k in advice
             }
-            raise ValidationError(_no_export_reason(t, args, advice), details=details if not t.get("text") else None)
+            draft = advice.get("terminal_state") in ("timeout_draft", "stream_draft")
+            raise ValidationError(
+                _no_export_reason(t, args, advice), details=details if draft or not t.get("text") else None
+            )
         sliced = args.get("save_to") and ("limit" in args or args.get("offset", 0) > 0)
         offset = args.get("offset", 0) if sliced else 0
         page = self._page(
@@ -4498,11 +6487,53 @@ class AgentTeam:
             args.get("limit") if sliced else None,
             full_settings=False,
             verbose=args.get("verbose") is True,
+            ack=args.get("ack"),
         )
+        if page.get("phase") == "capture":
+            raise ResultFileError(
+                "The bridge is collecting outputs. " + page["suggested_action"],
+                details=dict(
+                    status=page["status"],
+                    written=[],
+                    next_call=page["next_call"],
+                    suggested_action=page["suggested_action"],
+                    retryable=False,
+                    retry_safe=False,
+                ),
+            )
         page["result_root"] = str(roots[0]) if roots else None
         chunk = page.pop("text")
         if args.get("save_to"):
             page["save_scope"] = "page_only" if sliced else "full_answer"
+            drafts = [a for a in page.get("member_actions", ()) if a.get("action") == "draft"]
+            if partial_save and (drafts or page.get("terminal_state") in ("timeout_draft", "stream_draft")):
+                page.update(
+                    next_call=None, suggested_action="Review the saved draft.", retry_safe=False, retryable=False
+                )
+                if sliced and not page["eof"]:
+                    start = page["next_offset"]
+                    call = read_call(
+                        row, t.get("assignment") or row["name"], t["turn"], offset=start, allow_partial=True
+                    )
+                    hint = f"Use agent_result with offset={start}, allow_partial=true and a new save_to."
+                    if t.get("member_turns"):
+                        # The offset addresses the assembled batch. A single pin changes the text under it.
+                        call["arguments"].pop("turn")
+                        call["arguments"]["last_completed"] = True
+                        hint += " Use last_completed=true. Check that member_turns still matches before joining pages."
+                    call.update(template=True, required=["save_to"])
+                    page.update(next_call=call, suggested_action=hint)
+                elif drafts:
+                    for action in drafts:
+                        action.update(action="none", next_call=None, suggested_action="Review the saved draft.")
+                    for action in page["member_actions"]:
+                        if action.get("next_call") and action["action"] != "collect":
+                            page.update(next_call=action["next_call"], suggested_action=_action_text(action))
+                            break
+                if drafts:
+                    page["error"] = f"Assignments failed ({page['error_code']}). {page['suggested_action']}"
+                else:
+                    page["error"] = _turn_error(dict(t, error_code=page["error_code"]), page)
         if args.get("extract_files"):
             page["extract_scope"] = "full_answer"
         if not sliced:
@@ -4523,37 +6554,22 @@ class AgentTeam:
             parsed, spans = self._parse_files(row, t, args)
             if not parsed:
                 raise ResultFileError("No files found in the answer. Ask the worker to emit FILE blocks.")
-            page["artifact_validation"] = "valid"
+            page["artifact_validation"] = validation_scope(parsed)
         if args.get("save_to"):
             content = chunk if sliced else t["text"]
             spans.append({"name": t.get("assignment") or row["name"], "start": offset, "end": offset + len(content)})
         if not roots:
+            self._check_publication(row, t.get("assignment"), args, page)
             files = client_files(parsed, base=args.get("dest"))
             for item, span in zip(files, spans, strict=True):
                 item["source_span"] = span
             return {**page, "text_omitted": True, "files": files}
-        writer = ResultWriter(roots[0])
-        if ctx.progress_token is not None:
-            ctx.emit_progress(0, 1, f"Writing under {roots[0]}")
-        overwrite = args.get("overwrite") is True
-        # A multi-file export checks all targets before writing. Keep competing exports
-        # to the same root together without holding the worker registry during file I/O.
-        destination = hashlib.sha256(os.fsencode(os.path.normcase(roots[0]))).hexdigest()
-        try:
-            with FileLock(str(self.root / f"export-{destination}.lock"), timeout=5):
-                if ctx.cancel_event.is_set():
-                    raise CancelledError
-                if args.get("dest") not in (None, "."):
-                    parsed = [(f"{args['dest']}/{path}", body) for path, body in parsed]
-                if args.get("save_to"):
-                    parsed.append((args["save_to"], content))
-                written = writer.write_many(parsed, overwrite=overwrite)
-        except Timeout:
-            raise BridgeError("Result destination busy. Retry shortly.", code="busy") from None
-        except ResultFileError:
-            raise
-        except OSError as exc:
-            raise ResultFileError(f"Write failed: {type(exc).__name__}.") from exc
+        if args.get("dest") not in (None, "."):
+            parsed = [(f"{args['dest']}/{path}", body) for path, body in parsed]
+        if args.get("save_to"):
+            parsed.append((args["save_to"], content))
+        with self._publication(row, t, args, ctx, roots[0], page) as writer:
+            written = writer.write_many(parsed, overwrite=args.get("overwrite") is True)
         for item, span in zip(written, spans, strict=True):
             item["source_span"] = span
         return {**page, "text_omitted": True, "written": written}
@@ -4727,6 +6743,9 @@ class AgentTeam:
                 if ctx.cancel_event.is_set():
                     raise CancelledError
                 rows, incomplete = self._scan_rows()
+                for (batch, _), failure in self._storage_failures.copy().items():
+                    if not names or batch in names or set(self.batch_members.get(batch, ())).intersection(names):
+                        raise failure
                 disclosure = (
                     {
                         "registry_incomplete": True,
@@ -4742,6 +6761,16 @@ class AgentTeam:
                 if action == "list":
                     from .env_access import AuditLog, agent_lifecycle
 
+                    if target := args.get("name"):
+                        rows = [r for r in rows if target == r["name"] or target in r.get("helpers", ())]
+                    if "generation_id" in args:
+                        rows = [r for r in rows if r["id"] == args["generation_id"]]
+                    if args.get("current"):
+                        rows = [
+                            r
+                            for r in rows
+                            if r["owner"] == self.session or (r["status"] != "cleanup_pending" and self._absent(r))
+                        ]
                     history = (
                         AuditLog(self.root.parent.parent).tail(4096)
                         if any(r.get("container_started_s") for r in rows)
@@ -4756,7 +6785,7 @@ class AgentTeam:
                         "agents": roster,
                         "next_wait_hint_seconds": 2 if any(r["status"] in ACTIVE for r in rows) else 0,
                     }
-                    if args.get("compact"):
+                    if args.get("compact") or args.get("current"):
                         fields = (
                             "name",
                             "turn",
@@ -4769,7 +6798,13 @@ class AgentTeam:
                             "queue_timeout_s",
                             "queued_follow_ups",
                             "staging",
+                            "capture",
+                            "available",
+                            "outputs_incomplete",
+                            "missing_outputs",
                             "queue_position",
+                            "queue_scope",
+                            "queue_ahead",
                             "queue_estimate_s",
                             "retry_after_s",
                             "unread",
@@ -4783,6 +6818,11 @@ class AgentTeam:
                             "age_s",
                             "recovery",
                             "next_call",
+                            "suggested_action",
+                            "terminal_state",
+                            "retry_safe",
+                            "retryable",
+                            "request_key_reusable",
                             "dropped_turns",
                             "released",
                             "release_warning",
@@ -4804,7 +6844,7 @@ class AgentTeam:
                             short = {k: view[k] for k in fields if k in view}
                             if row["status"] in ACTIVE and row.get("turn_started_s"):
                                 short["elapsed_s"] = max(0, int(time.time() - row["turn_started_s"]))
-                            elif row.get("turns"):
+                            elif row.get("turns") and not view.get("member_turns"):
                                 short["duration_ms"] = row["turns"][-1].get("duration_ms")
                             out["agents"].append(short)
                     return out
@@ -4952,6 +6992,8 @@ class AgentTeam:
                                 "resolved_context_window",
                                 "windows",
                                 "queue_position",
+                                "queue_scope",
+                                "queue_ahead",
                                 "queue_estimate_s",
                                 "assignment_status",
                                 "inputs_ready",
@@ -4961,6 +7003,16 @@ class AgentTeam:
                                 "queue_timeout_s",
                                 "queued_follow_ups",
                                 "staging",
+                                "capture",
+                                "available",
+                                "outputs_incomplete",
+                                "missing_outputs",
+                                "next_call",
+                                "terminal_state",
+                                "suggested_action",
+                                "retry_safe",
+                                "retryable",
+                                "request_key_reusable",
                                 "retry_after_s",
                                 "guarantees",
                                 "generation_id",
@@ -4996,6 +7048,9 @@ class AgentTeam:
                             if len(own) == 1 and own[0].get("phase"):
                                 # A wait that selects one member shows its own phase; the batch's stays apart.
                                 agent["batch_phase"] = agent.get("phase")
+                                agent["batch_status"] = agent["status"]
+                                if agent["status"] in ("running", "queued"):
+                                    agent["status"] = own[0]["status"]
                                 agent["phase"] = own[0]["phase"]
                                 if "idle_s" in own[0]:
                                     agent["idle_s"] = own[0]["idle_s"]
@@ -5006,7 +7061,7 @@ class AgentTeam:
                     if watch:
                         out["activity"] = [
                             e
-                            if args.get("include_text", True) or e["kind"] in ("phase", "gap")
+                            if args.get("include_text", True) or e["kind"] in ("phase", "gap", "status", "usage")
                             else {k: v for k, v in e.items() if k != "message"}
                             for _, e in updates
                         ]
@@ -5026,6 +7081,14 @@ class AgentTeam:
                         activity = self._activity.get(name)
                         view = self._queue_view(row, self._queue_from_rows(rows))
                         current_phase = view.get("phase", row["phase"])
+                        if row.get("captures"):
+                            progress = self._capture_view(row, row["turn"])
+                            if progress.get("phase") == "capture":
+                                stats = progress["capture"]
+                                current_phase = (
+                                    f"capture {stats['files_done']}/{stats['files_total']} files, "
+                                    f"{stats['bytes']} bytes verified"
+                                )
                         if phase != current_phase:
                             # A fast admission can precede the first poll. Distinguish the active
                             # worker from the client still waiting for its answer.
@@ -5153,6 +7216,7 @@ class AgentTeam:
                 f"{counts['queued_now']} queued. It has reserved {committed} of {MAX_RUNNING_WORKERS} slots. "
                 f"This request needs {workers} more. Call agent_wait before retrying.",
                 code="busy",
+                details=dict(retryable=True, retry_safe=True, request_key_reusable=True),
             )
 
     @staticmethod
@@ -5164,6 +7228,16 @@ class AgentTeam:
             t.get("status") != "completed"
             and not t.get("partial")
             and helper in (t.get("helpers") or row.get("helpers") or [])
+        )
+
+    @classmethod
+    def _member_numbers(cls, row, helper):
+        return sorted(
+            {
+                t["turn"]
+                for t in [*row["turns"], row.get("partial_batch")]
+                if t and cls._includes(row, t, helper) and t.get("follow_up") != "dropped"
+            }
         )
 
     def _helper_turn(self, row, helper, turn=None):
@@ -5179,7 +7253,15 @@ class AgentTeam:
         if t is None:
             if turn is None:
                 raise ValidationError(f"No completed result for assignment {helper!r} yet.")
-            raise ValidationError(f"Assignment {helper!r} has no result for turn {turn}.")
+            available = self._member_numbers(row, helper)
+            hint = (
+                f"Call agent_result with one of its turns {available}."
+                if available
+                else "Call agent_list to check worker status."
+            )
+            raise ValidationError(
+                f"Assignment {helper!r} has no result for turn {turn}. " + hint, details={"available_turns": available}
+            )
         return self._member_answer(t, helper)
 
     @staticmethod
@@ -5194,16 +7276,18 @@ class AgentTeam:
         own = (settings.get("confirmed") or {}).get(helper) or {}
         if own.get("route"):
             settings["route"] = own["route"]
-        timing = {k: own[k] for k in ("duration_ms", "completed_at", "worker_started_at", "timing") if k in own}
-        status = own.get("status") or t["status"]
+        timing = {k: own[k] for k in ("worker_started_at", "timing") if k in own}
+        # Never substitute the batch's wall time for missing member measurements.
+        for key in ("duration_ms", "completed_at", "member_ready_ms", "batch_collection_ms"):
+            timing[key] = own.get(key)
+        status = _member_status(own, t["status"])
         if code := _member_error(own):
-            if status in ("completed", "partial_failure"):
-                status = "failed"
             own = {**own, "error_code": code}
         return {
             **t,
             **timing,
             "recovered": own.get("recovered", False),
+            **({"outcome": own["outcome"]} if own.get("outcome") else {}),
             # A running sibling makes the batch partial, not this member's completed answer.
             "partial": bool(own.get("partial")),
             "route": settings.get("route") or t.get("route"),
@@ -5220,19 +7304,32 @@ class AgentTeam:
             else t.get("environment_setup"),
         }
 
-    def _unknown(self, name):
+    def _unknown(self, name, *, request_key=None):
         tomb = self._tombstone(name)
         if tomb or name in self.closed_names:
             mark = tomb or self.close_receipts.get(name, {})
             expiry = mark.get("key_expires_at")
             if not expiry and mark.get("closed_at"):
                 expiry = _key_expiry(datetime.fromisoformat(mark["closed_at"]).timestamp() + CLOSED_NAME_TTL_S)
-            until = f" Keys expire at {expiry}." if expiry else ""
+            keyed = request_key and any(
+                entry.get("generation") == mark.get("generation_id") for entry in mark.get("retired_keys", {}).values()
+            )
+            hint = "Call agent_spawn with a new worker name or reuse this name for a new worker."
+            if keyed:
+                hint += f" {spec_mod.KEY_RULE} Keys expire at {expiry}. Use a fresh request_key for this name."
             return BridgeError(
-                f"Worker {name!r} was closed by agent_close. {spec_mod.KEY_RULE}{until} "
-                "Call agent_spawn with a fresh request_key.",
+                f"The last status for {name!r} was closed. agent_close released its results. {hint}",
                 code="closed_generation",
-                details={"key_expires_at": expiry},
+                details={
+                    "next_call": {
+                        "tool": "agent_spawn",
+                        "arguments": {},
+                        "template": True,
+                        "required": ["name", "prompt"],
+                    },
+                    "suggested_action": hint,
+                    **({"key_expires_at": expiry} if keyed else {}),
+                },
             )
         return BridgeError(f"Unknown worker {name!r}. Check agent_list.", code="unknown_id")
 
@@ -5262,6 +7359,10 @@ class AgentTeam:
                 k: v for k, v in (self._tombstone(name) or {}).get("retired_keys", {}).items() if v["expires"] > now
             }
             if name == row["name"]:
+                if (row.get("environment") or {}).get("mode") == "managed" and row.get("slot_id"):
+                    mark.update(
+                        slot_owner=row["slot_owner"], slot_id=row["slot_id"], container=receipt.get("container")
+                    )
                 for key in row.get("request_hashes", {}):
                     retired[_digest(key)] = {
                         "generation": row["id"],
@@ -5270,6 +7371,9 @@ class AgentTeam:
                     }
             try:
                 _atomic_write_json(self._tomb_path(name), {**mark, "retired_keys": retired, "name": name})
+                mark.pop("slot_id", None)
+                mark.pop("slot_owner", None)
+                mark.pop("container", None)
             except OSError as exc:
                 if retired:
                     raise BridgeError(
@@ -5300,12 +7404,18 @@ class AgentTeam:
             return BridgeError(
                 f"The owner exited. Call agent_adopt(name={row['name']!r}).",
                 code="not_owner",
-                details={"next_call": {"tool": "agent_adopt", "arguments": {"name": row["name"]}}},
+                details=_owner_advice(row),
             )
         return BridgeError(
-            f"{row['name']!r} is owned by a live session on {row.get('owner_host') or 'another host'}; only the "
-            "owner controls it.",
+            f"Another session holds the owner lock for {row['name']!r}. "
+            "Call agent_list in one second. Call agent_adopt when the worker shows orphaned.",
             code="not_owner",
+            details={
+                "retry_after_ms": 1000,
+                "next_call": {"tool": "agent_list", "arguments": {"name": row["name"], "generation_id": row["id"]}},
+                "retryable": False,
+                "retry_safe": False,
+            },
         )
 
     def _catalog(self, bundle):
@@ -5358,8 +7468,13 @@ class AgentTeam:
                 "source": "live" if refresh else "cache",
             }
         home = self.root.parent.parent
-        live = self._models.live_rows(home)
-        rows = self._catalog(bundle) if refresh else live[0] if live else cached_models(home)
+        # Preserve the catalog source. A failed refresh may still return usable local rows.
+        if refresh and hasattr(bundle.backend, "get_wham_models"):
+            rows, model_source = self._models.rows(bundle.backend, home, None)
+        else:
+            live = self._models.live_rows(home)
+            rows, model_source = (live[0], "memory") if live else (cached_models(home), "local_cache")
+        model_age = self._models.cache_age(home)
         from .catalog import base_rows, supported_efforts
         from .model_aliases import project_aliases
 
@@ -5398,14 +7513,22 @@ class AgentTeam:
             dict(pool.strategy_status()["fork_seed"]) if hasattr(pool, "strategy_status") else {"mode": self.fork_seed}
         )
         source_count = snapshot["fork_sources"]
+        scan = snapshot.get("fork_source_scan", {})
+        stale_sources = scan.get("sources_stale") and not scan.get("parentless_seed")
         seed["state"] = (
-            "ready"
+            "stale"
+            if stale_sources
+            else "degraded"
+            if scan.get("degraded")
+            else "unknown"
+            if source_count is None
+            else "ready"
             if source_count
             else "off"
             if self.fork_seed == "off"
             else ((seed.get("last") or {}).get("outcome") or "not_started")
         )
-        return {
+        report = {
             "credits": (
                 "Dot credits are the default. Codex credits require explicit server opt-in and backend=codex, "
                 "never a fallback."
@@ -5416,7 +7539,7 @@ class AgentTeam:
                 "backend": spec_mod.DEFAULT_BACKEND,
                 "model": spec_mod.DEFAULT_MODEL,
                 "effort": effort,
-                "context_window": spec_mod.WINDOW_POLICY.replace("`", ""),
+                "context_window": dict(spec_mod.WINDOW_DEFAULTS),
             },
             "confirmation_fields": {
                 "compact": "confirmed",
@@ -5427,7 +7550,8 @@ class AgentTeam:
             # Offered by the catalog (dot_models) but not run by a Dot worker; agent_spawn refuses them.
             "worker_unsupported_efforts": dict(spec_mod.WORKER_UNSUPPORTED_EFFORTS),
             **({"alias_patterns": patterns} if patterns else {}),
-            "models_source": "catalog" if models else "none (refresh=true fetches it)",
+            "models_source": model_source if models else "none",
+            "models_age_s": model_age,
             "limits": {
                 **spec_mod.limits(
                     max_wait=self.max_wait,
@@ -5436,40 +7560,95 @@ class AgentTeam:
                 ),
                 **counts,
                 "queue_timeout_s": {"default": QUEUE_TIMEOUT_S, "min": 1, "max": spec_mod.SPAWN_TIMEOUT_MAX_S},
+                "fork_concurrency": self._fork_limit(),
+                "fork_scope": "profile across processes",
                 "queue_estimate": (
-                    "Check assignment_status.queue_estimate_s for estimated remaining time. "
-                    "It uses this session's median times. "
+                    "Fork admission follows spawn order within a session. Other processes share slots. "
+                    "Positions include observed waiters only. Global rank and ETA are unknown. "
+                    "Local estimates use median fork time and slot count. Managed estimates use one fork slot. "
                     "Null means no samples yet."
                 ),
             },
-            "managed_slot": self._managed_slot(pool),
+            "capability_cache": snapshot["cache"],
+            "fork_sources": source_count,
+            **({"fork_source_scan": scan} if scan else {}),
+            "fork_seed": seed,
+            **(
+                _room_warning("no_fork_source")
+                if source_count == 0
+                and (self.fork_seed == "off" or (seed.get("last") or {}).get("outcome") == "failed")
+                else {}
+            ),
+            "result_root": result_root,
+            "workspace_roots": [str(p) for p in roots],
+            **({"http_workspace_access": "read" if self.http_workspace_root else "off"} if self.http else {}),
+            **self.version_info(),
+            **self._skill_advisories(),
+        }
+        missing = []
+        if not models:
+            missing.append("models")
+        elif refresh and model_source == "local_cache":
+            missing.append("live_catalog")
+        if models and model_age is None:
+            missing.append("models_age_s")
+        if source_count is None or (scan.get("degraded") and not stale_sources):
+            missing.append("fork_sources")
+        if not isinstance(quota, dict) or quota.get("error_code") or quota.get("allowed") is None:
+            missing.append("codex_quota")
+        cloud_state = {}
+        for name in ("managed", "offline"):
+            value = snapshot["cloud_configs"].get(name)
+            cloud_state[name] = "ready" if value is True else "unavailable" if value is False else "unknown"
+        if "unknown" in cloud_state.values():
+            missing.append("cloud_configs")
+        if model_source == "live_stale" or (model_age is not None and model_age >= self._models.ttl_s):
+            report["stale"] = ["models"]
+        if stale_sources:
+            report.setdefault("stale", []).append("fork_sources")
+        if snapshot["cache"].get("refreshing"):
+            report.update(status="pending", pending=True)
+        elif missing:
+            report["status"] = "partial"
+        elif report.get("stale"):
+            report["status"] = "stale"
+        if missing:
+            report["unknown"] = missing
+        if report.get("status"):
+            report.update(retry_safe=True, retryable=not refresh)
+            if refresh:
+                report["next_call"] = None
+                report["suggested_action"] = "Checks lack current data. Run dot_bridge doctor before retrying."
+            else:
+                report["suggested_action"] = "Checks lack current data. Call agent_capabilities with refresh=true."
+                report["next_call"] = {"tool": "agent_capabilities", "arguments": {"refresh": True}}
+        if not refresh:
+            return spec_mod.capability_summary(report)
+
+        return {
+            **report,
+            "managed_slot": {
+                "scope": "account_fork",
+                "drafts": "one per owned configuration",
+                **self._managed_slot(pool),
+            },
+            "gpu": {"selection": "unsupported", "measured_base": "none", "current": "unknown"},
             "cloud_configs": snapshot["cloud_configs"],
             "cloud_config_last_known": snapshot.get("cloud_config_last_known", {}),
             "cloud_config_help": {
                 "null": "The bridge has no current check for this configuration.",
-                "unknown": "The check is pending or failed. Call agent_capabilities with refresh=true.",
+                "unknown": "The cloud check lacks data. Run dot_bridge doctor before retrying.",
                 "unavailable": "The default configuration is missing or unready. Check setup before agent_spawn.",
-                "ready": "The default configuration passed its checks. Check managed_slot separately for capacity.",
+                "ready": "The default configuration passed its checks. Check managed_slot for fork capacity.",
             },
             "managed_guidance": spec_mod.READINESS_RULE
             + (" Check env_status before env_exec." if self.tool_set == "full" else " Call agent_wait for the answer."),
-            "cloud_config_state": {
-                name: "unknown" if value is None else "ready" if value else "unavailable"
-                for name, value in snapshot["cloud_configs"].items()
-                if name in ("managed", "offline")
-            },
-            "capability_cache": snapshot["cache"],
-            **(
-                {
-                    "pending": True,
-                    "suggested_action": "Cloud checks are pending. Call agent_capabilities with refresh=true.",
-                }
-                if snapshot["cache"].get("refreshing") and any(v is None for v in snapshot["cloud_configs"].values())
-                else {}
-            ),
+            "cloud_config_state": cloud_state,
             "result_options": {
                 "last_successful": spec_mod.LAST_SUCCESSFUL_RULE
-                + " Add extract_files=true to select the latest turn with matching valid files.",
+                + " Add extract_files=true to check the selected files together. "
+                "Use export_artifacts=true for the last exportable managed files. "
+                "Check selected_turn and skipped_turns before using a historical result.",
                 "ack": (
                     "Set ack=true to collect a result. Add expected_completion_id to claim it once across sessions. "
                     "Act only on claimed=true. A lost reply keeps the claim. Check claimed_by and claimed_at on retry."
@@ -5490,19 +7669,6 @@ class AgentTeam:
                     "```base64 file=hello.txt\nSGk=\n```",
                 ],
             },
-            "fork_sources": source_count,
-            "fork_seed": seed,
-            **(
-                _room_warning("no_fork_source")
-                if source_count == 0
-                and (self.fork_seed == "off" or (seed.get("last") or {}).get("outcome") == "failed")
-                else {}
-            ),
-            "result_root": result_root,
-            "workspace_roots": [str(p) for p in roots],
-            **({"http_workspace_access": "read" if self.http_workspace_root else "off"} if self.http else {}),
-            **self.version_info(),
-            **self._skill_advisories(),
         }
 
     def _skill_advisories(self):
@@ -5568,7 +7734,86 @@ class AgentTeam:
                 }
         return result
 
+    def _recovery_summary(self, row):
+        pending = {int(key): self._waiting(row, key, members) for key, members in row.get("inflight", {}).items()}
+        pending.update({int(key): members for key, members in row.get("pending_turns", {}).items()})
+        summary = {
+            "safe_completions": [],
+            "pending": sorted(pending),
+            "pending_members": [
+                dict(name=h, turn=n) for n in sorted(pending) for h in row["helpers"] if h in pending[n]
+            ],
+            "dropped": sorted(row.get("dropped_turns", [])),
+            "superseded": [],
+            "files_to_rescue": [],
+            "unresolved": [],
+        }
+        # A completed sibling can already be read while the original turn is still in flight.
+        records = {t["turn"]: t for t in row["turns"]}
+        if partial := row.get("partial_batch"):
+            records[partial["turn"]] = partial
+        records.update({int(key): t for key, t in row.get("recovering", {}).items()})
+        for turn in records.values():
+            number = turn["turn"]
+            if turn.get("follow_up") == "dropped":
+                if turn.get("outcome") == spec_mod.CANCELLED_BY_REQUEST:
+                    if number in summary["dropped"]:
+                        summary["dropped"].remove(number)
+                    continue
+                if replacement := _retry_turn(row, turn, row["name"]):
+                    if number in summary["dropped"]:
+                        summary["dropped"].remove(number)
+                    summary["superseded"].append(
+                        dict(name=turn.get("retry_target", row["name"]), turn=number, replaced_by=replacement)
+                    )
+                    continue
+                if number not in summary["dropped"]:
+                    summary["dropped"].append(number)
+                continue
+            for member in turn.get("helpers") or row["helpers"]:
+                if member in pending.get(number, ()) or not self._includes(row, turn, member):
+                    continue
+                entry = dict(name=member, turn=number)
+                if replacement := _retry_turn(row, turn, member):
+                    summary["superseded"].append(dict(entry, replaced_by=replacement))
+                    continue
+                check = self._capture_view(row, number, member)
+                if check.get("phase") == "capture":
+                    summary["pending_members"].append(entry)
+                    if number not in summary["pending"]:
+                        summary["pending"].append(number)
+                elif check.get("outputs_incomplete"):
+                    summary["files_to_rescue"].append(
+                        dict(
+                            entry,
+                            available=False,
+                            paths=check["missing_outputs"],
+                            next_call=check["next_call"],
+                            suggested_action=check["suggested_action"],
+                        )
+                    )
+                elif self._member_answer(turn, member)["status"] == "completed":
+                    summary["safe_completions"].append(entry)
+                else:
+                    summary["unresolved"].append(entry)
+        return summary
+
     def _call(self, action, args, ctx, *, recovery=None, queued_steer=False):
+        result = self._dispatch(action, args, ctx, recovery=recovery, queued_steer=queued_steer)
+        if action == "adopt" and result:
+            with self.lock:
+                row = self._load(self._path(args["name"]))
+                self._check_generation(row, {"expected_generation_id": result["generation_id"]})
+            if result.get("outputs_incomplete"):
+                row = self._recollect(row)
+                with self.lock:
+                    result = self._view(row)
+                    if row.get("recovering") and not result.get("outputs_incomplete"):
+                        result["next_call"] = {"tool": "agent_wait", "arguments": {"names": [row["name"]]}}
+            result["recovery_summary"] = self._recovery_summary(row)
+        return result
+
+    def _dispatch(self, action, args, ctx, *, recovery=None, queued_steer=False):
         _ensure_private_dir(self.root)
         if action in ("wait", "list"):
             return self._observe(action, args, ctx)
@@ -5593,6 +7838,9 @@ class AgentTeam:
                     raise ValidationError(f"{name!r} belongs to batch {batch!r}. Call agent_adopt(name={batch!r}).")
                 # One assignment of a batch spawn: its own result, or a follow-up to its worker only.
                 helper, name, path = name, batch, self._path(batch)
+        for (batch, _), failure in self._storage_failures.copy().items():
+            if batch == name:
+                raise failure
         if action == "result":
             return self._result(name, helper, args, ctx)
         files = []
@@ -5612,7 +7860,7 @@ class AgentTeam:
                     self._check_names(name, [a["name"] for a in args.get("assignments") or []])
                 if action == "send":
                     if not current:
-                        raise self._unknown(name)
+                        raise self._unknown(name, request_key=args.get("request_key"))
                     self._check_send(current, args)
                     if queued_steer and current["id"] != queued_steer:
                         raise BridgeError("Worker changed during steering.", code="worker_closing")
@@ -5699,16 +7947,7 @@ class AgentTeam:
                     def catalog():
                         return rows
 
-                    # The ASB ceiling can include larger catalogs from other profiles.
-                    # Apply the same profile range that agent_capabilities advertises.
-                    maximum = max(map(catalog_window, rows), default=spec_mod.CONTEXT_WINDOW_FALLBACK)
-                    for item in [args, *args.get("assignments", [])]:
-                        size = item.get("context_window")
-                        if type(size) is int and size > maximum:
-                            raise ValidationError(
-                                f"context_window for Dot must be between {spec_mod.DOTS_CONTEXT_WINDOW_MIN} and "
-                                f"the model maximum (up to {maximum}), or 'default'."
-                            )
+                    # validate_dots applies both bounds from each selected model in this profile.
                     model, effort, window, per_helper = validate_dots(args, home, catalog)
                     if environment["mode"] == "managed" and not environment.get("offline"):
                         # A stale snapshot cannot be fixed by waiting for the slot. Verify outside
@@ -5797,7 +8036,7 @@ class AgentTeam:
                 self._check_retired_key(name, key, fields)
                 if row and key in row.get("request_hashes", {}) and row["request_hashes"][key] != fingerprint:
                     _key_conflict(row.get("request_fields", {}).get(key), fields)
-            if any(batch == name for batch, _ in self._persisting):
+            if any(batch == name for batch, _ in self._persisting.copy()):
                 raise BridgeError("Retrying terminal persistence. Retry shortly.", code="busy")
             if action == "spawn":
                 if row and key and row.get("retry_spawn") == key:
@@ -5857,6 +8096,7 @@ class AgentTeam:
                     requests=[key] if key else [],
                     request_hashes={key: fingerprint} if key else {},
                     request_fields={key: fields} if key else {},
+                    request_origins={key: dict(action="spawn", turn=1, name=name)} if key else {},
                     spawn_defaults={"effort": self.default_effort},
                     model=model,
                     effort=effort,
@@ -5917,7 +8157,6 @@ class AgentTeam:
                 orphaned = [int(n) for n in row.get("pending_turns", {})]
                 if orphaned:
                     self._record_dropped(row, orphaned, "The owner exited before delivery.")
-                    row["dropped_turns"] = sorted(set(row.get("dropped_turns", [])) | set(orphaned))
                     row.pop("pending_bytes", None)
                 if (
                     action == "adopt"
@@ -5958,6 +8197,10 @@ class AgentTeam:
                                 row["released_s"] = time.time()
                                 status = row["turns"][-1]["status"] if row["turns"] else "completed"
                                 row.update(status=status, phase=status)
+                for states in row.get("captures", {}).values():
+                    for state in states.values():
+                        state["active"] = False
+                        state["workspace_reachable"] = None
                 self._own(row, ctx.http_client)
             if row["owner"] != self.session:
                 raise self._not_owner(row)
@@ -5974,10 +8217,45 @@ class AgentTeam:
                     view["next_call"] = {"tool": "agent_wait", "arguments": {"names": [name]}}
                 elif recovered:
                     latest = recovered[max(recovered)]
+                    if row["helpers"] != [name] and (sources := self._selected_turns(row, None, {})):
+                        latest = self._compose_batch(row, sources)
                     view.update(self._turn_advice(row, latest, compact=True))
                 if not absent_before and not recovered:
                     view["note"] = "Already yours: this session owns it; nothing changed."
                 return view
+            if action == "close" and not args.get("discard_unread"):
+                for turn in row["turns"]:
+                    if turn.get("unresolved"):
+                        advice = self._turn_advice(row, turn, verbose=True)
+                        return dict(
+                            advice,
+                            name=name,
+                            generation_id=row["id"],
+                            status="interrupted",
+                            error_code="interrupted",
+                            error=advice["suggested_action"],
+                        )
+            if action == "close" and row.get("captures") and not args.get("discard_unread"):
+                capture = self._capture_view(row)
+                if capture.get("outputs_incomplete"):
+                    return dict(
+                        name=name,
+                        generation_id=row["id"],
+                        **capture,
+                        retry_advice=capture["suggested_action"]
+                        + " Use discard_unread=true only to abandon the files.",
+                    )
+                if capture.get("phase") == "capture" and capture.get("next_call"):
+                    return dict(name=name, generation_id=row["id"], **capture, retry_advice=capture["suggested_action"])
+                if capture.get("phase") == "capture" or (row.get("inflight") and not row.get("recovering")):
+                    return dict(
+                        name=name,
+                        generation_id=row["id"],
+                        status="running",
+                        capture=capture.get("capture"),
+                        next_call={"tool": "agent_wait", "arguments": {"names": [name]}},
+                        retry_advice="Required outputs are pending. Call agent_wait before closing.",
+                    )
             if action == "close" and row.get("recovering"):
                 if not args.get("discard_unread"):
                     return dict(
@@ -6160,9 +8438,15 @@ class AgentTeam:
                     replaced = bool(conflicts)
                     if replaced and not args.get("interrupt"):
                         raise BridgeError(
-                            "One follow-up is already queued. Wait for it, or send with interrupt=true to stop "
-                            "the running turn and replace the queued follow-up.",
+                            "One follow-up is already queued. interrupt=true would replace it and stop active work. "
+                            "Call agent_wait until it finishes. Repeat agent_send with the same arguments.",
                             code="busy",
+                            details=dict(
+                                retryable=True,
+                                retry_safe=True,
+                                request_key_reusable=True,
+                                next_call={"tool": "agent_wait", "arguments": {"names": [helper or name]}},
+                            ),
                         )
                     if name not in self.job_workers:
                         active = set().union(*(targets for _, _, targets in running))
@@ -6196,6 +8480,12 @@ class AgentTeam:
                         timer,
                     )
                     info = {"since": time.time(), "timeout": limit}
+                    info["arguments"] = {
+                        k: args[k]
+                        for k in ("queue_timeout_s", "timeout_s", "interrupt", "steer", "root_index")
+                        if k in args
+                    }
+                    info["required"] = [k for k in ("files", "outputs", "expected_generation_id") if k in args]
                     row.setdefault("pending_queue", {})[str(number)] = info
                     # Persist only the receipt and targets. The prompt and files stay in memory.
                     row.setdefault("pending_turns", {})[str(number)] = [helper] if helper else row["helpers"]
@@ -6218,6 +8508,12 @@ class AgentTeam:
                                 control.boundary.set()
                         return {**receipt, **_routing(row), "status": "queued", **self._followup_view(info)}
                 row.update(status="stopping", phase="interrupt requested")
+                if action in ("send", "close"):
+                    for turn_key, active in row.get("inflight", {}).items():
+                        for member in active:
+                            entry = row.get("submissions", {}).get(turn_key, {}).get(member)
+                            if entry and (helper is None or member == helper):
+                                entry["cancel_requested"] = True
                 self._save(row)
                 if action == "send":
                     self.pending[name] = pending
@@ -6289,6 +8585,8 @@ class AgentTeam:
                     ),
                     **_routing(row),
                 )
+            if args.get("discard_unread"):
+                row["discard_outputs"] = True
             row.update(status="archiving", phase="archiving")
             self._save(row)
 
@@ -6436,6 +8734,9 @@ class AgentTeam:
                         "workers",
                         "environment",
                         "slot_owner",
+                        "slot_id",
+                        "discard_outputs",
+                        "captures",
                         "status",
                         "phase",
                         "released",
@@ -6516,17 +8817,29 @@ class AgentTeam:
             with self._pool_lock:
                 pool, self._pool = self._pool, None
             if pool is not None:
-                # Agent workers outlive this server by design (agent_adopt continues them): detach them
-                # (managed ones are archived: container slot). agent_close archives; the janitor archives
-                # rows nobody adopts within a day.
+                # A blob can disappear after collection. Recheck before releasing a managed slot.
+                if self.lease.is_locked and hasattr(pool, "pending_outputs"):
+                    try:
+                        with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
+                            for row in self._rows():
+                                if row["owner"] == self.session and row.get("captures"):
+                                    for helper in row["helpers"]:
+                                        if self._capture_view(row, helper=helper).get("outputs_incomplete"):
+                                            pool.pending_outputs.add(worker_key(row, helper))
+                    except (Timeout, OSError, BridgeError):
+                        # Without proof of delivery, detach every managed session.
+                        pool.pending_outputs.update(getattr(pool, "_sessions", {}))
                 pool.close(keep_adoptable=True)
         finally:
             self.artifacts.drop()
             # An adopter must see the detached pool bindings before the lease becomes free.
             if self.lease.is_locked:
-                with self.lock.acquire(timeout=-1):
+                try:
+                    with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
+                        self.lease.release()
+                        (self.root / (self.session + ".owner")).unlink(missing_ok=True)
+                except (Timeout, OSError):
                     self.lease.release()
-                    (self.root / (self.session + ".owner")).unlink(missing_ok=True)
 
     def stop_queued(self):
         """Under team.lock, cancel unstarted tickets while active workers drain."""
@@ -6540,13 +8853,17 @@ class AgentTeam:
 
     def _close_jobs(self):
         while True:
-            with self.lock.acquire(timeout=-1):
-                self.stop_queued()
-                threads = [t for _, t, _ in self.jobs.values() if t.is_alive()]
-                threads.extend(self._retirements.values())
-                if not self.jobs and not self._persisting and not self._retirements:
-                    self.closed = True
-                    break
+            try:
+                with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
+                    self.stop_queued()
+            except (Timeout, OSError, BridgeError):
+                for stop, _, _ in self.jobs.copy().values():
+                    stop.set()
+            threads = [t for _, t, _ in self.jobs.copy().values() if t.is_alive()]
+            threads.extend(self._retirements.copy().values())
+            if not self.jobs and not self._persisting and not self._retirements:
+                self.closed = True
+                break
             if not threads:
                 # The scheduler still owns cancelled tickets awaiting terminal persistence.
                 time.sleep(0.05)

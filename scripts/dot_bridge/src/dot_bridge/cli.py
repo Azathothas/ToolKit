@@ -71,6 +71,7 @@ from .runtime_env import (
     resolve_iana_timezone,
 )
 from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, parse_context_window_arg
+from .status import add_profile_arguments, add_status_arguments
 from .usage_report import (
     DEFAULT_SESSION_LIMIT,
     GROUP_BY_CHOICES,
@@ -88,14 +89,7 @@ def _make_global_parent(*, suppress_defaults: bool) -> argparse.ArgumentParser:
     parent = argparse.ArgumentParser(add_help=False)
     d_bool = argparse.SUPPRESS if suppress_defaults else False
     d_val = argparse.SUPPRESS if suppress_defaults else None
-    parent.add_argument("--json", action="store_true", dest="as_json", default=d_bool, help="Emit JSON output.")
-    parent.add_argument("--profile", default=d_val, help="Target cg_profile name or alias.")
-    parent.add_argument(
-        "--codex-home",
-        default=d_val,
-        help="Explicit CODEX_HOME directory (never falls back if missing).",
-    )
-    parent.add_argument("--config", dest="cg_config", default=d_val, help="Override ~/.cg_profiles.json path.")
+    add_profile_arguments(parent, d_bool, d_val)
     parent.add_argument(
         "--allow-cross-profile",
         action="store_true",
@@ -121,6 +115,17 @@ CODEX_CREDITS_HELP = (
 
 def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     class ArgumentParser(argparse.ArgumentParser):
+        def parse_known_args(self, args=None, namespace=None):
+            parsed, extra = super().parse_known_args(args, namespace)
+            if self is parser:
+                if parsed.version:
+                    if parsed.command is not None:
+                        self.error("Use --version without a command.")
+                    parsed.command = "version"
+                elif parsed.command is None:
+                    self.error("the following arguments are required: command")
+            return parsed, extra
+
         def error(self, message):
             if json_errors:
                 raise ValidationError("Invalid command arguments. Check --help.")
@@ -135,7 +140,8 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         parents=[root_globals],
     )
 
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("-V", "--version", action="store_true", help="Print dot_bridge version and exit.")
+    sub = parser.add_subparsers(dest="command")
 
     def _add(name: str, help_text: str, *, aliases: list[str] | None = None) -> argparse.ArgumentParser:
         return sub.add_parser(name, aliases=aliases or [], help=help_text, parents=[sub_globals])
@@ -143,16 +149,25 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     from . import fleet
 
     fleet.add_parser(_add("fleet", "Run and monitor local Codex sessions on Dot credits."), sub_globals)
-    _add("version", "Print dot_bridge version.")
-    recovery = _add("replay", "Check pending provider submissions and resolve verified refusals.")
+    _add("version", "Print dot_bridge version. The aliases are --version and -V.")
+    status = _add("status", "Summarize local configuration, cached quota and activity without changing state.")
+    add_status_arguments(status)
+    backups = _add("backups", "Manage this home's config and catalog backups.")
+    backup_actions = backups.add_subparsers(dest="backup_action", required=True)
+    listing = backup_actions.add_parser(
+        "list", parents=[sub_globals], help="List backup names and rotation candidates."
+    )
+    prune = backup_actions.add_parser("prune", parents=[sub_globals], help="Remove only verified older backups.")
+    prune.add_argument("--dry-run", action="store_true", help="Preview removals without changing files.")
+    recovery = _add("replay", "Check pending submissions and request recovery.")
     actions = recovery.add_subparsers(dest="replay_action", required=True)
     actions.add_parser("status", parents=[sub_globals], help="List pending submissions and remote evidence.")
-    resolve = actions.add_parser("resolve", parents=[sub_globals], help="Clear one verified non-admission.")
+    resolve = actions.add_parser("resolve", parents=[sub_globals], help="Request recovery or clear a verified refusal.")
     resolve.add_argument("ref", help="Redacted reference from dot_bridge replay status.")
     resolve.add_argument(
         "--confirm-not-admitted",
         action="store_true",
-        help="Clear an unknown submission only after you independently verify that it never ran.",
+        help="Require verified non-admission. This flag cannot override uncertain evidence.",
     )
     post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
     post.add_argument(
@@ -292,14 +307,22 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_plug = _add("plugins", "List plugins installed for the account.")
     p_plug.add_argument("--dot", help="Validate this Dot before listing account plugins. The list covers every Dot.")
 
-    p_usage = _add("usage", "Token usage and cost by model, day, month, session, source, route or profile.")
+    p_usage = _add("usage", "Review token usage, API costs, activity and failures.")
     p_usage.formatter_class = argparse.RawDescriptionHelpFormatter
     p_usage.epilog = USAGE_EPILOG
-    p_usage.add_argument("--by", choices=GROUP_BY_CHOICES, help="Group rows by this key (default: model).")
+    display = p_usage.add_mutually_exclusive_group()
+    display.add_argument("--by", choices=GROUP_BY_CHOICES, help="Show a detailed table grouped by this key.")
+    display.add_argument(
+        "--view", choices=("overview", "activity", "health"), help="Select a report (default: overview)."
+    )
+    p_usage.add_argument("--notes", action="store_true", help="Expand data notes, ledger limits and quota details.")
     p_usage.add_argument("--since", help="Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.")
     p_usage.add_argument("--until", help="Window end (exclusive; a date includes that whole local day).")
     p_usage.add_argument("--source", choices=SOURCE_CHOICES, help="Sources (default: codex rollouts + bridge ledger).")
     p_usage.add_argument("--include-claude", action="store_true", help="Also read Claude Code transcripts.")
+    p_usage.add_argument(
+        "--wire", choices=("messages",), help="Filter bridge usage by wire. Session grouping uses Claude transcripts."
+    )
     p_usage.add_argument(
         "--claude-dir", action="append", help="Claude config or projects dir (repeatable; default: auto-discover)."
     )
@@ -467,7 +490,11 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         help="Also inspect ~/.claude and every ~/claude-profiles/*/.claude.",
     )
     p_doc.add_argument("--docs-only", action="store_true", help="Inspect installed documents without login or probes.")
-    p_doc.add_argument("--live", action="store_true", help="Also ping ChatGPT backend (/tbo) live.")
+    p_doc.add_argument(
+        "--live",
+        action="store_true",
+        help="Ping the backend and test MCP and gateway instructions with short Dot-credit turns.",
+    )
     p_doc.add_argument(
         "--probe-worker", action="store_true", help="With --live, create one Dot worker, run a marker turn, archive."
     )
@@ -611,7 +638,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     tnsub.add_parser("join", help="Join a managed worker's container.", parents=[sub_globals, tn_cfg, tn_worker])
     tnsub.add_parser("leave", help="Remove the node and verify it is gone.", parents=[sub_globals, tn_cfg, tn_worker])
     p_tnreap = tnsub.add_parser(
-        "reap", help="Delete orphaned tagged devices (offline, not held here).", parents=[sub_globals, tn_cfg]
+        "reap", help="Remove verified offline nodes of closed workers.", parents=[sub_globals, tn_cfg]
     )
     p_tnreap.add_argument("--dry-run", action="store_true", help="Count only.")
     p_tnssh = tnsub.add_parser(
@@ -630,15 +657,25 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.",
     )
     cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
-    pool_warning = "Create permanent owned configurations. No upstream delete operation is known."
+    pool_warning = "Create owned configurations. They stay until you delete them. This version has no delete command."
     ce_pool = cesub.add_parser("pool", parents=[sub_globals], help=pool_warning, description=pool_warning)
     ce_add = ce_pool.add_subparsers(required=True).add_parser(
         "add", parents=[sub_globals], help=pool_warning, description=pool_warning
     )
-    ce_add.add_argument("selection", type=int, metavar="N", help="Number of permanent configurations to add.")
-    ce_wait = argparse.ArgumentParser(add_help=False)
+    ce_add.add_argument("selection", type=int, metavar="N", help="Number of configurations to add.")
+
+    def cloud_timeout(raw):
+        value = float(raw)
+        if not math.isfinite(value) or value <= 0:
+            raise argparse.ArgumentTypeError("Use a positive finite timeout in seconds.")
+        return value
+
+    ce_timeout = argparse.ArgumentParser(add_help=False)
+    ce_timeout.add_argument(
+        "--timeout", type=cloud_timeout, default=1800.0, help="Maximum seconds for configuration and publication."
+    )
+    ce_wait = argparse.ArgumentParser(add_help=False, parents=[ce_timeout])
     ce_wait.add_argument("--no-wait", action="store_true", help="Return before the new version is ready.")
-    ce_wait.add_argument("--timeout", type=float, default=1800.0, help="Seconds to wait for a ready version.")
     ce_ids = argparse.ArgumentParser(add_help=False)
     ce_ids.add_argument("--show-ids", action="store_true", help="Print raw config and version ids.")
     p_ceshow = cesub.add_parser(
@@ -653,7 +690,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "update", help="Draft the current sources and approve them.", parents=[sub_globals, ce_wait, ce_ids]
     )
     cesub.add_parser(
-        "build", help="Run the install in an onboarding environment and snapshot it.", parents=[sub_globals, ce_wait]
+        "build", help="Run the install in an onboarding environment and snapshot it.", parents=[sub_globals, ce_timeout]
     )
     cesub.add_parser(
         "verify", help="Check the live config against the sources (exit 1 when not).", parents=[sub_globals]
@@ -762,10 +799,14 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
 
     p_use = _add(
         "use",
-        "Switch a profile's backend: dots (the bridge, Dot credits: own token, usage_url, local catalog) or codex "
-        "(the built-in provider, Codex credits). status shows the current one. Restart the app to apply.",
+        "Choose dots or codex for Codex. Restart the app to apply. Use status to check the provider. "
+        "Use claude for Claude Code on Dot credits. Claude displays Claude list prices. "
+        "Run dot_bridge usage --source bridge --wire messages --by session for bridge estimates.",
     )
-    p_use.add_argument("backend", choices=("dots", "codex", "status"))
+    from . import claude
+
+    claude.add_arguments(_add("claude", "Run Claude Code on Dot credits. Pass client arguments after --."), p_use)
+    p_use.add_argument("backend", choices=("dots", "codex", "status", "claude"))
     p_use.add_argument(
         "--signed-in",
         action="store_true",
@@ -774,6 +815,16 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_use.add_argument("--port", type=int, help="dots: gateway port (default: the provider's port, else 18426).")
     p_use.add_argument("--dry-run", action="store_true")
     p_use.add_argument("--no-max-models", action="store_true", default=None)
+    from .install_mcp import DEFAULT_KEEP_BACKUPS
+
+    for branch in (post, p_imcp, setup, p_iprov, p_use, listing, prune):
+        branch.add_argument(
+            "--keep-backups",
+            type=int,
+            metavar="N",
+            default=DEFAULT_KEEP_BACKUPS,
+            help="Keep the oldest and N newest verified backups per target. Zero keeps all.",
+        )
 
     p_acc = _add(
         "acceptance",
@@ -875,9 +926,10 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     )
 
     p_serve = _add("serve", "Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.")
-    from .gateway import add_idle_refresh_argument
+    from .gateway import add_confirm_wait_argument, add_idle_refresh_argument
 
     add_idle_refresh_argument(p_serve)
+    add_confirm_wait_argument(p_serve, managed=False)
     p_serve.add_argument("--dot-pool", help="Use this consented Dot account pool for worker generation.")
     p_serve.add_argument(
         "--hedge-first-output",
@@ -1204,18 +1256,70 @@ def _emit(payload: Any, *, as_json: bool) -> None:
     sys.stdout.flush()
 
 
-def _codex_credit_status(home: Path, hosts: dict[str, Any]) -> str:
-    """`disabled`, or `enabled(<where>)` naming each installed MCP server and the managed gateway that were
-    started with the Codex-credit opt-in. Dot credits are the default everywhere else (credits.py)."""
+def _codex_credit_status(home: Path, hosts: dict[str, Any], policies=None) -> str:
+    """Summarize installed and saved policies without granting permission to this invocation."""
+    from .desktop import gateway_policies
+
     where = [f"mcp:{name}" for name, row in hosts.items() if isinstance(row, dict) and row.get("allow_codex_credits")]
-    try:
-        record = json.loads((home / ".dot_bridge" / "managed.json").read_text(encoding="utf-8"))
-        settings = record.get("settings") if isinstance(record, dict) else None
-        if isinstance(settings, dict) and settings.get("allow_codex_credits") is True:
-            where.append("gateway")
-    except (OSError, ValueError):
-        pass
+    policies = policies or gateway_policies(home)
+    if policies["active"] == "codex_enabled" or policies["saved"] == "codex_enabled":
+        where.append("gateway")
+    if "unknown" in policies.values():
+        return "unknown"
     return describe_codex_credits(bool(where), ",".join(where))
+
+
+def _requested_checks(args, checks, issues):
+    results = {}
+
+    def add(name, performed, ok, hint):
+        results[name] = {"performed": performed, "ok": bool(performed and ok)}
+        if not results[name]["ok"]:
+            issues.append(hint)
+
+    if args.live:
+        plane = checks.get("worker_plane", {})
+        add(
+            "live",
+            "live_ping" in checks,
+            checks.get("live_ping", {}).get("ok"),
+            "Live ping failed. Check sign-in and retry dot_bridge doctor --live.",
+        )
+        add(
+            "worker_plane",
+            bool(plane),
+            type(plane.get("source_count")) is int
+            and plane["source_count"] >= 0
+            and not plane.get("error")
+            and not plane.get("source_error")
+            and not plane.get("scan", {}).get("degraded"),
+            "Worker discovery failed or degraded. Check worker_plane and retry dot_bridge doctor --live.",
+        )
+    if args.probe_worker:
+        probe = checks.get("worker_plane", {}).get("probe", {})
+        add(
+            "probe_worker",
+            bool(probe),
+            probe.get("ok") is True,
+            "Worker probe lacks a pass. Check worker_plane before running dot_bridge doctor --live --probe-worker.",
+        )
+    if args.contract:
+        add(
+            "contract",
+            "contract" in checks,
+            checks.get("contract", {}).get("ok") is True,
+            "Backend contract failed. Check contract.checks before running dot_bridge doctor --contract.",
+        )
+    if args.probe_mcp:
+        probes = [h.get("reachable") for h in checks["hosts"].values() if h.get("configured") or h.get("command")]
+        add(
+            "probe_mcp",
+            any(v is not None for v in probes),
+            all(v is True for v in probes),
+            "MCP probe lacks a pass. Check the pinned launcher and run dot_bridge doctor --probe-mcp.",
+        )
+    if results:
+        checks["requested_checks"] = results
 
 
 def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any]:
@@ -1261,9 +1365,31 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     from .errors import FORBIDDEN_MESSAGES
     from .upstream import circuits, last_edge_block
 
+    if desktop_info["source"] == "default":
+        checks["runtime"]["info"] = [
+            f"The worker plane identifies as Codex Desktop {desktop_info['version']}. "
+            "The bridge uses this built-in version when it cannot detect Desktop."
+        ]
+    from .install_mcp import backup_report
+
+    issues: list[str] = []
+    try:
+        checks["backups"] = {key: row["count"] for key, row in backup_report(pctx.codex_home)["targets"].items()}
+    except (OSError, BridgeError):
+        checks["backups"] = {"status": "unknown"}
+        issues.append("Cannot verify backups. Run dot_bridge backups list.")
     checks["dot_quota"] = dot_snapshot(pctx.codex_home)
     checks["upstream_circuits"] = circuits(pctx.codex_home)
     checks["token_refresh_last"] = load_refresh_report(pctx.codex_home)
+    from . import replay
+
+    try:
+        checks["replay"] = replay.status(pctx.codex_home, None)
+        if checks["replay"]["pending"]:
+            advisories.append("Provider requests remain pending. Run dot_bridge replay status to check their progress.")
+    except (OSError, BridgeError, ValueError, TypeError):
+        checks["replay"] = {"status": "unknown"}
+        issues.append("Cannot inspect provider receipts. Run dot_bridge replay status.")
     if last_edge_block(pctx.codex_home):
         checks["upstream_last_failure"] = "edge_blocked"
         advisories.append(FORBIDDEN_MESSAGES["edge_blocked"])
@@ -1274,7 +1400,6 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     # Host skill copies left behind by a tool upgrade (`uv tool install --force` without a skill refresh).
     advisories.extend(host_skill_advisories(pctx.codex_home, spec_hash()))
 
-    issues: list[str] = []
     if not pctx.codex_home.is_dir():
         issues.append(f"CODEX_HOME does not exist: {pctx.codex_home}")
     wire.bind_home(pctx.codex_home)
@@ -1374,11 +1499,23 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     advisories.extend(skill_advisories(checks["hosts"]))
     checks["mcp_config"] = mcp_status
     checks["model_provider_config"] = provider_status
-    checks["codex_credits"] = _codex_credit_status(pctx.codex_home, checks["hosts"])
+    from .claude import inspect_providers
+
+    claude_provider = inspect_providers(pctx.codex_home, args.claude_config_dir, args.all_claude_profiles)
+    checks["claude_provider"] = claude_provider
+    if not claude_provider["ok"]:
+        issues.append(claude_provider["error"])
+    from .desktop import gateway_policies
+
+    checks["gateway_credit_policy"] = gateway_policies(pctx.codex_home)
+    checks["codex_credits"] = _codex_credit_status(pctx.codex_home, checks["hosts"], checks["gateway_credit_policy"])
+    if "unknown" in checks["gateway_credit_policy"].values():
+        issues.append("Unknown gateway credit policy. Run dot_bridge gateway status.")
 
     from .agents import require_quota
     from .quota_cache import load_preflight, reset_passed, store_preflight
 
+    checks["instruction_canaries"] = {"mcp": "not run", "gateway": "not run"}
     if args.live:
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend:
@@ -1405,12 +1542,28 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
                         pool.close()
                 except BridgeError as exc:
                     checks["worker_plane"] = {"error": exc.code}
-                    advisories.append(f"Dot worker plane check failed ({exc.code}).")
+
             checks["live_ping"] = {
                 "ok": True,
                 "dot_count": len(dots),
                 "dots": [d.get("display_name") for d in dots],
             }
+        if "error" not in checks["worker_plane"]:
+            from .acceptance import run_acceptance
+
+            try:
+                result = run_acceptance(
+                    pctx.codex_home, clients="mcp,openai", live=True, effort="low", canary_only=True
+                )
+                checks["instruction_canaries"] = result["instruction_canaries"]
+            except (BridgeError, OSError, ValueError) as exc:
+                advisories.append(f"Instruction canaries could not finish ({type(exc).__name__}).")
+            for route, status in checks["instruction_canaries"].items():
+                if status == "fail":
+                    client = "mcp" if route == "mcp" else "openai"
+                    issues.append(f"{route} instruction canary failed. Check acceptance --live --clients {client}.")
+                elif status == "not run":
+                    advisories.append(f"{route} instruction canary did not run.")
     else:
         cached = load_preflight(pctx.codex_home)
         if cached is not None:
@@ -1421,8 +1574,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
             checks["contract"] = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
-        if not checks["contract"]["ok"]:
-            advisories.append("Backend contract drift or errors; see contract.checks.")
+
     # Exhausted Codex credits are advice, never a failed check: Dots and rooms still operate.
     if "codex_quota" in checks:
         try:
@@ -1475,7 +1627,8 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     if fork.get("recovery") and fork["owner_liveness"] != "alive":
         issues.append(f"Managed fork owner status is {fork['owner_liveness']}. Run {fork['recovery']}.")
     elif checks["environments"].get("pending"):
-        issues.append("Environment cleanup pending. Retry dot_bridge env gc.")
+        issues.append(checks["environments"].get("recovery", "Environment cleanup pending. Retry dot_bridge env gc."))
+    _requested_checks(args, checks, issues)
     checks["ok"] = len(issues) == 0
     checks["issues"] = issues
     checks["advisories"] = advisories
@@ -1487,7 +1640,7 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
 
     if args.env_verb in ("start", "stop", "gc", "preflight"):
         result = env_command(args, pctx.codex_home, backend, asb)
-        if result.get("pending"):
+        if result.get("pending") and not result.get("recovery"):
             result["recovery"] = result.get("managed_slot", {}).get(
                 "recovery", "Cleanup remains pending. Retry dot_bridge env gc and check pending."
             )
@@ -1501,6 +1654,12 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
             )
         if args.force and not args.out:
             raise ValidationError("--force requires a destination. Run dot_bridge env read with --out PATH.")
+    if args.env_verb == "status" and args.worker and not args.target:
+        from .env_access import Environments
+
+        if pending := Environments(pctx.codex_home, backend, asb).pending_status(args.worker):
+            _emit(pending, as_json=args.as_json)
+            return 1
     access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
     verb = args.env_verb
     if verb == "status":
@@ -1515,14 +1674,16 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
         if argv and argv[0] == "--":
             argv = argv[1:]
         res = access.exec(argv, cwd=args.cwd, timeout_ms=args.timeout_ms, output_bytes_cap=args.output_bytes_cap)
-        if not args.as_json:
+        if args.as_json:
+            _emit(res, as_json=True)
+        else:
             sys.stdout.write(res["stdout"])
             sys.stderr.write(res["stderr"])
-            code = res["exit_code"]
-            if code is None:
-                sys.stderr.write("dot_bridge: the environment reported no exit code (exit_code_missing)\n")
-                return 1
-            return int(code) if 0 <= int(code) <= 255 else 1
+        code = res["exit_code"]
+        if code is None:
+            sys.stderr.write("dot_bridge: no exit code (exit_code_missing). Check command effects before retrying.\n")
+            return 1
+        return int(code) if 0 <= int(code) <= 255 else 1
     elif verb == "read":
         if args.out:
             res = access.pull(args.path, Path(args.out), force=args.force)
@@ -1530,6 +1691,11 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
             res = access.read(args.path, output_bytes_cap=args.output_bytes_cap)
             if not args.as_json and res.get("encoding") == "utf-8":
                 sys.stdout.write(res["text"])
+                if res.get("truncated"):
+                    sys.stderr.write(
+                        "Output reached the byte cap. Repeat env read with --out PATH for the whole file.\n"
+                    )
+                    return 2
                 return 0
     elif verb == "write":
         data = Path(args.from_file).read_bytes() if args.from_file else str(args.text).encode("utf-8")
@@ -1555,6 +1721,7 @@ def _run_tailnet(args: argparse.Namespace, pctx: ProfileContext | None, asb: Any
             from .tailnet_worker import TailscaleApi
 
             result = TailscaleApi(*config.credentials()).setup(config.tag, yes=args.yes)
+            result["control_relay_configured"] = bool(config.control_relay)
             _emit(result, as_json=args.as_json)
             return 0
         assert pctx is not None
@@ -1596,7 +1763,7 @@ def _tailnet_action(args, pctx, workers) -> int:
     else:
         raise ValidationError(f"Unknown tailnet verb {verb!r}.")
     _emit(res, as_json=args.as_json)
-    return int(verb == "reap" and bool(res["failed"]))
+    return int(verb == "reap" and bool(res["failed"] or res.get("unknown")))
 
 
 def _parse_listen_host_port(spec: str) -> tuple[str, int]:
@@ -1630,8 +1797,32 @@ def main(argv: list[str] | None = None) -> int:
         _emit({"error": str(exc), "code": exc.code}, as_json=True)
         return 2
 
+    from .install_mcp import DEFAULT_KEEP_BACKUPS, keep_backups
+
     resources = vars(args)
+    policy = keep_backups.set(getattr(args, "keep_backups", DEFAULT_KEEP_BACKUPS))
     try:
+        if keep_backups.get() < 0:
+            raise ValidationError("Negative backup count. Retry with --keep-backups 0 for unlimited copies.")
+        if args.command == "status":
+            from .status import run_status
+
+            return run_status(args)
+        if args.command == "backups":
+            from .install_mcp import backup_report, config_lock
+
+            home = resolve_profile(
+                codex_home=args.codex_home,
+                profile=args.profile,
+                config_path=args.cg_config,
+                require_existing_codex_home=False,
+            ).codex_home
+            if args.backup_action == "prune" and not args.dry_run:
+                with config_lock(home):
+                    _emit(backup_report(home, prune=True), as_json=args.as_json)
+            else:
+                _emit(backup_report(home, dry_run=getattr(args, "dry_run", False)), as_json=args.as_json)
+            return 0
         if args.command in ("install-mcp", "setup-profile", "mcp") and args.default_effort is not None:
             args.default_effort = validate_worker_effort(args.default_effort)
         if args.command in ("analytics", "stats") and args.as_json and args.table:
@@ -1651,6 +1842,11 @@ def main(argv: list[str] | None = None) -> int:
             and (args.live or args.contract or args.probe_worker or args.probe_mcp or args.wire_test)
         ):
             raise ValidationError("Remote probes conflict with --local-only. Run dot_bridge doctor --local-only alone.")
+        if args.command == "doctor":
+            if args.docs_only and (args.live or args.contract or args.probe_worker or args.probe_mcp):
+                raise ValidationError("Documentation mode skips probes. Run dot_bridge doctor --docs-only alone.")
+            if args.probe_worker and not args.live:
+                raise ValidationError("Worker probes need --live. Run dot_bridge doctor --live --probe-worker.")
         if args.command == "doctor" and args.wire_test:
             if args.live or args.contract or args.probe_worker or args.probe_mcp or args.docs_only:
                 raise ValidationError("Use --wire-test independently of other doctor modes.")
@@ -1730,7 +1926,7 @@ def main(argv: list[str] | None = None) -> int:
                 background=args.background,
             )
             _emit(result, as_json=args.as_json)
-            return 0
+            return int(result.get("status") == "partial")
 
         if args.command == "install-mcp":
             explicit_home = Path(args.codex_home).expanduser() if args.codex_home else None
@@ -1746,7 +1942,7 @@ def main(argv: list[str] | None = None) -> int:
                 folder, deprecations = claude_host_dir(args.target, args.claude_config_dir, args.claude_desktop_dir)
                 ctx = resolve_profile(
                     codex_home=explicit_home,
-                    profile=args.profile or (None if explicit_home else "default"),
+                    profile=args.profile,
                     config_path=args.cg_config,
                 )
                 result = install_claude(
@@ -1789,8 +1985,9 @@ def main(argv: list[str] | None = None) -> int:
                 uninstall=args.uninstall,
                 dry_run=args.dry_run,
             )
-            _emit({"results": results}, as_json=args.as_json)
-            return 0
+            partial = any(r.get("status") == "partial" for r in results)
+            _emit({"results": results, **({"status": "partial"} if partial else {})}, as_json=args.as_json)
+            return int(partial)
 
         if args.command == "install-provider":
             explicit_home = Path(args.codex_home).expanduser() if args.codex_home else None
@@ -1814,8 +2011,9 @@ def main(argv: list[str] | None = None) -> int:
                 uninstall=args.uninstall,
                 dry_run=args.dry_run,
             )
-            _emit({"results": results}, as_json=args.as_json)
-            return 0
+            partial = any(r.get("status") == "partial" for r in results)
+            _emit({"results": results, **({"status": "partial"} if partial else {})}, as_json=args.as_json)
+            return int(partial)
 
         if args.command in ("use", "acceptance"):
             from .desktop import use_backend
@@ -1829,6 +2027,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             label = "explicit-home" if explicit_home else uctx.name
             if args.command == "use":
+                if args.backend == "claude":
+                    from .claude import setup
+
+                    result = setup(uctx.codex_home, args)
+                    _emit(result, as_json=args.as_json)
+                    return int(not result["ok"])
+                claude_options = (args.model, args.haiku_model, args.rollback, args.status, args.claude_config_dir)
+                if any(claude_options) or args.scope != "user":
+                    raise ValidationError("These options configure Claude Code. Run dot_bridge use claude --help.")
                 result = use_backend(
                     uctx.codex_home,
                     args.backend,
@@ -1839,7 +2046,7 @@ def main(argv: list[str] | None = None) -> int:
                     profile=label,
                 )
                 _emit(result, as_json=args.as_json)
-                return 0
+                return int(result.get("status") == "partial")
             from .acceptance import run_acceptance
 
             report = run_acceptance(
@@ -1868,6 +2075,10 @@ def main(argv: list[str] | None = None) -> int:
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
+        if args.command == "claude":
+            from .claude import launch
+
+            return launch(pctx.codex_home, args)
         if args.command == "replay":
             from . import replay
 
@@ -1883,7 +2094,7 @@ def main(argv: list[str] | None = None) -> int:
                     except ValueError as exc:
                         raise ValidationError(str(exc)) from exc
             _emit(report, as_json=args.as_json)
-            return 0
+            return int(args.replay_action == "resolve" and report.get("status") == "blocked")
         if args.command == "fleet":
             from . import fleet
 
@@ -2163,6 +2374,7 @@ def main(argv: list[str] | None = None) -> int:
                 force_plane=force_plane,
                 dot_pool=args.dot_pool,
                 hedge_first_output=args.hedge_first_output or 0,
+                confirm_wait_seconds=args.confirm_wait_seconds,
                 fallback_plane=args.fallback_plane,
                 allow_codex_credits=args.allow_codex_credits,
                 default_dot=args.dot,
@@ -2254,7 +2466,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "tailnet" and (
-            args.tailnet_verb in ("reap", "ssh", "scp") or (args.tailnet_verb == "status" and not args.live)
+            args.tailnet_verb in ("ssh", "scp") or (args.tailnet_verb == "status" and not args.live)
         ):
             return _run_tailnet(args, pctx, None)
 
@@ -2508,21 +2720,18 @@ def main(argv: list[str] | None = None) -> int:
                     client=args.client,
                     surface=args.surface,
                 )
+                from .analytics import attach_usage_sources
                 from .dot_limits import snapshot as dot_snapshot
 
                 summary["dot"] = dot_snapshot(pctx.codex_home)
-                if args.history:
-                    try:
-                        summary["server_plan_limit_history"] = redact_server_payload(backend.get_plan_limit_history())
-                    except BridgeError as exc:
-                        summary["server_plan_limit_history_error"] = str(exc)
-                if args.breakdown:
-                    try:
-                        summary["server_daily_token_breakdown"] = redact_server_payload(
-                            backend.get_daily_workspace_user_token_usage_breakdown()
-                        )
-                    except BridgeError as exc:
-                        summary["server_daily_token_breakdown_error"] = str(exc)
+                attach_usage_sources(
+                    summary,
+                    backend,
+                    history=args.history,
+                    breakdown=args.breakdown,
+                    prefix="server_",
+                    redact=redact_server_payload,
+                )
                 _emit(summary, as_json=args.as_json)
                 return 0
 
@@ -2699,7 +2908,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         exc = classify_upstream(exc, resources)
         payload = {"error": str(exc), "code": exc.code}
-        if pending:
+        if exc.code == "cloud_env_busy" and args.command == "env" and args.env_verb == "start" and not args.draft:
+            from .agent_spec import DRAFT_HINT
+
+            payload["error"] += " " + DRAFT_HINT
+        if exc.code == "tailnet_join_failed":
+            payload["reason"] = exc.details.get("step")
+        if pending and isinstance(cleanup, dict) and cleanup.get("recovery"):
+            payload.update(status="cleanup_pending", cleanup=cleanup, suggested_action=cleanup["recovery"])
+            if cleanup["recovery"] not in payload["error"]:
+                payload["error"] += " " + cleanup["recovery"]
+        elif pending:
             payload["cleanup"] = {"state": "cleanup_pending", "next_call": "dot_bridge env gc"}
             payload["error"] += (
                 " Environment cleanup remains pending (cleanup_pending). Run dot_bridge env gc and check pending."
@@ -2720,3 +2939,5 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"dot_bridge: unexpected error: {msg}\n")
             sys.stderr.flush()
         return 2
+    finally:
+        keep_backups.reset(policy)

@@ -5339,7 +5339,7 @@ The second blind trial scored 6/10. It confirmed keyed retries and single delive
 `TOOL-82` covers the new failures and the cold upload retest. `TOOL-87` tracks the independent repeat.
 The integrated image and compute trials in `TOOL-79` and `TOOL-80` used the checkout.
 The named configuration still needs `TOOL-85`. Independent rubric trials continued through 0.1.4.
-`TOOL-87` records the scores. No trial has run on 0.1.5.
+`TOOL-87` records the scores. Two scores on 0.1.5 fell below 9/10.
 
 The initial trial in `TOOL-57` suggested a limit of one container per account.
 A separate trial ran a fork, a threadless draft and the on-demand workspace together.
@@ -6825,17 +6825,16 @@ Check that uncertain cleanup prevents a second start. Stop and verify that no le
 
 ## Problem
 
-Both rubric tracks exceeded 9/10 on 0.1.4. The operator scored owner-loss recovery 6/10.
-No QA track has run on 0.1.5. The release still needs at least 9/10 on every track.
+On 0.1.5, the Opus and operator trials fell below target. The release still needs at least 9/10 on every track.
 
 ## Premise
 
 The second trial found the failures in `TOOL-82`. The live checks in `TOOL-79` used a checkout.
-The later independent trials below cover releases through 0.1.4. Use `run_acceptance` in `acceptance.py` for the client probe.
+The later independent trials below cover releases through 0.1.5. Use `run_acceptance` in `acceptance.py` for the client probe.
 
 ## Approach
 
-Run both blind rubric tracks and the operator trial on `dot-bridge-v0.1.5` first. Use an isolated MCP-only profile. Preserve the provider and set guidance aside
+Run both blind rubric tracks and the operator trial on the next release. Use an isolated MCP-only profile. Preserve the provider and set guidance aside
 for the blind trial. Use a fresh client and disposable files. Record the unaided result before showing
 instructions. Restore guidance and verify cleanup even on failure.
 
@@ -6912,6 +6911,16 @@ every track scores 9/10 or more on a release.
 `TOOL-91` shipped the recovery changes. Retest owner loss during acquisition and active execution.
 Check a lost reply, a mixed batch, redelivery, competing claims and orphan cleanup.
 Verify the saved answer and remote state before any retry. Record each score separately.
+
+## Blind trials on 0.1.5
+
+| Track | Score |
+| --- | --- |
+| Rubric | 10.0/10 |
+| Opus | 6.0/10 (capped, weighted 8.9) |
+| Operator's agent | 5/10 |
+
+`TOOL-92` covers the findings. Repeat all three trials after release.
 
 ## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
 
@@ -7096,8 +7105,91 @@ release, including the operator's active-crash retest. Record scores in `TOOL-87
 
 ## Release result
 
-The implementation shipped in `dot-bridge-v0.1.5`. The three required trials remain open.
+The implementation shipped in `dot-bridge-v0.1.5`. See `TOOL-87` for the three scores. Two fell below target.
 The manual Linux executor ran a command. Fake tests cover `dot_bridge computer`. `TOOL-58` tracks live CLI acceptance.
 Verify issues 54, 63 and 69 before closing them. The other 16 reports in the 51 to 69 range have closure evidence.
 Issue 70 concerns `host.sh`. D9 remains deferred under `TOOL-55` and `TOOL-86`.
 
+
+## TOOL-92. Integrate worker recovery, gateway, client and usage fixes for 0.1.6
+
+**Source** the operator, blind trials on 0.1.5, gateway stalls and client reports, 2026-12-16.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A lost owner could leave a completed answer without its files. A later turn could hide a sibling's answer.
+Clients could repeat uncertain work or wait on a finished turn. A gateway retry could stall for 20 minutes
+without a failure in the usage ledger. Two of the three trials in `TOOL-87` fell below target.
+
+## Premise
+
+The bridge kept file bytes in one session and reused advice from admission after delivery.
+A quiet stream did not establish that the server had stopped. Access logs also cover requests refused before admission.
+
+## Approach
+
+- Save verified outputs by generation, turn and member. Recover missing files and report incomplete delivery before close.
+- Read each member's own turn. Check delivery and replacement evidence before offering a retry or a claim.
+- Check quiet turns by identity. Join matching streams and reconcile uncertain tool delivery.
+- Verify the gateway listener. Support Claude Code setup and check Fleet settings before dispatch.
+- Separate cloud publication from deletion. Retain prior cleanup evidence and check ownership on handoff.
+- Show usage coverage, activity and failures. Direct operators to the access log for early refusals.
+- Generate command and tool references from the reviewed inputs. Keep local work outside bridge setup.
+
+Two independent reviews found 70 problems, including 11 critical problems.
+The runtime review found 29. The release review found 41.
+Five groups checked the findings with offline fixtures and fixed or explained each one.
+
+- Check delivery again under the export lock. Preserve queue order, claims and files across owner loss.
+- Bound recovery of tool replies. Account for retries and distinguish local replay from billed work.
+- Verify the exact installer, draft and owner before publication or cleanup.
+- Require current credit consent and a fresh Fleet report. Keep uncertain delivery visible after stop.
+- Show gaps in usage and wire coverage. Preserve the caller's profile when listing more threads.
+- Correct issue 117. One account ran a fork and seven drafts on distinct configurations at the same time.
+
+Live tests of the integrated tree found four more problems that the offline fixtures had missed.
+
+- The service accepts worker instructions in `UpdateConfig` and does not apply them. Workers and gateway clients
+  ran without their instructions. Send them with the message, track delivery for each thread and report it.
+- Check each streamed message against its own saved item. The old check compared the whole stream with the last
+  message and failed normal sessions.
+- Collect files from a live container after the reader is lost.
+- Read every history page. Recovery refused a turn with more than 200 items.
+
+A third review covered these changes and found 13 problems. Six could repeat work, change the rights of a
+running turn, lose an answer or drop history. This entry fixes them. The next version takes the other seven.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q
+uv run --directory scripts/dot_bridge --frozen --no-sync python -I -B -m dot_bridge.docs --check
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -q tests -k fix23_h
+scripts/dot_bridge/.venv/Scripts/python.exe -B .tmp/t57/review22/r/check.py
+scripts/dot_bridge/.venv/Scripts/python.exe -B .tmp/t57/review22/r/R22B.py
+scripts/dot_bridge/.venv/Scripts/python.exe -B .tmp/t57/review22/r/R22B-controls.py
+scripts/dot_bridge/.venv/Scripts/python.exe -B .tmp/t57/review22/r/R22B-smoke.py
+uv run --directory scripts/dot_bridge --frozen --no-sync ruff check src tests
+uv run --directory scripts/dot_bridge --frozen --no-sync ruff format --check src tests
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+The review scripts live in the local review directory. Use the five H suites in a fresh checkout.
+The release probes print expected refusals. The reviewer excluded explicit base selection.
+Profile continuation needs the registered MCP handler. Legacy leases without an owner lock need manual help.
+Live checks on 2026-12-16 used the release tree. Five of five gateway turns and three of three workers followed
+their instructions. Before the change, none of four turns and none of three workers did. A managed task returned three files, and a
+second process recovered them after the first was killed. Four ordinary sessions ran without an error.
+The recovery of a turn with more than 200 items has offline tests only.
+
+The uncertain-delivery probe uses a mock provider. The supervisor tests check the persisted state directly.
+
+The offline tests cover crash recovery, mixed turns, replay and usage. Repeat the three blind trials
+under `TOOL-87` after release. `TOOL-85` tracks the live snapshot check.

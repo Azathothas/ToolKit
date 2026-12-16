@@ -127,12 +127,11 @@ def _thinking(body: Obj) -> tuple[bool, str | None]:
     config = _object(body.get("output_config", {}))
     thinking = _object(body.get("thinking", {"type": "disabled"}))
     mode = thinking.get("type")
-    if mode not in ("enabled", "adaptive", "disabled") or thinking.get("display") not in (
-        None,
-        "summarized",
-        "omitted",
-    ):
-        raise ValidationError("Unsupported thinking configuration.")
+    if mode not in ("enabled", "adaptive", "disabled"):
+        raise ValidationError("Invalid thinking.type. Use enabled, adaptive or disabled.")
+    # Claude Code requests updates for streamed summaries. Keep signing and replay identical.
+    if thinking.get("display") not in (None, "summarized", "updates", "omitted"):
+        raise ValidationError("Invalid thinking.display. Use summarized, updates or omitted.")
     if "budget_tokens" in thinking:
         raise ValidationError("Exact thinking budgets are unavailable. Use adaptive thinking and output_config.effort.")
     if config.keys() - {"effort"} or thinking.keys() - {"type", "display"}:
@@ -240,6 +239,13 @@ class _History:
         for raw in messages:
             message = _object(raw)
             role = message.get("role")
+            # Claude Code can append a text system reminder after a user message.
+            # Keep the same authority and validation as top-level system text.
+            if role == "system" and items and not self.pending:
+                extra = _system(message.get("content"))
+                body = self.request.body
+                body["instructions"] = "\n\n".join(filter(None, (body["instructions"], extra)))
+                continue
             if role not in ("user", "assistant") or (self.pending and role != "user"):
                 raise ValidationError("Expected user or assistant and immediate tool results.")
             parts = []

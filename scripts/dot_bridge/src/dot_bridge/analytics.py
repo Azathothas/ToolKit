@@ -24,25 +24,19 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock
 
 from .agent_spec import ERROR_CODES
-from .asb import (
-    DEFAULT_ASB_EFFORT,
-    DEFAULT_ASB_MODEL,
-    MIN_MODEL_CONTEXT_WINDOW,
-    AsbClient,
-    extract_models_from_response,
-    model_hidden,
-    register_catalog_limits,
-)
-from .backend import DotsBackendClient
-from .errors import FORBIDDEN_MESSAGES, AsbRpcError, BackendError, BridgeError, ValidationError, redact_text
+from .errors import FORBIDDEN_MESSAGES, GRPC_NAMES, AsbRpcError, BackendError, BridgeError, ValidationError, redact_text
 from .fileio import restrict_to_owner
 from .registry import FAILURES
 from .registry import process as bridge_env
+
+if TYPE_CHECKING:
+    from .asb import AsbClient
+    from .backend import DotsBackendClient
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +53,16 @@ ALLOWED_GROUP_BY = frozenset({"model", "project", "profile", "plane", "effort", 
 SURFACES = frozenset({"responses", "chat", "messages", "mcp", "cli", "room", "probe"})
 ATTEMPT_REASONS = frozenset({"primary", "hedge", "failover", "retry", "probe"})
 
-TIMINGS = ("queue_ms", "acquire_ms", "fork_ms", "first_event_ms", "first_output_ms", "run_ms", "close_ms")
+ACQUISITION_TIMINGS = (
+    "queue_ms",
+    "admission_queue_ms",
+    "fork_queue_ms",
+    "acquire_ms",
+    "fork_ms",
+    "verify_ms",
+    "attach_ms",
+)
+TIMINGS = (*ACQUISITION_TIMINGS, "first_event_ms", "first_output_ms", "run_ms", "close_ms")
 DIAGNOSTICS = frozenset(
     {
         "error_stage",
@@ -99,6 +102,7 @@ ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
         "usage_partial",
         "submission_digest",
         "helper_diagnostics",
+        "member_usage",
         "prior_attempts",
         "host",
         "host_version",
@@ -419,30 +423,15 @@ def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
     if isinstance(status, int) and 100 <= status <= 599:
         upstream += f" HTTP {status}"
     rpc = str(getattr(exc, "rpc_code", ""))
-    if re.fullmatch(r"-?\d{1,6}", rpc) or rpc in {
-        "CANCELLED",
-        "UNKNOWN",
-        "INVALID_ARGUMENT",
-        "DEADLINE_EXCEEDED",
-        "NOT_FOUND",
-        "ALREADY_EXISTS",
-        "PERMISSION_DENIED",
-        "RESOURCE_EXHAUSTED",
-        "FAILED_PRECONDITION",
-        "ABORTED",
-        "OUT_OF_RANGE",
-        "UNIMPLEMENTED",
-        "INTERNAL",
-        "UNAVAILABLE",
-        "DATA_LOSS",
-        "UNAUTHENTICATED",
-    }:
+    if re.fullmatch(r"-?\d{1,6}", rpc) or rpc in GRPC_NAMES[1:]:
         upstream += " RPC " + rpc
     # Local validation messages can contain entire caller-supplied values.
     detail = upstream_detail(exc) if exc and upstream != "local" else safe_detail(getattr(exc, "code", code))
     if isinstance(exc, ValidationError):
         detail = safe_detail(code)
-    data = dict(error_stage=stage, error_detail=detail, upstream=upstream, attempts=attempts)
+    data = dict(error_stage=stage, upstream=upstream, attempts=attempts)
+    if detail and detail != "<redacted>":
+        data["error_detail"] = detail
     if code == "orbit_daily_limit":
         data["source"] = "server_notice"
     elif code == "dot_worker_limit":
@@ -472,7 +461,7 @@ def action_for(data):
     if code == "cloud_env_busy":
         return "Wait for the managed slot and observe the retry delay."
     if code == "turn_timeout":
-        return "Inspect partial output before increasing timeout_s."
+        return "Call agent_result to check for a draft. Follow next_call before sending more work."
     if data.get("error_stage") == "validation":
         return "Correct the tool arguments and retry."
     if data.get("error_stage") == "queue":
@@ -576,6 +565,8 @@ def _ledger_diagnostic(item, *, emit=True):
     for key in ("error_detail", "upstream"):
         if key in fields:
             fields[key] = safe_detail(fields[key])
+    if fields.get("error_detail") == "<redacted>":
+        fields.pop("error_detail")
     if "suggested_action" in fields:
         fields["suggested_action"] = action_for(item)
     if item.get("prior_attempts"):
@@ -696,6 +687,44 @@ def _ledger_identity(row):
     return None
 
 
+def _member_record(item):
+    """Keep only grouping fields and bounded counters. Never persist worker prompts or names."""
+    sample = item.get("usage") or {}
+    known = not sample.get("usage_unknown") and any(
+        type(sample.get(k)) is int and sample[k] >= 0 for k in ("input_tokens", "output_tokens", "total_tokens")
+    )
+
+    def count(value):
+        return value if type(value) is int and value >= 0 else None
+
+    record = {
+        "usage_known": known,
+        "usage_partial": bool(item.get("usage_partial")),
+        "wall_ms": count(item.get("wall_ms")),
+        "model_calls": count(item.get("model_calls")),
+        "status": _clean_bounded_text(item.get("status")),
+    }
+    for axis in ("model", "effort"):
+        record[axis] = _clean_bounded_text(item.get(axis))
+        record[axis + "_source"] = "confirmed" if item.get(axis + "_source") == "confirmed" else "requested"
+    for field in (
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "cache_write_tokens",
+        "reasoning_tokens",
+        "total_tokens",
+    ):
+        record[field] = count(sample.get(field)) if known else None
+    if known and record["total_tokens"] is None:
+        record["total_tokens"] = (record["input_tokens"] or 0) + (record["output_tokens"] or 0)
+    if record["cached_input_tokens"] is not None:
+        record["measured_input_tokens"] = count(
+            sample.get("cache_input_tokens", sample.get("measured_input_tokens", record["input_tokens"]))
+        )
+    return record
+
+
 class AnalyticsLedger:
     """Per-profile locked append-only zero-PII JSONL analytics store."""
 
@@ -725,6 +754,7 @@ class AnalyticsLedger:
         wall_ms: int = 0,
         server_duration_ms: int | None = None,
         usage: dict[str, Any] | None = None,
+        member_usage: list[dict] | None = None,
         estimated_tokens: bool = False,
         ts: str | None = None,
         environment: str | None = None,
@@ -764,7 +794,7 @@ class AnalyticsLedger:
             cached = max(0, min(measured, int(cached)))
         cache_write = int(u.get("cache_write_tokens") or 0)
         out = int(u.get("output_tokens") or u.get("completion_tokens") or 0)
-        reasoning = int(u.get("reasoning_tokens") or 0)
+        reasoning = u.get("reasoning_tokens")
         total = int(u.get("total_tokens") or (inp + out))
         mcw_raw = u.get("model_context_window")
         mcw = int(mcw_raw) if isinstance(mcw_raw, (int, float)) and mcw_raw > 0 else None
@@ -837,12 +867,14 @@ class AnalyticsLedger:
             "usage_partial": bool(u.get("usage_partial")),
             "cache_write_tokens": max(0, cache_write),
             "output_tokens": max(0, out),
-            "reasoning_tokens": max(0, reasoning),
+            "reasoning_tokens": max(0, reasoning) if type(reasoning) is int else None,
             "total_tokens": max(0, total),
             "model_context_window": mcw,
             "context_utilization_pct": util,
             "estimated_tokens": bool(estimated_tokens),
         }
+        if member_usage:
+            raw_entry["member_usage"] = [_member_record(item) for item in member_usage[:4]]
         if not raw_entry["usage_known"]:
             raw_entry["cached_input_tokens"] = None
             raw_entry["measured_input_tokens"] = 0
@@ -1075,9 +1107,34 @@ class AnalyticsLedger:
             for rec in records:
                 if rec.get("probe"):
                     continue
-                key = _group_key(rec, group_by)
-                buckets.setdefault(key, []).append(rec)
+                members = rec.get("member_usage") if group_by in ("model", "effort") else None
+                for sample in members or [rec]:
+                    key = _group_key(sample, group_by)
+                    buckets.setdefault(key, []).append(sample)
             summary["groups"] = {k: _aggregate_bucket(v) for k, v in sorted(buckets.items())}
+            if group_by in ("model", "effort"):
+                for key, group in summary["groups"].items():
+                    group["requested_setting_rows"] = sum(
+                        sample.get(group_by + "_source") == "requested" for sample in buckets[key]
+                    )
+        coverage = ("unknown_usage_rows", "partial_usage_rows", "unknown_reasoning_rows", "requested_setting_rows")
+        measured = (summary["totals"], summary["probes"], *summary.get("groups", {}).values())
+        reasons = [key for key in coverage if any(group.get(key) for group in measured)]
+        reasons.extend(
+            key
+            for key in (
+                "read_error",
+                "malformed",
+                "truncated_bytes",
+                "truncated_rows",
+                "conflicting_terminals",
+                "conflicting_winners",
+            )
+            if scope.get(key)
+        )
+        summary["status"] = "partial" if reasons else "complete" if records else "empty"
+        if reasons:
+            summary["partial_reasons"] = reasons
         return summary
 
     def recent_dot_signals(self, *, since: str = "24h") -> dict[str, Any]:
@@ -1127,7 +1184,17 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
         r
         for r in outcomes
         if r.get("status")
-        in ("completed", "cancelled", "interrupted", "failed", "timeout", "error", "incomplete", "expired")
+        in (
+            "completed",
+            "cancelled",
+            "interrupted",
+            "failed",
+            "partial_failure",
+            "timeout",
+            "error",
+            "incomplete",
+            "expired",
+        )
     ]
     turns = len(terminal)
     measured = [r for r in records if not r.get("estimated_tokens") and r.get("cached_input_tokens") is not None]
@@ -1141,7 +1208,7 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
         return {"samples": len(values), "p50_ms": _percentile(values, 50), "p95_ms": _percentile(values, 95)}
 
     completed = sum(1 for r in outcomes if r.get("status") == "completed")
-    failed = sum(1 for r in outcomes if r.get("status") in ("failed", "error", "timeout"))
+    failed = sum(1 for r in outcomes if r.get("status") in ("failed", "partial_failure", "error", "timeout"))
     cancelled = sum(1 for r in outcomes if r.get("status") == "cancelled")
     failovers = sum(1 for r in outcomes if r.get("failover_from") or r.get("reason") == "failover")
     throttled = sum(1 for r in outcomes if r.get("is_throttled"))
@@ -1153,7 +1220,8 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
     cached = real_cached if real_inp else None
     cache_write = sum(int(r.get("cache_write_tokens") or 0) for r in records)
     out = sum(int(r.get("output_tokens") or 0) for r in records)
-    reasoning = sum(int(r.get("reasoning_tokens") or 0) for r in records)
+    unknown_reasoning = sum(r.get("reasoning_tokens") is None for r in records)
+    reasoning = None if unknown_reasoning or not records else sum(r["reasoning_tokens"] for r in records)
     total = sum(int(r.get("total_tokens") or 0) for r in records)
 
     cache_hit_pct = round((real_cached / real_inp) * 100.0, 2) if real_inp > 0 else None
@@ -1200,6 +1268,11 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
             "http": latency(exchange_times),
             "model": latency(model_times),
             "first_output": latency((r.get("first_output_ms") for r in records), minimum=0),
+            **{
+                key.removesuffix("_ms"): latency((r.get(key) for r in records), minimum=0)
+                for key in ACQUISITION_TIMINGS
+                if any(key in r for r in records)
+            },
         },
         "refused": refusals,
         "completed": completed,
@@ -1215,6 +1288,7 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
         "cache_write_tokens": cache_write,
         "output_tokens": out,
         "reasoning_tokens": reasoning,
+        "unknown_reasoning_rows": unknown_reasoning,
         "total_tokens": total,
         "cache_hit_rate_pct": cache_hit_pct,
         "avg_context_utilization_pct": round(sum(utils) / len(utils), 2) if utils else None,
@@ -1227,7 +1301,16 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
     }
 
 
+def model_hidden(row: dict[str, Any]) -> bool:
+    # Keep offline ledger reads independent of the ASB and HTTP clients.
+    from .asb import model_hidden as hidden
+
+    return hidden(row)
+
+
 def _asb_models(response):
+    from .asb import extract_models_from_response
+
     # ListModels also supplies a filtered models list. The original RPC reply
     # retains the restrictions needed when WHAM advertises the same model.
     raw = response.get("raw")
@@ -1391,6 +1474,8 @@ class ModelCapabilityResolver:
             return list(self._models)
 
     def _fetch_catalog(self) -> list[dict[str, Any]]:
+        from .asb import register_catalog_limits
+
         asb_res: dict[str, Any] | None = None
         wham_res: dict[str, Any] | None = None
         if self.asb is not None:
@@ -1419,6 +1504,8 @@ class ModelCapabilityResolver:
         context_window: int | str | None = None,
     ) -> tuple[str, str, int | None]:
         """Return (effective_model, effective_effort, effective_context_window)."""
+        from .asb import DEFAULT_ASB_EFFORT, DEFAULT_ASB_MODEL, MIN_MODEL_CONTEXT_WINDOW
+
         catalog = self.get_catalog(use_cache=True)
         by_id = {str(m["id"]): m for m in catalog if m.get("id")}
         visible = [m for m in catalog if not model_hidden(m) and m.get("id")]
@@ -1723,6 +1810,43 @@ def quota_fields(value, field=None):
     return None
 
 
+def component_error(report, field, exc):
+    """Keep source failures visible without returning upstream text or arbitrary codes."""
+    public = {
+        "auth_error",
+        "forbidden",
+        "backend_error",
+        "upstream_unavailable",
+        "rate_limit_exceeded",
+        "timeout",
+        "asb_rpc_error",
+        "usage_limit_exceeded",
+    }
+    report[field] = exc.code if exc.code in public else "backend_error"
+    report["status"] = "partial"
+    report.setdefault("partial_reasons", []).append(field)
+
+
+def attach_usage_sources(report, backend, *, history, breakdown, prefix="", redact=quota_fields):
+    """Preserve usable local totals when one requested server component fails."""
+
+    def attach(name, read):
+        field = prefix + name
+        try:
+            value = read()
+            if not isinstance(value, (dict, list)):
+                component_error(report, field + "_error", BackendError("Missing usage data. Retry the report."))
+            else:
+                report[field] = redact(value)
+        except BridgeError as exc:
+            component_error(report, field + "_error", exc)
+
+    if history:
+        attach("plan_limit_history", backend.get_plan_limit_history)
+    if breakdown:
+        attach("daily_token_breakdown", backend.get_daily_workspace_user_token_usage_breakdown)
+
+
 class QuotaInspector:
     """Unified Plane 2 + Plane 1 quota inspector with short-TTL preflight cache."""
 
@@ -1882,30 +2006,19 @@ class QuotaInspector:
         try:
             out["wham_usage"] = quota_fields(self.backend.get_usage())
         except BridgeError as exc:
-            out["wham_usage_error"] = exc.code
+            component_error(out, "wham_usage_error", exc)
         try:
             out["asb_rate_limits"] = quota_fields(self.asb.read_account_rate_limits())
         except BridgeError as exc:
-            out["asb_rate_limits_error"] = exc.code
+            component_error(out, "asb_rate_limits_error", exc)
         try:
             out["reset_credits"] = quota_fields(self.backend.get_rate_limit_reset_credits())
         except BridgeError as exc:
-            out["reset_credits_error"] = exc.code
-        if include_history:
-            try:
-                out["plan_limit_history"] = quota_fields(self.backend.get_plan_limit_history())
-            except BridgeError as exc:
-                out["plan_limit_history_error"] = exc.code
-        if include_breakdown:
-            try:
-                out["daily_token_breakdown"] = quota_fields(
-                    self.backend.get_daily_workspace_user_token_usage_breakdown()
-                )
-            except BridgeError as exc:
-                out["daily_token_breakdown_error"] = exc.code
+            component_error(out, "reset_credits_error", exc)
+        attach_usage_sources(out, self.backend, history=include_history, breakdown=include_breakdown)
         if include_flags:
             try:
                 out["account_plan_flags"] = quota_fields(self.backend.get_account_plan_flags())
             except BridgeError as exc:
-                out["account_plan_flags_error"] = exc.code
+                component_error(out, "account_plan_flags_error", exc)
         return out

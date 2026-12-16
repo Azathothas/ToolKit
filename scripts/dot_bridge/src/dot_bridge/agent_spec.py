@@ -15,6 +15,7 @@ Keep dependencies limited to package resource resolution.
 
 from __future__ import annotations
 
+import json
 import locale
 import platform
 import re
@@ -51,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "Approximate seconds from model admission."
+TIMEOUT_DESCRIPTION = "Approx. seconds from model admission."
 TURN_CLOCK = (
     "The Dot turn timeout starts at admission (turn creation). "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -66,7 +67,8 @@ READINESS_RULE = (
 )
 LAST_SUCCESSFUL_RULE = (
     "last_successful=true selects each member's latest completed turn. "
-    "Completion alone does not validate files. Check artifact_validation for valid, invalid or no_files."
+    "Completion alone does not validate files. "
+    "Check artifact_validation for valid, signatures_only, digest_verified, invalid or no_files."
 )
 CANCELLED_BY_REQUEST = "cancelled_by_request"
 DRAFT_RECOVERY = "For a partial draft, call agent_result with save_to and allow_partial=true."
@@ -104,18 +106,19 @@ MAX_RESULT_FILE_BYTES = 1024 * 1024
 
 # An estimate, not a constant. Measured once, 2026-12-14, on fresh forks of one account (gpt-6.3-astra, effort
 # low; .tmp/t57/fixF/overhead_probe.log): a one-line prompt cost 33821 input tokens on turn 1 and 33838 on turn
-# 2. The bridge's own part is the developer instructions (~700 characters, ~180 tokens) and the prompt. The rest
+# 2. Separately estimate today's text worker instructions at ~1,500 characters (~375 tokens).
+# Each worker reports its own per-message instruction_tokens_estimate. The rest
 # is the forked Dot worker thread itself (persona, built-in tools, the inherited turn), so it differs by account
 # and model: GitHub issue 57 reported 9641 to 15206 on another account. ReadTurnInputUsage, which would itemise
 # it, is unavailable. Docs and agent_capabilities show it with this source, never as a fixed cost.
 OVERHEAD = {
     "estimate": True,
     "fork_input_tokens": 33821,
-    "measured": "one account, gpt-6.3-astra, effort low",
+    "measured": "first turn on a Dot fork with inherited context, one account, gpt-6.3-astra, low, 2026-12-14",
     "varies_with": "account and model (the Dot's own worker thread is most of it)",
-    "fork_ours_tokens": 180,
+    "fork_ours_tokens": 375,
     "managed_input_tokens": "35000 to 60000",
-    "check": "usage and context in a verbose agent_result",
+    "check": "Call agent_result with verbose=true. Compare context.first_input_tokens and usage.",
 }
 
 # Efforts the catalog offers that a forked Dot worker cannot run. Measured 2026-12-15 (GitHub issue 53, two
@@ -125,7 +128,7 @@ OVERHEAD = {
 # under worker_unsupported_efforts instead of a model's efforts. Other routes report the difference in
 # settings_mismatch.
 WORKER_UNSUPPORTED_EFFORTS = {
-    level: f"the bridge refuses {level}. Choose a supported effort from agent_capabilities"
+    level: f"The bridge refuses {level}. Call agent_capabilities with refresh=true for supported efforts."
     for level in ("ultra", "persistent")
 }
 
@@ -141,6 +144,8 @@ TOOL_OUTPUT_NOTE = (
 )
 
 # --- error codes: one message each, shown in results and in the skill ---
+
+DRAFT_HINT = "A separate draft slot may be free for direct commands. Try dot_bridge env start --draft."
 
 # Every error_code an agent_* tool returns. Results show these messages instead of server text (which can
 # name internal paths). A code not listed gets UNLISTED_MESSAGE, which still names the code.
@@ -162,7 +167,7 @@ ERROR_CODES: dict[str, str] = {
     "forbidden": "Access denied. Check permissions and workspace sharing.",
     "account_restricted": "Check plan, subscription and regional eligibility.",
     "unsupported_effort": "The model or worker cannot use that effort. Dot workers refuse ultra and persistent. "
-    "Check agent_capabilities for supported efforts.",
+    "Call agent_capabilities with refresh=true for supported efforts.",
     "unsupported_service_tier": "Dot routes cannot confirm Fast. Omit service_tier or use default.",
     "name_in_use": "That name is taken. Pick another name for agent_spawn. "
     "For recovery, call agent_adopt on the parent after its owner exits.",
@@ -171,18 +176,18 @@ ERROR_CODES: dict[str, str] = {
     "batch_failed": "Every assignment failed. Causes differ. Inspect failed_members. Follow next_call.",
     "batch_aborted": "A sibling could not start. Check member_actions with agent_result on the batch.",
     "newer_turn_pending": "Older servers refused exports while work was pending. Wait or pin a completed turn.",
-    "generation_mismatch": "The worker generation changed. Check agent_list.",
+    "generation_mismatch": "expected_generation_id does not match. Call agent_list for generation_id.",
     "completion_mismatch": "The completion does not match this worker and turn. Check agent_wait.",
     "worker_closing": "The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close.",
     "unknown_id": "No worker or resource matches that name or ID. Check agent_list or the resource list.",
     "not_submitted": "Recovery found no submission or a verified rejection. Follow next_call. "
     "Reuse the original key only if request_key_reusable is true.",
-    "not_owner": "Another session owns this worker. After the owner exits, call agent_adopt.",
-    "closed_generation": f"This worker closed. {KEY_RULE} Check key_expires_at. "
+    "not_owner": "The worker or its owner changed. Check agent_list. After the owner exits, call agent_adopt.",
+    "closed_generation": f"This worker closed. {KEY_RULE} Check key_expires_at when present. "
     "Call agent_spawn with a fresh request_key.",
     "closed": "This MCP session is shutting down.",
-    "busy": "The session has no free worker slots or a follow-up already occupies the queue. "
-    "Call agent_wait before retrying.",
+    "busy": "A worker slot, follow-up queue or file transfer is busy. "
+    "Follow next_call or check agent_list before retrying.",
     "destructive_tool_disabled": "This server blocks mutations. Ask the operator to enable the required tools.",
     "input_file_refused": "Check the root, paths, media format and input limits.",
     "unsupported_media": "Use managed storage or a client tool for unsupported media.",
@@ -195,11 +200,11 @@ ERROR_CODES: dict[str, str] = {
     "file_type_mismatch": "The bytes do not match the file extension. "
     "Call agent_send to request the correct file in a base64 FILE block.",
     # cloud containers
-    "cloud_env_busy": "The account's cloud container is in use, reserved or cooling down. "
+    "cloud_env_busy": "The requested fork or draft slot is busy or cooling down. "
     "Check agent_list and dot_bridge doctor. "
     "Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.",
-    "cloud_env_expired": "The worker's cloud container lease expired; it cannot be revived. Close this worker "
-    "and spawn again.",
+    "cloud_env_expired": "The lease is unavailable or has ended. Check env status in the original session. "
+    "Start a new environment for fresh compute.",
     "cloud_env_connecting": "The cloud environment is connecting. Retry in 5 seconds.",
     "cloud_env_config_error": "Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update`.",
     "environment_unverified": "The bridge could not verify the cloud environment's identity or receipt, so it did "
@@ -211,15 +216,18 @@ ERROR_CODES: dict[str, str] = {
     "worker_unavailable": "No Dot worker could be forked. Tell the user; do not switch backend silently.",
     "worker_lost": "The worker cannot continue its history. Follow next_call. Check agent_list before repeating work.",
     "worker_released": "The worker was released while the turn started. Spawn again.",
-    "worker_failed": "The worker gave no reason for the failure. Check agent_list before retrying.",
+    "worker_failed": "The worker gave no reason for the failure. Call agent_list. Do not resend unknown work.",
+    "interrupted": "The worker lost contact. Call agent_list to reconcile the existing turn before repeating work.",
     "thread_not_found": "The worker's remote thread is gone. Close this worker and spawn again.",
     "cleanup_pending": "Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry "
     "agent_close or use env gc for standalone leases.",
     "invalid_registry": "A local record or backup is invalid. Preserve the files and restore a "
     "verified copy before retrying.",
-    "registry_unavailable": "The local worker registry could not be written. Retry shortly.",
+    "registry_unavailable": "The bridge could not save worker state. Restore storage access. "
+    "End this session and use agent_adopt from a new session.",
     "registry_busy": "Another process holds the worker registry. Retry shortly.",
     "execution_deadline": "The worker reached its deadline. Call agent_result to check for a draft.",
+    "request_key_retired": f"This worker closed. {KEY_RULE} Call agent_spawn with a fresh request_key.",
     "request_key_conflict": f"This key identifies another request. {KEY_RULE} "
     "Use a new request_key for new work with agent_spawn or agent_send.",
     "stream_lost": "The bridge could not verify the final answer. " + DRAFT_RECOVERY,
@@ -228,12 +236,16 @@ ERROR_CODES: dict[str, str] = {
     + TURN_CLOCK
     + " "
     + DRAFT_RECOVERY,
+    "context_window_too_large": "The context_window exceeds the model limit. "
+    "Call agent_capabilities with refresh=true for model bounds.",
     "context_window_too_small": f"That context_window leaves no room above the worker's preamble. Use at least "
     f"{DOTS_CONTEXT_WINDOW_MIN}.",
     "cancelled": "The turn stopped before completion. Call agent_list to check for pending work.",
     # service
     "auth_error": "Authentication failed. Run `dot_bridge doctor` and sign in again.",
     "reauth_required": "The sign-in expired. Run `dot_bridge doctor` and sign in again.",
+    "instructions_not_delivered": "The bridge could not encode developer instructions. Check the message wire map.",
+    "instructions_unconfirmed": "Developer instruction delivery is unconfirmed. " + ADMISSION_CHECK,
     "update_config_unavailable": "The server refused the worker configuration (UpdateConfig). Retry; report "
     "it if it repeats.",
     "rpc_unavailable": "The server no longer offers a method the worker needs. The bridge may need an update.",
@@ -249,16 +261,20 @@ ERROR_CODES: dict[str, str] = {
     "tool_not_advertised": "The worker called a tool it was not given; the call was refused.",
     # Dot room fallback (route dot_coordinator)
     "room_busy": "Another Dot room turn is running. Retry shortly.",
-    "dots_declined": "The Dot room refused the fallback request. Retry once, then report.",
-    "dots_incomplete": "The Dot room returned a partial report. Retry once, then report.",
-    "dots_unconfirmed": "The Dot room did not confirm the request. Check agent_list before retrying.",
-    "dots_room_changed": "The Dot room changed while a report was being recovered. Spawn again.",
+    "dots_declined": "The room refused the request. Call agent_list. Retry only members proven unsubmitted.",
+    "dots_incomplete": "The room report is incomplete. Call agent_list for the existing job. "
+    "Keep completed answers with agent_result. Retry only members proven unsubmitted.",
+    "dots_unconfirmed": "The room did not confirm the request. Call agent_list. Retry only members proven unsubmitted.",
+    "dots_room_changed": "Room changed. Call agent_list. Keep answers. Retry only proven unsubmitted members.",
     # tailnet (tailnet=true)
     "tailnet_unavailable": "The tailnet join is not configured on this server. Leave tailnet out.",
     "tailnet_join_failed": "The container could not join the tailnet; the turn itself is unaffected.",
     "tailnet_leave_unverified": "The tailnet node may still be listed; the operator should check it.",
 }
-UNLISTED_MESSAGE = "Worker execution failed ({code}). Check agent_list and retry once; report the code if it repeats."
+UNLISTED_MESSAGE = (
+    "Worker execution failed ({code}). Call agent_list to reconcile existing work. "
+    "Report the code if delivery remains unknown."
+)
 # Codes whose own message is written by the bridge (never server text), so it is shown as is.
 OWN_MESSAGE_CODES = frozenset(
     {
@@ -278,6 +294,8 @@ OWN_MESSAGE_CODES = frozenset(
         "input_upload_failed",
         "turn_timeout",
         "context_window_too_small",
+        "context_window_too_large",
+        "request_key_retired",
         "cloud_env_config_error",
     }
 )
@@ -309,9 +327,9 @@ SPAWN_RULE = (
 
 def spawn_description() -> str:
     return (
-        f"Start workers. Dot credits by default. Use {' and '.join(SOLO_INPUTS)} or {BATCH_INPUT}. "
+        f"Start on Dot credits. {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT}. "
         f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running workers total. "
-        "Batch name defaults to <first assignment>-batch. Lost reply? Reuse request_key."
+        "<first assignment>-batch default. Lost reply? Reuse request_key."
     )
 
 
@@ -326,40 +344,50 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send follow-ups. Keep the batch turn. Check request_key_reusable."
+SEND_DESCRIPTION = "Send. Keep batch turn. Check request_key_reusable."
 LIST_DESCRIPTION = "List workers."
 
 
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = f"false shows {WAIT_PREVIEW_CHARS} chars max and total_bytes (UTF-8)."
+WAIT_TEXT_DESCRIPTION = f"false: <={WAIT_PREVIEW_CHARS} chars + UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect per session. Poll pending. See total_bytes (UTF-8)."
+    return "Collect by session. Poll pending. UTF-8 total_bytes."
 
 
 NO_FINAL_NEWLINE = "(no final newline)"
 NO_FINAL_NEWLINE_NOTE = f"To end a file without a final newline, close it with === END FILE {NO_FINAL_NEWLINE} ===."
-# tools/list must stay under 8 KiB, so the tool descriptions carry the short form of the note.
+# Keep examples in the worker preamble and manuals. The agents tool listing must fit in 8 KiB.
 FILE_EXAMPLE = (
     "\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===\n"
-    "```text path=a.txt\nhi\n```\n"
     "=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===\n"
-    "```base64 file=c.bin\nAA==\n```\n"
     f"No final newline: === END FILE {NO_FINAL_NEWLINE} ==="
 )
 QUESTION_RULE = (
-    " Return ordinary text. The caller decides whether to follow up. "
-    "For files, use separate lines as shown. Use base64 for binary data or literal FILE markers."
+    " For ordinary questions, answer in text. The caller decides whether to follow up. "
+    "When the caller requests files in your answer, return one complete block per relative path. "
+    "Use exactly === FILE: path === for text or === FILE: path (base64) === for binary data. "
+    "Replace path with the requested name. Put each delimiter on its own line. "
+    "Close each block with === END FILE ===. Encode literal FILE markers as base64. Follow these examples."
     + FILE_EXAMPLE
     + "\n"
     + client_platform()
 )
-RESULT_DESCRIPTION = "Read a batch turn. extract_files includes hashes." + FILE_EXAMPLE
-REMOTE_RESULT_DESCRIPTION = "Read a batch turn. For file_output_disabled, use extract_files for content." + FILE_EXAMPLE
-ADOPT_DESCRIPTION = "Take ownership after owner exit."
-CLOSE_DESCRIPTION = "Close after collection. Queued sends stop."
-CAPABILITIES_DESCRIPTION = "Check credits, models, limits and roots."
+_RESULT_OPTIONS = (
+    "Read member. last_completed (latest finished turn), last_successful (latest success). "
+    "all reads batch. ack logs delivery. "
+)
+RESULT_DESCRIPTION = (
+    _RESULT_OPTIONS + "extract_files adds hashes. save_to + limit or offset>0 sets save_scope=page_only. Check eof."
+)
+REMOTE_RESULT_DESCRIPTION = (
+    _RESULT_OPTIONS + "For file_output_disabled, use extract_files for content. "
+    "save_to with limit or offset>0 sets save_scope=page_only. Check eof."
+)
+ADOPT_DESCRIPTION = "Take ownership after exit."
+CLOSE_DESCRIPTION = "Close after pickup. Ends queued sends."
+CAPABILITIES_DESCRIPTION = "Check models. refresh=true adds cloud."
 
 
 # --- server instructions ---
@@ -379,15 +407,15 @@ def server_instructions(
         else "Check roots before writing. "
     )
     guide = (
-        "Dot credits are the default. "
+        "For Dot delegation only. Dot credits are the default. "
         + codex
-        + "Check agent_capabilities. "
+        + "Check agent_capabilities (managed: refresh=true). "
         + files
         + f"Use agent_spawn for up to {MAX_ASSIGNMENTS} assignments. "
         f"Track up to {MAX_RUNNING_WORKERS} running workers with agent_list. "
         f"Poll agent_wait for up to {max_wait} s. Answer needs_input with agent_send. "
         f"Each agent_result page holds {page_chars} characters. "
-        "Verify route, fallback and settings. Use agent_adopt after owner exit. Export before agent_close."
+        "Verify route, fallback and settings. After owner exit use agent_adopt. Export before agent_close."
     )
     return INDEX + "\n" + guide if tool_set == "full" else guide
 
@@ -437,6 +465,48 @@ def limits(*, max_wait: int, page_chars: int, max_window: int = CONTEXT_WINDOW_F
     }
 
 
+WINDOW_DEFAULTS = {
+    "omit": "max",
+    "default": "standard",
+    "integer": "explicit",
+    "dots_default_context_window": "maximum tokens",
+    "usual_effective_percent": 95,
+    "window_policy": "For mixed policies check windows per assignment.",
+    "resolved_context_window": "Requested tokens before adjustment. Missing standard size means unknown.",
+    "settings.confirmed": "effective window",
+}
+
+
+def capability_summary(report: dict) -> dict:
+    """Project the fresh per-call report. Never shorten paths or omit an active refusal."""
+    report["details"] = "Call agent_capabilities with refresh=true for full models, limits, examples and cloud checks."
+    # A cold client needs prior observations only while current cloud evidence is missing.
+    if "cloud_configs" not in report.get("unknown", ()):
+        report["capability_cache"] = {
+            k: v for k, v in report["capability_cache"].items() if k != "cloud_config_last_known"
+        }
+    codex = report["backends"]["codex"]
+    if "opt_in" in codex:
+        codex["opt_in"] = CODEX_OPT_IN
+    if "advisory" in report:
+        report["advisory"] = report["advisory"].replace("`", "")
+    if "skill_advisories" in report:
+        report["skill_advisory_count"] = len(report.pop("skill_advisories"))
+    report["worker_unsupported_efforts"] = list(WORKER_UNSUPPORTED_EFFORTS)
+    limits = report["limits"]
+    for key in ("managed_tool_output", "managed_cool_down_s", "queue_estimate", "overhead_input_tokens"):
+        del limits[key]
+    del limits["timeout_s"]["default_managed"]
+    for key in ("delivery", "managed_file_bytes", "managed_total_bytes", "artifact_response_bytes"):
+        del limits["files"][key]
+    if len(json.dumps(report)) >= 4000:
+        # Keep every name discoverable, with the default model's full row for a first spawn.
+        report["model_names"] = [row["model"] for row in report["models"]]
+        report["models"] = [row for row in report["models"] if row["model"] == DEFAULT_MODEL]
+        report["models_scope"] = "default only"
+    return report
+
+
 # --- SKILL.md generated blocks ---
 
 SKILL_PATH = resource("SKILL.md")
@@ -463,11 +533,11 @@ WINDOW_RULE = (
 )
 EFFORT_RULE = (
     f"The default model is `{DEFAULT_MODEL}`. Explicit effort overrides the server default. "
-    "The server checks `--default-effort` before the environment setting. "
-    "Otherwise Dot selects a catalog effort the worker supports. "
-    "Check the server policy in `agent_capabilities.defaults.effort` "
-    "and each `catalog_effort_hint` in `agent_capabilities.models`. "
-    f"Without catalog data the fallback is `{FALLBACK_EFFORT}`."
+    "The server checks `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then a `catalog_effort_hint` "
+    "the worker supports. "
+    "Fresh `post-install` leaves effort unpinned but upgrades can keep pins. "
+    "By default, `setup-profile` and remote setup pin `xhigh`. "
+    f"Without a usable hint, workers use `{FALLBACK_EFFORT}` or the first supported effort in a limited catalog."
 )
 
 
@@ -511,12 +581,13 @@ def _backends_block() -> str:
             "`*` patterns to a catalog model, for example "
             '`{"claude-*":{"model":"gpt-6.3-astra","effort":"high","context_window":128000}}`. '
             "The longest matching prefix wins after exact names. Alias settings override defaults. "
-            "See `agent_capabilities.models` for exact names and `alias_patterns` for prefixes. "
+            "See `agent_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. "
             "Check each worker's `settings.confirmed` for `model_alias`.",
             "",
             "A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends "
             "and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. "
-            "Changed arguments return `request_key_conflict` with field names. Keys survive adoption.\n\n"
+            "Changed arguments return `request_key_conflict` with field names. Keys survive adoption. "
+            "Closed workers retire keys with `request_key_retired`.\n\n"
             f"{KEY_RULE} Choose a fresh key for each new generation.",
             "",
             "Set `expect_input=true` on agent_spawn or an assignment to request a first-turn question. "
@@ -569,7 +640,7 @@ def _backends_block() -> str:
             "With `fork_final=true`, review the warning before repeating work. Otherwise follow `retry_advice`.",
             "",
             "`save_to` writes the whole answer unless you supply a positive `offset` or a `limit`. "
-            "Either selects a page only. Check `capped_at`. Use `next_offset` for continuation.",
+            "Check `save_scope: page_only` and `capped_at`. When `eof` is false, continue at `next_offset`.",
             "",
             "Extraction preserves blank lines and fences between complete marker lines. "
             "Each `source_span` names the worker and uses zero-based Unicode character offsets in that answer. "
@@ -634,7 +705,8 @@ def _limits_block() -> str:
             f"| Managed tool output | {TOOL_OUTPUT_NOTE}. Read chunks under 4 KB. |",
             *input_limit_rows(),
             "| Overhead | An estimate. Costs vary by account and model. "
-            f"The first turn used {o['fork_input_tokens']} input tokens ({o['measured']}). "
+            f"One fresh fork used {o['fork_input_tokens']} input tokens on its first turn. "
+            f"`overhead_input_tokens.measured` reports `{o['measured']}`. "
             f"That includes about {o['fork_ours_tokens']} for the bridge. "
             f"Managed workers used {o['managed_input_tokens']} input tokens. "
             "Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |",

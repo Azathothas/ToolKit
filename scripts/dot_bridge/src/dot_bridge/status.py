@@ -1,0 +1,376 @@
+# SPDX-License-Identifier: 0BSD
+"""Bounded local overview. Keep network clients and server imports off the CLI startup path."""
+
+import json
+import os
+import tomllib
+from pathlib import Path
+
+from .errors import BridgeError
+from .registry import process as bridge_env
+
+
+def _local_record(path):
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(2_000_001)
+    except FileNotFoundError:
+        return {}
+    if len(raw) > 2_000_000:
+        raise ValueError
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError
+    return data
+
+
+def _mcp_sets(servers):
+    sets = []
+    for name, entry in servers.items():
+        if not isinstance(entry, dict):
+            raise ValueError
+        args = entry.get("args", [])
+        if name != "dot_bridge" and not ("mcp" in args and Path(entry.get("command", "")).stem == "dot_bridge"):
+            continue
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise ValueError
+        words = iter(args)
+        selection = "agents"
+        for arg in words:
+            if arg == "--tool-set":
+                selection = next(words, "")
+            elif arg.startswith("--tool-set="):
+                selection = arg.partition("=")[2]
+        if selection not in ("agents", "full"):
+            raise ValueError
+        sets.append("disabled" if entry.get("enabled") is False else "remote" if "url" in entry else selection)
+    return sorted(sets)
+
+
+def _claude_mcp():
+    directory = Path(bridge_env.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser()
+    doc = _local_record(directory / ".claude.json")
+    projects = doc.get("projects", {})
+    local = projects.get(Path.cwd().as_posix(), projects.get(str(Path.cwd()), {}))
+    return {
+        "user": _mcp_sets(doc.get("mcpServers", {})),
+        "local": _mcp_sets(local.get("mcpServers", {})),
+        "project": _mcp_sets(_local_record(Path.cwd() / ".mcp.json").get("mcpServers", {})),
+    }
+
+
+def _claude_settings():
+    directory = Path(bridge_env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    settings = _local_record(directory / "settings.json")
+    helper = settings.get("apiKeyHelper")
+    if not isinstance(helper, str) or not helper:
+        return {"state": "no user helper"}
+    return {"state": "bridge helper" if "dot_bridge" in helper and "--key-helper" in helper else "other helper"}
+
+
+def gateway_lease_active(root: Path) -> bool:
+    """Probe an existing lease without FileLock's create, truncate or unlink behavior."""
+    try:
+        lease = (root / "gateway.owner").open("rb")
+    except FileNotFoundError:
+        return False
+    with lease:
+        # Match FileLock's byte range on Windows and its whole-file flock on Unix.
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                msvcrt.locking(lease.fileno(), msvcrt.LK_NBLCK, 1)
+            except PermissionError:
+                return True
+            msvcrt.locking(lease.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+
+
+def _gateway_summary(root, live):
+    record = _local_record(root / "managed.json")
+    running = gateway_lease_active(root)
+    if not record:
+        return {"state": "unknown" if running else "no record", "running": running, "healthy": None}
+    port = record["port"]
+    if type(port) is not int or not 0 < port < 65536:
+        raise ValueError
+    # A held lease or listening port alone cannot prove health. Do not read secrets or clean stale records.
+    result = {"state": "running" if running else "stale", "port": port, "running": running, "healthy": None}
+    if live:
+        import socket
+
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                result["listening"] = True
+        except ConnectionRefusedError:
+            result.update(state="stale", listening=False)
+        except OSError:
+            result["listening"] = None
+    return result
+
+
+def _codex_summary(home):
+    from datetime import UTC, datetime
+
+    from .quota_cache import load_preflight
+
+    cached = load_preflight(home)
+    if not cached:
+        return {"state": "unknown"}
+    stamp = datetime.fromisoformat(cached["fetched_at"]).astimezone(UTC)
+    age = int((datetime.now(UTC) - stamp).total_seconds())
+    if age < 0:
+        raise ValueError
+    info = cached["preflight"]
+    result = {"state": "cached", "fetched_at": stamp.isoformat(), "age_s": age}
+    stale = age >= 3600
+    for slot, legacy in (("five_hour", "primary"), ("weekly", "secondary")):
+        window = info.get(slot + "_window") or {}
+        pct = window.get("used_percent", info.get(legacy + "_used_percent"))
+        if type(pct) not in (int, float) or not 0 <= pct <= 100:
+            pct = None
+            result["state"] = "partial"
+        reset = window.get("reset_at")
+        if reset is not None:
+            when = datetime.fromisoformat(reset).astimezone(UTC)
+            reset = when.isoformat()
+            if when <= datetime.now(UTC):
+                stale = True
+        result[slot] = {"used_percent": pct, "reset_at": reset or None}
+    if stale:
+        result["state"] = "stale"
+    return result
+
+
+def _dot_summary(home):
+    root = home / ".dot_bridge"
+    if not any(
+        (root / name).exists() for name in ("analytics.jsonl", "dot_worker_limit.json", "orbit_daily_limit.json")
+    ):
+        return {"state": "unknown", "remaining": None, "worker_turns_24h": None}
+    from .analytics import AnalyticsLedger
+    from .dot_limits import snapshot
+
+    scope = {}
+    rows = AnalyticsLedger(home).read_records(since="7d", max_bytes=1_000_000, max_records=1000, scope=scope)
+    data = snapshot(home, records=rows)
+    gaps = [k for k in ("malformed", "read_error", "truncated_rows", "truncated_bytes") if scope.get(k)]
+    if not (root / "analytics.jsonl").is_file():
+        gaps.append("missing")
+    return dict(
+        state=data["state"],
+        worker=data["planes"]["worker"]["state"],
+        room=data["planes"]["room"]["state"],
+        worker_turns_24h=data["activity"]["worker_completions"],
+        remaining=None,
+        gaps=gaps,
+        partial=data["partial"] or bool(gaps),
+    )
+
+
+def _count_records(paths, key, states):
+    count = 0
+    for i, path in enumerate(paths):
+        if i >= 200:
+            return {"state": "partial", "count": count}
+        record = _local_record(path)
+        if not isinstance(record[key], str):
+            raise ValueError
+        count += record[key] in states
+    return {"state": "recorded", "count": count}
+
+
+def _managed_summary(root):
+    slot = _local_record(root / "managed-container.json").get("state", "no record")
+    if slot not in ("held", "stopping", "no record"):
+        raise ValueError
+    leases = _local_record(root / "env" / "leases.json")
+    workers = _local_record(root / "workers" / "registry.json").get("workers", {})
+    return dict(
+        profile_slot=slot,
+        leases=len(leases),
+        cleanup_pending=sum(r["state"] == "cleanup_pending" for r in leases.values()),
+        active_forks=sum(r.get("origin") == "fork" and r["status"] == "active" for r in workers.values()),
+        account_slot="unverified",
+    )
+
+
+def add_profile_arguments(parent, d_bool=False, d_val=None):
+    """Share profile and output flags with the full parser without importing the gateway."""
+    parent.add_argument("--json", action="store_true", dest="as_json", default=d_bool, help="Emit JSON output.")
+    parent.add_argument("--profile", default=d_val, help="Target cg_profile name or alias.")
+    parent.add_argument(
+        "--codex-home",
+        default=d_val,
+        help="Explicit CODEX_HOME directory (never falls back if missing).",
+    )
+    parent.add_argument("--config", dest="cg_config", default=d_val, help="Override ~/.cg_profiles.json path.")
+
+
+def add_status_arguments(status):
+    status.add_argument("--live", action="store_true", help="Check the recorded local gateway port.")
+
+
+def quick_status(argv):
+    """Recognize only the overview. Defer help, errors and other commands to the complete parser."""
+    import argparse
+
+    from .msys_paths import MARKER_ENV
+
+    if "--" in argv or bridge_env.get(MARKER_ENV):
+        return None
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    parser.add_argument("command", nargs="?")
+    add_profile_arguments(parser)
+    add_status_arguments(parser)
+    try:
+        args, extra = parser.parse_known_args(argv)
+    except argparse.ArgumentError:
+        return None
+    if args.command != "status" or extra:
+        return None
+    return run_status(args)
+
+
+def run_status(args):
+    from .profiles import resolve_profile
+
+    try:
+        home = resolve_profile(
+            codex_home=args.codex_home,
+            profile=args.profile,
+            config_path=args.cg_config,
+            require_existing_codex_home=False,
+        ).codex_home
+    except (BridgeError, OSError, ValueError):
+        error = "Cannot select the profile. Run dot_bridge profiles."
+        print(json.dumps({"status": "unknown", "error": error}) if args.as_json else error)
+        return 1
+    screen = status_screen(home, live=args.live)
+    print(json.dumps(screen, indent=2) if args.as_json else status_text(screen))
+    return 0
+
+
+def status_screen(home, *, live=False):
+    """Return allowlisted observations only. Never open credentials, acquire leases or run a repair."""
+
+    def pending_paths(root):
+        if (root / "replay").is_dir():
+            from .replay import _pending_paths
+
+            yield from _pending_paths(home)
+
+    root = home / ".dot_bridge"
+
+    def read(fn):
+        try:
+            return fn()
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError, BridgeError, RecursionError):
+            return {"state": "unknown"}
+
+    def config():
+        try:
+            return tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return {}
+
+    try:
+        cfg = config()
+    except (OSError, ValueError, RecursionError):
+        cfg = None
+
+    def provider():
+        if cfg is None:
+            raise ValueError
+        key = cfg.get("model_provider", "openai")
+        label = {"openai": "codex", "dot_bridge": "dots"}.get(key, "other")
+        result = {"backend": label, "summary": label}
+        if label == "dots":
+            entry = cfg.get("model_providers", {}).get("dot_bridge")
+            if not entry:
+                result["summary"] = "dots (missing provider settings)"
+            else:
+                mode = "signed in" if entry.get("requires_openai_auth") else "own token"
+                summary = [mode]
+                if entry.get("usage_url"):
+                    summary.append("usage_url")
+                if cfg.get("model_catalog_json"):
+                    summary.append("local catalog")
+                result["summary"] = "dots (" + ", ".join(summary) + ")"
+        return result
+
+    return {
+        # Account-wide slots and gateway ownership require authenticated checks outside this command.
+        "status": "partial",
+        "scope": "local records",
+        "live": live,
+        "provider": read(provider),
+        "claude_code": read(_claude_settings),
+        "gateway": read(lambda: _gateway_summary(root, live)),
+        "quota": {"Dot": read(lambda: _dot_summary(home)), "Codex": read(lambda: _codex_summary(home))},
+        "mcp": {
+            "codex": read(lambda: _mcp_sets(cfg.get("mcp_servers", {}))) if cfg is not None else {"state": "unknown"},
+            "claude_code": read(_claude_mcp),
+        },
+        "fleet": read(
+            lambda: _count_records((root / "fleet").glob("*/state.json"), "status", ("starting", "running", "backoff"))
+        ),
+        "replay": read(lambda: _count_records(pending_paths(root), "state", ("submitting", "active"))),
+        "managed_compute": read(lambda: _managed_summary(root)),
+    }
+
+
+def status_text(screen):
+    gateway = screen["gateway"]
+    dot, codex = screen["quota"]["Dot"], screen["quota"]["Codex"]
+    managed = screen["managed_compute"]
+
+    def window(slot):
+        data = codex.get(slot, {})
+        pct = data.get("used_percent")
+        reset = data.get("reset_at")
+        return ("?" if pct is None else f"{pct:g}%") + (f" until {reset[:16]}Z" if reset else "")
+
+    def sets(values):
+        if not isinstance(values, list):
+            return "unknown"
+        return ", ".join(sorted(set(values))) or "none"
+
+    def count(name):
+        row = screen[name]
+        return str(row.get("count", "?")) + ("+" if row["state"] == "partial" else "")
+
+    claude = screen["mcp"]["claude_code"]
+    hosts = " ".join(f"{scope} {sets(values)}" for scope, values in claude.items() if values) or "none"
+    if "state" in claude:
+        hosts = "unknown"
+    age = f" {codex['age_s']}s ago" if "age_s" in codex else ""
+    turns = dot.get("worker_turns_24h")
+    if turns is not None and dot.get("partial"):
+        turns = f"{turns}+"
+    return "\n".join(
+        [
+            "Partial local snapshot. Gateway health and account capacity remain unverified.",
+            f"Provider       {screen['provider'].get('summary', 'unknown')}  [use status]",
+            f"Claude Code    {screen['claude_code']['state']}  [use claude --status]",
+            f"Gateway        {gateway['state']}  port {gateway.get('port', '?')}"
+            + (f" listening {gateway['listening']}" if "listening" in gateway else "")
+            + "  [gateway status]",
+            f"Dot quota      {dot['state']}, {turns if turns is not None else '?'}"
+            " worker completions in 24h, balance unknown  [quota]",
+            f"Codex quota    {codex['state']}{age}, 5h {window('five_hour')}, weekly {window('weekly')}  [quota]",
+            f"MCP            Codex {sets(screen['mcp']['codex'])}, Claude Code {hosts}  [doctor]",
+            f"Replay         {count('replay')} pending  [replay status]",
+            f"Fleet          {count('fleet')} active records  [fleet list]",
+            f"Managed        slot {managed.get('profile_slot', '?')}, {managed.get('active_forks', '?')} forks, "
+            f"{managed.get('leases', '?')} leases, {managed.get('cleanup_pending', '?')} pending  [env preflight]",
+        ]
+    )

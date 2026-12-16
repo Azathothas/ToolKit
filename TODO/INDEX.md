@@ -20,16 +20,16 @@ only the order was wrong, so nothing fired.
 ## Counts
 
 ```text
-total 337  open 23  blocked 0  done 314
+total 338  open 23  blocked 0  done 315
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 6 | 0 | 110 | 116 |
+| P1 | 6 | 0 | 111 | 117 |
 | P2 | 10 | 0 | 153 | 163 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **314** | **337** |
+| **all** | **23** | **0** | **315** | **338** |
 
 ---
 
@@ -167,6 +167,7 @@ total 337  open 23  blocked 0  done 314
 | TOOL-89 | P1 | L | done | Fix the 0.1.2 review and trial findings and GitHub issues 65 to 69 | [`tooling.md`](tooling.md) |
 | TOOL-90 | P1 | L | done | Fix the 0.1.3 trial findings and accept the credentials external users have | [`tooling.md`](tooling.md) |
 | TOOL-91 | P1 | L | open | Survive owner loss, reconcile uncertain submissions and add opt-in headless Local Work | [`tooling.md`](tooling.md) |
+| TOOL-92 | P1 | L | done | Integrate worker recovery, gateway, client and usage fixes for 0.1.6 | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

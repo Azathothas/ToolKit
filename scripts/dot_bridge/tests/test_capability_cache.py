@@ -34,7 +34,7 @@ def test_capabilities_does_not_wait_for_remote_probes(tmp_path, monkeypatch):
         assert entered.wait(1)
         assert cap["capability_cache"]["refreshing"]
         assert cap["fork_sources"] is None
-        assert cap["cloud_configs"]["managed"] is None
+        assert cap["status"] == "pending" and "cloud_configs" not in cap
         assert cap["backends"]["codex"]["enabled"] is False
         assert cap["result_root"] == str(tmp_path)
         release.set()
@@ -42,7 +42,8 @@ def test_capabilities_does_not_wait_for_remote_probes(tmp_path, monkeypatch):
         while cap["capability_cache"]["refreshing"] and time.monotonic() < deadline:
             time.sleep(0.01)
             cap = tool(dispatcher, "capabilities")["structuredContent"]
-        assert cap["cloud_configs"]["managed"] is True
+        cached = capability_snapshot(bundle, dispatcher.team._pool, tmp_path / "home", refresh=False)
+        assert cached["cloud_configs"]["managed"] is True
         assert cap["backends"]["codex"]["quota"]["limit_reached"] is True
         dispatcher.team.client_roots = (tmp_path / "home",)
         dispatcher.team.job_workers["job"] = 2

@@ -19,8 +19,9 @@ from .analytics import AnalyticsLedger, _digest, _ensure_private_dir, client_fam
 from .asb import TERMINAL_TURN_STATES
 from .errors import BridgeError
 from .fileio import atomic_write_text
-from .provider_bridge import Out
+from .provider_bridge import Out, worker_timeout_message
 from .responses import _image_reference
+from .worker_plane import worker_timings
 
 log = logging.getLogger(__name__)
 WINDOW = dt.timedelta(minutes=20)
@@ -168,9 +169,9 @@ def _meaningful(event: Out) -> bool:
 
 def _fields(branch, *, account, pool, winner):
     ex = branch.ex
-    first = branch.first_ms
-    if first is None:
-        first = getattr(ex.handle, "first_output_ms", None)
+    first = getattr(ex.handle, "first_output_ms", None)
+    timings = getattr(ex, "timings", {})
+    first = timings.get("first_output_ms", branch.first_ms if branch.first_ms is not None else first)
     return dict(
         account=account,
         pool=pool,
@@ -179,6 +180,7 @@ def _fields(branch, *, account, pool, winner):
         attempt_id=branch.attempt_id,
         reason=branch.name,
         winner=winner,
+        diagnostics=dict(timings),
         first_output_ms=first,
         first_event_ms=getattr(ex.handle, "first_event_ms", None),
     )
@@ -189,6 +191,13 @@ def attempt_fields(ex) -> dict:
     if isinstance(ex, _Race):
         return _fields(ex.selected, account=ex.account, pool=ex.pool, winner=True) | ex.origin
     return {}
+
+
+def queue_headers(timings: dict[str, int]) -> dict[str, str]:
+    waited = timings.get("fork_queue_ms", 0)
+    if waited <= 0:
+        return {}
+    return {"x-dot-bridge-queue": "fork_slot", "x-dot-bridge-fork-queue-ms": str(waited)}
 
 
 def race_headers(ex) -> dict[str, str]:
@@ -222,6 +231,8 @@ def prepare(
             log.warning("Could not establish hedge eligibility")
     if retry and reason == "primary":
         reason = "retry"
+        if attempt_id == "primary" and getattr(ex, "mode", None) not in ("resume", "continue"):
+            attempt_id = "retry"
     primary = _Branch(ex, started, reason, attempt_id)
     race = _Race(primary, ledger, profile, member, pool, seconds if enabled else 0, deadline, disconnected)
     race.origin = dict(
@@ -239,6 +250,7 @@ class _Race:
         self.primary = self.selected = primary
         self.start_spare = time.monotonic() + seconds
         self.spare: _Branch | None = None
+        self.spare_timings: dict[str, int] | None = None
         self.cancel = threading.Event()
         self.lock = threading.Lock()
         self.ready = queue.Queue()
@@ -247,6 +259,8 @@ class _Race:
         self.closed = False
         self.committed = False
         self.gone = False
+        self.selection = None
+        self.header_deadline = math.inf
 
     def __getattr__(self, name):
         return getattr(self.selected.ex, name)
@@ -312,7 +326,9 @@ class _Race:
             if self.cancel.is_set() or started >= self.deadline or self.primary.first_ms is not None:
                 self.ready.put(None)
                 return
-            ex = primary.open_spare(key, deadline=self.deadline, cancel=self.cancel)
+            with worker_timings() as timings:
+                self.spare_timings = timings
+                ex = primary.open_spare(key, deadline=self.deadline, cancel=self.cancel)
         except Exception as exc:
             self.ready.put(None)
             if isinstance(exc, BridgeError):
@@ -328,6 +344,7 @@ class _Race:
         ):
             self.ready.put(None)
             return
+        ex.timings = timings
         ex.response_id = primary.response_id
         spare = _Branch(ex, started, "hedge", "hedge")
         # A late lease and commitment must agree who owns disposal.
@@ -356,6 +373,7 @@ class _Race:
                 response_id=ex.response_id,
                 attempt_id="hedge",
                 reason="hedge",
+                diagnostics=dict(self.spare_timings or {}),
                 winner=False,
                 status="refused",
                 error_code=error.code,
@@ -395,6 +413,8 @@ class _Race:
                 fields = {}
                 incomplete = True
             status = ex.final_status or ex.handle.status
+            fields_for_attempt = _fields(branch, account=self.account, pool=self.pool, winner=False)
+            fields_for_attempt["diagnostics"]["remote_archive"] = archive
             self.ledger.record_turn(
                 profile=self.profile,
                 plane=ex.route,
@@ -415,8 +435,7 @@ class _Race:
                 usage=usage,
                 metadata_incomplete=incomplete,
                 **self.origin,
-                diagnostics={"remote_archive": archive},
-                **_fields(branch, account=self.account, pool=self.pool, winner=False),
+                **fields_for_attempt,
             )
         except Exception:
             log.warning("Could not record discarded hedge attempt")
@@ -442,7 +461,7 @@ class _Race:
             self.gone = True
             raise ConnectionAbortedError
         if time.monotonic() >= self.deadline:
-            raise BridgeError("Worker turn deadline expired.", code="turn_timeout")
+            raise BridgeError(worker_timeout_message(self.deadline - self.primary.started), code="turn_timeout")
 
     def _choose(self):
         start_spare = self.start_spare
@@ -453,7 +472,7 @@ class _Race:
         while waiting:
             self._check()
             now = time.monotonic()
-            timeout = min(_POLL, self.deadline - now)
+            timeout = min(_POLL, self.deadline - now, self.header_deadline - now)
             if not launched:
                 timeout = min(timeout, start_spare - now)
             try:
@@ -464,6 +483,7 @@ class _Race:
                     launched = True
                     waiting += 1
                     self.cleanup.append(self._spawn(self._open))
+                yield Out("keepalive")
                 continue
             waiting -= 1
             if branch is not None:
@@ -486,8 +506,18 @@ class _Race:
     def prime(self, wait_s):
         if not self.seconds:
             return self.primary.ex.prime(wait_s)
+        # The same selector continues after headers. Only the HTTP writer adopts the winner.
+        self.selection = self._select()
+        if getattr(self.primary.ex.req, "stream", False):
+            self.header_deadline = time.monotonic() + wait_s
+        while time.monotonic() < self.header_deadline:
+            if next(self.selection, None) is None:
+                break
+        self.header_deadline = math.inf
+
+    def _select(self):
         try:
-            branch = self._choose()
+            branch = yield from self._choose()
             if branch is not self.primary and branch.error is None:
                 self.primary.ex.adopt_spare(branch.ex)
             self._commit(self.primary if branch.error else branch)
@@ -506,7 +536,18 @@ class _Race:
         return self.error if self.seconds else self.selected.ex.early_failure()
 
     def headers(self):
-        return {**self.selected.ex.headers(), **race_headers(self)}
+        if self.seconds and not self.committed:
+            # Either isolated worker can win. No generation or confirmed settings are known yet.
+            common = {"x-dot-bridge-route", "x-dot-bridge-billing", "x-dot-bridge-environment"}
+            return {k: v for k, v in self.primary.ex.headers().items() if k in common} | {
+                "x-dot-bridge-hedged": "1",
+                "x-dot-bridge-confirmed-effort": "unconfirmed",
+            }
+        return {
+            **self.selected.ex.headers(),
+            **race_headers(self),
+            **queue_headers(getattr(self.selected.ex, "timings", {})),
+        }
 
     def stream(self, keepalive_s):
         branch = self.selected
@@ -516,12 +557,20 @@ class _Race:
                     branch.first_ms = max(0, int((time.monotonic() - branch.started) * 1000))
                 yield event
             return
+        yield from self.selection
+        if self.error:
+            yield Out("end", status="failed", code=self.error.code, message=str(self.error))
+            return
+        branch = self.selected
         last = time.monotonic()
         while True:
             try:
                 self._check()
                 event = branch.output.get(timeout=max(0, min(_POLL, self.deadline - time.monotonic())))
             except queue.Empty:
+                if time.monotonic() - last >= keepalive_s:
+                    last = time.monotonic()
+                    yield Out("keepalive")
                 continue
             except BridgeError as exc:
                 self.error = exc

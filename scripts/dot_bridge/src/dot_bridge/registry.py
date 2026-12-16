@@ -40,7 +40,19 @@ ENVIRONMENT = {
     "CG_PROFILE_BRIDGE": Environment("distribution", "Pin the bridge launcher for the profile shim", False),
     "CG_PROFILE_PROBE_PIDS": Environment("PS", "Internal console probe", False),
     "CG_PROFILE_PROBE_SOURCE": Environment("PS", "Internal console probe", False),
-    "CLAUDE_CONFIG_DIR": Environment("hosts, usage_sources", "Claude config, skills, repair commands and usage", False),
+    "ANTHROPIC_BASE_URL": Environment("claude", "Child loopback gateway", False),
+    "ANTHROPIC_MODEL": Environment("claude", "Child model", False),
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": Environment("claude", "Opus target", False),
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": Environment("claude", "Sonnet target", False),
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": Environment("claude", "Haiku target", False),
+    "ANTHROPIC_API_KEY": Environment("claude", "Remove competing child credentials", True),
+    "ANTHROPIC_AUTH_TOKEN": Environment("claude", "Remove competing child credentials", True),
+    "CLAUDE_CODE_OAUTH_TOKEN": Environment("claude", "Remove competing child credentials", True),
+    "CLAUDE_CODE_SUBAGENT_MODEL": Environment("claude", "Detect competing subagent models", False),
+    "CLAUDE_CODE_USE_VERTEX": Environment("claude", "Detect competing Vertex routing", False),
+    "CLAUDE_CODE_USE_BEDROCK": Environment("claude", "Detect competing Bedrock routing", False),
+    "CLAUDE_CODE_USE_FOUNDRY": Environment("claude", "Detect competing Foundry routing", False),
+    "CLAUDE_CONFIG_DIR": Environment("hosts, usage_sources, claude", "Claude config, skills, repair and usage", False),
     "CLIENTNAME": Environment("PS", "Clean mode session copy as CLIENTNAME", False),
     "CODEX_ELECTRON_RESOURCES_PATH": Environment("runtime_env", "Codex resources discovery", False),
     "CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE": Environment(
@@ -347,6 +359,9 @@ FILES = {
     "L/dot_executor{,.cmd,.ps1}": FileFamily(
         "L/dot_executor{,.cmd,.ps1}", "Setup and client", "install_mcp", "Recorder shims"
     ),
+    "D/backup-index.json": FileFamily(
+        "D/backup-index.json", "Setup and client", "install_mcp", "Ownership of config and catalog backups"
+    ),
     "H/config.toml": FileFamily(
         "H/config.toml", "Setup and client", "install_mcp desktop", "Provider, MCP and user catalog settings"
     ),
@@ -610,6 +625,12 @@ FILES = {
     "D/agents/{name-sha256}.json": FileFamily(
         "D/agents/{name-sha256}.json", "Workers and cloud", "agents", "Worker, delivery receipts and claims until close"
     ),
+    "D/agents/{generation-hash}-{artifact-hash}.blob": FileFamily(
+        "D/agents/{generation-hash}-{artifact-hash}.blob",
+        "Workers and cloud",
+        "agents",
+        "Private verified turn bytes until worker close",
+    ),
     "D/agents/{name-sha256}.closed": FileFamily(
         "D/agents/{name-sha256}.closed",
         "Workers and cloud",
@@ -642,6 +663,9 @@ FILES = {
     ),
     "D/fleet/{name}/*.lock": FileFamily("D/fleet/{name}/*.lock", "Fleet", "fleet", "Submission and supervisor leases"),
     "OUT/progress-NAME.md": FileFamily("OUT/progress-NAME.md", "Fleet", "fleet", "Worker checkpoints under --out"),
+    "OUT/.last-NAME.md.*.tmp": FileFamily(
+        "OUT/.last-NAME.md.*.tmp", "Fleet", "fleet", "Staged report for one Codex attempt"
+    ),
     "OUT/last-NAME.md": FileFamily("OUT/last-NAME.md", "Fleet", "fleet", "Latest Codex report under --out"),
     "D/fleet/{name}/stop": FileFamily("D/fleet/{name}/stop", "Fleet", "fleet", "Supervisor stop request"),
     "D/hedge-cleanup/*.json": FileFamily(
@@ -729,6 +753,9 @@ FILES = {
     "D/cloud_worker_env.json": FileFamily(
         "D/cloud_worker_env.json", "Workers and cloud", "cloud_worker_env", "Saved selection"
     ),
+    "D/cloud-readiness.json": FileFamily(
+        "D/cloud-readiness.json", "Workers and cloud", "capability_cache", "Last known configuration readiness"
+    ),
     "D/cloud-snapshot.pending": FileFamily(
         "D/cloud-snapshot.pending", "Workers and cloud", "cloud_worker_env", "Build marker"
     ),
@@ -736,6 +763,9 @@ FILES = {
         "D/cloud-config.lock", "Workers and cloud", "cloud_worker_env", "Publication lock"
     ),
     "D/env/audit.jsonl": FileFamily("D/env/audit.jsonl", "Workers and cloud", "env_access", "Direct access ledger"),
+    "D/env/env-{handle}.owner": FileFamily(
+        "D/env/env-{handle}.owner", "Workers and cloud", "env_access", "Local stdio lease ownership lock"
+    ),
     "D/env/env-{handle}.lock": FileFamily(
         "D/env/env-{handle}.lock", "Workers and cloud", "env_access", "Standalone startup and cleanup mutex"
     ),
@@ -828,11 +858,14 @@ FILES = {
     "scripts/dot_bridge/cloud_worker/skills/cloud-worker-ops/SKILL.md": FileFamily(
         "scripts/dot_bridge/cloud_worker/skills/cloud-worker-ops/SKILL.md", "Package", "distribution", "Checkout source"
     ),
-    "/tmp/dot-bridge-cw-install.sh": FileFamily(
-        "/tmp/dot-bridge-cw-install.sh", "Worker installation", "cloud_worker_env", "Bootstrap script"
+    "/tmp/dot-bridge-cw-{run}.sh": FileFamily(
+        "/tmp/dot-bridge-cw-{run}.sh", "Worker installation", "cloud_worker_env", "Bootstrap script"
     ),
-    "F/bootstrap.{pid,out,rc}": FileFamily(
-        "F/bootstrap.{pid,out,rc}", "Worker installation", "cloud_worker_env", "Bootstrap process, output, result"
+    "F/bootstrap.{lock,out,tmp,rc,pid}": FileFamily(
+        "F/bootstrap.{lock,out,tmp,rc,pid}",
+        "Worker installation",
+        "cloud_worker_env",
+        "Installer lock, output, temporary and final receipts, legacy process ID",
     ),
     "F/script.sha256": FileFamily("F/script.sha256", "Worker installation", "cloud_worker_env", "Bootstrap stamp"),
     "F/setup.json and /workspace/.dot-bridge-setup.json": FileFamily(
@@ -871,8 +904,14 @@ FILES = {
     "/workspace/AGENTS.md or /workspace/AGENTS.dot-bridge.md": FileFamily(
         "/workspace/AGENTS.md or /workspace/AGENTS.dot-bridge.md",
         "Worker installation",
-        "userland.sh install.sh",
-        "Worker hint with alternate destination",
+        "userland.sh",
+        "Worker guide without replacing existing instructions",
+    ),
+    "J/AGENTS.md or J/AGENTS-*.md": FileFamily(
+        "J/AGENTS.md or J/AGENTS-*.md",
+        "Worker installation",
+        "userland.sh",
+        "Fallback guide when workspace paths conflict. Check setup.instructions_path",
     ),
     "/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}": FileFamily(
         "/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}",
@@ -894,6 +933,19 @@ FILES = {
     ),
     "H/.dot_bridge/docs.lock": FileFamily(
         "H/.dot_bridge/docs.lock", "Install", "documentation", "Serialize local skill updates"
+    ),
+    "A/settings.json": FileFamily("A/settings.json", "Setup and client", "claude", "Claude user settings"),
+    "{cwd}/.claude/settings.json": FileFamily(
+        "{cwd}/.claude/settings.json", "Setup and client", "claude", "Claude project settings"
+    ),
+    "{cwd}/.claude/settings.local.json": FileFamily(
+        "{cwd}/.claude/settings.local.json", "Setup and client", "claude", "Claude local settings"
+    ),
+    "{settings}.dot-bridge.lock": FileFamily(
+        "{settings}.dot-bridge.lock", "Setup and client", "claude", "Serialize writes to one Claude settings file"
+    ),
+    "D/claude-settings-{digest}.json": FileFamily(
+        "D/claude-settings-{digest}.json", "Setup and client", "claude", "Original Claude settings and managed fields"
     ),
     "A/CLAUDE.md": FileFamily("A/CLAUDE.md", "Install", "documentation", "Claude Code instructions"),
     "H/skills/{name}/SKILL.md": FileFamily(
@@ -980,7 +1032,9 @@ FAILURES = {
         "other", "errors", "The request conflicts with the current state. Check the resource's status."
     ),
     "conversation_conflict": Failure(
-        "other", "provider_bridge", "Inspect the redacted cause and operation status before retrying."
+        "other",
+        "provider_bridge replay",
+        "Conversation or delivery evidence conflicts. Check the prior result and replay status before resending.",
     ),
     "delegation_error": Failure("other", "errors", "Inspect the redacted cause and operation status before retrying."),
     "disabled": Failure(
@@ -1010,7 +1064,7 @@ FAILURES = {
         "other", "cloud_env", "Inspect the redacted cause and operation status before retrying."
     ),
     "environment_not_ready": Failure(
-        "other", "env_access mcp_stdio", "Inspect the redacted cause and operation status before retrying."
+        "other", "env_access mcp_stdio", "The lease cannot run commands yet. Check env status in the owning session."
     ),
     "environment_unverified": Failure(
         "other", "env_access", "Inspect the redacted cause and operation status before retrying."
@@ -1038,7 +1092,7 @@ FAILURES = {
     ),
     "forbidden_host": Failure("other", "http_server", "Check the configured host allowlist and request authority."),
     "forbidden_origin": Failure("other", "http_server", "Use an authorized native client for the loopback endpoint."),
-    "gateway_busy": Failure("other", "gateway", "Check pending work and retry only after the indicated delay."),
+    "gateway_busy": Failure("other", "gateway", "The gateway is busy. Retry gateway status before sending work."),
     "gateway_record_invalid": Failure("other", "gateway", "Check ownership and the managed record before repair."),
     "gateway_running": Failure(
         "other", "gateway", "Check the lease and active requests before changing gateway settings."
@@ -1052,7 +1106,9 @@ FAILURES = {
     "gateway_stop_timeout": Failure(
         "other", "gateway", "Check the managed PID and active requests before another stop."
     ),
-    "gateway_unhealthy": Failure("other", "gateway", "Check the selected port, ownership and recent child log."),
+    "gateway_unhealthy": Failure(
+        "other", "gateway", "The gateway failed verification. Check the selected port, ownership and recent child log."
+    ),
     "incomplete": Failure(
         "diagnostic / outcome", "http_server", "Inspect the redacted cause and operation status before retrying."
     ),
@@ -1100,7 +1156,9 @@ FAILURES = {
     "missing_bearer_token": Failure("other", "http_server", "Correct the input or enable the required server feature."),
     "missing_host": Failure("other", "http_server", "Correct the input or enable the required server feature."),
     "model_not_found": Failure(
-        "other", "catalog http_server", "Read the live catalog for this profile before selecting a model."
+        "other",
+        "catalog http_server",
+        "The selected route cannot resolve this model. Check the profile catalog and aliases.",
     ),
     "no_aeon_id": Failure(
         "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
@@ -1203,7 +1261,11 @@ FAILURES = {
     "turn_finished": Failure(
         "other", "asb provider_bridge", "Inspect the redacted cause and operation status before retrying."
     ),
-    "turn_stalled": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),
+    "turn_stalled": Failure(
+        "other",
+        "asb",
+        "Three checks could not confirm the turn. Check the original result before retrying the same request.",
+    ),
     "unconfirmed": Failure(
         "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
     ),

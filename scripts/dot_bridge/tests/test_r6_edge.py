@@ -365,7 +365,8 @@ def test_acceptance_wires(tmp_path, monkeypatch, case):
         if case == "fallback":
             headers["x-dot-bridge-fallback-from"] = "worker"
         if path.endswith("responses"):
-            marker = data["input"].split()[-1]
+            marker = data["instructions"].split()[-1]
+            assert marker not in data["input"]
             payload = dict(
                 status="failed" if case == "failed" else "completed",
                 input=marker,
@@ -640,6 +641,7 @@ def test_acceptance_fork(tmp_path, monkeypatch, strategy):
         assert args["turn"] == 1 and tool == "agent_result"
         name = args["name"]
         marker = name.removeprefix("acceptance-")
+        marker = f"=== FILE: probe.txt ===\n{marker}\n=== END FILE ==="
         worker = dict(
             route="dot_worker",
             strategy=strategy,

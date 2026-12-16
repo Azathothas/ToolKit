@@ -82,7 +82,7 @@ def test_generation_and_field_conflicts(tmp_path, bundle):
     try:
         for args in (spawn, changed):
             out = call(b, "spawn", **args)["structuredContent"]
-            assert out["code"] == "request_key_conflict" and "closed" in out["error"]
+            assert out["code"] == "request_key_retired" and "closed" in out["error"]
             assert "private-" not in json.dumps(out)
         assert out["changed_fields"] == ["effort", "prompt"]
         assert len(bundle.asb.added) == 1
@@ -111,7 +111,7 @@ def test_resolved_windows(tmp_path, bundle):
 
 def test_cloud_explanation(dispatcher):
     d, _ = dispatcher
-    page = tool(d, "capabilities")["structuredContent"]
+    page = tool(d, "capabilities", refresh=True)["structuredContent"]
     assert {"null", "unknown", "ready", "unavailable"} <= page["cloud_config_help"].keys()
     assert "env_exec" not in json.dumps(page)
 
@@ -390,4 +390,4 @@ def test_failed_tombstone_write_can_retry(dispatcher, monkeypatch):
         scoped.setattr(agents, "_atomic_write_json", fail)
         assert tool(d, "close", name="w")["structuredContent"]["code"] == "cleanup_pending"
     assert tool(d, "close", name="w")["structuredContent"]["status"] == "closed"
-    assert tool(d, "spawn", **args)["structuredContent"]["code"] == "request_key_conflict"
+    assert tool(d, "spawn", **args)["structuredContent"]["code"] == "request_key_retired"

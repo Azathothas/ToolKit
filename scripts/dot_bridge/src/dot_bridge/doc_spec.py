@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 PROFILE = ROOT / "scripts/cg_profile/cg_profile.ps1"
 PRIVATE = {
+    "--key-helper": "Internal Claude Code key helper for the managed gateway origin.",
     "--background": "Internal profile setup in the background.",
     "--setup-plan": "Internal profile migration plan in JSON.",
 }
@@ -77,6 +78,59 @@ def parameters(parser):
         if groups:
             detail += ", " + ", ".join(groups)
         yield names, detail, purpose
+
+
+def usage_rows(command, shared):
+    """Human forms are separate from the audited parser contract."""
+    parser = command.parser
+    actions = (a for a in parser._actions if not isinstance(a, argparse._SubParsersAction))
+    for action, (names, detail, purpose) in zip(actions, command.options, strict=True):
+        if command.path and any(names == n and ("inherited" in detail or detail == v) for n, v, _ in shared):
+            continue
+        spelling = ", ".join(action.option_strings)
+        value = action.metavar or ("N" if action.type in (int, float) else action.dest.upper())
+        if isinstance(value, tuple):
+            value = " ".join(value)
+        if action.choices:
+            value = "{" + ",".join(map(str, action.choices)) + "}"
+        if action.nargs != 0:
+            if action.nargs == "?":
+                value = f"[{value}]"
+            elif action.nargs == "*":
+                value = f"[{value} ...]"
+            elif action.nargs == "+":
+                value = f"{value} ..."
+            elif action.nargs == argparse.REMAINDER:
+                value = f"-- {value} ..."
+            elif isinstance(action.nargs, int) and not isinstance(action.metavar, tuple):
+                value = " ".join([value] * action.nargs)
+            spelling = (spelling + " " + value).strip()
+        required = action.required and (action.option_strings or action.nargs not in ("?", "*", argparse.REMAINDER))
+        notes = ["required" if required else "optional"]
+        for i, group in enumerate(parser._mutually_exclusive_groups, 1):
+            if action in group._group_actions:
+                notes = [f"{'choose one' if group.required else 'at most one'} in group {i}"]
+        if isinstance(action, (argparse._AppendAction, argparse._CountAction)):
+            notes.append("repeatable")
+        default = action.default
+        if command.path in ("fleet run", "fleet send") and action.dest in ("model", "effort"):
+            notes.append(
+                "inherits saved value"
+                if command.path == "fleet send"
+                else "default " + {"effort": "xhigh", "model": "gpt-6.3-astra"}[action.dest]
+            )
+            purpose = purpose.split("Default")[0].strip() or "Select the worker " + action.dest + "."
+        elif action.dest in ("workspace_root", "pc_root"):
+            notes.append("uses DOT_BRIDGE_" + action.dest.upper() + " when set")
+        elif action.dest == "codex_home":
+            notes.append("profile, then CODEX_HOME, then ~/.codex")
+        elif action.dest == "default_effort" and command.path == "mcp":
+            notes.append("environment, then model catalog")
+        elif command.path == "gateway" and action.dest in ("mode", "port"):
+            notes.append("uses saved settings when available")
+        elif not required and default not in (None, argparse.SUPPRESS, []) and not isinstance(default, bool):
+            notes.append("default " + str(default))
+        yield spelling, ", ".join(notes), purpose
 
 
 def walk(parser, path="", summary="Global controls"):
@@ -278,8 +332,9 @@ def listings():
 
 def example_arguments(name, args):
     """Substitute a synthetic env_start receipt for the documented handle."""
-    if name == "env_stop" and args.get("worker") == "HANDLE":
-        return {**args, "worker": "env-" + "0" * 32}
+    field = {"env_stop": "worker", "env_start": "adopt_worker"}.get(name)
+    if field and args.get(field) == "HANDLE":
+        return {**args, field: "env-" + "0" * 32}
     return args
 
 

@@ -207,6 +207,8 @@ def test_real_supervisor(tmp_path, monkeypatch, failure):
             + repr("\n".join(map(json.dumps, lines)))
             + ",flush=True)"
         )
+        if len(calls) > 1 or failure == "normal":
+            code += f";from pathlib import Path;Path({data['pending_report']!r}).write_text('done')"
         if len(calls) == 1 and failure == "exit":
             code += ";sys.exit(1)"
         if len(calls) == 1 and failure == "stall":
@@ -217,6 +219,7 @@ def test_real_supervisor(tmp_path, monkeypatch, failure):
     fleet.supervise(folder)
     result = fleet.load(folder)
     assert result["status"] == "completed"
+    assert Path(result["report"]).read_text() == "done"
     assert calls == (["go"] if failure == "normal" else ["go", fleet.NOTE])
     assert result["thread"] == "fixture"
     if failure == "stall":
@@ -224,10 +227,36 @@ def test_real_supervisor(tmp_path, monkeypatch, failure):
 
 
 def test_fleet_launch_send_once_and_stop_orphan(tmp_path, monkeypatch):
+    import subprocess
+
+    from dot_bridge import desktop, gateway
     from dot_bridge.cli import _build_parser
 
     monkeypatch.chdir(tmp_path)
-    config(tmp_path, 1234)
+    monkeypatch.setattr(gateway, "_port_free", lambda p: True)
+    desktop.use_backend(tmp_path, "dots", gateway_fetch=None)
+    # The detached supervisor starts a fresh interpreter. Supply the same
+    # offline listener double there while keeping the real launch and stop.
+    monkeypatch.setattr(gateway, "manage", lambda *a, **kw: {})
+    monkeypatch.setattr(gateway, "verified_gateway", lambda home, base, dot_only: dot_only)
+    popen = subprocess.Popen
+
+    def offline_supervisor(argv, **kwargs):
+        if "-c" in argv and "supervise(Path(" in argv[argv.index("-c") + 1]:
+            index = argv.index("-c") + 1
+            argv[index] = argv[index].replace(
+                "supervise(Path(",
+                "from dot_bridge import gateway;"
+                "gateway.manage=lambda *a,**kw:{};"
+                "gateway.verified_gateway=lambda home,base,dot_only:dot_only;"
+                "supervise(Path(",
+            )
+        return popen(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", offline_supervisor)
+    (tmp_path / "models_cache.json").write_text(
+        '{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":["xhigh"]}]}'
+    )
     monkeypatch.setattr(fleet, "find_codex_binary", lambda **_: sys.executable)
     # The supervisor invokes python exec [resume] ... in the original cwd.
     (tmp_path / "exec").write_text(
@@ -270,7 +299,8 @@ print(json.dumps({"type":"turn.completed"}),flush=True)
         assert (tmp_path / "ready").exists()
     finally:
         fleet.stop(folder)
-    assert fleet.stop(folder)["status"] == "stopped"
+    stopped = fleet.stop(folder)
+    assert stopped["status"] == "check_delivery" and stopped["admission"] == "uncertain"
     time.sleep(3.2)
     assert not (tmp_path / "escaped").exists()
 

@@ -229,7 +229,7 @@ def test_force_plane_room_routes_codex_responses_to_dots_and_logs_zero_pii(tmp_p
             # The room cannot honour a picker model: the reply names the Dot that answered.
             assert '"model": "dot:Dot"' in r.text and '"model": "gpt-6.3-astra"' not in r.text
             assert r.headers["x-dot-bridge-route"] == "room"
-            assert '"cached_tokens": null' in r.text
+            assert '"cached_tokens"' not in r.text and '"input_tokens_details"' not in r.text
             assert r.headers["x-dot-bridge-usage"] == "estimated"
 
         # Plane 2 ASB must NEVER be called under force_plane="room".
@@ -360,7 +360,6 @@ def test_usage_normalization() -> None:
         "input_tokens": 50,
         "input_tokens_details": {"cached_tokens": 10},
         "output_tokens": 20,
-        "output_tokens_details": {"reasoning_tokens": 0},
         "total_tokens": 70,
     }
 

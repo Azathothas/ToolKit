@@ -29,10 +29,7 @@ def stamped(body: str) -> str:
     return body.replace("<!-- dot_bridge:begin -->\n", "<!-- dot_bridge:begin -->\n" + mark)
 
 
-HINT = stamped(
-    "<!-- dot_bridge:begin -->\n" + INDEX + "\nUse dot-bridge for delegated coding work. Check confirmed settings "
-    "before relying on results.\n<!-- dot_bridge:end -->\n"
-)
+HINT = stamped("<!-- dot_bridge:begin -->\n" + INDEX + "\n<!-- dot_bridge:end -->\n")
 
 
 def bundle(target="codex"):

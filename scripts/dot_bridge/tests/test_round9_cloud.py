@@ -65,11 +65,13 @@ def test_blocked_write_has_deadline_and_interrupt(tmp_path, managed, monkeypatch
     managed.backend = computers_backend({"environment_id": "pc-env"})
     managed.asb.script = lambda *_: []
     release = threading.Event()
+    entered = threading.Event()
     original = managed.asb.unary
 
     def blocked(method, *args, **kwargs):
         if method.endswith("/WriteFile"):
-            release.wait(10)
+            entered.set()
+            release.wait(45)
         return original(method, *args, **kwargs)
 
     monkeypatch.setattr(managed.asb, "unary", blocked)
@@ -78,12 +80,14 @@ def test_blocked_write_has_deadline_and_interrupt(tmp_path, managed, monkeypatch
     d = server(tmp_path, managed)
     try:
         tool(d, "spawn", name="ci", prompt="go", environment="managed", files=[{"path": "f", "content": "hi"}])
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
+        # The transfer runs on a different thread from progress publication.
+        assert entered.wait(10)
+        deadline = time.monotonic() + 10
+        while True:
             view = tool(d, "list", compact=True)["structuredContent"]["agents"][0]
-            if view.get("staging", {}).get("phase") == "file 1/1":
+            if view.get("staging", {}).get("phase") == "file 1/1" or time.monotonic() >= deadline:
                 break
-            time.sleep(0.02)
+            time.sleep(0.01)
         assert view["staging"]["phase"] == "file 1/1"
         if interrupt:
             receipt = tool(d, "send", name="ci", message="next", interrupt=True)["structuredContent"]
@@ -96,6 +100,9 @@ def test_blocked_write_has_deadline_and_interrupt(tmp_path, managed, monkeypatch
             page = wait_ready(d, ["ci"])[0]
             assert page["error_code"] == "input_upload_failed" and "file 1/1" in page["error"]
         assert managed.asb.interrupts
+        # The cancellation receipt precedes retirement. Let the in-flight RPC
+        # return before asking close to confirm that the container stopped.
+        release.set()
         assert tool(d, "close", name="ci")["structuredContent"]["container"] == "stopped"
     finally:
         release.set()

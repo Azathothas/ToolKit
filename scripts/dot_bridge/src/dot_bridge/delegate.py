@@ -774,6 +774,7 @@ class DelegationRecord:
     ephemeral: bool = True
     name: str | None = None
     durable: bool = False
+    background: bool = False
     complete: bool | None = None
     completion: str | None = None
     reconciled: bool = False
@@ -921,7 +922,7 @@ class DelegationManager:
 
     def recent(self):
         with self._lock:
-            records = {k: v.to_dict() for k, v in self._records.items() if v.durable}
+            records = {k: v.to_dict() for k, v in self._records.items() if v.background or v.durable}
         if self.results_root:
             for path in self.results_root.glob("dlg_*.json"):
                 if path.stem not in records and (record := self._saved(path.stem)):
@@ -1128,6 +1129,7 @@ class DelegationManager:
             request_id=request_id,
             ephemeral=ephemeral,
             name=name,
+            background=not wait,
             durable=bool(self.results_root and not wait and mode == "subagent"),
             response_id=response_id,
             idempotency_key=str(idempotency_key) if idempotency_key is not None else None,

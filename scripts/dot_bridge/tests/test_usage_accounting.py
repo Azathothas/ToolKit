@@ -16,6 +16,25 @@ from dot_bridge.responses import ResponseHistory, Turn
 from dot_bridge.worker_plane import map_tools, tools_fingerprint
 
 
+def test_wire_usage_keeps_required_counts_and_omits_unknown_details():
+    from dot_bridge.anthropic import _usage
+    from dot_bridge.provider_bridge import responses_usage
+
+    missing = dict(input_tokens=None, output_tokens=None, cached_input_tokens=None, reasoning_tokens=None)
+    assert responses_usage(missing) == {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+    assert _usage(missing, 7, 3) == {"input_tokens": 7, "output_tokens": 3, "estimated": True}
+
+    measured = dict.fromkeys(missing, 0)
+    assert responses_usage(measured) == {
+        "input_tokens": 0,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens": 0,
+        "output_tokens_details": {"reasoning_tokens": 0},
+        "total_tokens": 0,
+    }
+    assert _usage(measured, 7, 3) == {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+
+
 def test_cumulative_replay_unknown_base_and_reset():
     meter = TurnUsage({})
 
@@ -114,7 +133,7 @@ def test_room_estimate_header_when_delegate_supplies_usage(tmp_path):
         r = h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hello"})
         assert r.headers["x-dot-bridge-usage"] == "estimated"
         assert r.json()["usage"]["estimated"]
-        assert r.json()["usage"]["input_tokens_details"]["cached_tokens"] is None
+        assert "input_tokens_details" not in r.json()["usage"]
     finally:
         h.stop()
 

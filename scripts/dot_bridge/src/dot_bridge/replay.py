@@ -19,6 +19,15 @@ from .errors import BridgeError
 from .fileio import atomic_write_text
 
 TTL = 3600
+PENDING_TTL = 24 * 3600
+MAX_CHECKS = 3
+MANUAL_ACTION = "Check the original turn and tool results. Start a new conversation only after you verify the outcome."
+MAX_UNCERTAIN_S = 20
+READER_GRACE_S = 12
+SILENCE_S = 45
+POLL_S = 1
+HEARTBEAT_S = 10
+CIRCUIT_WAIT_S = 20
 current_receipt = ContextVar("provider_receipt", default=None)
 
 
@@ -70,10 +79,13 @@ def payload_digest(req, body, *, messages=None):
     )
 
 
-def fingerprint(req, body, headers, principal, plane, *, account=None, messages=None):
+def fingerprint(req, body, headers, principal, plane, *, account=None, messages=None, live=False):
     if req.wire not in ("responses", "messages", "chat") or plane != "worker":
         return None
     identity = request_identity(req, headers)
+    if not identity and live and req.conv_id and req.conv_source == "header":
+        # Only concurrent requests in the same explicit conversation may share an unkeyed hedge.
+        identity = ("live", req.conv_id)
     if not identity:
         return None
     hdr = {k.lower(): v for k, v in headers.items()}
@@ -101,11 +113,23 @@ class Lookup:
     turn_id: str | None = field(default=None, repr=False)
 
 
+def _frontier_error(delay=2):
+    message = "Turn history is incomplete. The gateway sent nothing. "
+    exc = BridgeError(
+        message + (f"Retry the same request after {delay} seconds." if delay else "Start a new conversation."),
+        code="upstream_unavailable" if delay else "conversation_conflict",
+        details={"operator_action": "Check upstream ListTurns for incomplete history.", "frontier": True},
+    )
+    exc.retry_after = delay
+    exc.before_dispatch = True
+    return exc
+
+
 def _page(asb, thread, limit, cursor=None):
     from .asb import ADMISSION_OUTCOMES, _scope_id
 
     page = asb.list_turns(thread, limit=limit, sort_direction="desc", **({"cursor": cursor} if cursor else {}))
-    invalid = BridgeError("Turn history is incomplete. Run dot_bridge replay status.", code="upstream_unavailable")
+    invalid = _frontier_error()
     if not isinstance(page, dict):
         raise invalid
     data = page.get("data")
@@ -145,7 +169,7 @@ def recent_turns(session):
     # An explicit refusal has no turn. A follow-up on the same worker must skip it.
     turns = [row for row in rows if row.get("id")]
     if (more and (len(rows) < 2 or not turns)) or len({r["id"] for r in turns}) != len(turns):
-        raise BridgeError("Turn history is incomplete. Run dot_bridge replay status.", code="upstream_unavailable")
+        raise _frontier_error()
     return turns
 
 
@@ -236,6 +260,9 @@ def _lookup(asb, thread, saved):
         row, identity = candidates[0]
         if not identity and row.get("id") and turn_status_class(row.get("status")):
             matches = [row]
+    if not candidates and "baseline" in saved and (baseline is None or baseline in seen):
+        # Absence at a complete frontier is evidence for isolation, never proof of non-admission.
+        return Lookup("no_successor")
     if len(matches) != 1:
         return Lookup()
     row = matches[0]
@@ -271,6 +298,132 @@ def submitting(receipt):
         current_receipt.reset(token)
 
 
+def _require(condition):
+    if not condition:
+        raise ValueError("Invalid stream sequence")
+
+
+def _check_chat(events, identity, items):
+    from .provider_bridge import chat_to_responses
+
+    text, calls = [], []
+    finished = False
+    for i, (name, data) in enumerate(events):
+        chunk = json.loads(data)
+        _require(name is None and chunk["id"] == identity and chunk["object"] == "chat.completion.chunk")
+        if finished:
+            _require(i == len(events) - 1 and chunk["choices"] == [] and "usage" in chunk)
+            continue
+        [choice] = chunk["choices"]
+        delta = choice["delta"]
+        _require(choice["index"] == 0 and isinstance(delta, dict))
+        if choice["finish_reason"] is not None:
+            _require(not delta and choice["finish_reason"] == ("tool_calls" if calls else "stop"))
+            finished = True
+            continue
+        _require(delta.get("role") == ("assistant" if not i else None))
+        if "content" in delta:
+            text.append(delta["content"])
+        else:
+            [call] = delta["tool_calls"]
+            _require(call["index"] == len(calls))
+            calls.append(call)
+    _require(finished)
+    message = dict(role="assistant", content="".join(text), tool_calls=calls)
+    _require(chat_to_responses({"messages": [message], "model": chunk["model"]})["input"] == items)
+
+
+def _check_messages(frames, identity, items):
+    from .anthropic import _call_id
+
+    start = frames[0]
+    _require(start["type"] == "message_start" and start["message"]["id"] == "msg_" + identity.removeprefix("msg_"))
+    _require(frames[-2]["type"] == "message_delta")
+    reason = frames[-2]["delta"]["stop_reason"]
+    _require(reason in ("max_tokens", "stop_sequence", "end_turn", "tool_use"))
+    blocks = iter(f for f in frames[1:-2] if f["type"] != "ping")
+    text, calls = [], []
+    for index, frame in enumerate(blocks):
+        _require(frame["type"] == "content_block_start" and frame["index"] == index)
+        block = frame["content_block"]
+        kind = block["type"]
+        field = {"text": "text", "thinking": "thinking", "tool_use": "partial_json"}[kind]
+        parts = []
+        frame = next(blocks)
+        while frame["type"] == "content_block_delta" and frame["delta"]["type"] != "signature_delta":
+            _require(
+                frame["index"] == index
+                and frame["delta"]["type"] == ("input_json" if kind == "tool_use" else kind) + "_delta"
+            )
+            parts.append(frame["delta"][field])
+            frame = next(blocks)
+        _require(parts and frame["index"] == index)
+        if kind == "thinking":
+            _require(frame["type"] == "content_block_delta" and frame["delta"]["signature"])
+            frame = next(blocks)
+        elif kind == "text":
+            text.append("".join(parts))
+        else:
+            calls.append((_call_id(block["id"]), block["name"], "".join(parts)))
+        _require(frame["type"] == "content_block_stop" and frame["index"] == index)
+    _require(text == [p["text"] for item in items if item["type"] == "message" for p in item["content"]])
+    _require(calls == [(i["call_id"], i["name"], i["arguments"]) for i in items if i["type"] == "function_call"])
+    _require(bool(calls) == (reason == "tool_use"))
+
+
+def _check_responses(frames, identity):
+    _require(frames[0]["type"] == "response.created" and frames[1]["type"] == "response.in_progress")
+    _require(frames[-1]["type"] == "response.completed")
+    result = frames[-1]["response"]
+    _require(result["id"] == identity and result["status"] == "completed")
+    for n, frame in enumerate(frames):
+        _require(frame["sequence_number"] == n)
+
+    def content():
+        for frame in frames[:-1]:
+            if frame["type"] in ("response.created", "response.in_progress"):
+                _require(frame["type"] != "response.created" or frame is frames[0])
+                _require(frame["response"]["id"] == identity and frame["response"]["status"] == "in_progress")
+            else:
+                yield frame
+
+    events = iter(content())
+    for index, item in enumerate(result["output"]):
+
+        def take(kind, *, boundary=False, index=index, item=item):
+            frame = next(events)
+            _require(frame["type"] == "response." + kind and frame["output_index"] == index)
+            _require((frame["item"]["id"] if boundary else frame["item_id"]) == item["id"])
+            return frame
+
+        kind = item["type"]
+        _require(take("output_item.added", boundary=True)["item"]["type"] == kind)
+        if kind in ("message", "reasoning"):
+            part, field, delta = (
+                ("content_part", "content", "output_text")
+                if kind == "message"
+                else ("reasoning_summary_part", "summary", "reasoning_summary_text")
+            )
+            take(part + ".added")
+            pieces = []
+            while True:
+                frame = next(events)
+                _require(frame["item_id"] == item["id"] and frame["output_index"] == index)
+                if frame["type"] == "response." + delta + ".done":
+                    break
+                _require(frame["type"] == "response." + delta + ".delta")
+                pieces.append(frame["delta"])
+            _require(pieces and "".join(pieces) == frame["text"] == item[field][0]["text"])
+            _require(take(part + ".done")["part"] == item[field][0])
+        else:
+            field = {"function_call": "arguments", "custom_tool_call": "input"}[kind]
+            _require(
+                take(kind + "_" + field + ".delta")["delta"] == take(kind + "_" + field + ".done")[field] == item[field]
+            )
+        _require(take("output_item.done", boundary=True)["item"] == item)
+    _require(next(events, None) is None)
+
+
 class Receipt:
     def __init__(self, path):
         self.path = path
@@ -278,7 +431,11 @@ class Receipt:
         self.events = []
         self.disconnected = False
         self.response_id = None
+        self.attempt_id = None
         self.before_publish = None
+        self.after_publish = None
+        self.recovery = None
+        self.safe = False
         try:
             self.data = json.loads(path.read_text(encoding="utf8"))
             if not isinstance(self.data, dict) or "state" not in self.data:
@@ -291,8 +448,31 @@ class Receipt:
             ) from exc
 
     def save(self, **data):
+        if data.get("state") in ("active", "submitting"):
+            for key in ("rebuilt", "safe", "checks", "first_seen"):
+                if key in self.data:
+                    data.setdefault(key, self.data[key])
+            if self.safe:
+                data.setdefault("safe", True)
+            if self.attempt_id:
+                data.setdefault("attempt_id", self.attempt_id)
         self.data = data
         atomic_write_text(self.path, json.dumps(data, ensure_ascii=False), private=True)
+
+    def frontier_failure(self):
+        # No mutation or operator receipt exists. Persist only the local retry budget.
+        if self.data and self.data.get("state") != "frontier":
+            return _frontier_error(0)
+        if not self.data:
+            self.save(state="frontier", created_at=time.time())
+        if self.due():
+            return _frontier_error(0)
+        if delay := self.delay():
+            return _frontier_error(delay)
+        checks = self.data.get("checks", 0) + 1
+        delay = 2**checks
+        self.save(**(self.data | dict(checks=checks, reconcile_at=time.time() + delay)))
+        return _frontier_error(delay)
 
     def rejected(self):
         self.path.unlink(missing_ok=True)
@@ -311,27 +491,68 @@ class Receipt:
         stable = {k: v for k, v in self.data.items() if k not in ("checks", "reconcile_at", "first_seen")}
         return self.path.stem[:12] + "-" + _digest(stable)[:16]
 
+    def age(self):
+        created = self.data.get("created_at") or self.data.get("first_seen") or self.path.stat().st_mtime
+        return max(0, int(time.time() - created))
+
+    def due(self):
+        return bool(
+            self.data.get("resolve_requested")
+            or self.data.get("checks", 0) >= MAX_CHECKS - 1
+            or self.age() >= MAX_UNCERTAIN_S
+        )
+
     def delay(self):
-        return max(0, min(60, math.ceil(self.data.get("reconcile_at", 0) - time.time())))
+        if not self.data or self.due():
+            return 0
+        delta = math.ceil(self.data.get("reconcile_at", 0) - time.time())
+        return delta if 0 < delta <= 4 else 0
+
+    def delivery_blocked(self, result):
+        if self.data.get("phase") not in ("tool_delivery", "pause_verification"):
+            return False
+        if not self.data.get("key") or not self.data.get("turn_id"):
+            return True
+        if result.status == "completed":
+            return self.data["phase"] == "pause_verification"
+        can_isolate = self.data.get("safe") is True and not self.data.get("rebuilt")
+        return not can_isolate and self.due()
+
+    def blocked(self):
+        return BridgeError(
+            "The prior turn cannot be safely repeated. Check its result before starting a new conversation.",
+            code="conversation_conflict",
+            details={"operator_action": MANUAL_ACTION},
+        )
 
     def unresolved(self, *, schedule=True):
+        if schedule and self.due():
+            return self.blocked()
         delay = self.delay()
         if not delay and schedule:
-            checks = min(6, self.data.get("checks", 0) + 1)
-            delay = min(60, 2**checks)
+            checks = self.data.get("checks", 0) + 1
+            delay = min(4, 2**checks)
             if "created_at" not in self.data and "first_seen" not in self.data:
                 self.data["first_seen"] = self.path.stat().st_mtime
             self.save(**(self.data | dict(checks=checks, reconcile_at=time.time() + delay)))
         delay = delay or 1
+        stage = {"tool_delivery": "Tool result delivery", "pause_verification": "Tool pause verification"}.get(
+            self.data.get("phase"), "Submission"
+        )
         exc = BridgeError(
-            f"Submission outcome unknown. Retry the same request after {delay} seconds to check again. "
-            "Run dot_bridge replay status --codex-home HOME to inspect pending work. "
-            f"Run dot_bridge replay resolve {self.reference()} --codex-home HOME to check for non-admission.",
+            f"{stage} outcome unknown. Retry the same request after {delay} seconds.",
             code="upstream_unavailable",
-            details={"reconcile_after": delay},
+            details={"reconcile_after": delay, "operator_action": f"dot_bridge replay resolve {self.reference()}"},
         )
         exc.retry_after = delay
         return exc
+
+    def retire(self):
+        if self.data.get("state") in ("submitting", "active") and self.age() >= PENDING_TTL:
+            # Keep a small fence. Deleting an uncertain mutation permits accidental resubmission.
+            self.save(state="retired", phase="expired", created_at=time.time())
+            return True
+        return False
 
     def publish(self, headers, result=None, *, output_items=None):
         if self.before_publish:
@@ -341,12 +562,18 @@ class Receipt:
             headers=headers,
             result=result,
             events=self.events,
+            event_count=len(self.events),
+            event_digest=_digest(self.events),
             response_id=self.response_id,
             output_items=output_items,
         )
+        if self.after_publish:
+            self.after_publish()
 
     def response_items(self):
         """Read canonical delivered output from the private receipt for affinity recovery."""
+        if self.data.get("result") is None:
+            self._validate_stream()
         if self.data.get("output_items") is not None:
             return self.data["output_items"]
         result = self.data.get("result")
@@ -358,13 +585,60 @@ class Receipt:
         return (result or {}).get("output")
 
     def send(self, fn, *args, **kwargs):
-        if not self.disconnected:
+        live = getattr(getattr(fn, "__self__", None), "_live", None)
+        if not self.disconnected or live is not None:
             try:
                 fn(*args, **kwargs)
             except OSError:
                 self.disconnected = True
+                if live is not None:
+                    live.owner_gone = True
+
+    def _validate_stream(self):
+        events = self.data.get("events")
+        invalid = BridgeError(
+            "Stored stream is incomplete. Check the prior result before resubmitting.", code="conversation_conflict"
+        )
+        try:
+            if not isinstance(events, list) or not events:
+                raise invalid
+            if ("event_count" in self.data or "event_digest" in self.data) and (
+                self.data["event_count"] != len(events) or self.data["event_digest"] != _digest(events)
+            ):
+                raise invalid
+            identity = self.data["response_id"]
+            if not isinstance(identity, str) or not identity:
+                raise invalid
+            if events[-1] == [None, "[DONE]"]:
+                _check_chat(events[:-1], identity, self.data["output_items"])
+                return
+            frames = []
+            for name, data in events:
+                frame = json.loads(data)
+                if frame["type"] != name:
+                    raise invalid
+                frames.append(frame)
+            if frames[-1]["type"] == "message_stop":
+                _check_messages(frames, identity, self.data["output_items"])
+            else:
+                _check_responses(frames, identity)
+        except (
+            TypeError,
+            KeyError,
+            IndexError,
+            AttributeError,
+            ValueError,
+            RecursionError,
+            StopIteration,
+            BridgeError,
+        ):
+            raise invalid from None
 
     def replay(self, handler):
+        if not isinstance(self.data.get("headers"), dict) or "result" not in self.data:
+            raise BridgeError("Stored response is incomplete. Check the prior result.", code="conversation_conflict")
+        if self.data.get("result") is None:
+            self._validate_stream()
         hdrs = {**self.data["headers"], "x-dot-bridge-replayed": "true"}
         if self.data["result"] is not None:
             handler._send_json(200, self.data["result"], hdrs)
@@ -388,7 +662,12 @@ def claim(home, key, *, expire=True):
     try:
         lock.acquire(timeout=5)
     except Timeout as exc:
-        raise BridgeError("Original request is still running. Retry shortly.", code="upstream_unavailable") from exc
+        # Live HTTP readers join before reaching this lock. A different process or a
+        # non-stream writer owns the stripe. Never spend the client retry budget here.
+        raise BridgeError(
+            "Another writer owns the receipt. Check the original result before resubmitting.",
+            code="conversation_conflict",
+        ) from exc
     try:
         path = root / (key + ".json")
         if expire and int(key[:2], 16) < 4:
@@ -396,16 +675,162 @@ def claim(home, key, *, expire=True):
                 try:
                     if old.stat().st_mtime < time.time() - TTL:
                         with FileLock(str(root / (old.stem[:3] + ".lock")), timeout=0):
-                            if old.stat().st_mtime < time.time() - TTL and Receipt(old).data.get("state") == "complete":
+                            prior = Receipt(old)
+                            if (
+                                prior.data.get("state") in ("complete", "frontier")
+                                and old.stat().st_mtime < time.time() - TTL
+                            ):
                                 old.unlink()
+                            else:
+                                prior.retire()
                 except (BridgeError, OSError, Timeout):
                     pass
         receipt = Receipt(path)
-        if expire and receipt.data.get("state") == "complete" and path.stat().st_mtime < time.time() - TTL:
+        if expire and (receipt.retire() or receipt.data.get("state") == "retired"):
+            raise BridgeError(
+                "The recovery window expired. Check the prior result before starting a new conversation.",
+                code="conversation_conflict",
+            )
+        if (
+            expire
+            and receipt.data.get("state") in ("complete", "frontier")
+            and path.stat().st_mtime < time.time() - TTL
+        ):
             receipt.rejected()
         yield receipt
     finally:
         lock.release()
+
+
+_streams = {}
+_stream_lock = threading.Lock()
+
+
+class LiveStream:
+    """One producer per scoped fingerprint. Only the producer owns the durable receipt."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.headers = None
+        self.frames = []
+        self.closed = False
+        self.readers = 0
+        self.gone_at = None
+        self.owner_gone = False
+        self.terminal = False
+
+    def abandoned(self, disconnected):
+        with self.changed:
+            self.owner_gone |= disconnected
+            if self.readers or not self.owner_gone:
+                self.gone_at = None
+                return False
+            now = time.monotonic()
+            if self.gone_at is None:
+                self.gone_at = now
+            return now - self.gone_at >= READER_GRACE_S
+
+    def start(self, headers):
+        with self.changed:
+            self.headers = dict(headers or {})
+            self.changed.notify_all()
+
+    def append(self, event, data):
+        with self.changed:
+            self.frames.append((event, data))
+            self.terminal = (
+                event in ("response.completed", "response.failed", "message_stop", "error")
+                or data == "[DONE]"
+                or (event is None and data.startswith('{"error":'))
+            )
+            self.changed.notify_all()
+
+    def follow(self, handler):
+        index = 0
+        started = False
+        handler._joined_status = 499
+        handler._joined_outcome = "client_disconnected"
+        try:
+            while not handler._disconnected():
+                with self.changed:
+                    if self.headers is None and not self.closed:
+                        self.changed.wait(POLL_S)
+                        continue
+                    if self.headers is None:
+                        return False
+                    if not started:
+                        frame = None
+                    elif index < len(self.frames):
+                        frame = self.frames[index]
+                        index += 1
+                    elif self.closed:
+                        if self.terminal:
+                            return True
+                        frame = (
+                            "error",
+                            json.dumps(
+                                {
+                                    "type": "error",
+                                    "error": {
+                                        "message": "Stream interrupted. Retry the same request.",
+                                        "code": "stream_lost",
+                                    },
+                                }
+                            ),
+                        )
+                    else:
+                        self.changed.wait(POLL_S)
+                        continue
+                if not started:
+                    handler._start_sse({**self.headers, "x-dot-bridge-replayed": "true"})
+                    handler.request.settimeout(3.0)
+                    started = True
+                else:
+                    handler._write_sse(frame[1], event=frame[0])
+                    event, data = frame
+                    if event in ("error", "response.failed") or (event is None and data.startswith('{"error":')):
+                        handler._joined_status = 200
+                        handler._joined_outcome = "failed"
+                        return True
+                    if event in ("response.completed", "message_stop") or data == "[DONE]":
+                        handler._joined_status = 200
+                        handler._joined_outcome = "completed"
+                        return True
+        except OSError:
+            pass
+        finally:
+            with self.changed:
+                self.readers -= 1
+        return True
+
+
+@contextmanager
+def live_stream(home, key, handler):
+    if not key:
+        yield True
+        return
+    scope = (home.resolve(), key)
+    while True:
+        with _stream_lock:
+            current = _streams.get(scope)
+            if current is None:
+                handler._live = current = _streams[scope] = LiveStream()
+                break
+            with current.changed:
+                current.readers += 1
+                current.gone_at = None
+        if current.follow(handler):
+            yield False
+            return
+    try:
+        yield True
+    finally:
+        with _stream_lock:
+            _streams.pop(scope, None)
+            handler._live = None
+            with current.changed:
+                current.closed = True
+                current.changed.notify_all()
 
 
 class WorkerQueue:
@@ -476,6 +901,7 @@ def _pending_paths(home, prefix=""):
 def status(home, asb):
     """Return only redacted references and bounded, public evidence."""
     entries = []
+    retired = 0
     for path in _pending_paths(home):
         receipt = Receipt(path)
         saved = receipt.data
@@ -485,10 +911,19 @@ def status(home, asb):
             created = saved.get("created_at") or saved.get("first_seen") or path.stat().st_mtime
         except FileNotFoundError:
             continue
+        if time.time() - created >= PENDING_TTL:
+            try:
+                with FileLock(str(path.parent / (path.stem[:3] + ".lock")), timeout=0):
+                    if Receipt(path).retire():
+                        retired += 1
+                        continue
+            except Timeout:
+                pass
         phase = saved.get("phase")
-        if phase not in ("prepared", "dispatching", "admitted", "tool_delivery"):
+        if phase not in ("prepared", "dispatching", "admitted", "tool_delivery", "pause_verification"):
             phase = saved["state"]
-        result = _operator_lookup(home, asb, saved)
+        result = _operator_lookup(home, asb, saved) if asb is not None else Lookup()
+        blocked = receipt.delivery_blocked(result)
         entries.append(
             dict(
                 ref=receipt.reference(),
@@ -496,10 +931,17 @@ def status(home, asb):
                 phase=phase,
                 lookup=result.outcome,
                 remote_status=result.status,
+                blocked=blocked,
                 reconcile_after=receipt.delay(),
+                suggested_action=MANUAL_ACTION if blocked else f"dot_bridge replay resolve {receipt.reference()}",
+                recovery_requested=not blocked and bool(saved.get("resolve_requested")),
             )
         )
-    return {"pending": entries}
+    blocked_count = sum(entry["blocked"] for entry in entries)
+    state = "pending" if entries else "idle"
+    if blocked_count:
+        state = "blocked" if blocked_count == len(entries) else "partial"
+    return {"status": state, "pending": entries, "retired": retired}
 
 
 @contextmanager
@@ -509,24 +951,50 @@ def _verified_receipt(home, ref):
     matches = list(_pending_paths(home, ref[:12]))
     if len(matches) == 1:
         with claim(home, matches[0].stem, expire=False) as receipt:
-            if receipt.data.get("state") == "submitting" and receipt.reference() == ref:
+            if receipt.data.get("state") in ("submitting", "active") and receipt.reference() == ref:
                 yield receipt
                 return
-    raise ValueError("Submission missing, ambiguous, active or changed. Run dot_bridge replay status.")
+    raise ValueError("Submission missing, ambiguous or changed. Run dot_bridge replay status.")
 
 
 def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
     with _verified_receipt(home, ref) as receipt:
         result = _operator_lookup(home, asb, receipt.data)
-        if result.outcome == "admitted" or receipt.data.get("phase") == "admitted":
-            raise ValueError("The server admitted this turn. Retry the original request to recover it.")
-        if result.outcome != "not_admitted" and not confirm_not_admitted:
+        saved = receipt.data
+        if receipt.retire():
+            raise ValueError("The recovery window expired. Check the prior result before starting a new conversation.")
+        if result.outcome == "not_admitted" and not saved.get("turn_id") and not saved.get("submitted"):
+            receipt.rejected()
+            return {"status": "cleared", "cleared": True, "lookup": result.outcome}
+        if confirm_not_admitted:
+            raise ValueError("No verified refusal exists. Run dot_bridge replay status before resolving this request.")
+        if saved.get("abandoned") and (not saved.get("safe") or saved.get("rebuilt")):
             raise ValueError(
-                "Admission remains unknown. Run dot_bridge replay status. "
-                "Use --confirm-not-admitted only after independently verifying non-admission."
+                "The interrupted request cannot resume. Check its result before starting a new conversation."
             )
-        receipt.rejected()
-        return {"cleared": True, "lookup": result.outcome}
+        if receipt.delivery_blocked(result):
+            return dict(
+                status="blocked",
+                cleared=False,
+                lookup=result.outcome,
+                retryable=False,
+                retry_safe=False,
+                error="No proof of tool delivery or a matching open pause.",
+                suggested_action=MANUAL_ACTION,
+            )
+        if (
+            saved.get("phase") in ("tool_delivery", "pause_verification")
+            or saved.get("safe")
+            or result.outcome == "admitted"
+        ):
+            receipt.save(**(saved | {"resolve_requested": True, "reconcile_at": 0}))
+            return {
+                "status": "recovery_requested",
+                "cleared": False,
+                "lookup": result.outcome,
+                "suggested_action": "Retry the original request to reconcile the saved turn.",
+            }
+        raise ValueError("Cannot prove non-admission. Check the prior result before starting a new conversation.")
 
 
 if __name__ == "__main__":

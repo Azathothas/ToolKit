@@ -221,7 +221,7 @@ def test_m7_explicit_pool_only(tmp_path):
 
     service = FakeAsb()
     report, code = cloudenv_command(service, tmp_path, "pool", value=2, wait=False)
-    assert code == 0 and report["created"] == 2 and "permanent" in report["warning"].lower()
+    assert code == 0 and report["created"] == 2 and "until you delete them" in report["warning"]
     assert len({cfg["name"] for cfg in service.configs}) == 2
 
 

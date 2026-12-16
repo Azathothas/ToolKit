@@ -37,12 +37,14 @@ from pathlib import Path
 from typing import Any
 
 from . import dot_limits, replay
+from .analytics import estimate_tokens
 from .artifacts import FileScope
 from .asb import (
     ADMISSION_OUTCOMES,
     CLOUD_BUILTIN_NAMESPACES,
     CLOUD_BUILTIN_TOOL_NAMES,
     LOCAL_TOOL_PREFIX,
+    RPC_METHODS,
     TERMINAL_TURN_STATES,
     TURN_AWAITING_TOOLS,
     ToolCall,
@@ -64,11 +66,14 @@ from .cloud_env import (
 from .credits import billing_of, require_codex_credits
 from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
+    UPSTREAM_GENERIC_CODES,
+    AsbRpcError,
     BridgeError,
     CloudEnvBusyError,
     CloudEnvExpiredError,
     CloudEnvOfflineError,
     ValidationError,
+    upstream_status,
 )
 from .media import MediaBudget, MediaError, MediaPart, normalize_parts, text_part
 from .responses import CLIENT_TOOL_POLICY, reject_media_envelope
@@ -90,7 +95,7 @@ BINDING_KINDS = ("header", "cache_key", "previous_response", "prefix", "one_shot
 ENVIRONMENTS = ENVIRONMENT_MODES
 # Legacy suffix. Tag-safe picker aliases resolve after the upstream catalog is known.
 CLOUD_MODEL_SUFFIX = "@cloud"
-# A managed binding holds the account's one container session, so it is released sooner when idle.
+# A managed binding holds the account's fork slot, so it is released sooner when idle.
 MANAGED_BINDING_TTL_S = 1800.0
 CLOUD_ENV_ERRORS: dict[str, type[BridgeError]] = {
     "cloud_env_busy": CloudEnvBusyError,
@@ -114,6 +119,7 @@ TRANSCRIPT_EFFECTIVE_WINDOW_PERCENT = 95
 MAX_EMITTED_TEXTS = 256
 MAX_EMITTED_CALLS = 512
 BINDING_LOCK_TIMEOUT_S = 30.0
+PAUSE_WAIT_S = 5.0
 # Idle seconds before the bridge archives a binding's worker. Stateless bindings are cheap to lose.
 BINDING_TTL_S = {"header": 86400.0, "cache_key": 86400.0, "previous_response": 3600.0, "prefix": 1800.0}
 DEFAULT_BINDING_TTL_S = 1800.0
@@ -124,8 +130,13 @@ MAX_MEMORY_BINDINGS = 512
 MAX_RESPONSE_ROWS = 4096
 CONFIRM_WAIT_S = 20.0
 
+INSTRUCTIONS_ONLY_TURN = (
+    "The client changed its instructions and sent no new request. Follow the new instructions from now on. "
+    "Do not repeat work that you already did. Answer in one short sentence."
+)
 BRIDGE_PREAMBLE = (
-    "Use client tools for files, commands and delegation. Never execute work on the worker's own "
+    "Use only registered client tools for files, commands and delegation. If none are registered, answer "
+    "without using tools. Never execute work on the worker's own "
     "shell, filesystem, environment or agents. No cloud attachment is needed. "
     "The outer tool dispatcher is permitted as transport for client calls. "
     f"{CLIENT_TOOL_POLICY}"
@@ -202,6 +213,26 @@ class _MediaItem(dict):
         super().__init__(item)
         self.parts = tuple(parts)
         self[key] = [part.to_input() for part in parts]
+
+
+def _turn_items(items: list[dict]) -> list[dict]:
+    """Text instructions use the dedicated field. Keep the media in order without copying the rules.
+
+    Only transform the dispatch view. Hashing, replay and pending tool replies need the original items.
+    """
+    result = []
+    for item in items:
+        if not _is_instruction(item):
+            result.append(item)
+        elif isinstance(item, _MediaItem):
+            parts = [
+                text_part(f"[{item['role']} text in instructions, part {index}]", role=item["role"])
+                if part.kind == "text"
+                else part
+                for index, part in enumerate(item.parts, 1)
+            ]
+            result.append(_MediaItem(item, "content", parts))
+    return result
 
 
 def _prepare_item(item: dict, budget: MediaBudget, files: FileScope | None = None) -> dict:
@@ -512,6 +543,8 @@ class ProviderRequest:
     has_attachments: bool = False
     has_media: bool = False
     artifacts: bool = False
+    # A pool failover: this member holds none of the history, so a trimmed transcript would lose work.
+    full_history: bool = False
 
     @property
     def helper(self) -> bool:
@@ -858,7 +891,7 @@ def parse_request(
         # ASB has one developer field. Preserve the order even when a client
         # environment item precedes a policy update. Keep later updates in the
         # delta too: a paused turn can only receive them with its tool output.
-        if (wire == "responses" or not items) and _is_instruction(item):
+        if _is_instruction(item):
             if isinstance(item, _MediaItem):
                 # UpdateConfig accepts text only. Also retain the ordered, labelled
                 # item for the worker turn, including when it leads the request.
@@ -1339,6 +1372,27 @@ def _file_options(req: ProviderRequest) -> dict:
     return {"files": req.files} if req.files is not None else {}
 
 
+def worker_timeout_message(seconds: float) -> str:
+    return (
+        f"The --worker-turn-timeout limit of {seconds:g} seconds ended this turn. "
+        "Increase the limit before starting a longer turn."
+    )
+
+
+def _stop_reader(handle):
+    """Stop only this generation. Never wait on an unbounded interrupt RPC."""
+    from .upstream import request_deadline
+
+    try:
+        with request_deadline(time.monotonic() + 2):
+            handle.interrupt()
+    except (BridgeError, OSError):
+        pass
+    finally:
+        if handle.status not in TERMINAL_TURN_STATES:
+            handle._driver.detach()
+
+
 class Exchange:
     """One HTTP request's share of a worker turn. Admission already happened when this exists."""
 
@@ -1381,6 +1435,12 @@ class Exchange:
         self._closed = False
         self._committed = False
         self.environment: EnvironmentSpec = getattr(self.session, "environment", NONE)
+        self.instruction_delivery = getattr(handle, "signals", {}).get("instructions", "unverified")
+        # Tool outputs resume an existing submission. They do not admit a new developer field.
+        if mode in ("continue", "resume") and developer_instructions(req, self.environment) != getattr(
+            self.session, "client_instructions", None
+        ):
+            self.instruction_delivery = "unverified"
         self.progress_lines = 0
         # Set by _admit when this turn will provision the managed container (its first turn).
         self.announce = False
@@ -1392,6 +1452,8 @@ class Exchange:
         self._input: WorkerInput | None = None
         self.fresh = False
         self._spare_of: Exchange | None = None
+        self.timings: dict[str, int] = {}
+        self.recovery = None
 
     def open_spare(self, key: str, *, deadline: float, cancel: threading.Event) -> Exchange | None:
         acquire = getattr(self.state.pool, "acquire_spare", None)
@@ -1529,6 +1591,7 @@ class Exchange:
             "x-dot-bridge-confirmed-effort": self.confirmed_effort(),
             "x-dot-bridge-context-window": self.confirmed_window(),
             "x-dot-bridge-worker-generation": str(self.session.generation),
+            "x-dot-bridge-instructions": self.instruction_delivery,
             "x-dot-bridge-billing-basis": self.billing_basis(),
             "x-dot-bridge-environment": self.environment.mode,
         }
@@ -1558,6 +1621,10 @@ class Exchange:
             "binding": self.binding_kind,
             "mode": self.mode,
             "generation": self.session.generation,
+            "instructions": self.instruction_delivery,
+            "instruction_tokens_estimate": (
+                0 if self.mode in ("continue", "resume") else self.handle.signals.get("instruction_tokens_estimate")
+            ),
             "strategy": getattr(self.session, "strategy", None),
             "billing_basis": self.billing_basis(),
             "confirmed_effort": effort,
@@ -1568,13 +1635,15 @@ class Exchange:
             "recovery": self.mode == "recovery" or None,
             "policy_violation": self.policy_violation,
             "environment": self.environment.mode,
+            # Reading the handle fills the attempt-relative measurement when available.
             "first_output_ms": getattr(self.handle, "first_output_ms", None),
+            "first_event_ms": getattr(self.handle, "first_event_ms", None),
+            **self.timings,
         }
 
     def early_failure(self) -> BridgeError | None:
-        """A turn refused for its environment before any output: answered as a typed HTTP error
-        (429 + Retry-After for a busy container) instead of a 200 stream that fails."""
-        if self.handle.status != "failed" or self._output_seen:
+        """Return a known refusal before headers, preserving any buffered output for streaming."""
+        if self.handle.status not in ("failed", "interrupted") or self._output_seen:
             return None
         # A terminal may race the configuration signal that ended prime().
         if not self._buffer or not self._buffer[-1].terminal:
@@ -1592,8 +1661,20 @@ class Exchange:
             if isinstance(cause, BaseException):
                 refusal.__cause__ = cause
             return refusal
-        cls = CLOUD_ENV_ERRORS.get(str(self.handle.error_code or ""))
+        code = self.handle.error_code
+        cause = getattr(self.handle, "upstream_error", None)
+        # A history replay can report only that a prior turn failed. Preserve its response.failed
+        # terminal unless the service supplied a specific refusal or an HTTP/RPC status.
+        if code in UPSTREAM_GENERIC_CODES and not upstream_status(cause):
+            return None
+        if isinstance(cause, BridgeError) and cause.code == code:
+            return cause
+        cls = CLOUD_ENV_ERRORS.get(str(code or ""))
         if cls is None:
+            if code and code not in ("turn_failed", "worker_failed"):
+                return BridgeError(
+                    self.handle.error_message or "Worker refused the turn. Check gateway status.", code=code
+                )
             return None
         message = str(self.handle.error_message or "The worker environment refused the turn.")
         if cls is CloudEnvBusyError:
@@ -1605,7 +1686,7 @@ class Exchange:
         if self._buffer:
             return
         # A terminal failure may already have queued output behind configuration.
-        if self.handle.status == "failed":
+        if self.handle.status in ("failed", "interrupted"):
             self._buffer.extend(self.handle.events(timeout=0))
             return
         if isinstance(self.handle.signals.get("configurationUpdate"), dict):
@@ -1618,7 +1699,7 @@ class Exchange:
                 self._buffer.append(ev)
                 if ev.type == "signal":
                     # Buffered signals are accounted once by stream().
-                    if ev.kind == "configurationUpdate":
+                    if ev.kind == "configurationUpdate" or time.monotonic() >= end:
                         return
                     continue
                 return
@@ -1674,7 +1755,7 @@ class Exchange:
 
     def _container_progress(self) -> Out | None:
         """While a managed turn has produced nothing, say what its container is doing (it can sit in
-        `starting` for minutes when the account's container slot is still held)."""
+        `starting` for minutes when the account's fork slot is still held)."""
         if self.environment.mode != "managed" or self._output_seen:
             return None
         now = time.monotonic()
@@ -1691,6 +1772,17 @@ class Exchange:
         phase = status.get("phase") or "unknown"
         return self._progress(f"Container {phase} ({status.get('status')}).\n")
 
+    def abandon(self):
+        if self.handle.status in TERMINAL_TURN_STATES:
+            return
+        self._mark_abandoned()
+        _stop_reader(self.handle)
+
+    def _mark_abandoned(self):
+        receipt = self.req.receipt
+        if receipt and receipt.data:
+            receipt.save(**(receipt.data | {"abandoned": True, "safe": receipt.safe and not self._output_seen}))
+
     def stream(self, keepalive_s: float) -> Iterator[Out]:
         pending: list[ToolCall] = []
         if self.announce:
@@ -1698,8 +1790,13 @@ class Exchange:
             yield self._progress(PROVISIONING_NOTE)
         while True:
             got = False
+            # A busy reader can keep yielding control signals past its queue wait timeout.
+            poll_at = time.monotonic() + keepalive_s
             for ev in self._events(keepalive_s):
                 got = True
+                if time.monotonic() >= poll_at:
+                    yield Out("keepalive")
+                    poll_at = time.monotonic() + keepalive_s
                 if (
                     ev.type in ("text_delta", "reasoning_delta", "tool_call", "image_generation")
                     or ev.kind == "environmentActivity"
@@ -1770,12 +1867,15 @@ class Exchange:
                 self._fail_calls([c.request_id for c in self.handle.pending_tool_calls()], "superseded")
                 continue
             if not got and self.handle.status in TERMINAL_TURN_STATES:
+                if getattr(getattr(self.handle, "_driver", None), "terminal_pending", False) is True:
+                    yield Out("keepalive")
+                    continue
                 self.final_status, self.error_code = "failed", "turn_finished"
                 yield Out("end", status="failed", code="turn_finished", message="The worker turn already ended.")
                 return
-            if not got:
-                note = self._container_progress()
-                yield note if note is not None else Out("keepalive")
+            # Control-only events must still give the HTTP writer a chance to check its readers.
+            note = self._container_progress() if not got else None
+            yield note if note is not None else Out("keepalive")
 
     def _fail_calls(self, request_ids: list[str], why: str) -> None:
         for rid in request_ids:
@@ -1822,6 +1922,9 @@ class Exchange:
             return
         self._closed = True
         try:
+            if self.handle.error_code == "turn_stalled":
+                self.recovery = "silence_unconfirmed"
+                self._mark_abandoned()
             if client_gone and self.handle.status not in TERMINAL_TURN_STATES:
                 self.handle.interrupt()
                 self.final_status = "interrupted"
@@ -1982,8 +2085,7 @@ class WorkerBridge:
                 raise ValidationError("A `@cloud` model runs in a managed container; drop x-dot-bridge-environment.")
             mode = "managed"
         if mode != "none" and req.request_kind != "turn":
-            # Helper traffic (compaction, summaries) needs no tools; a second container would only be
-            # refused (one per account), so it runs environment-free.
+            # Compaction and summaries need no tools. Leave the account's fork slot to the turn.
             return NONE
         if mode == "managed":
             return EnvironmentSpec("managed", allow_writes=self.allow_writes, network=self.network)
@@ -2063,6 +2165,22 @@ class WorkerBridge:
         owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
         receipt = req.receipt
         saved = receipt.data if receipt else {}
+        if saved.get("state") == "frontier":
+            if delay := receipt.delay():
+                raise replay._frontier_error(delay)
+            saved = {}
+        if receipt:
+            receipt.safe = (
+                plane == "worker"
+                and environment.mode == "none"
+                and not req.previous_response_id
+                and not req.cloud_alias
+                and not req.has_attachments
+                and not req.artifacts
+                and not pool_admission
+                and not resume_only
+                and saved.get("safe", True) is True
+            )
         if resume_only and not saved:
             raise BridgeError("An active receipt is required to reattach.", code="conversation_conflict")
         if saved:
@@ -2081,11 +2199,17 @@ class WorkerBridge:
         if not binding.lock.acquire(timeout=BINDING_LOCK_TIMEOUT_S):
             raise BridgeError("Another request on this conversation is still running.", code="busy")
         try:
-            if saved and (saved.get("state") == "submitting" or not saved.get("turn_id")):
+            if saved and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned")):
                 expected = saved.get("prefix", [])
                 if (expected[-len(hashes) :] if req.previous_response_id else expected) != hashes:
                     raise BridgeError("Submission history changed.", code="conversation_conflict")
-                resume_delivery = self._reconcile(st, binding, req, plane, environment, resume_only)
+                try:
+                    resume_delivery = self._reconcile(st, binding, req, plane, environment, resume_only)
+                except BridgeError as exc:
+                    if exc.code != "conversation_conflict" or not exc.details.get("operator_action"):
+                        raise
+                    self._isolate(st, binding, req)
+                    resume_delivery = True
                 saved = {} if resume_delivery else receipt.data
             if saved:
                 if (
@@ -2125,9 +2249,33 @@ class WorkerBridge:
                 )
                 exchange.response_id = saved["response_id"]
             else:
-                exchange = self._admit(
-                    st, binding, req, kind, hashes, plane=plane, environment=environment, pool_admission=pool_admission
-                )
+
+                def admit():
+                    return self._admit(
+                        st,
+                        binding,
+                        req,
+                        kind,
+                        hashes,
+                        plane=plane,
+                        environment=environment,
+                        pool_admission=pool_admission,
+                    )
+
+                try:
+                    exchange = admit()
+                except BridgeError as exc:
+                    if (
+                        not receipt
+                        or receipt.data.get("phase") != "pause_verification"
+                        or exc.code
+                        not in ("upstream_unavailable", "asb_rpc_error", "worker_unavailable", "timeout", "stream_lost")
+                    ):
+                        raise
+                    if not receipt.due():
+                        raise receipt.unresolved() from exc
+                    self._isolate(st, binding, req)
+                    exchange = admit()
                 if receipt:
                     exchange.response_id = receipt.response_id or exchange.response_id
                     st.store.save(binding, required=True)
@@ -2154,12 +2302,49 @@ class WorkerBridge:
             raise
         return exchange
 
+    def _isolate(self, st, binding, req):
+        """Fence one uncertain client-only turn while holding both the receipt and binding locks."""
+        receipt = req.receipt
+        saved = receipt.data
+        if (
+            not receipt.safe
+            or saved.get("phase") not in ("dispatching", "tool_delivery", "admitted", "pause_verification")
+            or saved.get("rebuilt")
+            or binding.environment != "none"
+            or binding.prefix not in (saved.get("previous_prefix"), saved.get("prefix"))
+            or binding.generation > saved.get("generation", -1)
+            or not req.items
+        ):
+            raise receipt.blocked()
+        live = binding.live_handle()
+        if live:
+            if live.turn_id != saved.get("turn_id") or short_hash(live.session.thread_id, 32) != saved.get(
+                "thread_hash"
+            ):
+                raise receipt.blocked()
+            _stop_reader(live)
+        # Persist the fence before replacing the worker. A crash must never grant another rebuild.
+        receipt.save(**(saved | {"rebuilt": True, "resolve_requested": False}))
+        receipt.recovery = "isolated_rebuild"
+        binding.handle = None
+        binding.calls = {}
+        binding.paused = {}
+        binding.hash_version = 0
+        binding.effort_confirmation = None
+        st.store.save(binding, required=True)
+
     def _reconcile(self, st, binding, req, plane, environment, resume_only):
         """Rebuild an active receipt, or return True to finish a verified pending delivery."""
         receipt = req.receipt
         saved = receipt.data
         if binding.prefix not in (saved.get("previous_prefix"), saved.get("prefix")):
             raise receipt.unresolved()
+        if saved.get("abandoned"):
+            raise receipt.blocked()
+        if saved.get("phase") == "pause_verification":
+            if not binding.paused or binding.paused.get("turn_id") != saved.get("turn_id"):
+                raise receipt.blocked()
+            return True
         if replay.undispatched(saved):
             receipt.rejected()
             return
@@ -2186,6 +2371,9 @@ class WorkerBridge:
         turn = result.turn_id or saved.get("turn_id")
         status = result.status
         if not turn:
+            if result.outcome == "no_successor" and receipt.due() and receipt.safe:
+                self._isolate(st, binding, req)
+                return True
             raise receipt.unresolved()
         if submitted:
             # RespondServerRequest can time out after commit. A disconnected
@@ -2196,6 +2384,7 @@ class WorkerBridge:
                 pending = {c.request_id for c in live.pending_tool_calls()}
                 if pending.intersection(submitted) and (status == "completed" or not pending.difference(submitted)):
                     live._driver.detach()
+            prior_reader = live
             live = session.recover_existing(turn, binding.answered, **_file_options(req))
             binding.handle = live
             if status != "completed":
@@ -2219,18 +2408,27 @@ class WorkerBridge:
                         remap[call.request_id] = call.request_id
                     elif call.call_id in by_call:
                         remap[by_call[call.call_id]] = call.request_id
-                if remap and len(remap) == len(calls):
+                if remap and len(remap) != len(calls):
+                    # A live reader retains unacknowledged calls locally even after the server moves on.
+                    # A fresh Attach must prove the entire pause before we can answer it again.
+                    if live is not prior_reader or any(old != new for old, new in remap.items()):
+                        raise receipt.unresolved()
+                    # The answered set below filters the retained calls from this reader's new batch.
+                elif remap:
                     original_calls = binding.paused.get("calls", {})
                     acknowledged = set(saved.get("acknowledged", []))
                     waiting = {rid for cid, rid in original_calls.items() if cid not in acknowledged}
                     if resume_only or set(remap) != waiting or set(original_calls.values()) != set(submitted):
                         raise receipt.unresolved()
+                    if saved.get("redelivered"):
+                        raise receipt.blocked()
                     binding.calls = {cid: remap.get(rid, rid) for cid, rid in original_calls.items()}
                     binding.paused["calls"] = dict(binding.calls)
                     binding.paused["upstream"] = {remap.get(rid, rid): cid for rid, cid in originals.items()}
                     st.store.save(binding, required=True)
+                    receipt.recovery = "tool_redelivery"
                     return True
-                if not calls and live.status not in TERMINAL_TURN_STATES and status != "in_progress":
+                if not calls and live.status not in TERMINAL_TURN_STATES and live.first_output_ms is None:
                     raise receipt.unresolved()
         elif result.outcome != "admitted":
             raise receipt.unresolved()
@@ -2262,7 +2460,9 @@ class WorkerBridge:
             live.session.origin != origin or getattr(live.session, "environment", NONE) != environment
         ):
             raise BridgeError("The active turn uses a different plane or environment.", code="conversation_conflict")
-        if kind == "previous_response":
+        if req.receipt and req.receipt.recovery == "isolated_rebuild":
+            suffix, full_hashes, state = list(req.items), hashes, "mismatch"
+        elif kind == "previous_response":
             if binding.hash_version != 2 or binding.last_response_id != req.previous_response_id:
                 raise ValidationError("previous_response_id is not the latest response of this conversation.")
             suffix, full_hashes, state = list(req.items), binding.prefix + hashes, "matched"
@@ -2285,6 +2485,26 @@ class WorkerBridge:
             calls = paused["calls"]
             if not all(o.get("call_id") in calls for o in outputs):
                 raise BridgeError("Unknown tool result for this pause.", code="conversation_conflict")
+            receipt = req.receipt
+            if receipt:
+                complete = set(calls) == {o["call_id"] for o in outputs}
+                echoed = {i.get("call_id") for i in req.items if i.get("type") in CALL_TYPES}
+                receipt.safe = receipt.safe and complete and set(calls) <= echoed and not req.has_media
+            if not binding.calls and receipt and not receipt.data:
+                # Persist the original pause before Attach. No result has been submitted yet.
+                receipt.save(
+                    state="submitting",
+                    phase="pause_verification",
+                    created_at=time.time(),
+                    key=binding.key,
+                    turn_id=paused["turn_id"],
+                    generation=binding.generation,
+                    thread_hash=paused["thread_hash"],
+                    previous_prefix=binding.prefix,
+                    prefix=full_hashes,
+                    safe=receipt.safe,
+                    response_id=receipt.response_id,
+                )
             if live is None:
                 session = st.pool.acquire(
                     binding.worker_key or binding.key,
@@ -2308,10 +2528,12 @@ class WorkerBridge:
                 raise BridgeError("Tool pause changed.", code="conversation_conflict")
             # Consume replayed text and tool notifications up to the prior pause only.
             if not binding.calls:
-                deadline = time.monotonic() + 5
+                wait = min(PAUSE_WAIT_S, max(0, replay.MAX_UNCERTAIN_S - receipt.age())) if receipt else PAUSE_WAIT_S
+                deadline = time.monotonic() + wait
                 while time.monotonic() < deadline:
-                    for _ in live.events(timeout=0.2):
-                        pass
+                    for _ in live.events(timeout=min(0.2, max(0, deadline - time.monotonic()))):
+                        if time.monotonic() >= deadline:
+                            break
                     if live.status in TERMINAL_TURN_STATES:
                         raise BridgeError(
                             "Original tool turn already ended. Check its result.", code="conversation_conflict"
@@ -2330,7 +2552,8 @@ class WorkerBridge:
                         break
                 if not binding.calls:
                     raise BridgeError(
-                        "Waiting for the original tool requests. Retry shortly.", code="upstream_unavailable"
+                        "Cannot verify the tool pause. Check the original turn.",
+                        code="upstream_unavailable" if receipt else "conversation_conflict",
                     )
         if (
             live is not None
@@ -2354,6 +2577,8 @@ class WorkerBridge:
                     req.receipt.save(
                         state="submitting",
                         phase="tool_delivery",
+                        safe=req.receipt.safe,
+                        redelivered=req.receipt.recovery == "tool_redelivery",
                         created_at=req.receipt.data.get("created_at", time.time()),
                         key=binding.key,
                         turn_id=live.turn_id,
@@ -2368,6 +2593,9 @@ class WorkerBridge:
                 self._continue(binding, live, delta, receipt=req.receipt)
             except BridgeError as exc:
                 if req.receipt:
+                    # Permit an immediate evidence check after the first lost delivery reply.
+                    if req.receipt.recovery == "tool_redelivery":
+                        req.receipt.save(**(req.receipt.data | {"checks": replay.MAX_CHECKS}))
                     raise req.receipt.unresolved(schedule=False) from exc
                 raise
             else:
@@ -2409,16 +2637,27 @@ class WorkerBridge:
             binding.calls = {}
             binding.handle = None
 
-        # Text-only Responses instructions already travel via UpdateConfig.
-        # Mixed instructions also need their labelled, ordered media in the turn.
-        turn_items = req.items
-        if req.wire == "responses":
-            turn_items = [item for item in turn_items if not _is_instruction(item) or isinstance(item, _MediaItem)]
-            delta = [item for item in delta if not _is_instruction(item) or isinstance(item, _MediaItem)]
-            others = [i for i in delta if i.get("type") not in OUTPUT_TYPES]
+        instructions = developer_instructions(req, environment)
+
+        def bootstrap_chars(window):
+            # Budget the effective developer text once. Never add an estimate to server usage.
+            policy = st.pool.effective_instructions(instructions, environment)
+            return max(1, self.transcript_chars(window) - estimate_tokens(policy) * TRANSCRIPT_CHARS_PER_TOKEN)
+
+        turn_items = _turn_items(req.items)
+        others = [i for i in _turn_items(delta) if i.get("type") not in OUTPUT_TYPES]
+
+        def bootstrap(reason, window):
+            text = render_transcript(turn_items, reason=reason, max_chars=bootstrap_chars(window))
+            if req.full_history and text != render_transcript(turn_items, reason=reason, max_chars=1 << 31):
+                raise ValidationError("The full history does not fit this member's replay budget.")
+            return text
 
         if state == "matched" and others:
             mode, text = "new_turn", render_turn(others)
+        elif state == "matched" and any(_is_instruction(i) for i in delta):
+            # The new text travels in the developer field. The earlier user task already ran: never send it again.
+            mode, text = "new_turn", INSTRUCTIONS_ONLY_TURN
         elif state == "matched":
             trailing = self._trailing_user(turn_items)
             mode = "replay"
@@ -2430,15 +2669,12 @@ class WorkerBridge:
         elif state == "new" and all(i.get("type") == "message" and i.get("role") == "user" for i in turn_items):
             mode, text = "new_turn", render_turn(turn_items)
         else:
-            mode, text = (
-                "bootstrap",
-                render_transcript(
-                    turn_items,
-                    reason="new_generation" if state == "mismatch" else "history",
-                    max_chars=self.transcript_chars(req.context_window),
-                ),
-            )
+            mode = "bootstrap"
+            text = bootstrap("new_generation" if state == "mismatch" else "history", req.context_window)
 
+        if req.receipt and req.receipt.recovery == "isolated_rebuild":
+            # The original request is authoritative. Never trim it to fit a replay budget.
+            text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40)
         fresh = state in ("new", "mismatch")
         session = st.pool.acquire(
             binding.worker_key or binding.key,
@@ -2446,7 +2682,7 @@ class WorkerBridge:
             effort=req.effort,
             context_window=req.context_window,
             tools=req.tools,
-            developer_instructions=developer_instructions(req, environment),
+            developer_instructions=instructions,
             fresh=fresh,
             origin=origin,
             **({"environment": environment} if environment.own_tools else {}),
@@ -2460,14 +2696,7 @@ class WorkerBridge:
         if binding.thread_tag is not None and binding.thread_tag != tag and mode != "bootstrap":
             # The pool replaced the thread (window, plane, eviction): it holds none of our history.
             window = session.confirmed.get("context_window") or req.context_window
-            mode, text = (
-                "bootstrap",
-                render_transcript(
-                    turn_items,
-                    reason="worker_replaced",
-                    max_chars=self.transcript_chars(window if isinstance(window, int) else None),
-                ),
-            )
+            mode, text = "bootstrap", bootstrap("worker_replaced", window if isinstance(window, int) else None)
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")
@@ -2476,11 +2705,16 @@ class WorkerBridge:
                 previous = replay.recent_turns(session)
             except BridgeError as exc:
                 exc.before_dispatch = True
+                if not pool_admission and exc.details.get("frontier"):
+                    raise req.receipt.frontier_failure() from exc
                 raise
+            if req.receipt.data.get("state") == "frontier":
+                req.receipt.rejected()
             st.store.save(binding, required=True)
             req.receipt.save(
                 state="submitting",
                 phase="prepared",
+                safe=req.receipt.safe,
                 created_at=time.time(),
                 key=binding.key,
                 thread_hash=short_hash(session.thread_id, 32),
@@ -2496,6 +2730,8 @@ class WorkerBridge:
                     text, model=req.model, effort=req.effort, client_policy=req.client_policy, **_file_options(req)
                 )
         except BridgeError as exc:
+            if isinstance(exc, AsbRpcError) and req.receipt and req.receipt.data.get("phase") == "dispatching":
+                exc.method = exc.method or RPC_METHODS["ADD_USER_MESSAGE"]
             rejected = (
                 rejected_before_commit(exc)
                 or getattr(exc, "before_dispatch", False)
@@ -2602,7 +2838,11 @@ class WorkerBridge:
         def submit(call_id, output, success):
             if call_id in answered:
                 return
-            live.submit_tool_output(binding.calls[call_id], output, success=success)
+            try:
+                live.submit_tool_output(binding.calls[call_id], output, success=success)
+            except AsbRpcError as exc:
+                exc.method = exc.method or RPC_METHODS["RESPOND_SERVER_REQUEST"]
+                raise
             answered.add(call_id)
             if receipt and len(answered) < len(binding.calls):
                 receipt.save(**(receipt.data | {"acknowledged": sorted(answered)}))
@@ -2621,12 +2861,14 @@ def responses_usage(usage: Mapping[str, Any] | None) -> dict[str, Any]:
     inp = int(u.get("input_tokens") or u.get("prompt_tokens") or 0)
     out = int(u.get("output_tokens") or u.get("completion_tokens") or 0)
     total = int(u.get("total_tokens") or (inp + out))
-    return {
+    # Codex accepts absent detail objects but rejects null counters inside them.
+    result: dict[str, Any] = {
         "input_tokens": max(0, inp),
-        "input_tokens_details": {
-            "cached_tokens": max(0, int(u["cached_input_tokens"])) if u.get("cached_input_tokens") is not None else None
-        },
         "output_tokens": max(0, out),
-        "output_tokens_details": {"reasoning_tokens": max(0, int(u.get("reasoning_tokens") or 0))},
         "total_tokens": max(0, total),
     }
+    if u.get("cached_input_tokens") is not None:
+        result["input_tokens_details"] = {"cached_tokens": max(0, int(u["cached_input_tokens"]))}
+    if u.get("reasoning_tokens") is not None:
+        result["output_tokens_details"] = {"reasoning_tokens": max(0, int(u["reasoning_tokens"]))}
+    return result

@@ -893,6 +893,8 @@ def test_json_document_schema_is_stable(usage_home: Path) -> None:
     assert set(doc) == {
         "schema_version",
         "kind",
+        "status",
+        "views",
         "generated_at",
         "group_by",
         "window",

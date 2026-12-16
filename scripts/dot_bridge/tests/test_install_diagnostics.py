@@ -108,6 +108,7 @@ def test_acceptance_checks_server_effort(tmp_path, monkeypatch, override, actual
             return {"structuredContent": {"ready": [dict(name=args["names"][0], turn=1, status="completed")]}}
         if params["name"] == "agent_result":
             marker = args["name"].removeprefix("acceptance-")
+            marker = f"=== FILE: probe.txt ===\n{marker}\n=== END FILE ==="
             row = worker_result(args["name"], "alpha", actual, marker=marker)
             return {"content": [{"text": marker}], "structuredContent": row}
         assert params["name"] == "agent_close"

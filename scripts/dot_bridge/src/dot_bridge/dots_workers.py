@@ -17,7 +17,14 @@ from . import dot_limits
 from .activity import preview
 from .analytics import _ensure_private_dir, action_for, diagnosis, estimate_tokens, model_hidden, worker_label
 from .arguments import assignment_setting, check_assignment_names
-from .asb import WorkerStartup, _validate_context_window, known_efforts, register_catalog_limits, retry_rpc
+from .asb import (
+    WorkerStartup,
+    _validate_context_window,
+    known_efforts,
+    max_context_window,
+    register_catalog_limits,
+    retry_rpc,
+)
 from .errors import BridgeError, ValidationError
 from .sessions import _utc_now_iso
 from .upstream import request_deadline
@@ -177,9 +184,9 @@ def _one_setting(model, effort, window, home, catalog=None):
     choices = worker_efforts(valid or sorted(known_efforts()))
     if isinstance(effort, str) and effort.strip().lower() in spec.WORKER_UNSUPPORTED_EFFORTS:
         level = effort.strip().lower()
+        reason = spec.WORKER_UNSUPPORTED_EFFORTS[level].rstrip(".")
         raise ValidationError(
-            f"Effort {level!r} is not available to Dot workers: {spec.WORKER_UNSUPPORTED_EFFORTS[level]}. "
-            f"Valid for {model}: {', '.join(choices)}.",
+            f"Effort {level!r} is not available to Dot workers: {reason}. Valid for {model}: {', '.join(choices)}.",
             code="unsupported_effort",
         )
     if not isinstance(effort, str) or effort.strip().lower() not in choices:
@@ -188,21 +195,31 @@ def _one_setting(model, effort, window, home, catalog=None):
     # The pool validates again on the worker thread. A smaller catalog loaded by
     # another profile must not invalidate this profile's selected fallback.
     register_catalog_limits((), maximum)
+    minimum = spec.DOTS_CONTEXT_WINDOW_MIN
+    if maximum < minimum and window != "default":
+        raise ValidationError(
+            f"The {model} context_window limit is {maximum} tokens. Dot workers require at least {minimum} tokens. "
+            "Call agent_capabilities to select another model.",
+            code="context_window_too_small",
+            details={"minimum": minimum, "maximum": maximum},
+        )
     if window is None:
         window = maximum
     elif window == "default":
         window = None
     else:
+        if row is None and home is None:
+            # Only standalone callers can rely on process-wide limits. An empty
+            # profile catalog must use the same fallback as agent_capabilities.
+            maximum = max_context_window()
+        if type(window) is int and not minimum <= window <= maximum:
+            raise ValidationError(
+                f"Dot workers require a context window of {minimum} to {maximum} tokens for {model}. "
+                "Call agent_spawn with context_window in range.",
+                code="context_window_too_small" if window < minimum else "context_window_too_large",
+                details={"minimum": minimum, "maximum": maximum},
+            )
         window = _validate_context_window(window)
-        if row and row.get("max_context_window") and window > maximum:
-            raise ValidationError(f"context_window exceeds {model}'s maximum of {maximum}.")
-    if window is not None and window < spec.DOTS_CONTEXT_WINDOW_MIN:
-        raise BridgeError(
-            f"Dot workers require a context window of at least {spec.DOTS_CONTEXT_WINDOW_MIN}. "
-            f"You requested {window}. Call agent_spawn with a larger context_window.",
-            code="context_window_too_small",
-            details={"minimum": spec.DOTS_CONTEXT_WINDOW_MIN},
-        )
     return model, effort.strip().lower(), window
 
 
@@ -289,25 +306,36 @@ def parse_report(text: str, run: str, names: list[str]) -> list[dict] | None:
     if not isinstance(data, dict) or data.get("run") != run:
         return None
     rows = data.get("workers")
-    if data.get("error") or not isinstance(rows, list) or not rows:
-        raise BridgeError("Dot could not launch the requested helpers. Check the Dot room.", code="dots_declined")
+    if not isinstance(rows, list) or not rows:
+        raise BridgeError("Dot could not launch the requested helpers. Call agent_list.", code="dots_declined")
     found = {}
+    seen = set()
     for row in rows:
         if not isinstance(row, dict):
-            break
+            continue
         name = row.get("name")
+        if name not in names:
+            continue
+        if name in seen:
+            found.pop(name, None)
+            continue
+        seen.add(name)
         answer = row.get("answer")
-        if (
-            name not in names
-            or name in found
-            or row.get("status") != "completed"
-            or not isinstance(answer, str)
-            or not answer.strip()
-        ):
-            break
-        found[name] = {k: row.get(k) for k in ("name", "model", "effort", "answer")}
-    if len(rows) != len(names) or len(found) != len(names):
-        raise BridgeError("The Dot report was incomplete or contained unexpected names.", code="dots_incomplete")
+        if row.get("status") == "completed" and isinstance(answer, str) and answer.strip():
+            found[name] = {k: row.get(k) for k in ("name", "model", "effort", "answer")}
+    if data.get("error") or len(rows) != len(names) or len(found) != len(names):
+        exc = BridgeError(spec.error_text("dots_incomplete"), code="dots_incomplete")
+        if found:
+            exc.parts = {h: found[h]["answer"] if h in found else "" for h in names}
+            exc.partial = batch_text(exc.parts, {h: exc.code for h in names if h not in found})
+            exc.settings = {
+                "route": ROUTE_COORDINATOR,
+                "confirmed": {
+                    h: {"status": "completed"} if h in found else {"status": "failed", "error_code": exc.code}
+                    for h in names
+                },
+            }
+        raise exc
     return [found[name] for name in names]
 
 
@@ -384,7 +412,7 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
         + "Tell each helper the following rule:"
         + spec.QUESTION_RULE
         + " "
-        "Give each helper only its own assignment and the common instructions. No external actions, files, "
+        "Give each helper only its own assignment and the common instructions. No external actions, file access, "
         "computers, web, apps or further delegation by helpers. Never solve the tasks yourself. "
         "Wait for every helper and send only one JSON object. Use the exact run and assignment names. "
         'Format: {"run":"...","workers":[{"name":"...","model":null,"effort":null,"status":"completed",'
@@ -412,7 +440,7 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
         _check_submission(deadline, stop)
         if receipt:
             if room != receipt["room"]:
-                raise BridgeError("Cannot recover the report in a different room.", code="dots_room_changed")
+                raise BridgeError(spec.error_text("dots_room_changed"), code="dots_room_changed")
             cursor = receipt["after"]
         else:
             with request_deadline(deadline):
@@ -420,9 +448,7 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
                 sent = bundle.backend.send_message(task, dot_name=dot["id"], idempotency_token=run)
             cursor = sent.get("message_id")
             if not cursor:
-                raise BridgeError(
-                    "Dot submission not confirmed. Inspect the room before retrying.", code="dots_unconfirmed"
-                )
+                raise BridgeError(spec.error_text("dots_unconfirmed"), code="dots_unconfirmed")
             receipt = {"room": room, "after": cursor, "run": run, "input_tokens": estimate_tokens(task)}
         deadline = time.monotonic() + _turn_seconds(row)
         progress("waiting for Dot helpers", receipt)
@@ -472,7 +498,8 @@ ROUTE_COORDINATOR = "dot_coordinator"
 WORKER_INSTRUCTIONS = (
     "You are an isolated worker for a local client. Any conversation inherited before the client's first "
     "message in this thread is unrelated; ignore it. Answer only the client's messages. Do not call tools, "
-    "spawn agents, use computers or take external actions; answer from your own reasoning."
+    "spawn agents, use computers or take external actions. No client tools are available for this assignment. "
+    "Answer from your own reasoning."
 )
 # An environment worker uses its own tools in its environment (see cloud_env.MANAGED_PREAMBLE).
 WORKER_ENV_INSTRUCTIONS = (
@@ -531,9 +558,12 @@ class TurnTimeoutError(BridgeError):
 class WorkersCancelled(CancelledError):
     """The turn was cancelled; `archive` says what happened to forks created before the cancel."""
 
-    def __init__(self, archive: str | None = None) -> None:
+    def __init__(self, archive: str | None = None, *, partial="", settings=None, parts=None) -> None:
         super().__init__()
         self.archive = archive
+        self.partial = partial
+        self.settings = settings
+        self.parts = parts
 
 
 def _elapsed_ms(start):
@@ -548,6 +578,7 @@ RETRYABLE_START_CODES = frozenset(
         "backend_error",
         "cloud_env_busy",
         "busy",
+        "queue_timeout",
         "turn_timeout",
         "cloud_env_connecting",
         # A circuit that stayed open past the start's budget (Circuit._wait_open); retry_after_ms says when.
@@ -608,8 +639,20 @@ def _receipt(row, name, startup, code=None, exc=None):
     if getattr(startup, "uncertain_forks", None):
         # Fork attempts whose reply was lost; agent_close (and the janitor) settle them by lookup.
         data["uncertain_forks"] = list(startup.uncertain_forks)
+    if code == "cancelled":
+        return dict(
+            data,
+            error_code=code,
+            remote_thread_created=startup.thread_created,
+            remote_turn_created=startup.turn_created,
+            remote_archive=getattr(exc, "details", {}).get("remote_archive", startup.archive),
+            retry_safe=False,
+            retryable=False,
+        )
     if code:
         data.update(diagnosis(startup.cause or exc, startup.stage, code, attempts=startup.attempts))
+        if delivery := getattr(startup.cause or exc, "details", {}).get("instructions"):
+            data["instructions"] = delivery
         archive = getattr(exc, "details", {}).get("remote_archive", startup.archive)
         safe = startup.submission == "rejected" and archive not in ("failed", "unknown")
         retryable = safe and code in RETRYABLE_START_CODES
@@ -701,7 +744,10 @@ def turn_diagnostics(row, status, code, exc, retry_after, coordinator):
 
 def receipt_evidence(receipt):
     """Embedded receipts describe past events. Only the current selector can supply the next call."""
-    data = {k: v for k, v in receipt.items() if k not in ("next_call", "suggested_action")}
+    guidance = ("next_call", "suggested_action", "retryable", "retry_safe", "request_key_reusable")
+    data = {k: v for k, v in receipt.items() if k not in guidance}
+    if data.get("error_detail") == "<redacted>":
+        data.pop("error_detail")
     for field in ("prior_attempts", "helper_diagnostics"):
         if data.get(field):
             data[field] = [receipt_evidence(item) for item in data[field]]
@@ -735,6 +781,8 @@ def result_diagnostics(turn, *, verbose=False, compact=False):
     ):
         # The primary diagnostic describes one member, not the author of the whole answer.
         hidden.add("worker")
+    if data.get("error_detail") == "<redacted>":
+        hidden.add("error_detail")
     result = {k: v for k, v in data.items() if k not in hidden}
     for field in ("helper_diagnostics", "prior_attempts"):
         if result.get(field):
@@ -760,6 +808,8 @@ def _can_replace(row, name):
     own = ((turn.get("settings") or {}).get("confirmed") or {}).get(name, {})
     # A member whose start failed before any worker existed has no history to lose either.
     failed_start = own.get("status") == "failed" and data.get("error_stage") in ("queue", "acquire", "fork", "verify")
+    if turn.get("error_code") == "queue_timeout" and not own:
+        failed_start = data.get("submission") == "rejected" and data.get("remote_turn_created") is False
     if own.get("error_code") == "not_submitted":
         return data.get("submission") == "rejected" and data.get("remote_turn_created") is False
     if turn.get("status") != "cancelled" and not failed_start:
@@ -790,11 +840,22 @@ def refuse_missing_history(row, helper):
     for member, receipt in zip(missing, receipts, strict=True):
         action = admission_action(receipt)
         if action in ("reconcile", "wait"):
-            call, advice = admission_guidance(action, member)
+            turn, _ = next(_helper_history(row, member))
+            if action == "wait" and turn.get("turn"):
+                # Admission predates delivery. Read the pinned turn for its current advice.
+                call = read_call(row, member, turn["turn"], verbose=True)
+                advice = f"Call agent_result for turn {turn['turn']} before sending new work."
+            else:
+                call, advice = admission_guidance(action, member)
             raise BridgeError(
                 f"Assignment {member!r} has no usable worker. {advice}",
                 code="worker_lost",
-                details={"next_call": call, "acquisition": receipt},
+                details={
+                    "next_call": call,
+                    "acquisition": receipt_evidence(receipt),
+                    "retry_safe": False,
+                    "retryable": False,
+                },
             )
     if row["helpers"] != [row["name"]]:
         member = missing[0]
@@ -805,18 +866,16 @@ def refuse_missing_history(row, helper):
             else {"tool": "agent_list", "arguments": {}}
         )
         raise BridgeError(
-            f"Assignment {member!r} has no usable worker. Check its last agent_result before repeating work. "
-            "Call agent_spawn with a new name to retry that assignment alone.",
+            f"Assignment {member!r} has no usable worker. Call {call['tool']} before repeating work.",
             code="worker_lost",
-            details={"next_call": call, "acquisition": receipts[0]},
+            details={"next_call": call, "acquisition": receipt_evidence(receipts[0])},
         )
     call = {"tool": "agent_close", "arguments": {"name": row["name"]}}
     raise BridgeError(
         f"No worker history was acquired ({previous.get('error_stage', 'acquire')}). "
-        f"Call agent_close({json.dumps(call['arguments'])}) before respawning. "
-        + previous.get("suggested_action", "Verify cleanup first."),
+        f"Call agent_close({json.dumps(call['arguments'])}) before respawning.",
         code="worker_lost",
-        details={"next_call": call, "acquisition": previous},
+        details={"next_call": call, "acquisition": receipt_evidence(previous)},
     )
 
 
@@ -836,7 +895,10 @@ def _publish_activity(activity, name, ev):
     elif ev.kind == "environmentActivity":
         tool = ev.data["kind"]
         if tool == "command":
-            tool += " " + ev.data.get("command", "").partition(" ")[0]
+            command = (ev.data.get("command") or "").strip()
+            executable = command.partition(" ")[0]
+            action = "started" if ev.data.get("started") else "finished"
+            tool = f"{executable or 'command'} {action}"
         if tool == "file_change":
             paths = ev.data.get("paths") or []
             tool += " " + ", ".join(preview(Path(p).name, 40) for p in paths[:2])
@@ -1009,6 +1071,8 @@ def run_dot_workers(
     if checkpoint := row.get("_checkpoint"):
         for member, startup in startups.items():
             startup.checkpoint = lambda state, thread, turn, h=member: checkpoint(h, state, thread, turn)
+            if env_mode == "managed" and getattr(files, "outputs", ()):
+                startup.capture_owner = row["name"]
 
     # Monotonic marks per member: acquire, acquired, drive, admitted, end (the latency breakdown).
     marks: dict[str, dict[str, float]] = {name: {} for name in helpers}
@@ -1016,6 +1080,7 @@ def run_dot_workers(
 
     def acquire(name):
         startup = startups[name]
+        startup.fork_ticket = row.get("_fork_tickets", {}).get(name)
         begin = marks[name]["acquire"] = time.monotonic()
         marks[name]["slot_admitted"] = row.get("_admitted_at", begin)
         split = latency(marks[name], turn_start, begin)
@@ -1037,6 +1102,8 @@ def run_dot_workers(
                 return session
         finally:
             marks[name]["acquired"] = time.monotonic()
+            if startup.fork_ticket:
+                startup.fork_ticket.finish()
             startup.finish_queue()
             for key in ("fork_queue_ms", "close_ms"):
                 marks[name][key] = startup.timings.get(key, 0)
@@ -1083,7 +1150,7 @@ def run_dot_workers(
             code = getattr(cause, "code", None) or "worker_unavailable"
             diagnostics[name] = _receipt(row, name, startups[name], code, cause)
             if activity:
-                activity(name, "status", "failed")
+                activity(name, "status", "cancelled" if stop.is_set() else "failed")
     if failures or stop.is_set():
         # Any generation may be the first to acquire a helper. Release only unpublished
         # sessions, preserving the bindings of helpers that already had history.
@@ -1202,6 +1269,16 @@ def run_dot_workers(
             if uploads[name].get("error_code"):
                 outcomes[name] = {"status": "failed", "error_code": uploads[name]["error_code"], "text": ""}
                 return
+        if known.get(name):
+            previous, _ = next(_helper_history(row, name), ({}, {}))
+            evidence = (previous.get("submission_evidence") or {}).get(name, {})
+            if (
+                previous.get("recovered")
+                and evidence.get("thread_id")
+                and evidence["thread_id"] == getattr(session, "thread_id", None)
+                and (effort := (evidence.get("confirmed") or {}).get("effort"))
+            ):
+                session.effective_effort = effort
         prior = session.confirmed
         marks[name]["drive"] = time.monotonic()
         try:
@@ -1251,6 +1328,13 @@ def run_dot_workers(
                 if activity:
                     # Any upstream event, a usage signal included, resets the member's idle clock.
                     activity(name, "event", ev.kind or ev.type or "event")
+                if row.get("_checkpoint") and ev.kind in (
+                    "configurationUpdate",
+                    "modelRerouted",
+                    "modelContextWindow",
+                    "usage",
+                ):
+                    progress(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
                 warning = settings_warning(session.requested, ev)
                 if ev.kind == "configurationUpdate" and (ev.data or {}).get("model"):
                     progress(None, None, settings_warning=(name, "model", warning))
@@ -1304,6 +1388,13 @@ def run_dot_workers(
         # or an unfinished interrupt must never reuse the previous turn.
         if handle.status in ("completed", "failed", "interrupted"):
             for ev in handle.events(timeout=5):
+                if row.get("_checkpoint") and ev.kind in (
+                    "configurationUpdate",
+                    "modelRerouted",
+                    "modelContextWindow",
+                    "usage",
+                ):
+                    progress(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
                 _publish_activity(activity, name, ev)
         elapsed = getattr(handle, "run_ms", None)
         startup.timings["run_ms"] = elapsed if isinstance(elapsed, int) else _elapsed_ms(started)
@@ -1313,11 +1404,18 @@ def run_dot_workers(
             startup.timings["first_event_ms"] = handle.first_event_ms
         if session.confirmed is not prior:
             fresh[name] = session.confirmed
-        if steered_at_boundary and handle.status == "interrupted":
+        if row.get("_checkpoint") and handle.status == "completed":
+            details = dict(fresh.get(name, {}), run_ms=marks[name]["run_ms"])
+            progress(None, None, confirmed_update=(name, "model_finished", details))
+            if activity:
+                activity(name, "status", "model completed, collecting result")
+        if (steered_at_boundary or stop.is_set()) and handle.status != "completed":
             outcomes[name] = {
                 "status": "cancelled",
                 "error_code": "cancelled",
-                "text": "",
+                "remote_status": handle.status,
+                "text_complete": False,
+                "text": handle.text or getattr(handle, "partial_text", "") or "",
             }
             return
         if timed_out or handle.error_code == "turn_timeout":
@@ -1340,20 +1438,18 @@ def run_dot_workers(
         }
 
         if artifacts and handle.status == "completed" and not stop.is_set():
-            from .result_files import capture_outputs
-
             outputs = getattr(files, "outputs", ())
             images = getattr(handle, "images", None) or ()
             if outputs or images:
-                missing = []
                 capture_start = time.monotonic()
                 try:
-                    captured = capture_outputs(session, outputs, missing=missing) if outputs else ()
-                    outcomes[name]["artifacts"] = artifacts.collect(row, name, images, captured)
+                    # Publish the complete image manifest with the answer, before any workspace checkpoint.
+                    if images:
+                        outcomes[name]["artifacts"] = artifacts.collect(row, name, images)
+                    if outputs:
+                        row["_capture"](row, name, session, outcomes[name])
                 finally:
                     marks[name]["capture_ms"] = _elapsed_ms(capture_start)
-                if missing:
-                    outcomes[name]["missing_outputs"] = missing
 
     def confirmation(name):
         outcome = outcomes[name]
@@ -1413,13 +1509,18 @@ def run_dot_workers(
                         "text": "",
                     }
             if name in outcomes:
+                if stop.is_set() and outcomes[name]["status"] != "completed":
+                    # Interrupts can race admission or upload. Publish the caller's
+                    # cancellation before early member results and activity escape.
+                    outcomes[name].update(status="cancelled", error_code="cancelled", text_complete=False)
                 marks[name]["end"] = time.monotonic()
                 if outcomes[name].get("error_code") == "cloud_env_offline":
                     outcomes[name]["error_code"] = "cloud_env_connecting"
                 outcomes[name]["completed_at"] = _utc_now_iso()
                 session = sessions[name]
                 # A follow-up can change the session before the other helpers finish.
-                diagnostics[name] = _receipt(row, name, startups[name], outcomes[name].get("error_code"))
+                cause = outcomes[name].get("error_code")
+                diagnostics[name] = _receipt(row, name, startups[name], cause)
                 confirmations[name] = {
                     **confirmation(name),
                     "worker_started_at": started_at,
@@ -1427,7 +1528,7 @@ def run_dot_workers(
                 }
                 evidence = fresh.get(name, {})
                 turn_usage[name] = (evidence.get("context") or {}).get("cumulative") or evidence.get("usage") or {}
-                if activity:
+                if activity and outcomes[name]["status"] != "completed":
                     activity(name, "status", outcomes[name]["status"])
                 report(name, outcomes[name]["status"], startups[name].attempts)
                 if on_part and len(helpers) > 1:
@@ -1493,6 +1594,9 @@ def run_dot_workers(
     usage = {k: sum(int(usage.get(k) or 0) for usage in turn_usage.values()) for k in TOKEN_KEYS}
     if any(u.get("cached_input_tokens") is None for u in turn_usage.values()):
         usage["cached_input_tokens"] = None
+    row["_member_usage"] = turn_usage
+    if any(turn_usage.get(name, {}).get("reasoning_tokens") is None for name in helpers):
+        usage.pop("reasoning_tokens", None)
     if not any(turn_usage.values()):
         # Preserve the named-worker sum of observed counters for existing clients.
         # The ledger stores null for every unobserved counter.
@@ -1503,8 +1607,6 @@ def run_dot_workers(
         usage["usage_partial"] = True
     # Only terminal evidence from this invocation. Preserve it if cancellation or failure raises below.
     row["_observed_usage"] = usage
-    if stop.is_set():
-        raise CancelledError
     settings = {
         "route": next(iter(sessions.values())).route,
         "environment": env.to_dict(),
@@ -1512,11 +1614,14 @@ def run_dot_workers(
         "confirmed": {name: confirmations[name] for name in helpers},
     }
     refs = {name: s.binding() for name, s in sessions.items()}
+    if stop.is_set() or (len(helpers) == 1 and outcomes[helpers[0]].get("error_code") == "cancelled"):
+        drafts = {n: outcomes[n].get("text") or "" for n in helpers}
+        available = {n: body for n, body in drafts.items() if body}
+        partial = drafts[helpers[0]] if len(helpers) == 1 else batch_text(available, {}) if available else ""
+        raise WorkersCancelled(partial=partial, settings=settings, parts=drafts)
     done = [n for n in helpers if outcomes[n]["status"] == "completed"]
     if not done and len(helpers) == 1:
         first = outcomes[helpers[0]]
-        if first["error_code"] == "cancelled":
-            raise CancelledError
         if first["error_code"] == "turn_timeout":
             if not startups[helpers[0]].turn_created:
                 failure = BridgeError(
@@ -1543,7 +1648,7 @@ def run_dot_workers(
                 raise failure
             refused = CloudEnvBusyError(
                 "The platform refused to start the cloud container (session limit): a container closed "
-                "moments ago still holds the account's one slot.",
+                "moments ago still holds the account's fork slot.",
                 retry_after=delay or CONTAINER_RETRY_S,
             )
             # Marks a refusal by the platform itself (it teaches the learned cool-down), not a local gate.

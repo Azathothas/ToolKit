@@ -128,7 +128,7 @@ def test_unknown_is_bounded_and_durable(gateway, monkeypatch, case):
     assert first.status_code == 503 and not h.asb.added
     error = first.json()["error"]
     assert error["reconcile_after"] == int(first.headers["Retry-After"])
-    assert "dot_bridge replay status" in error["message"] and "python -m" not in first.text
+    assert "dot_bridge" not in error["message"] and "python -m" not in first.text
     assert "Retry shortly" not in first.text
     calls = len(h.asb.list_turns_calls)
     assert request(h).status_code == 503 and len(h.asb.list_turns_calls) == calls
@@ -136,11 +136,10 @@ def test_unknown_is_bounded_and_durable(gateway, monkeypatch, case):
     if case == "empty":
         now = replay.time.time()
         monkeypatch.setattr(replay, "time", Mock(time=lambda: now, monotonic=replay.time.monotonic))
-        for _ in range(8):
-            now += 120
-            response = request(h)
-            assert response.status_code == 503 and 0 < int(response.headers["Retry-After"]) <= 60
-        now += 120
+        now += 2
+        response = request(h)
+        assert response.status_code == 503 and int(response.headers["Retry-After"]) == 4
+        now += 4
         h.asb.listed_turns[thread] = [answer(message)]
         assert completed(request(h))["output_text"] == "restored answer" and not h.asb.added
 
@@ -150,16 +149,15 @@ def test_status_resolve_and_override(gateway, monkeypatch, capsys):
     thread, message = lose(h)
     page = operator(h, monkeypatch, capsys, "status")
     (entry,) = page["pending"]
-    assert entry["age_s"] >= 0 and entry["phase"] == "dispatching" and entry["lookup"] == "unknown"
+    assert entry["age_s"] >= 0 and entry["phase"] == "dispatching" and entry["lookup"] == "no_successor"
     assert message not in json.dumps(page)
     ref = entry["ref"]
-    operator(h, monkeypatch, capsys, "resolve", ref, code=1)
+    operator(h, monkeypatch, capsys, "resolve", ref, "--confirm-not-admitted", code=1)
     h.asb.listed_turns[thread] = [answer(message)]
     assert operator(h, monkeypatch, capsys, "status")["pending"][0]["lookup"] == "admitted"
-    operator(h, monkeypatch, capsys, "resolve", ref, code=1)
-    assert receipt_path(h).exists()
-    h.asb.listed_turns[thread] = []
-    assert operator(h, monkeypatch, capsys, "resolve", ref, "--confirm-not-admitted")["cleared"]
+    decision = operator(h, monkeypatch, capsys, "resolve", ref)
+    assert not decision["cleared"] and receipt_path(h).exists()
+    assert completed(request(h))["output_text"] == "restored answer"
     assert not operator(h, monkeypatch, capsys, "status")["pending"]
 
 
@@ -283,7 +281,7 @@ def test_legacy_age_survives_unsuccessful_checks(gateway, monkeypatch, capsys):
     then = replay.time.time() - 5400
     os.utime(path, (then, then))
     before = operator(h, monkeypatch, capsys, "status")["pending"][0]
-    assert request(h).status_code == 503
+    assert request(h).status_code == 409
     after = operator(h, monkeypatch, capsys, "status")["pending"][0]
     assert after["age_s"] >= 5400 and after["ref"] == before["ref"]
 

@@ -28,6 +28,8 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,7 @@ from .cloud_env import EnvService, computer_environment, managed_cwd
 from .container_lock import ContainerLock, compute_root, draft_mutex
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .fileio import atomic_replace
+from .upstream import current_deadline
 from .worker_plane import ACTIVE_STATES, WorkerRegistry, key_hash, short_hash
 
 AUDIT_SCHEMA_VERSION = 1
@@ -234,7 +237,7 @@ def resolve_worker_row(home: Path, token: str) -> tuple[str, dict[str, Any]]:
 
 
 def resolve_target(
-    home: Path, backend: Any, asb: Any, *, worker: str | None = None, target: str | None = None
+    home: Path, backend: Any, asb: Any, *, worker: str | None = None, target: str | None = None, owner=None
 ) -> Target:
     if bool(worker) == bool(target):
         raise ValidationError("Name exactly one of --worker or --target (dot-workspace or pc).")
@@ -244,14 +247,14 @@ def resolve_target(
             raise ValidationError("--target must be dot-workspace or pc (use --worker for a worker container).")
         return Target(kind, computer_environment(backend, "openai_cloud" if kind == "dot_workspace" else "user"))
     if isinstance(worker, str) and _HANDLE.fullmatch(worker):
-        return Environments(home, backend, asb).target(worker)
+        return Environments(home, backend, asb).target(worker, owner=owner)
     khash, row = resolve_worker_row(home, str(worker))
     env = row.get("environment") if isinstance(row.get("environment"), dict) else {}
     if env.get("mode") != "managed":
         raise ValidationError("That worker has no managed container (it was not started with environment=managed).")
     if row.get("status") not in ACTIVE_STATES or not isinstance(row.get("thread_id"), str):
         raise BridgeError(
-            "That worker is closed; its container stopped with it.",
+            "The managed container is unavailable. Check agent_list for the worker state.",
             code="cloud_env_expired",
         )
     env_id = managed_environment_id(asb, backend, row["thread_id"])
@@ -275,18 +278,28 @@ def _environment_id(row: Any) -> str:
 
 def managed_environment_id(asb: Any, backend: Any, thread_id: str) -> str | None:
     """Select a unique thread attachment after excluding a complete account computer inventory."""
-    res = asb.read_thread(thread_id)
+    # Use independent clients and propagate the caller's deadline to the inventory request.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        inventory = pool.submit(copy_context().run, _timed_inventory, backend)
+        res = asb.read_thread(thread_id)
     thread = res.get("thread") if isinstance(res, dict) else None
     if not isinstance(thread, dict) or thread.get("id", thread_id) != thread_id:
         raise BridgeError("Cannot verify worker thread.", code="environment_unverified")
     envs = thread.get("environments", [])
     values = envs.get("values") if isinstance(envs, dict) else envs
-    if not isinstance(values, list):
+    if not isinstance(values, list) or any(
+        page.get(k)
+        for page in (res, thread, envs)
+        if isinstance(page, dict)
+        for k in ("has_more", "hasMore", "next_cursor", "nextCursor", "next", "error")
+    ):
         raise BridgeError("Invalid worker attachments.", code="environment_unverified")
     candidates = {_environment_id(env) for env in values}
     if not candidates:
         return None
-    remaining = _other_environments(backend, candidates)
+    if len(candidates) != len(values):
+        raise BridgeError("Ambiguous managed attachments. Check agent_list.", code="environment_unverified")
+    remaining = candidates - inventory.result()
     if len(remaining) == 1:
         return remaining.pop()
     if remaining:
@@ -361,6 +374,7 @@ class EnvAccess:
         self.service = EnvService(asb)
         self.target = target
         self.chunk_bytes = int(chunk_bytes)
+        self.timings = {}
         self.audit = AuditLog(home)
         self.clock = clock
 
@@ -383,17 +397,31 @@ class EnvAccess:
             else:
                 code = type(exc).__name__ if isinstance(exc, Exception) else "interrupted"
             row.update(ok=False, error_code=code, duration_ms=int((self.clock() - t0) * 1000))
+            if verb == "exec":
+                row["rpc_ok"] = False
             try:
                 self.audit.record(row)
             except Exception:  # noqa: BLE001 - the original error is the one the caller must see
                 pass
             raise
         row.update(ok=True, duration_ms=int((self.clock() - t0) * 1000))
+        if verb == "exec":
+            code = out["exit_code"]
+            row.update(rpc_ok=True, ok=code == 0)
+            if code != 0:
+                out["status"] = "unknown" if code is None else "failed"
+                row["error_code"] = "exit_code_missing" if code is None else "env_command_failed"
+        if any(out.get(k) for k in ("truncated", "stdout_truncated", "stderr_truncated")):
+            out.setdefault("status", "partial")
+            row["truncated"] = True
         for key in ("exit_code", "bytes", "parts"):
             if key in out:
                 row[key] = out[key]
         self.audit.record(row)
         out["duration_ms"] = row["duration_ms"]
+        if self.timings:
+            out.update(self.timings)
+            out.setdefault("rpc_ms", row["duration_ms"])
         return out
 
     def _default_cwd(self) -> str | None:
@@ -402,7 +430,10 @@ class EnvAccess:
     # read-only verbs
 
     def status(self) -> dict[str, Any]:
+        start = self.clock()
         out = {"target": self.target.describe(), **self.service.status(self.target.env_id)}
+        if self.timings:
+            out.update(self.timings, rpc_ms=round((self.clock() - start) * 1000))
         self._record_probe("status")
         if self.target.mode:
             activity = {
@@ -419,7 +450,10 @@ class EnvAccess:
         return out
 
     def info(self) -> dict[str, Any]:
+        start = self.clock()
         result = {"target": self.target.describe(), **self.service.info(self.target.env_id)}
+        if self.timings:
+            result.update(self.timings, rpc_ms=round((self.clock() - start) * 1000))
         self._record_probe("info")
         return result
 
@@ -486,6 +520,8 @@ class EnvAccess:
             if not probe or not probe[0].isdigit():
                 raise BridgeError("Could not read the remote file's size.", code="env_bad_response")
             size = int(probe[0])
+            if len(probe) != (2 if size > cap else 1):
+                raise BridgeError("Unexpected file size receipt. Retry env read.", code="env_bad_response")
             if len(probe) > 1:
                 head_dir = probe[1]
                 if not _PULL_DIR_RE.fullmatch(head_dir):
@@ -496,7 +532,10 @@ class EnvAccess:
                     self._cleanup(head_dir)
             else:
                 data = self.service.read_file(env, target)
-                size = len(data)
+            if len(data) != min(size, cap):
+                raise BridgeError(
+                    "ReadFile size differs from stat. Check the file and retry env read.", code="env_bad_response"
+                )
             out: dict[str, Any] = {"target": self.target.describe(), "path": target, "bytes": size}
             body, out["truncated"] = data[:cap], size > cap or len(data) > cap
             text = _utf8_prefix(body, out["truncated"])
@@ -537,6 +576,7 @@ class EnvAccess:
         onto the target. Data larger than one chunk travels as numbered parts concatenated remotely. The
         staging directory is removed whatever happens."""
         env = self.target.env_id
+        start = time.monotonic()
         digest = hashlib.sha256(data).hexdigest()
         parent = posixpath.dirname(target) or "/"
         self._check(["mkdir", "-p", "--", parent], "mkdir")
@@ -547,12 +587,14 @@ class EnvAccess:
             raise BridgeError("mktemp returned an unexpected directory.", code="env_bad_response")
         parts = max(1, math.ceil(len(data) / self.chunk_bytes))
         try:
+            upload = time.monotonic()
             if parts == 1:
                 self.service.write_file(env, stage + "/data", data)
             else:
                 for n in range(parts):
                     chunk = data[n * self.chunk_bytes : (n + 1) * self.chunk_bytes]
                     self.service.write_file(env, f"{stage}/p.{n:06d}", chunk)
+            transfer = time.monotonic() - upload
             res = self.service.execute(
                 env,
                 ["bash", "-c", PUT_FINALIZE_SCRIPT, "_", stage, target, digest, str(parts), mode],
@@ -573,7 +615,10 @@ class EnvAccess:
                 )
         finally:
             self._cleanup(stage)
-        return {"target": self.target.describe(), "path": target, "bytes": len(data), "parts": parts, "sha256": digest}
+        out = {"target": self.target.describe(), "path": target, "bytes": len(data), "parts": parts, "sha256": digest}
+        if self.timings:
+            out.update(rpc_ms=round(transfer * 1000), staging_ms=round((time.monotonic() - start - transfer) * 1000))
+        return out
 
     def push(self, local: Path, remote: str) -> dict[str, Any]:
         self._allow("push")
@@ -666,9 +711,26 @@ def history(home: Path, limit: int = 50) -> dict[str, Any]:
 
 
 def open_target(
-    home: Path, backend: Any, asb: Any, *, worker: str | None = None, target: str | None = None, **kwargs: Any
+    home: Path,
+    backend: Any,
+    asb: Any,
+    *,
+    worker: str | None = None,
+    target: str | None = None,
+    owner=None,
+    **kwargs: Any,
 ) -> EnvAccess:
-    return EnvAccess(home, asb, resolve_target(home, backend, asb, worker=worker, target=target), **kwargs)
+    timings = {}
+    token = _timings.set(timings)
+    start = time.monotonic()
+    try:
+        selected = resolve_target(home, backend, asb, worker=worker, target=target, owner=owner)
+        timings["attach_ms"] = round((time.monotonic() - start) * 1000)
+        access = EnvAccess(home, asb, selected, **kwargs)
+        access.timings = timings
+        return access
+    finally:
+        _timings.reset(token)
 
 
 # Standalone leases survive a CLI process. There is no upstream draft inventory.
@@ -684,9 +746,14 @@ def _computer_inventory(backend):
     if (
         len(keys) != 1
         or not isinstance(listed[keys[0]], list)
-        or any(listed.get(k) for k in ("has_more", "hasMore", "next_cursor", "nextCursor", "next", "error"))
+        or any(listed.get(k, False) is not False for k in ("has_more", "hasMore", "partial"))
+        or any(
+            listed.get(k) for k in ("next_cursor", "nextCursor", "next", "error", "next_page_token", "nextPageToken")
+        )
     ):
-        raise BridgeError("Cannot verify the account computer inventory.", code="environment_unverified")
+        raise BridgeError(
+            "Incomplete computer inventory. Check connected computers before retrying.", code="environment_unverified"
+        )
     return listed[keys[0]]
 
 
@@ -703,8 +770,22 @@ def _verified_computers(backend):
     return seen
 
 
+_timings = ContextVar("attachment_timings", default=None)
+
+
+def _timed_inventory(backend):
+    start = time.monotonic()
+    items = _computer_inventory(backend)
+    ids = {_environment_id(item) for item in items}
+    if len(ids) != len(items):
+        raise BridgeError("Duplicate computer inventory. Retry env status.", code="environment_unverified")
+    if (timings := _timings.get()) is not None:
+        timings["inventory_ms"] = round((time.monotonic() - start) * 1000)
+    return ids
+
+
 def _other_environments(backend, candidates):
-    return candidates - {_environment_id(row) for row in _computer_inventory(backend)}
+    return candidates - _timed_inventory(backend)
 
 
 def _check_attachment(lease, backend, asb):
@@ -761,6 +842,47 @@ def lifecycle(started, state, mode, activity=None):
 # A draft create call times out after 120 s. A lease with no receipt is judged only after this long, so a
 # late create cannot land after the lease was released (GitHub issue 54).
 DRAFT_SETTLE_S = 180.0
+ONBOARDING_DELETE_WAIT_S = 75.0
+
+
+def cleanup_report(row):
+    phase = row.get("last_phase") or "unknown"
+    reason = row.get("cleanup_reason", "termination_unverified")
+    if row.get("account_changed"):
+        reason = "account_changed"
+        action = "Restore the original account in this profile. Then run dot_bridge env gc."
+        next_call = None
+    elif row.get("identity_conflict"):
+        action = "Onboarding identities conflict. Ask cloud support to check the original draft."
+        next_call = None
+    elif row.get("approval_conflict"):
+        action = "The approval receipt does not match. Ask cloud support to check the original approval."
+        next_call = None
+    elif row.get("observation_failed"):
+        action = "The status lookup failed. Run dot_bridge env gc."
+        next_call = "dot_bridge env gc"
+    elif row.get("approval") and not row.get("published") and not row.get("approval_failed"):
+        action = "Run dot_bridge cloudenv update to reconcile the original approval."
+        next_call = "dot_bridge cloudenv update"
+    elif (
+        reason in ("non_editable", "approved", "legacy_closed", "missing_approval_receipt", "deletion_unconfirmed")
+        and phase != "deleted"
+    ):
+        action = "Ask cloud support to verify deletion of the onboarding environment."
+        next_call = None
+    else:
+        action = "Run dot_bridge env gc."
+        next_call = "dot_bridge env gc"
+    return {
+        "state": "cleanup_pending",
+        "phase": phase,
+        "reason": reason,
+        "observation": "stale" if row.get("observation_failed") else "last_known",
+        **({"completion_error": row["completion_error"]} if row.get("completion_error") else {}),
+        "next_call": next_call,
+        "recovery": f"Environment cleanup remains pending (phase {phase}). {action}",
+        **({"next_check": row["next_check"]} if "next_check" in row else {}),
+    }
 
 
 class Environments:
@@ -782,7 +904,12 @@ class Environments:
             return self.legacy_slot
         root = compute_root(self.home, self.asb)
         if root.name != row["account"]:
-            raise BridgeError("Compute account changed.", code="environment_unverified")
+            row["account_changed"] = True
+            raise BridgeError(
+                "Compute account changed. Restore the original account before running dot_bridge env gc.",
+                code="environment_unverified",
+            )
+        row.pop("account_changed", None)
         return ContainerLock.compute(root, row["environment_config_id"] if row["mode"] == "draft" else None)
 
     def records(self):
@@ -821,12 +948,20 @@ class Environments:
 
     def target(self, worker, *, owner=None):
         row = self.records().get(worker)
-        if not row or row["state"] != "running" or (owner is not None and row.get("owner") != _sha(owner, 64)):
-            raise BridgeError("Environment is no longer available.", code="cloud_env_expired")
+        if not row or (owner is not None and row.get("owner") != _sha(owner, 64)):
+            raise BridgeError("This handle is unavailable. Start a new environment.", code="cloud_env_expired")
+        if row.get("state") != "running":
+            action = "Call env_status with this worker." if owner else "Run dot_bridge env status --worker HANDLE."
+            raise BridgeError(f"This lease is not running. {action}", code="cloud_env_expired")
         held = self._reservation(row).holder()
         if not held or held.get("session") != worker or held.get("worker") != worker:
-            raise BridgeError("Lease owner unverified.", code="environment_unverified")
+            raise BridgeError("Lease owner unverified. Run dot_bridge env gc.", code="environment_unverified")
         env = _check_attachment(row, self.backend, self.asb)
+        if self.records().get(worker) != row or not self._reservation(row).owns(worker):
+            raise BridgeError(
+                "Lease changed during attachment. Run dot_bridge env status --worker HANDLE.",
+                code="environment_unverified",
+            )
         return Target("worker", env, worker=worker, started=row["created"], mode=row["mode"])
 
     def _create(self, pool, row, save):
@@ -842,7 +977,7 @@ class Environments:
             try:
                 res = service._call(
                     "CREATE_ONBOARDING",
-                    {"environment_config_id": row["environment_config_id"], "start_thread": False},
+                    {"environment_config_id": row["environment_config_id"], "start_thread": bool(row.get("snapshot"))},
                     timeout=120,
                 )
             except (BridgeError, TimeoutError, ConnectionError) as exc:
@@ -854,7 +989,15 @@ class Environments:
             if not _field(res, "draft_id") and not _field(res, "environment_id"):
                 self._observe_lost_create(service, row, save)
             row.update(draft_id=_field(res, "draft_id"), environment_id=_field(res, "environment_id"))
+            if row.get("snapshot"):
+                thread = _field(res, "thread_id")
+                if isinstance(thread, str) and thread and thread.strip() == thread:
+                    row["onboarding_thread"] = thread
             save()
+            if row.get("snapshot") and not row.get("onboarding_thread"):
+                raise BridgeError(
+                    "The snapshot has no onboarding thread. Run dot_bridge env gc.", code="environment_unverified"
+                )
             if not all(isinstance(v, str) and v.strip() == v and v for v in (row["draft_id"], row["environment_id"])):
                 raise BridgeError("Incomplete draft receipt.", code="environment_unverified")
         else:
@@ -904,6 +1047,8 @@ class Environments:
         from .cloud_env import PHASE_STOPPED
 
         end = time.monotonic() + (210 if starting else 90)
+        if (deadline := current_deadline()) is not None:
+            end = min(end, deadline)
         while time.monotonic() < end:
             if cancel and cancel.is_set():
                 raise BridgeError("Environment startup cancelled.", code="cancelled")
@@ -921,8 +1066,73 @@ class Environments:
             except BridgeError as exc:
                 if exc.code not in ("cloud_env_offline", "cloud_env_connecting", "timeout_error"):
                     raise
-            time.sleep(2)
-        raise BridgeError("Environment transition unconfirmed.", code="timeout_error")
+            time.sleep(min(2, max(0, end - time.monotonic())))
+        raise BridgeError("Environment transition unconfirmed. Run dot_bridge env gc.", code="timeout_error")
+
+    def check_legacy_snapshot(self, held, cfg, root):
+        """An older approval has no operation proof. Preserve its lease while allowing an explicit rebuild."""
+        from .cloud_worker_env import ConfigService, _field, _identity_error, is_ready
+
+        worker = held.get("worker")
+        config_id = cfg.get("id")
+        row = self.records().get(worker, {})
+        if (
+            not row.get("closed")
+            or row.get("discard_ack")
+            or row.get("approval")
+            or not row.get("environment_id")
+            or not row.get("draft_id")
+            or row.get("mode") != "draft"
+            or row.get("state") != "cleanup_pending"
+            or row.get("account") != root.name
+            or row.get("environment_config_id") != config_id
+            or not is_ready(cfg)
+            or _field(cfg, "draft")
+        ):
+            return
+        with self._operation(worker):
+            slot = self._reservation(row)
+            if not slot.owns(worker) or self.records().get(worker) != row:
+                return
+            request = {"environment_config_id": config_id, "draft_id": row["draft_id"]}
+            res = ConfigService(self.asb)._call("READ_ONBOARDING", request)
+            live = _field(res, "config") or {}
+            draft = _field(live, "draft") or {}
+            base = _field(draft, "base_version_id")
+            if (
+                _identity_error(live, config_id)
+                or not base
+                or base == _field(cfg, "version_id")
+                or _field(live, "version_id") != _field(cfg, "version_id")
+                or draft.get("id") != row["draft_id"]
+                or _field(draft, "environment_id") not in (None, row["environment_id"])
+            ):
+                return
+            status = self.service.status(row["environment_id"], timeout=10)
+            if not status.get("phase") or not slot.owns(worker):
+                return
+            row.update(legacy_predecessor=True, last_phase=status["phase"], cleanup_reason="legacy_closed")
+            self._store(worker, row)
+
+    def retiring(self, held, config_id, root):
+        """Keep earlier receipts reserved while the service decides on a new snapshot."""
+        rows = self.records()
+        for entry in (held, *held.get("retiring", [])):
+            worker = entry.get("worker")
+            row = rows.get(worker, {})
+            if (
+                not worker
+                or worker != entry.get("session")
+                or row.get("mode") != "draft"
+                or row.get("state") != "cleanup_pending"
+                or row.get("account") != root.name
+                or row.get("environment_config_id") != config_id
+                or not ((row.get("published") and row.get("approval")) or row.get("legacy_predecessor"))
+                or not row.get("environment_id")
+                or not row.get("draft_id")
+            ):
+                return False
+        return True
 
     def _claim(self, pool, worker, row, root, candidates):
         with self.lock:
@@ -933,23 +1143,28 @@ class Environments:
             ):
                 raise CloudEnvBusyError("Check existing compute leases.", retry_after=120)
             if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
-                raise CloudEnvBusyError("Managed slot busy.", retry_after=busy["retry_after_s"])
+                raise CloudEnvBusyError("Managed fork slot busy.", retry_after=busy["retry_after_s"])
             retry = None
             for config in candidates:
-                if any(r["mode"] == row["mode"] and r.get("environment_config_id") == config for r in rows.values()):
-                    continue
                 slot = ContainerLock.compute(root, config)
+                held = slot.holder()
+                previous = held if row.get("snapshot") and held and self.retiring(held, config, root) else None
+                if any(
+                    r["mode"] == row["mode"]
+                    and r.get("environment_config_id") == config
+                    and not (previous and slot.owns(handle))
+                    for handle, r in rows.items()
+                ):
+                    continue
+                # A crash on either side of acquire leaves a recoverable pre-create intent.
+                row["environment_config_id"] = config
+                self._store(worker, row)
                 try:
-                    slot.acquire(client="env", session=worker, worker=worker)
+                    slot.acquire(client="env", session=worker, worker=worker, retiring=previous)
                 except CloudEnvBusyError as exc:
+                    self._store(worker, None)
                     retry = min(retry or 600, exc.retry_after or 120)
                     continue
-                row["environment_config_id"] = config
-                try:
-                    self._store(worker, row)
-                except BaseException:
-                    slot.release(session=worker, worker=worker, stopped=True, provisioned=False)
-                    raise
                 return slot
             raise CloudEnvBusyError("No free compute slot.", retry_after=retry or 120)
 
@@ -961,7 +1176,9 @@ class Environments:
         rejected = set()
         while True:
             candidates = (
-                [c for c in ConfigService(self.asb).draft_candidates() if c not in rejected] if draft else [None]
+                [c for c in ConfigService(self.asb).draft_candidates(self.home) if c not in rejected]
+                if draft
+                else [None]
             )
             slot = self._claim(pool, worker, row, root, candidates)
             try:
@@ -987,7 +1204,78 @@ class Environments:
                 row.update(state="starting", create_intent=False)
                 row.pop("environment_config_id", None)
 
-    def start(self, *, draft=False, cancel=None, owner=None, proxy=False):
+    def _hold_owner(self, worker):
+        # A dispatcher can deliver and close on different threads. OS exit releases the lock.
+        guard = FileLock(str(self.path.parent / (worker + ".owner")), thread_local=False, timeout=0)
+        try:
+            guard.acquire()
+        except Timeout as exc:
+            raise BridgeError("The owner is alive. Use env_stop in the original session.", code="unknown_id") from exc
+        self.owner_guard = guard
+
+    def release_owner(self):
+        if guard := getattr(self, "owner_guard", None):
+            guard.release()
+
+    def undo_adoption(self, worker, owner):
+        """A failed delivery must not stop the existing environment."""
+        try:
+            with self._operation(worker):
+                row = self.records().get(worker)
+                if row and row.get("owner") == _sha(owner, 64) and row.get("state") == "running":
+                    self._store(worker, {**row, "owner": self.previous_owner})
+        finally:
+            self.release_owner()
+
+    def adopt(self, worker, owner):
+        """Local stdio only. The CLI must opt in, or the previous stdio owner must have exited."""
+        unavailable = "No matching running lease. Run dot_bridge env gc in the original profile."
+        try:
+            with self._operation(worker):
+                row = self.records().get(worker)
+                if not row or row.get("state") != "running" or not row.get("account") or not owner:
+                    raise BridgeError(unavailable, code="unknown_id")
+                if not row.get("transferable"):
+                    action = (
+                        "Use env_stop in the original session. "
+                        "After owner exit, run dot_bridge env stop --recover --worker HANDLE."
+                        if row.get("owner")
+                        else "Run dot_bridge env stop --worker HANDLE. Then run dot_bridge env start --allow-adoption."
+                    )
+                    raise BridgeError(f"This lease does not allow adoption. {action}", code="unknown_id")
+                self._hold_owner(worker)
+                try:
+                    target = self.target(worker)
+                    status = self.service.status(target.env_id)
+                    if status.get("phase") != "running" or status.get("status") != "connected" or status.get("failure"):
+                        raise BridgeError(
+                            "The environment is unavailable. Run dot_bridge env stop --recover --worker HANDLE."
+                            if row.get("owner")
+                            else "The environment is unavailable. Run dot_bridge env stop --worker HANDLE.",
+                            code="environment_not_ready",
+                        )
+                    with self.lock:
+                        if self.records().get(worker) != row or not self._reservation(row).owns(worker):
+                            raise BridgeError(unavailable, code="unknown_id")
+                        self.previous_owner = row.get("owner")
+                        self._store(worker, {**row, "owner": _sha(owner, 64)})
+                    return {
+                        **status,
+                        "worker": worker,
+                        "adopted": True,
+                        "lifecycle": lifecycle(row["created"], "running", row["mode"]),
+                    }
+                except BaseException:
+                    self.release_owner()
+                    raise
+        except Timeout as exc:
+            raise BridgeError(
+                "A lease transition is in progress. Retry env_start with adopt_worker in five seconds.",
+                code="cloud_env_busy",
+                details={"retry_after_s": 5},
+            ) from exc
+
+    def start(self, *, draft=False, cancel=None, owner=None, proxy=False, transferable=False):
         from contextlib import nullcontext
 
         from .worker_plane import WorkerPool
@@ -1020,6 +1308,11 @@ class Environments:
 
                         install_proxy(self.service, row["environment_id"])
                     slot.note_provisioned(row["created"])
+                    if owner is not None:
+                        self._hold_owner(worker)
+                        row["guarded"] = True
+                    if transferable:
+                        row["transferable"] = True
                     row["state"] = "running"
                     self._store(worker, row)
                     return {
@@ -1030,6 +1323,7 @@ class Environments:
                     }
                 except BaseException as exc:
                     failure = exc
+                    self.release_owner()
                     # The start's own error wins; a failed cleanup is attached to it (details.cleanup).
                     self.settle(worker, row, failure)
                     raise
@@ -1050,6 +1344,7 @@ class Environments:
             if failure is None:
                 raise
             detail = {
+                **(cleanup_report(row) if row.get("environment_id") else {}),
                 "worker": worker,
                 "state": "cleanup_pending",
                 "error_code": getattr(exc, "code", type(exc).__name__),
@@ -1057,7 +1352,7 @@ class Environments:
             if isinstance(failure, BridgeError):
                 failure.details = {**failure.details, "cleanup": detail}
             else:
-                failure.add_note("Lease cleanup remains pending. Run `dot_bridge env gc`.")
+                failure.add_note(cleanup_report(row)["recovery"])
                 failure.details = {**getattr(failure, "details", {}), "cleanup": detail}
             return None
 
@@ -1098,6 +1393,11 @@ class Environments:
             ):
                 return
             raise
+        if row.get("snapshot"):
+            from .cloud_worker_env import _check_onboarding, _check_thread
+
+            _check_onboarding(row, response)
+            _check_thread(self.asb, row, before_approval=True)
         for key in (*request, "environment_id"):
             value = _field(response, key)
             if value is not None and row.get(key) not in (None, value):
@@ -1113,6 +1413,7 @@ class Environments:
             or not isinstance(draft, dict)
             or config.get("id", request["environment_config_id"]) != request["environment_config_id"]
             or _field(config, "is_owner") is False
+            or _field(config, "environment_id") not in (None, row.get("environment_id"))
             or draft.get("id", request["draft_id"]) != request["draft_id"]
             or _field(draft, "draft_id") not in (None, request["draft_id"])
             or (row.get("environment_id") and _field(draft, "environment_id") not in (None, row["environment_id"]))
@@ -1133,7 +1434,15 @@ class Environments:
             raise BridgeError("Draft revision changed.", code="environment_unverified")
         row["discard_revision"] = revision
         self._store(worker, row)
-        service._call("DISCARD_ONBOARDING", {**request, "expected_revision": revision})
+        try:
+            service._call("DISCARD_ONBOARDING", {**request, "expected_revision": revision})
+        except AsbRpcError as exc:
+            if str(exc.rpc_code).upper() in ("9", "FAILED_PRECONDITION"):
+                row["cleanup_reason"] = "non_editable"
+                self._store(worker, row)
+                if row.get("environment_id"):
+                    self._observe_cleanup(worker, row)
+            raise
 
     @staticmethod
     def _draft_identity(cfg, row):
@@ -1207,6 +1516,202 @@ class Environments:
         self._store(worker, row)
         return False
 
+    def pending_status(self, worker, *, owner=None):
+        """Observe a pending target without constructing an executable Target."""
+        if not isinstance(worker, str) or not _HANDLE.fullmatch(worker):
+            return None
+        if self.records().get(worker, {}).get("state") != "cleanup_pending":
+            return None
+        try:
+            with self._operation(worker):
+                return self._pending_observation(worker, owner)
+        except Timeout as exc:
+            raise BridgeError("Cleanup is in progress. Retry environment status.", code="cleanup_pending") from exc
+
+    def _pending_observation(self, worker, owner):
+        row = self.records().get(worker)
+        if not row or row.get("state") != "cleanup_pending":
+            return None
+        if owner is not None and row.get("owner") != _sha(owner, 64):
+            raise BridgeError("No lease in this session. Use the original session.", code="unknown_id")
+        if not self._reservation(row).owns(worker):
+            raise BridgeError("Lease ownership changed. Run dot_bridge env gc.", code="environment_unverified")
+        try:
+            status = self.service.status(row["environment_id"], timeout=10) if row.get("environment_id") else {}
+        except (BridgeError, OSError):
+            return {
+                "status": "cleanup_pending",
+                "connection": "unknown",
+                **cleanup_report({**row, "observation_failed": True}),
+            }
+        row.pop("observation_failed", None)
+        return {
+            "status": "cleanup_pending",
+            "connection": status.get("status", "unknown"),
+            **cleanup_report({**row, "last_phase": status.get("phase")}),
+            "observation": "current" if status.get("phase") else "unknown",
+        }
+
+    def _observe_cleanup(self, worker, row):
+        row["next_check"] = time.time() + 30
+        try:
+            from .cloud_worker_env import _remaining
+
+            status = self.service.status(row["environment_id"], timeout=_remaining(10))
+            row["last_phase"] = status.get("phase") or "unknown"
+            row.pop("observation_failed", None)
+            return status
+        except (BridgeError, OSError):
+            row["observation_failed"] = True
+            raise
+        finally:
+            self._store(worker, row)
+
+    def _recover_onboarding_thread(self, worker, row):
+        """A legacy close can lack the original thread. Never substitute a new fork."""
+        from .cloud_worker_env import SHARE_PRIVATE, ConfigService, _field
+
+        if (
+            row["mode"] != "draft"
+            or not row.get("closed")
+            or row.get("discard_revision") is not None
+            or not row.get("draft_id")
+            or not row.get("account")
+            or row.get("thread_checked")
+        ):
+            return
+        request = {k: row[k] for k in ("environment_config_id", "draft_id")}
+        reply = ConfigService(self.asb)._call("READ_ONBOARDING", request, timeout=10)
+        cfg = _field(reply, "config") or {}
+        draft = _field(cfg, "draft") or {}
+        tid = _field(cfg, "thread_id")
+        if (
+            cfg.get("id") != request["environment_config_id"]
+            or _field(cfg, "is_owner") is not True
+            or _field(cfg, "share_settings") != SHARE_PRIVATE
+            or draft.get("id") != request["draft_id"]
+            or _field(cfg, "environment_id") != row["environment_id"]
+        ):
+            return
+        if not tid:
+            row["thread_checked"] = True
+            self._store(worker, row)
+            return
+        if not isinstance(tid, str) or tid.strip() != tid:
+            return
+        thread = self.asb.read_thread(tid)
+        if (
+            (thread.get("thread") or {}).get("id") != tid
+            or managed_environment_id(self.asb, self.backend, tid) != row["environment_id"]
+            or not self._reservation(row).owns(worker)
+        ):
+            return
+        row.update(onboarding_thread=tid, thread_checked=True, legacy_onboarding=True)
+        if thread.get("archived") is True:
+            row["onboarding_archived"] = True
+        self._store(worker, row)
+
+    @staticmethod
+    def _bound_onboarding(row):
+        return not row.get("identity_conflict") and row.get("onboarding_binding") == dict(
+            environment_config_id=row.get("environment_config_id"),
+            draft_id=row.get("draft_id"),
+            environment_id=row.get("environment_id"),
+            thread_id=row.get("onboarding_thread"),
+        )
+
+    def _archive_onboarding(self, worker, row):
+        """Archive only the thread returned by this exact onboarding creation."""
+        tid = row.get("onboarding_thread")
+        if not tid or row.get("onboarding_archived"):
+            return
+        if not (row.get("snapshot") or row.get("legacy_onboarding")) or not self._reservation(row).owns(worker):
+            raise BridgeError("Snapshot ownership changed. Run dot_bridge env gc.", code="cleanup_pending")
+        row["cleanup_reason"] = "archive_unconfirmed"
+
+        from .cloud_worker_env import _check_thread
+
+        if not _check_thread(self.asb, row):
+            if row.get("snapshot") and not self._bound_onboarding(row):
+                row["identity_conflict"] = True
+                raise BridgeError(
+                    "Missing onboarding proof. Ask cloud support to check the draft.", code="environment_unverified"
+                )
+            row["archive_sent"] = True
+            self._store(worker, row)
+            self.asb.archive_thread(tid)
+            if not _check_thread(self.asb, row):
+                raise BridgeError("Onboarding archive is unconfirmed. Run dot_bridge env gc.", code="cleanup_pending")
+        row.update(onboarding_archived=True, cleanup_reason="deleting")
+        self._store(worker, row)
+
+    def _finish_onboarding(self, worker, row, status):
+        """Complete once after durable publication. Poll only the first confirmed archive."""
+        from .cloud_worker_env import ConfigService, _check_thread, _field
+
+        if not row.get("onboarding_thread") or row.get("onboarding_archived"):
+            return status
+        if (
+            row.get("approval")
+            and not row.get("published")
+            and not row.get("approval_failed")
+            and status.get("phase") != "deleted"
+        ):
+            return status
+        if not (row.get("snapshot") or row.get("legacy_onboarding")) or not self._reservation(row).owns(worker):
+            raise BridgeError("Snapshot ownership changed. Run dot_bridge env gc.", code="cleanup_pending")
+        if row.get("snapshot") and not self._bound_onboarding(row):
+            row["identity_conflict"] = True
+            raise BridgeError(
+                "Missing onboarding proof. Ask cloud support to check the draft.", code="environment_unverified"
+            )
+        if row.get("published") and status.get("phase") != "deleted" and not row.get("completion_sent"):
+            if not row.get("approval_operation") or not row.get("draft_id"):
+                row["cleanup_reason"] = "missing_approval_receipt"
+                self._store(worker, row)
+                return status
+            if _check_thread(self.asb, row):
+                row["identity_conflict"] = True
+                raise BridgeError(
+                    "The thread closed before completion. Ask cloud support to check the draft.",
+                    code="environment_unverified",
+                )
+            request = dict(
+                environment_config_id=row["environment_config_id"],
+                draft_id=row["draft_id"],
+                operation_id=row["approval_operation"],
+                thread_id=row["onboarding_thread"],
+                continue_draft=False,
+            )
+            row["completion_sent"] = True
+            self._store(worker, row)
+            try:
+                reply = ConfigService(self.asb)._call("COMPLETE_ONBOARDING_APPROVAL", request, timeout=30)
+                cfg = _field(reply, "config") or {}
+                if (
+                    cfg.get("id") == row["environment_config_id"]
+                    and _field(cfg, "is_owner") is True
+                    and all(_field(cfg, k) in (None, v) for k, v in row["onboarding_binding"].items())
+                ):
+                    row["completion_ack"] = True
+                else:
+                    row["identity_conflict"] = True
+                    row["completion_error"] = "environment_unverified"
+            except (BridgeError, OSError) as exc:
+                row["completion_error"] = getattr(exc, "code", "environment_unverified")
+            self._store(worker, row)
+        self._archive_onboarding(worker, row)
+        if status.get("phase") == "deleted":
+            return status
+        end = time.monotonic() + ONBOARDING_DELETE_WAIT_S
+        if (deadline := current_deadline()) is not None:
+            end = min(end, deadline)
+        while True:
+            status = self._observe_cleanup(worker, row)
+            if status.get("phase") == "deleted" or time.monotonic() >= end:
+                return status
+            time.sleep(min(3, max(0, end - time.monotonic())))
+
     def _stop(self, worker, row):
         from .errors import ThreadNotFoundError
 
@@ -1218,7 +1723,7 @@ class Environments:
             self._store(worker, row)
             slot = self._reservation(row)
             if slot.released(worker, worker):
-                self._store(worker, None)
+                self._remove_released(slot, worker)
                 return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
             provisioned = row.get("create_intent", True) or any(
                 row.get(k) for k in ("draft_id", "thread_id", "environment_id")
@@ -1234,16 +1739,60 @@ class Environments:
                         self._store(worker, row)
                 finally:
                     pool.close()
-            held = slot.holder()
-            if not held or held.get("session") != worker or held.get("worker") != worker:
+            if not slot.owns(worker):
                 if not provisioned:
                     # Nothing was created and the reservation is not ours (any more): only the row is left.
                     self._store(worker, None)
                     return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
                 raise BridgeError("Lease owner unverified.", code="cleanup_pending")
-            if provisioned and not row.get("closed"):
+            if row.get("identity_conflict"):
+                raise BridgeError(
+                    "Onboarding identities conflict. Ask cloud support to check the draft.",
+                    code="environment_unverified",
+                )
+            status = {}
+            # A prior acknowledgement, including legacy "closed", never proves deletion.
+            if provisioned and (
+                row.get("closed")
+                or row.get("discard_ack")
+                or row.get("onboarding_archived")
+                or row.get("approval")
+                or row.get("cleanup_reason") == "non_editable"
+            ):
+                if row.get("approval") and not row.get("onboarding_archived"):
+                    row["cleanup_reason"] = "approved" if row.get("published") else "approval_unknown"
+                elif (
+                    row.get("closed")
+                    and row["mode"] == "draft"
+                    and not row.get("discard_ack")
+                    and not row.get("onboarding_archived")
+                ):
+                    row["cleanup_reason"] = "legacy_closed"
+                if not row.get("environment_id"):
+                    raise BridgeError("No termination receipt. Run dot_bridge env gc.", code="cleanup_pending")
+                status = self._observe_cleanup(worker, row)
+                if row["last_phase"] != "deleted" and not row.get("onboarding_thread"):
+                    self._recover_onboarding_thread(worker, row)
+                if row.get("approval") and not row.get("published") and not row.get("approval_failed"):
+                    # Deletion proves compute termination only. Approval can still need its original lease.
+                    raise BridgeError(cleanup_report(row)["recovery"], code="cleanup_pending")
+                if row.get("onboarding_thread") and row.get("cleanup_reason") != "non_editable":
+                    status = self._finish_onboarding(worker, row, status)
+                if row["last_phase"] != "deleted":
+                    if row.get("onboarding_archived"):
+                        if row.get("checked_archive"):
+                            row["cleanup_reason"] = "deletion_unconfirmed"
+                        row["checked_archive"] = True
+                        self._store(worker, row)
+                    raise BridgeError(cleanup_report(row)["recovery"], code="cleanup_pending")
+            elif provisioned:
                 if row["mode"] == "draft":
-                    if row.get("draft_id") or row.get("environment_id"):
+                    if row.get("onboarding_thread"):
+                        self._discard(worker, row)
+                        row["discard_ack"] = True
+                        self._store(worker, row)
+                        self._archive_onboarding(worker, row)
+                    elif row.get("draft_id") or row.get("environment_id"):
                         self._discard(worker, row)
                     elif self._reconcile_draft(worker, row):
                         row["create_intent"] = provisioned = False
@@ -1264,45 +1813,116 @@ class Environments:
                         self.asb.archive_thread(row["thread_id"])
                     except ThreadNotFoundError:
                         pass
-                row["closed"] = True
+                if row["mode"] == "draft":
+                    row["discard_ack"] = True
+                else:
+                    row["archive_ack"] = True
+                    row["closed"] = True  # Preserve the fork archive receipt for legacy readers.
                 self._store(worker, row)
-            status = {}
-            if provisioned:
+            if provisioned and not status:
                 if not row.get("environment_id"):
                     raise BridgeError("Missing termination target.", code="environment_unverified")
                 status = self._wait(row["environment_id"], starting=False)
             with self.lock:
                 if slot.release(session=worker, worker=worker, stopped=True, provisioned=provisioned) != "released":
                     raise BridgeError("Slot release unconfirmed.", code="cleanup_pending")
-                self._store(worker, None)
+                self._remove_released(slot, worker)
         except Exception as exc:
+            if row.get("identity_conflict") or row.get("account_changed"):
+                self._store(worker, row)
+            report = cleanup_report(row)
             raise BridgeError(
-                "The bridge could not verify termination. Retry dot_bridge env gc.",
+                report["recovery"],
                 code="cleanup_pending",
-                details={"worker": worker, **self._setup_error(row)},
+                details={"worker": worker, "cleanup": report, **self._setup_error(row)},
             ) from exc
         return {**status, "worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
+
+    def _remove_released(self, slot, worker):
+        self._store(worker, None)
+        try:
+            slot.settled(worker)
+        except (Timeout, BridgeError, OSError):
+            # Both authoritative records are gone. A redundant recovery receipt cannot reopen the lease.
+            pass
 
     @staticmethod
     def _setup_error(row):
         return {"setup_error": row["setup_error"]} if row.get("setup_error") else {}
 
-    def stop(self, worker, *, owner=None, pending_only=False, setup_owner=None):
+    def _recover_owner(self, worker, row):
+        if not (
+            row
+            and row.get("owner")
+            and row.get("account")
+            and row.get("state") == "running"
+            and (row.get("guarded") or row.get("transferable"))
+        ):
+            raise BridgeError(
+                "Missing MCP owner proof. Use the original session or ask cloud support to verify termination.",
+                code="unknown_id",
+            )
+        self._hold_owner(worker)
+        try:
+            if not self._reservation(row).owns(worker) or self.records().get(worker) != row:
+                raise BridgeError("Lease ownership changed. Check dot_bridge env gc.", code="environment_unverified")
+            status = self.service.status(row["environment_id"])
+            if status.get("phase") == "deleted":
+                row["closed"] = True
+            elif status.get("phase") == "running" and status.get("status") == "connected" and not status.get("failure"):
+                self.target(worker)
+                if row["mode"] == "draft":
+                    from .cloud_worker_env import SHARE_PRIVATE, ConfigService, _field
+
+                    reply = ConfigService(self.asb)._call(
+                        "READ_ONBOARDING", {key: row[key] for key in ("environment_config_id", "draft_id")}
+                    )
+                    cfg = _field(reply, "config") or {}
+                    draft = _field(cfg, "draft") or {}
+                    if (
+                        cfg.get("id") != row["environment_config_id"]
+                        or _field(cfg, "is_owner") is not True
+                        or _field(cfg, "share_settings") != SHARE_PRIVATE
+                        or draft.get("id") != row["draft_id"]
+                        or (_field(cfg, "environment_id") or _field(draft, "environment_id")) != row["environment_id"]
+                    ):
+                        raise BridgeError(
+                            "Draft ownership changed. Ask cloud support to verify termination.",
+                            code="environment_unverified",
+                        )
+            else:
+                raise BridgeError(
+                    "Cannot verify the environment state. Check dot_bridge env status --worker HANDLE.",
+                    code="environment_unverified",
+                )
+            return self._stop(worker, row)
+        finally:
+            self.release_owner()
+
+    def stop(self, worker, *, owner=None, pending_only=False, setup_owner=None, recover=False):
         try:
             with self._operation(worker):
                 row = self.records().get(worker)
+                if recover and owner is None and not pending_only:
+                    return self._recover_owner(worker, row)
                 own = row and row.get("owner") == (_sha(owner, 64) if owner is not None else None)
                 if pending_only and row:
                     if row.get("setup_owner"):
                         own = setup_owner is not None and row["setup_owner"] == _sha(setup_owner, 64)
                     own = own and row.get("state") == "cleanup_pending"
                 if not own:
-                    raise BridgeError("This session has no matching lease. Check dot_bridge env gc.", code="unknown_id")
+                    raise BridgeError(
+                        "No matching lease here. For MCP handles, call env_stop in the original session. "
+                        "After owner exit, run dot_bridge env stop --recover --worker HANDLE.",
+                        code="unknown_id",
+                    )
                 return {**self._stop(worker, row), **self._setup_error(row)}
         except Timeout as exc:
-            raise BridgeError("Environment transition in progress.", code="cleanup_pending") from exc
+            raise BridgeError(
+                "Environment transition in progress. Retry environment status.", code="cleanup_pending"
+            ) from exc
 
-    def gc(self):
+    def gc(self, *, automatic=False):
         released, pending, active = [], [], []
         try:
             rows = self.records()
@@ -1321,12 +1941,43 @@ class Environments:
                     if row.get("state") == "running":
                         active.append(worker)
                         continue
+                    if (
+                        automatic
+                        and row.get("cleanup_reason")
+                        in ("approved", "legacy_closed", "non_editable", "deleting", "deletion_unconfirmed")
+                        and type(row.get("next_check")) in (float, int)
+                        and 0 < row["next_check"] - time.time() <= 30
+                        and row.get("last_phase") != "deleted"
+                    ):
+                        pending.append(worker)
+                        continue
                     self._stop(worker, row)
                     released.append(worker)
             except (Timeout, BridgeError, OSError):
                 pending.append(worker)
         result = {"released": released, "pending": pending, "active": sorted(active)}
+        if pending:
+            current = self.records()
+            result["status"] = "cleanup_pending"
+            result["cleanup"] = {w: cleanup_report(current.get(w, {})) for w in pending}
+            result["recovery"] = next(iter(result["cleanup"].values()))["recovery"]
         self._check_fork(result)
+        # Old versions reserved before journaling. Another profile may own the slot.
+        root = compute_root(self.home, self.asb)
+        with draft_mutex(root):
+            known = self.records()
+            for folder in root.glob("draft-*"):
+                if not re.fullmatch("draft-[a-f0-9]{64}", folder.name):
+                    continue
+                held = ContainerLock(folder, durable=True).holder()
+                if held and any(entry.get("worker") not in known for entry in (held, *held.get("retiring", []))):
+                    result["status"] = "cleanup_pending"
+                    result["pending"].append(folder.name[:14])
+                    result.setdefault(
+                        "recovery",
+                        "A draft has no receipt in this profile. Run dot_bridge env gc in the owning profile. "
+                        "If unavailable, ask cloud support to verify termination.",
+                    )
         return result
 
     def _check_fork(self, result, *, inspect_only=False):
@@ -1335,12 +1986,13 @@ class Environments:
         status = reconcile_managed_fork(self.home, self.backend, self.asb, inspect_only=inspect_only, diagnose=True)
         if status:
             result["managed_slot"] = status
-            if status["state"] != "released" and status["owner_liveness"] != "alive":
+            if status["state"] != "released" and (status["owner_liveness"] != "alive" or status.get("profile_slot")):
+                result["status"] = "cleanup_pending"
                 result["pending"].append("managed_fork")
 
 
 def doctor_environments(home, backend, asb):
-    return Environments(home, backend, asb).gc()
+    return Environments(home, backend, asb).gc(automatic=True)
 
 
 def doctor_cleanup(home, args):
@@ -1362,11 +2014,14 @@ def doctor_cleanup(home, args):
         else:
             pending = [name for name, row in records.items() if row.get("state") != "running"]
             report = {"released": [], "pending": sorted(pending), "active": sorted(records.keys() - set(pending))}
+        stopping = (ContainerLock(home).holder() or {}).get("state") == "stopping"
         if args is None:
+            if stopping:
+                report["pending"].append("managed_fork")
             return report
         # Account reservations outlive both the registry and the managed gate. Check even a cold profile.
         roots = (home / ".dot_bridge" / "compute", Path.home() / ".dot_bridge" / "compute")
-        if (local or not pending) and not any(root.is_dir() for root in roots):
+        if not stopping and (local or not pending) and not any(root.is_dir() for root in roots):
             return report
         auth = AuthManager(home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
@@ -1392,13 +2047,30 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
 
     try:
         if kind == "managed":
+            from .cloud_worker_env import resolve
             from .worker_plane import _parse_registry, managed_reservation_status
 
             gate = ContainerLock(home)
-            if gate.holder():
+            if held := gate.holder():
+                if held.get("state") == "stopping":
+                    return {**result("cloud_env_busy"), "state": "stopping", "next_call": "dot_bridge env gc"}
                 return result("cloud_env_busy", 120)
             if left := gate.cooldown_left():
                 return result("cloud_env_busy", left)
+            try:
+                selection = resolve(asb, home, use_cache=False)
+            except BridgeError as exc:
+                return {
+                    **result("cloud_env_config_error"),
+                    "suggested_action": str(exc),
+                    "next_call": exc.details.get("next_call", "dot_bridge cloudenv verify"),
+                    **exc.details,
+                }
+            if selection.source == "fallback:base":
+                return {
+                    **result("cloud_env_config_error"),
+                    "next_call": "dot_bridge cloudenv create" if selection.needs_setup else "dot_bridge cloudenv show",
+                }
             registry = WorkerRegistry(home / ".dot_bridge" / "workers")
             try:
                 rows = _parse_registry(registry.path.read_text(encoding="utf-8"))
@@ -1407,27 +2079,13 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
             busy = managed_reservation_status(home, backend, asb, rows)
             return result("cloud_env_busy", busy["retry_after_s"]) if busy else result()
         if kind == "pc":
-            inventory = backend.list_computers(include_cloud=True)
-            rows = inventory.get("items", inventory.get("computers", []))
-            pcs = [r for r in rows if r.get("kind") == "user"]
-            if pcs and not any(r.get("status") == "connected" for r in pcs):
-                return result("cloud_env_offline")
-            if len([r for r in pcs if r.get("status") == "connected"]) > 1:
-                return result("pc_ambiguous")
-            computer = next((r for r in pcs if r.get("status") == "connected"), None)
-            if not computer:
-                return result("environment_not_found")
-            env_id = _environment_id(computer)
+            env_id = computer_environment(backend, "user")
         else:
             env_id = resolve_target(home, backend, asb, target=target, worker=worker).env_id
         status = EnvService(asb).status(env_id)
         if status.get("failure") == "caas_session_limit_reached":
             return result("cloud_env_busy", 5)
-        if (
-            status.get("status") == "connected"
-            and status.get("phase") in (None, "running")
-            and not status.get("failure")
-        ):
+        if status.get("status") == "connected" and status.get("phase") == "running" and not status.get("failure"):
             return result()
         return result(
             "cloud_env_connecting" if status.get("status") == "connecting" else "cloud_env_offline",
@@ -1452,7 +2110,14 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
 def add_env_commands(envsub, sub_globals):
     start = envsub.add_parser("start", parents=[sub_globals], help="Start managed compute without a model turn.")
     start.add_argument(
-        "--draft", action="store_true", help="Threadless owned-config draft. Stop explicitly with env stop."
+        "--draft",
+        action="store_true",
+        help="Start a VM in the separate draft slot of a configuration you own. Stop it with env stop.",
+    )
+    start.add_argument(
+        "--allow-adoption",
+        action="store_true",
+        help="Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).",
     )
     start.add_argument("--proxy", action="store_true", help="Install guest shell proxy and trusted CA settings.")
     check = envsub.add_parser("preflight", parents=[sub_globals], help="Check executor readiness without executing.")
@@ -1461,17 +2126,18 @@ def add_env_commands(envsub, sub_globals):
     targets.add_argument("--target", choices=tuple(CLI_TARGETS))
     stop = envsub.add_parser("stop", parents=[sub_globals], help="Close and verify a standalone environment.")
     stop.add_argument("--worker", required=True, help="Handle returned by env start.")
+    stop.add_argument("--recover", action="store_true", help="Stop a verified orphan after its MCP owner exits.")
     envsub.add_parser("gc", parents=[sub_globals], help="Retry unfinished cleanup, preserving running leases.")
 
 
 def env_command(args, home, backend, asb):
     env = Environments(home, backend, asb)
     if args.env_verb == "start":
-        return env.start(draft=args.draft, proxy=args.proxy)
+        return env.start(draft=args.draft, proxy=args.proxy, transferable=getattr(args, "allow_adoption", False))
     if args.env_verb == "preflight":
         return executor_preflight(home, backend, asb, target=args.target, worker=args.worker)
     if args.env_verb == "stop":
-        return env.stop(args.worker)
+        return env.stop(args.worker, recover=getattr(args, "recover", False))
     if args.env_verb == "gc":
         return env.gc()
     raise ValidationError("Unknown lifecycle command.")

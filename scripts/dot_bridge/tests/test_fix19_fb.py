@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from test_agent_tools import call, client
 from test_export_labels import _failing
-from test_fix_f import tool, wait_ready
+from test_fix_f import finish_batch, tool, wait_ready
 from test_followup_polish import _team
 from test_followup_polish import bundle as bundle
 from test_fork_batch_isolation import _wait
@@ -101,7 +101,9 @@ def test_partial_write_success(dispatcher, tmp_path):
         _failing() if "FAIL" in text else respond("=== FILE: x ===\ny\n=== END FILE ===")
     )(thread, turn, text)
     tool(d, "spawn", name="team", assignments=[dict(name="a", prompt="task"), dict(name="b", prompt="FAIL")])
-    wait_ready(d, ["team"], all=True)
+    finish_batch(d, "team")
+    batch = wait_ready(d, ["team"], all=True)[0]
+    assert batch["status"] == "partial_failure" and batch["failed_members"][0]["name"] == "b"
     for opts in [dict(save_to="out"), dict(extract_files=True)]:
         reply = tool(d, "result", name="team", allow_partial=True, **opts)
         assert not reply["isError"]
@@ -366,6 +368,7 @@ def test_cold_capabilities(dispatcher, monkeypatch):
     )
     page = tool(d, "capabilities")["structuredContent"]
     assert page["pending"] and "refresh=true" in page["suggested_action"]
+    page = tool(d, "capabilities", refresh=True)["structuredContent"]
     assert "base64" in page["return_formats"]["direct"] and "export_artifacts" in page["return_formats"]["managed"]
 
 

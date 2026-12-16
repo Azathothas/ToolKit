@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Session-local event sequencing, previews and delivery cursors."""
 
+import json
 import re
 import threading
 import time
@@ -13,6 +14,26 @@ def preview(value, limit=100):
     text = redact_text(" ".join(redact_text(value).split()))
     text = re.sub(r"[\w-]{24,}", "[redacted]", text)
     return "".join(c for c in text if c.isprintable())[:limit]
+
+
+def _checkpoint(text):
+    """Expose only typed checkpoint fields from a complete command result."""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    counts = {
+        k: data[k] for k in ("step", "count", "bytes", "total") if type(data.get(k)) is int and 0 <= data[k] < 2**63
+    }
+    if not counts:
+        return None
+    for key in ("sha256", "digest", "hash", "chain"):
+        value = data.get(key)
+        if isinstance(value, str) and re.fullmatch("[0-9a-fA-F]{64}", value):
+            counts[key] = value
+    return counts
 
 
 class Changes:
@@ -87,6 +108,14 @@ class LiveActivity:
             )
             if helper in self.tokens:
                 event["tokens"] = int(self.tokens[helper])
+            if kind == "result" and len(text) <= 512 and (checkpoint := _checkpoint(text)):
+                event["checkpoint"] = checkpoint
+            if kind in ("output", "summary", "result"):
+                event["chars"] = len(text) if text is not None else None
+                if text and 100 < len(text) <= 512:
+                    event["message"] = "\u2026" + preview(text, 512)[-99:]
+            if kind == "tool":
+                event["operation"] = preview(text.split()[0], 40) if text.strip() else "tool"
             if len(self.events) == self.events.maxlen:
                 old = self.events[0]
                 name = old["name"]
@@ -148,7 +177,7 @@ class LiveActivity:
             last = next(e for e in reversed(events) if e["name"] == name)
             detail = " | ".join(f"{k} {v}" for k, v in parts.items() if k != "usage")
             tokens = f", {last['tokens']} tok" if "tokens" in last else ""
-            messages.append(f"{name} {detail} ({last['elapsed_s']}s{tokens})")
+            messages.append(f"{name} {detail or 'usage'} ({last['elapsed_s']}s{tokens})")
         return events[-1]["cursor"] if events else cursor, messages
 
 
@@ -172,7 +201,9 @@ class Steering:
             if handle is None or handle.status in ("completed", "failed", "interrupted"):
                 return "ended"
             session = handle.session
+            fields = {}
             try:
+                fields = session._turn_fields()
                 reply = session.pool.asb.add_user_message(
                     session.thread_id,
                     text,
@@ -180,16 +211,19 @@ class Steering:
                     model=session.requested["model"],
                     effort=session.requested.get("effort"),
                     deadline=time.monotonic() + 10,
-                    **session._turn_fields(),
+                    **fields,
                 )
                 admission = ADMISSION_OUTCOMES.get(str(reply.get("admissionOutcome")))
                 if admission == "refused":
                     return "refused"
                 if admission == "steered" and _scope_id("turn", reply) in (None, handle.turn_id):
+                    if "developer_instructions" in fields:
+                        handle.note_instruction_steer(fields["developer_instructions"], accepted=True)
                     return "steered"
             except Exception as exc:
                 if getattr(exc, "code", None) in ("rpc_unavailable", "admission_refused", "admission_rejected"):
                     return "refused"
                 # A lost response may follow admission. Never replay on uncertainty.
-                pass
+            if "developer_instructions" in fields:
+                handle.note_instruction_steer(fields["developer_instructions"], accepted=False)
             return "unconfirmed"

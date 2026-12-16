@@ -43,7 +43,7 @@ from typing import Any
 
 from .catalog import local_catalog_path, read_local_catalog, resolve_alias, supported_efforts
 from .desktop_usage import blocked, rpc_blocked
-from .gateway import _reusable_token, managed_request, verified_gateway
+from .gateway import _reusable_token, gateway_refusal, managed_request, verified_gateway
 from .profiles import ProfileContext
 from .registry import process as bridge_env
 from .worker_plane import short_hash
@@ -78,6 +78,7 @@ class Report:
     mcp_effort: str | None = None
     mcp_effort_source: str | None = None
     credential: str | None = field(default=None, repr=False)
+    instruction_canaries: dict[str, str] = field(default_factory=lambda: {"mcp": "not run", "gateway": "not run"})
 
     def scrub(self, detail: str) -> str:
         return detail.replace(self.credential, "<redacted>") if self.credential else detail
@@ -277,7 +278,12 @@ class StdioRpc:
     """A newline-delimited JSON-RPC peer on a child process (codex app-server, an MCP server)."""
 
     def __init__(self, argv: list[str], *, env: dict[str, str], cwd: str, jsonrpc: bool = False) -> None:
+        from .catalog import read_home_config
+
         self.jsonrpc = jsonrpc
+        self.home = Path(env["CODEX_HOME"])
+        # Pin the provider the app-server loads. A later config change must not redirect verification.
+        self.provider_base = None if jsonrpc else gateway_base(read_home_config(self.home), None)
         self.proc = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,
@@ -317,6 +323,11 @@ class StdioRpc:
             payload = {"jsonrpc": "2.0", **payload}
         assert self.proc.stdin is not None
         with self._lock:
+            if payload.get("method") == "turn/start":
+                from .errors import ValidationError
+
+                if reason := _dot_refusal(self.home, self.provider_base):
+                    raise ValidationError(reason)
             self.proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
             self.proc.stdin.flush()
 
@@ -789,6 +800,8 @@ def _codex_cli(
 
         def exec_turn() -> tuple[bool, str]:
             nonlocal thread_id
+            if reason := _client_refusal(home):
+                return False, reason
             argv = [exe, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "-s", "danger-full-access"]
             argv += ["-C", str(work), "-m", model, "-c", 'model_provider="dot_bridge"']
             if effort:
@@ -928,7 +941,10 @@ def _mcp(
         def cycle() -> tuple[bool, str]:
             spawn_args: dict[str, Any] = {
                 "name": name,
-                "prompt": f"Reply with exactly this word and nothing else: {nonce}",
+                # Keep the delimiters out of the task. Only the worker instructions supply them.
+                "prompt": f"Return only the text file probe.txt containing the single line {nonce} "
+                "with a final newline. "
+                "Use the exact file format specified in your developer instructions.",
                 "backend": "dots",
                 "ephemeral": True,
                 "model": model,
@@ -986,13 +1002,15 @@ def _mcp(
             if evidence["verified"]:
                 report.mcp_effort = evidence["effort"]
                 report.mcp_effort_source = source
-            marker = nonce in first and structured.strip() == nonce
+            expected_file = f"=== FILE: probe.txt ===\n{nonce}\n=== END FILE ==="
+            marker = nonce in first and structured.strip() == expected_file
             ok = status == "completed" and evidence["verified"] and marker and not result.get("isError")
             return ok, f"wait_completed={status == 'completed'} marker={marker} " + " ".join(
                 f"{key}={value}" for key, value in evidence.items()
             )
 
-        report.run(client, "live_agent_cycle", cycle)
+        passed = report.run(client, "live_agent_cycle", cycle)
+        report.instruction_canaries["mcp"] = "pass" if passed else "fail"
 
         def close() -> tuple[bool, str]:
             res = call("agent_close", {"name": name})
@@ -1018,6 +1036,7 @@ def _openai(
     effort: str | None,
     timeout: float,
     managed: bool = False,
+    canary_only: bool = False,
 ) -> None:
     import httpx
 
@@ -1108,7 +1127,12 @@ def _openai(
             )
 
         def responses() -> tuple[bool, str]:
-            body: dict[str, Any] = {"model": model, "input": f"Reply with exactly: {nonce}", "stream": False}
+            body: dict[str, Any] = {
+                "model": model,
+                "input": "Return the requested test word.",
+                "instructions": f"Use no tools. Reply with exactly: {nonce}",
+                "stream": False,
+            }
             if effort:
                 body["reasoning"] = {"effort": effort}
             res = request("/responses", body)
@@ -1127,7 +1151,10 @@ def _openai(
             )
             return verdict(res, marker)
 
-        report.run(client, "live_responses", responses)
+        passed = report.run(client, "live_responses", responses)
+        report.instruction_canaries["gateway"] = "pass" if passed else "fail"
+        if canary_only:
+            return
 
         def chat() -> tuple[bool, str]:
             body: dict[str, Any] = {
@@ -1153,6 +1180,23 @@ def _openai(
 # --------------------------------------------------------------------------- entry point
 
 
+def _dot_refusal(home, base):
+    from . import gateway
+    from .errors import BridgeError
+
+    try:
+        gateway.require_dot_settings(gateway._saved_settings(home))
+    except BridgeError as exc:
+        return str(exc)
+    return gateway_refusal(home, base, dot_only=True)
+
+
+def _client_refusal(home):
+    from .catalog import read_home_config
+
+    return _dot_refusal(home, gateway_base(read_home_config(home), None))
+
+
 def run_acceptance(
     home: Path,
     *,
@@ -1164,6 +1208,7 @@ def run_acceptance(
     port: int | None = None,
     codex_bin: str | None = None,
     timeout: float = 240.0,
+    canary_only: bool = False,
 ) -> dict[str, Any]:
     from .catalog import read_home_config
     from .desktop import backend_state, describe
@@ -1190,13 +1235,17 @@ def run_acceptance(
             return False
         if not live:
             return True
-        if state["backend"] == "dots" and verified_gateway(home, base, dot_only=True):
-            return True
-        report.run(
-            client,
-            "dot_route",
-            lambda: (False, "Live provider checks require a verified managed Dot-only gateway for this profile."),
-        )
+        if state["backend"] != "dots":
+            provider = "openai" if state["backend"] == "codex" else "a custom provider"
+            reason = f"Codex uses {provider}. Run dot_bridge use dots for this profile before live checks."
+            if client == "openai":
+                report.skip(client, "dot_route", reason)
+                return False
+        else:
+            reason = _dot_refusal(home, base)
+            if not reason:
+                return True
+        report.run(client, "dot_route", lambda: (False, reason))
         return False
 
     if permitted("desktop"):
@@ -1247,12 +1296,15 @@ def run_acceptance(
             report.run("openai", "endpoint", lambda: (False, "Use a credential-free HTTPS or loopback gateway URL."))
         else:
             token, managed = _gateway_credentials(home, base)
+            if live and not managed:
+                token = None
             _openai(
                 report,
                 home,
                 base,
                 token,
                 managed=live or managed,
+                canary_only=canary_only,
                 live=live,
                 model=chosen_model,
                 effort=chosen_effort,
@@ -1261,11 +1313,12 @@ def run_acceptance(
     checks = [c.to_dict() for c in report.checks]
     failed = [c for c in report.checks if c.required and c.ok is False]
     return {
-        "ok": not failed,
+        "ok": not failed and not any(c.check == "dot_route" and c.ok is None for c in report.checks),
         "live": live,
         "backend": describe(state),
         "model": chosen_model,
         "effort": (report.mcp_effort or effort or server_effort) if wanted == ["mcp"] else chosen_effort,
+        "instruction_canaries": report.instruction_canaries,
         "mcp_effort": report.mcp_effort,
         "mcp_effort_source": report.mcp_effort_source,
         "clients": wanted,
@@ -1283,17 +1336,103 @@ def run_acceptance(
 # --------------------------------------------------------------------------- offline wire doctor
 
 
-def _wire_client(client: str, fixture: str, timeout: float) -> tuple[bool, str]:
-    """A separate private listener and disposable home per installed client."""
+def _wire_binary(client):
+    from .hosts import claude_candidate
+
+    if client == "claude-code":
+        return claude_candidate()
+    found = shutil.which("codex")
+    if found and (os.name != "nt" or Path(found).suffix.lower() == ".exe"):
+        return Path(found), "path"
+    binary = cli_codex()
+    return (Path(binary), "bundle") if binary else None
+
+
+def _replay(origin, credential, case, codex, timeout):
+    """Fixed requests for client features that cannot safely execute in a doctor."""
+    import httpx
+
+    from .echo import FIXTURE_PNG, FIXTURE_TOOL
+
+    headers = {"Authorization": "Bearer " + credential, "anthropic-version": "2023-06-01"}
+    with httpx.Client(base_url=origin, headers=headers, trust_env=False, timeout=timeout) as http:
+        if case == "usage":
+            reply = http.get("/v1/codex/usage")
+            return reply.status_code == 200 and reply.json()["usage_periods"][0]["period"] == "month"
+        path = "/v1/responses" if codex else "/v1/messages"
+        body = {"model": "echo", "max_tokens": 512, "messages": [{"role": "user", "content": "Offline fixture."}]}
+        if case == "count_tokens":
+            reply = http.post(path + "/count_tokens", json=body)
+            return reply.status_code == 200 and reply.json()["input_tokens"] > 0
+        if case == "image":
+            body["messages"][0]["content"] = [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": FIXTURE_PNG}}
+            ]
+            reply = http.post(path, json=body)
+            return reply.status_code == 200 and reply.json()["stop_reason"] == "end_turn"
+        if case == "thinking":
+            # Current Claude Code uses both headers with apiKeyHelper and
+            # includes text system reminders inside the message history.
+            http.headers["x-api-key"] = credential
+            body["messages"].append({"role": "system", "content": [{"type": "text", "text": "Fixture reminder."}]})
+            body["thinking"] = {"type": "adaptive", "display": "updates"}
+            body["stream"] = True
+            reply = http.post(path, json=body)
+            return reply.status_code == 200 and "event: message_stop" in reply.text
+        schema = {"type": "object", "properties": {}}
+        if codex:
+            body = {
+                "model": "echo",
+                "input": [{"role": "user", "content": "Offline fixture."}],
+                "tools": [{"type": "function", "name": FIXTURE_TOOL, "parameters": schema}],
+            }
+        else:
+            body["tools"] = [{"name": FIXTURE_TOOL, "input_schema": schema}]
+        reply = http.post(path, json=body)
+        if reply.status_code != 200:
+            return False
+        if codex:
+            call = reply.json()["output"][0]
+            body["input"].extend(
+                [call, {"type": "function_call_output", "call_id": call["call_id"], "output": "fixture"}]
+            )
+        else:
+            call = reply.json()["content"][0]
+            body["messages"].extend(
+                [
+                    {"role": "assistant", "content": [call]},
+                    {
+                        "role": "user",
+                        "content": [{"type": "tool_result", "tool_use_id": call["id"], "content": "fixture"}],
+                    },
+                ]
+            )
+        reply = http.post(path, json=body)
+        return reply.status_code == 200 and (
+            reply.json()["status"] == "completed" if codex else reply.json()["stop_reason"] == "end_turn"
+        )
+
+
+def _wire_client(client, case, timeout, binary, evidence):
+    """A separate private listener and disposable home per case."""
     import base64
 
     from .echo import FIXTURE_PNG, create_echo_server
     from .http_server import HttpGatewayConfig, parse_token_specs
 
     codex = client == "codex-cli"
-    binary = shutil.which("codex" if codex else "claude")
-    if not binary or (os.name == "nt" and Path(binary).suffix.lower() != ".exe"):
-        return False, "Client executable missing from PATH."
+    fixtures = {
+        "summary": "summary",
+        "stream-json": "summary",
+        "thinking": "summary",
+        "tool": "tool",
+        "media": "media",
+        "image": "media",
+    }
+    fixture = fixtures.get(case, "text")
+    replay = case in {"tool", "image", "thinking", "count_tokens", "usage"}
+    evidence["kind"] = "replay" if replay else "client"
+    binary = str(binary)
     credential = secrets.token_hex(32)
     config = HttpGatewayConfig(force_plane="echo", port=0, principals=parse_token_specs([credential]))
     with (
@@ -1380,37 +1519,125 @@ def _wire_client(client: str, fixture: str, timeout: float) -> tuple[bool, str]:
                 "1",
                 "Offline wire fixture.",
             ]
+        if case == "stream-json":
+            argv[-1:-1] = ["--output-format", "stream-json", "--verbose"]
+        if codex and case != "media":
+            del argv[argv.index("-i") : argv.index("--")]
+        if case == "resume":
+            argv.remove("--ephemeral")
+        server.long_output = case == "long"
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:
-            result = subprocess.run(
-                argv,
-                cwd=home,
-                env=child,
-                timeout=timeout,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
+
+            def run(command, *, probe=False):
+                # Keep only a bounded tail in memory, even if the client is noisy.
+                with tempfile.TemporaryFile(dir=home) as output:
+                    result = subprocess.run(
+                        command,
+                        cwd=home,
+                        env=child,
+                        timeout=min(timeout, 8) if probe else timeout,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE if probe else output if case == "long" else subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+                    if case == "long" and not probe:
+                        output.seek(max(0, output.tell() - 8192))
+                        result.stdout = output.read(8192)
+                    return result
+
+            if not evidence.get("version") and Path(binary).is_file():
+                version = run([binary, "--version"], probe=True)
+                match = re.search(rb"\b\d{1,4}\.\d{1,4}\.\d{1,6}\b", version.stdout or b"")
+                if version.returncode or not match:
+                    return False, "Version probe failed. Check the installed client's --version command."
+                evidence["version"] = match[0].decode()
+            if replay:
+                delivered = _replay(origin, credential, case, codex, timeout)
+                if case == "image":
+                    delivered = delivered and "media" in server.features
+                detail = f"offline replay delivered={delivered}"
+            else:
+                result = run(argv)
+                delivered = server.delivered.wait(min(0.5, timeout) if not result.returncode else 0)
+                if case == "resume" and delivered and not result.returncode and not server.first_refusal:
+                    server.delivered.clear()
+                    argv[2:2] = ["resume", "--last"]
+                    argv.remove("--sandbox")
+                    argv.remove("read-only")
+                    argv[4:4] = ["-c", 'sandbox_mode="read-only"']
+                    result = run(argv)
+                    delivered = server.delivered.wait(min(0.5, timeout) if not result.returncode else 0)
+                if case == "long":
+                    delivered = delivered and b"ECHO_LONG_END" in result.stdout
+                detail = f"exit={result.returncode} delivered={delivered}"
+                delivered = delivered and not result.returncode
+            if server.first_refusal:
+                return (
+                    False,
+                    f"First refusal: {server.first_refusal} Retry dot_bridge doctor --wire-test after updating.",
+                )
+            return (
+                delivered,
+                detail
+                if delivered
+                else detail + ". Check the client installation and retry dot_bridge doctor --wire-test.",
             )
-            # The client can consume the final byte before the handler has
-            # published its receipt. Still require positive delivery evidence.
-            delivered = server.delivered.wait(min(0.5, timeout) if result.returncode == 0 else 0)
-            return result.returncode == 0 and delivered, f"exit={result.returncode} delivered={delivered}"
         finally:
             server.shutdown()
             thread.join()
+            evidence["features"] = sorted(server.features)
 
 
 def run_wire_test(*, timeout: float = 60.0) -> dict[str, Any]:
     """Doctor's standalone offline path. Never run profile discovery or live acceptance."""
-    report = Report()
-    for client, fixture in (("codex-cli", "media"), ("claude-code", "summary")):
-        report.run(client, fixture, lambda c=client, f=fixture: _wire_client(c, f, timeout))
+    checks = []
+    suites = {
+        "codex-cli": ["media", "plain", "resume", "long", "tool", "usage"],
+        "claude-code": ["summary", "stream-json", "thinking", "tool", "image", "count_tokens"],
+    }
+    for client, cases in suites.items():
+        try:
+            candidate = _wire_binary(client)
+        except Exception as exc:
+            checks.append(Check(client, "discovery", False, detail=_safe(str(exc))).to_dict())
+            continue
+        if not candidate:
+            checks.append(
+                Check(client, "discovery", None, detail="Client not installed. Install it to test this wire.").to_dict()
+            )
+            continue
+        binary, source = candidate
+        info = {"source": source, "path": _safe(str(binary))}
+        if os.name == "nt" and binary.suffix.lower() != ".exe":
+            checks.append(
+                Check(
+                    client,
+                    "discovery",
+                    False,
+                    detail="Install the native executable and retry dot_bridge doctor --wire-test.",
+                ).to_dict()
+                | info
+            )
+            continue
+        for case in cases:
+            info = {k: v for k, v in info.items() if k in ("version", "source", "path")}
+            report = Report()
+            report.run(client, case, lambda c=client, f=case, b=binary, e=info: _wire_client(c, f, timeout, b, e))
+            checks.append(report.checks[-1].to_dict() | info)
+            if not info.get("version"):
+                break
+    failed = any(c["status"] == "fail" for c in checks)
+    tested = sum(c["status"] != "skip" for c in checks)
+    missing = tested != sum(map(len, suites.values())) or any(not c.get("version") for c in checks)
     return {
-        "ok": all(check.ok for check in report.checks),
+        "ok": not failed and not missing,
+        "status": "failed" if failed else "partial" if missing else "passed" if tested else "skipped",
+        "tested": tested,
         "route": "echo",
         "billing": "none",
         "live": False,
-        "checks": [check.to_dict() for check in report.checks],
+        "checks": checks,
     }

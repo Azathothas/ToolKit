@@ -2,7 +2,7 @@
 """Explicit ownership and offline argument fixtures. New surfaces require a recipe."""
 
 from .agent_spec import DOTS_CONTEXT_WINDOW_MIN
-from .reference import MUTATION_POLICY
+from .reference import CLAUDE_GUIDE, CLOUD_CLEANUP, GATEWAY_GUIDE, MANAGED_PACKAGES, MUTATION_POLICY, USAGE_GUIDE
 
 OWNERS = {
     "dot-bridge": {
@@ -71,6 +71,10 @@ OWNERS = {
         ],
         "examples": {
             "version": "version",
+            "status": "status --json",
+            "backups": "backups list",
+            "backups list": "backups list",
+            "backups prune": "backups prune --dry-run",
             "delegate": "delegate review",
             "profiles": "profiles",
             "watch-codex": "watch-codex events.jsonl --once",
@@ -191,6 +195,7 @@ OWNERS = {
             "setup-profile": "--codex-home HOME setup-profile --dry-run",
             "install-provider": "install-provider --port 18426 --dry-run",
             "use": "use status",
+            "claude": "claude --dry-run",
             "install-skill": "install-skill --target codex --dry-run",
             "install": "install --dry-run",
             "serve": "serve --token-file FILE",
@@ -283,11 +288,15 @@ Set `queue_timeout_s` for queueing. The default is {fact:agents.queue_default_s}
 
 {fact:agents.turn_clock} {fact:agents.startup_rule}
 
-Check `managed_slot` in `agent_capabilities`. Run `dot_bridge doctor` for a held reservation.
+Check `managed_slot` for forks in `agent_capabilities(refresh=true)`. Run `dot_bridge doctor` for a held reservation.
 Use `dot_bridge env gc` to check orphaned reservations. Keep the files if `blocked_check` reports missing evidence.
 
+For direct commands, try `dot_bridge env start --draft`. A draft slot may be free.
+Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
+
 A worker can keep its container for follow-ups.
-A completed batch assignment releases its container. An idle worker can yield to queued work.
+A batch assignment can release its container once the bridge verifies its outputs.
+Follow `next_call` for `outputs_incomplete`. An idle worker can yield to queued work.
 
 Keep-alive traffic cannot reserve a slot. Session expiry, stream heartbeats and container cleanup are separate.
 Poll status without spending a model turn. After close, verify both the archive and the stopped container.
@@ -311,7 +320,9 @@ A managed gateway removes this variable. Start the MCP server directly for autom
 
 The bridge uses the credential locally. Only a single-use, ephemeral, preauthorized key reaches the worker.
 
-Reserve the worker tag for this bridge. Reap can delete offline devices with that tag.
+Reserve the worker tag for this bridge.
+Reap checks the recorded node and hostname, closed worker, shared reservation and offline age.
+Review unknown devices in the Tailscale console.
 Bad credentials can block spawn. A later join error can leave the turn intact.
 
 Preview the tagOwners change with `dot_bridge tailnet setup --tailscale-credential-file FILE --dry-run --json`.
@@ -324,6 +335,8 @@ An auth key alone cannot list or delete devices for verified teardown.
 
 Only the operator manages membership. Verify the joined peer before SSH or SCP.
 
+Tailnet setup only checks tag policy. If registration repeatedly returns 403, ask for a trusted HTTPS control relay.
+Set `DOT_BRIDGE_TS_CONTROL_RELAY` or save its URL in `~/.config/dot_bridge/control-relay`. Retry the join below.
 The leading colon selects the worker side. Compare the file digest after each transfer.
 
 ```sh
@@ -393,10 +406,18 @@ Use `dot_bridge fleet watch docs` for progress. Read the checkpoint before resum
 Send a file with `dot_bridge fleet send docs --message next.md`.
 Fleet passes the contents on stdin. Use `dot_bridge fleet stop docs` for cleanup.
 
+Fleet defaults to `xhigh`. Choose a supported effort. A follow-up inherits settings unless overridden.
+Fleet inherits the profile sandbox. Use `--sandbox workspace-write` for working directory writes.
+
+`--out` selects report paths. Check `dot_bridge replay status` before resending an uncertain submission.
+If the CLI rejects the directory, try a trusted repository. Use `--skip-git-repo-check` only in trusted folders.
+
 ## Gateway clients and routing
 
-Set ANTHROPIC_BASE_URL to the origin and supply ANTHROPIC_API_KEY privately.
+For Claude Code on Dot credits, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
+For a manual SDK client, set ANTHROPIC_BASE_URL to the origin. Supply ANTHROPIC_API_KEY privately.
 Use POST /v1/messages with an offered model or explicit alias. Count with /v1/messages/count_tokens.
+
 Upload a vision image at /v1/files. Pass its file_id to Responses input_image.
 Request Chat references with x-dot-bridge-artifacts set to references. Delete files after use.
 
@@ -425,6 +446,16 @@ Use `dot_bridge env preflight --target pc` to check readiness without executing 
 Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket from Dot models.
 
 Substitute the returned worker for HANDLE. Verify running state before exec.
+For transfer to local full stdio, start with `dot_bridge env start --allow-adoption`.
+Call `env_start(adopt_worker="HANDLE")` in that session. HTTP clients cannot adopt a handle.
+
+Prefer the originating session. Normal shutdown tries to stop the lease. A crash can leave compute running.
+
+Local stdio can adopt a supported lease after its previous stdio process exits.
+CLI stop cannot stop a running MCP lease. Use a new managed worker after release.
+Attachment and inventory times overlap. For writes, `rpc_ms` measures transfer.
+`staging_ms` covers preparation, verification, rename and cleanup.
+
 For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
 Finish with `dot_bridge env stop --worker HANDLE`. Check for deletion.
 
@@ -437,8 +468,12 @@ Export named outputs before release. Check the SHA-256 digest. Restore via files
 """
 )
 
+GUIDES["dot-bridge-cloud"] += "\n\n" + CLOUD_CLEANUP + "\n\n" + MANAGED_PACKAGES + "\n"
+
+GUIDES["dot-bridge-operator"] += "\n\n" + GATEWAY_GUIDE + "\n\n" + USAGE_GUIDE + "\n"
+GUIDES["dot-bridge-remote"] += "\n\n" + CLAUDE_GUIDE + "\n"
 GUIDES["dot-bridge-remote"] += """
-## Claude Code as a Messages client
+## Manual Messages clients
 
 Give a clean child ANTHROPIC_BASE_URL without /v1 and ANTHROPIC_API_KEY from private storage.
 Pin ANTHROPIC_MODEL to a gateway model or configured alias. Keep credentials out of MCP settings.

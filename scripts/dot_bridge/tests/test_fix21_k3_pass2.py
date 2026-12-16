@@ -171,6 +171,8 @@ def test_snapshot_setup_only_original_session(leases, monkeypatch):
             d.enable_destructive_tools = True
         message = {"id": 1, "method": "tools/call", "params": {"name": "env_stop", "arguments": {"worker": worker}}}
         assert b.handle_message(message)["result"]["isError"] and slot.holder()
+        # The server withdrew the draft. A lost create never proved thread ownership.
+        requested = False
         result = a.handle_message(message)["result"]["structuredContent"]
         assert result["setup_error"] == "asb_rpc_error" and not slot.holder()
     finally:

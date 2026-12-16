@@ -57,6 +57,16 @@ TRUSTED_HOST_SUFFIXES = (".chatgpt.com", ".openai.com")
 TRUSTED_HOSTS = frozenset({"chatgpt.com", "openai.com"})
 
 
+CONFIG_ID = re.compile(
+    r"(?:asenvcfg_[A-Za-z0-9_-]{1,120}|"
+    r"[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}~asenvcfg_[a-fA-F0-9]{32})"
+)
+
+
+def _check_config_id(value: Any) -> str | None:
+    return None if isinstance(value, str) and CONFIG_ID.fullmatch(value) else "a cloud configuration ID"
+
+
 def _check_name(value: Any) -> str | None:
     return None if isinstance(value, str) and _NAME_RE.match(value) else "a wire name ([A-Za-z][A-Za-z0-9_./:-]*)"
 
@@ -347,6 +357,8 @@ _SPECS: dict[str, _Spec] = {
             "FAILED": "failed",
             "TURN_STATUS_IN_PROGRESS": "in_progress",
             "IN_PROGRESS": "in_progress",
+            "TURN_STATUS_RUNNING": "in_progress",
+            "RUNNING": "in_progress",
         },
         choices=TURN_STATUS_CLASSES,
     ),
@@ -480,7 +492,7 @@ _SPECS: dict[str, _Spec] = {
     # Dot worker originators accepted as fork sources; empty keeps the built-in list.
     "worker.source_originators": _Spec("replace_list", (), _check_name),
     # Managed container environment config and its working directory (measured 2026-12-14).
-    "cloud.managed_environment_config_id": _Spec("scalar", "asenvcfg_base", _check_name),
+    "cloud.managed_environment_config_id": _Spec("scalar", "asenvcfg_base", _check_config_id),
     "cloud.managed_cwd": _Spec("scalar", "/workspace", _check_posix_dir),
 }
 for _key, _spec in list(_SPECS.items()):

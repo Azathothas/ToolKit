@@ -76,7 +76,10 @@ def test_guidance_terminates(dispatcher, code, submission):
             assert "Retry once" not in page["error"]
             if submission != "rejected":
                 assert not page["retry_safe"]
-                assert page["next_call"]["tool"] == ("agent_list" if submission == "unknown" else "agent_wait")
+                if submission == "unknown":
+                    assert page["next_call"]["tool"] == "agent_list"
+                else:
+                    assert page["next_call"] is None
         call = page.get("next_call")
         if not call:
             return
@@ -159,7 +162,9 @@ def test_member_close_and_retired_key(dispatcher):
     assert "agent_send" in refusal["error"] and "left" in refusal["error"]
     assert tool(d, "result", name="right")["structuredContent"]["text"] == "done"
     tool(d, "close", name="team")
-    closed = tool(d, "send", name="left", message="hello")["structuredContent"]
+    member = tool(d, "send", name="left", message="hello")["structuredContent"]
+    assert member["code"] == "closed_generation" and "request_key" not in member["error"]
+    closed = tool(d, "send", name="team", message="hello", request_key="one")["structuredContent"]
     assert closed["code"] == "closed_generation"
     retired = tool(d, "spawn", name="team", prompt="work", request_key="one")["structuredContent"]
     assert retired["key_expires_at"] == closed["key_expires_at"]
@@ -282,7 +287,7 @@ def test_rejected_broadcast(dispatcher):
     wait_ready(d, ["team"], all=True)
     old = tool(d, "result", name="team", turn=2, all=True)["structuredContent"]
     assert old["later_turns"] == [3] and not old.get("request_key_reusable")
-    assert old["next_call"]["arguments"]["turn"] == 2
+    assert old["next_call"]["arguments"]["turn"] == 3
 
 
 def test_codex_bad_assignment(tmp_path):

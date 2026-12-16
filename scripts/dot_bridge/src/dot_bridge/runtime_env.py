@@ -25,8 +25,8 @@ import httpx
 
 from .registry import process as bridge_env
 
-DEFAULT_CODEX_CLI_VERSION = "0.177.3"
 MIN_CODEX_CLI_VERSION = "0.177.4"
+DEFAULT_CODEX_CLI_VERSION = MIN_CODEX_CLI_VERSION
 DEFAULT_CODEX_DESKTOP_VERSION = "26.1209.2770.0"
 
 # Built-in guesses, used only when nothing answers; doctor and gateway status say so loudly.
@@ -333,7 +333,7 @@ def _detect_desktop_version_info(windows_apps_dir: Path | None) -> dict[str, Any
 
 
 def version_advisories(cli: dict[str, Any] | None = None, desktop: dict[str, Any] | None = None) -> list[str]:
-    """Doctor/status lines for every version the bridge could not detect and is guessing."""
+    """Report actionable CLI warnings. Doctor reports the built-in Desktop value separately."""
     out: list[str] = []
     if cli is None:
         cli = codex_cli_version_info()
@@ -343,13 +343,6 @@ def version_advisories(cli: dict[str, Any] | None = None, desktop: dict[str, Any
             "Check codex --version before running dot_bridge post-install."
         )
     out.extend(cli.get("notes") or ())
-    if desktop is None:
-        desktop = codex_desktop_version_info()
-    if desktop["source"] == "default":
-        out.append(
-            f"No Codex Desktop package found; claiming the built-in Desktop version {desktop['version']}. "
-            "Set DOT_BRIDGE_CODEX_DESKTOP_VERSION if the ASB plane refuses it."
-        )
     return out
 
 

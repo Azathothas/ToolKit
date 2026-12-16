@@ -576,13 +576,11 @@ def test_recovery_separates_remote_completion_from_text(lookup):
     driver.start("go", model="m", effort=None)
     driver.wait(5)
     assert driver.text == ""
-    if lookup == "empty":
-        assert driver.status == "completed" and driver.text_complete
-    else:
-        assert driver.error_code == "stream_lost" and driver.partial_text == "prefix"
-        assert not driver.text_complete and driver.signals["remote_status"] == "completed"
-        if lookup == "unavailable":
-            assert driver.upstream_error is error
+    # Even verified empty history contradicts the prefix already delivered to the reader.
+    assert driver.error_code == "stream_lost" and driver.partial_text == "prefix"
+    assert not driver.text_complete and driver.signals["remote_status"] == "completed"
+    if lookup == "unavailable":
+        assert driver.upstream_error is error
 
 
 def test_managed_retry_keeps_server_minimum(client, managed, monkeypatch):

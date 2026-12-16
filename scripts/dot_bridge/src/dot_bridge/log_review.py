@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .acceptance import _COMPOSER
-from .analytics import AnalyticsLedger, _parse_since_ts, failure_summary
+from .analytics import ACQUISITION_TIMINGS, AnalyticsLedger, _parse_since_ts, _percentile, failure_summary
 from .errors import redact_text
 from .registry import process as bridge_env
 
@@ -34,6 +34,7 @@ def _recent(stamp: object, since: float | None) -> bool:
 def gateway_summary(path: Path, since: float | None) -> dict:
     status, routes, billing, errors = Counter(), Counter(), Counter(), Counter()
     unconfirmed = invalid = undated = 0
+    timings = {key: [] for key in (*ACQUISITION_TIMINGS, "first_event_ms", "first_output_ms")}
     try:
         with path.open("rb") as stream:
             for line in stream:
@@ -64,6 +65,9 @@ def gateway_summary(path: Path, since: float | None) -> dict:
                 elif code.startswith(("4", "5")) or entry.get("error"):
                     errors[code] += 1
                 unconfirmed += entry.get("confirmed_effort") == "unconfirmed"
+                for key, samples in timings.items():
+                    if type(value := entry.get(key)) is int and value >= 0:
+                        samples.append(value)
     except FileNotFoundError:
         return {"unavailable": "missing"}
     except OSError:
@@ -75,6 +79,15 @@ def gateway_summary(path: Path, since: float | None) -> dict:
         "billing": billing,
         "errors": errors,
         "unconfirmed": unconfirmed,
+        "latency": {
+            key.removesuffix("_ms"): {
+                "samples": len(values),
+                "p50_ms": _percentile(values, 50),
+                "p95_ms": _percentile(values, 95),
+            }
+            for key, values in timings.items()
+            if values
+        },
         "malformed_lines": invalid,
         "undated_excluded": undated,
     }

@@ -2,18 +2,16 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=196b8122531aa470361782ce35673c9e5cbd5a0c2ae7985ad60e732da8f9a8c1 -->
+<!-- bridge-sha256: PinnedSha256=b0f1b6d37e55618fa5c51ee273daae7a025b8cb5c1ccfae273dcddd2a58246b7 -->
 
 # dot-bridge-remote
 
-Read this index before choosing a tool. Check tools/list and agent_capabilities when offered. Verify profile, route, fallback, credits, model, effort and file roots. Run operator commands on the gateway host. Workers use their own shell.
-- dot-bridge: Delegation, agent_spawn and media. Check progress, needs_input, steering, recovery and close.
-- dot-bridge-operator: Gateway, Messages, pools, hedging and echo. Fleet, rooms, logs, doctor and usage.
-- dot-bridge-cloud: Managed slots, env start, transfers, cloudenv. Use tailnet status, join, ssh, scp, leave and reap.
-- dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
-- cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
+Skip these skills for ordinary local work.
+Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for containers. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.5#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
+
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.6#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -57,7 +55,53 @@ The server stamp covers the protocol. Repeat the transfer to check current remot
 
 Keep credentials out of chat. Stop on a digest mismatch.
 
-## Claude Code as a Messages client
+
+### Claude Code on Dot credits
+
+Install the native Claude Code CLI. Select the same profile for each step.
+Run `dot_bridge use dots` to configure the local provider.
+Gateway starts never inherit Codex credit consent. Check saved and active credit policies with `dot_bridge doctor`.
+
+On-demand clients require a Dot-only gateway. Stop a paid gateway before configuring worker mode.
+For a single session, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
+Pass client arguments after `--`. The launcher starts the managed gateway and supplies a key helper.
+
+Keep credentials out of command arguments and settings. Keep the Dot provider selected while using the helper.
+Neither Claude command switches the Codex provider. The helper verifies the loopback origin and Dot-only ownership.
+Run `dot_bridge use --help` for common Claude credential and provider conflicts.
+
+Clear shell and Claude overrides before persistent setup.
+
+For persistent settings, preview `dot_bridge use claude --dry-run`. Apply with `dot_bridge use claude`.
+Check `dot_bridge use claude --status`. Restore with `dot_bridge use claude --rollback`.
+User scope is the default.
+
+Project scope writes `.claude/settings.json`. Local scope writes `.claude/settings.local.json`.
+
+Repeat the same `--scope` or user-level `--isolated-config DIR` selection for checks and rollback.
+Rollback preserves unrelated edits. Restore modified managed fields before retrying a blocked rollback.
+Check user, project and local overrides together. After an interrupted write, repeat the same setup or rollback command.
+
+
+Use `--model` for a visible Dot model or configured alias.
+Use `--haiku-model` for a separate model that supports low effort. Omit the effort suffix.
+Claude shows its list prices. Bridge estimates use API prices. Dot publishes no balance.
+
+Run `dot_bridge usage --source bridge --wire messages --by session --offline` for local estimates.
+Use `--claude-dir DIR` for custom transcripts. Use `--include-claude` for combined reporting.
+Unverified overlaps remain separate and can inflate partial totals.
+
+Conflicting session claims leave the Messages session unknown. The report counts the gateway winner once.
+
+Run `dot_bridge doctor --wire-test --json` for offline loopback checks in disposable homes.
+Missing clients make the wire report partial. Replays use inert functions.
+Check each case's kind, features, version and first refusal.
+
+Select the Dot provider for Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
+Live MCP acceptance runs independently. Mixed checks can spend a Dot turn despite provider failures.
+To restore native Codex after finishing Dot work, run `dot_bridge use codex`.
+
+## Manual Messages clients
 
 Give a clean child ANTHROPIC_BASE_URL without /v1 and ANTHROPIC_API_KEY from private storage.
 Pin ANTHROPIC_MODEL to a gateway model or configured alias. Keep credentials out of MCP settings.
@@ -71,11 +115,9 @@ Replace sample IDs, folders and filenames before use. Read the selected profile 
 
 Each example shows a separate task. Check the returned status before continuing. Review writes and credit use before dispatch.
 
-The tables give parser defaults. Runtime policy can override them.
+Shared options apply to each command. Brackets mark optional input. An ellipsis allows more values.
 
-Shared options apply to each command. An inherited option keeps an earlier value when omitted. A question mark means optional input.
-
-The plus sign requires one or more values. An ellipsis takes the remaining arguments. Each group permits one member.
+Explicit flags override saved settings. The tables name environment and profile defaults where applicable.
 
 ### Shared controls
 
@@ -85,17 +127,18 @@ The plus sign requires one or more values. An ellipsis takes the remaining argum
 dot_bridge --help
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `-h --help` | `help Help arity 0, default 'inherited or absent'` | `show this help message and exit` |
-| `--json` | `as_json StoreTrue arity 0, default False` | `Emit JSON output.` |
-| `--profile` | `profile Store arity 1, default None` | `Target cg_profile name or alias.` |
-| `--codex-home` | `codex_home Store arity 1, default None, local path` | `Explicit CODEX_HOME directory (never falls back if missing).` |
-| `--config` | `cg_config Store arity 1, default None, local path` | `Override ~/.cg_profiles.json path.` |
-| `--allow-cross-profile` | `allow_cross_profile StoreTrue arity 0, default False` | `Permit per-call cross-profile access.` |
-| `--allow-direct-refresh` | `allow_direct_refresh StoreTrue arity 0, default False` | `Allow auth.lock direct OAuth refresh.` |
-| `--base-url` | `base_url Store arity 1, default None` | `Override Plane 1 ChatGPT backend-api URL.` |
-| `--asb-url` | `asb_url Store arity 1, default None` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+| `-h, --help` | `optional` | `show this help message and exit` |
+| `--json` | `optional` | `Emit JSON output.` |
+| `--profile PROFILE` | `optional` | `Target cg_profile name or alias.` |
+| `--codex-home CODEX_HOME` | `optional, profile, then CODEX_HOME, then ~/.codex` | `Explicit CODEX_HOME directory (never falls back if missing).` |
+| `--config CG_CONFIG` | `optional` | `Override ~/.cg_profiles.json path.` |
+| `--allow-cross-profile` | `optional` | `Permit per-call cross-profile access.` |
+| `--allow-direct-refresh` | `optional` | `Allow auth.lock direct OAuth refresh.` |
+| `--base-url BASE_URL` | `optional` | `Override Plane 1 ChatGPT backend-api URL.` |
+| `--asb-url ASB_URL` | `optional` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+| `-V, --version` | `optional` | `Print dot_bridge version and exit.` |
 
 ### post-install
 
@@ -105,11 +148,12 @@ dot_bridge --help
 dot_bridge post-install --dry-run
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--yes` | `yes StoreTrue arity 0, default False` | `Accept a private Codex CLI download, or remove an older private copy.` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `Print the plan the real run applies. Exit 11: the real run will ask.` |
-| `--uninstall` | `uninstall StoreTrue arity 0, default False` | `Detach this command from the selected home.` |
+| `--yes` | `optional` | `Accept a private Codex CLI download, or remove an older private copy.` |
+| `--dry-run` | `optional` | `Print the plan the real run applies. Exit 11: the real run will ask.` |
+| `--uninstall` | `optional` | `Detach this command from the selected home.` |
+| `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
 ### mcp-probe
 
@@ -119,11 +163,11 @@ dot_bridge post-install --dry-run
 dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--url` | `url Store arity 1, default None, required` | `url` |
-| `--token-file` | `token_file Store/Path arity 1, default None, local path, required` | `token file` |
-| `--spawn` | `spawn StoreTrue arity 0, default False` | `Run and close one real worker (spends credits).` |
+| `--url URL` | `required` | `url` |
+| `--token-file TOKEN_FILE` | `required` | `token file` |
+| `--spawn` | `optional` | `Run and close one real worker (spends credits).` |
 
 ### remote-mcp
 
@@ -133,11 +177,11 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE
 dot_bridge remote-mcp operator@host
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `target` | `target Store arity ?, default 'tailnet-host'` | `SSH destination [user@]host.` |
-| `--port` | `port Store/int arity 1, default None` | `Free loopback port (default: first available from 18441).` |
-| `--prepare` | `prepare StoreTrue arity 0, default False` | `Create or reuse the dedicated local token.` |
+| `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host.` |
+| `--port N` | `optional` | `Free loopback port (default: first available from 18441).` |
+| `--prepare` | `optional` | `Create or reuse the dedicated local token.` |
 
 ### install-mcp
 
@@ -147,19 +191,20 @@ dot_bridge remote-mcp operator@host
 dot_bridge install-mcp --dry-run
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--target` | `target Store arity 1, default 'codex', choices codex, claude-code, claude-desktop` | `target` |
-| `--claude-config-dir` | `claude_config_dir Store/Path arity 1, default None, local path` | `Claude Code folder (CLAUDE_CONFIG_DIR).` |
-| `--claude-desktop-dir` | `claude_desktop_dir Store/Path arity 1, default None, local path` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
-| `--scope` | `scope Store arity 1, default 'user', choices user, project, local` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
-| `--claude-cli` | `claude_cli Store/Path arity 1, default None, local path` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
-| `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `tool set` |
-| `--default-effort` | `default_effort Store arity 1, default None` | `Default reasoning effort for delegated workers.` |
-| `--required --no-required` | `required BooleanOptional arity 0, default None` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
-| `--all-profiles` | `all_profiles StoreTrue arity 0, default False` | `all profiles` |
-| `--uninstall` | `uninstall StoreTrue arity 0, default False` | `uninstall` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+| `--target {codex,claude-code,claude-desktop}` | `optional, default codex` | `target` |
+| `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional` | `Claude Code folder (CLAUDE_CONFIG_DIR).` |
+| `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
+| `--scope {user,project,local}` | `optional, default user` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
+| `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
+| `--tool-set {agents,full}` | `optional, default agents` | `tool set` |
+| `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for delegated workers.` |
+| `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
+| `--all-profiles` | `optional` | `all profiles` |
+| `--uninstall` | `optional` | `uninstall` |
+| `--dry-run` | `optional` | `dry run` |
+| `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
 Even a dry run checks the selected Claude CLI. Its `--version` command must exit successfully within five seconds. If the check fails, retry with `--claude-cli PATH`.
 
@@ -171,14 +216,15 @@ Even a dry run checks the selected Claude CLI. Its `--version` command must exit
 dot_bridge --codex-home HOME setup-profile --dry-run
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `Default for profiles without a tool-set pin.` |
-| `--port` | `port Store/int arity 1, default None` | `Managed gateway port for a dots profile.` |
-| `--default-effort` | `default_effort Store arity 1, default 'xhigh'` | `default effort` |
-| `--no-max-models` | `no_max_models StoreTrue arity 0, default False` | `no max models` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
-| `--background` | `background StoreTrue arity 0, default False` | `Internal profile setup in the background.` |
+| `--tool-set {agents,full}` | `optional, default agents` | `Default for profiles without a tool-set pin.` |
+| `--port N` | `optional` | `Managed gateway port for a dots profile.` |
+| `--default-effort DEFAULT_EFFORT` | `optional, default xhigh` | `default effort` |
+| `--no-max-models` | `optional` | `no max models` |
+| `--dry-run` | `optional` | `dry run` |
+| `--background` | `optional` | `Internal profile setup in the background.` |
+| `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
 ### install-provider
 
@@ -188,41 +234,66 @@ dot_bridge --codex-home HOME setup-profile --dry-run
 dot_bridge install-provider --port 18426 --dry-run
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--provider-id` | `provider_id Store arity 1, default 'dot_bridge'` | `Custom model_providers table id.` |
-| `--provider-name` | `provider_name Store arity 1, default None` | `Display name in Codex. New providers default to Dot Bridge.` |
-| `--port` | `port Store/int arity 1, default 18426` | `Local gateway port (default 18426).` |
-| `--provider-base-url` | `provider_base_url Store arity 1, default None` | `Override provider base_url (default http://127.0.0.1:PORT/v1).` |
-| `--local-catalog` | `local_catalog StoreTrue arity 0, default None` | `Insist on the managed model_catalog_json (the default whenever the provider is the default).` |
-| `--no-local-catalog` | `local_catalog StoreFalse arity 0, default True` | `Do not write model_catalog_json (the Desktop picker then stays empty for this provider).` |
-| `--usage-url` | `usage_url Store arity 1, default None` | `Override usage_url (own-token mode adds BASE_URL/codex/usage automatically).` |
-| `--no-usage-url` | `no_usage_url StoreTrue arity 0, default False` | `Do not add usage_url in own-token mode.` |
-| `--catalog-url` | `catalog_url Store arity 1, default None` | `Override model_catalog_url (default BASE_URL/codex/models).` |
-| `--env-key` | `env_key Store arity 1, default 'DOT_BRIDGE_HTTP_TOKEN'` | `Environment variable name holding the gateway bearer token.` |
-| `--bearer-token` | `bearer_token Store arity 1, default None` | `Write experimental_bearer_token directly to config.toml instead of env_key (local testing only).` |
-| `--requires-openai-auth` | `requires_openai_auth StoreTrue arity 0, default False` | `Set requires_openai_auth = true on the custom provider.` |
-| `--expose-hidden-models` | `expose_hidden_models StoreTrue arity 0, default False` | `Use the query-free /codex/models/all catalog path.` |
-| `--set-default` | `set_default StoreTrue arity 0, default False` | `Also set top-level model_provider to this provider id.` |
-| `--all-profiles` | `all_profiles StoreTrue arity 0, default False` | `all profiles` |
-| `--uninstall` | `uninstall StoreTrue arity 0, default False` | `uninstall` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+| `--provider-id PROVIDER_ID` | `optional, default dot_bridge` | `Custom model_providers table id.` |
+| `--provider-name PROVIDER_NAME` | `optional` | `Display name in Codex. New providers default to Dot Bridge.` |
+| `--port N` | `optional, default 18426` | `Local gateway port (default 18426).` |
+| `--provider-base-url PROVIDER_BASE_URL` | `optional` | `Override provider base_url (default http://127.0.0.1:PORT/v1).` |
+| `--local-catalog` | `optional` | `Insist on the managed model_catalog_json (the default whenever the provider is the default).` |
+| `--no-local-catalog` | `optional` | `Do not write model_catalog_json (the Desktop picker then stays empty for this provider).` |
+| `--usage-url USAGE_URL` | `optional` | `Override usage_url (own-token mode adds BASE_URL/codex/usage automatically).` |
+| `--no-usage-url` | `optional` | `Do not add usage_url in own-token mode.` |
+| `--catalog-url CATALOG_URL` | `optional` | `Override model_catalog_url (default BASE_URL/codex/models).` |
+| `--env-key ENV_KEY` | `optional, default DOT_BRIDGE_HTTP_TOKEN` | `Environment variable name holding the gateway bearer token.` |
+| `--bearer-token BEARER_TOKEN` | `optional` | `Write experimental_bearer_token directly to config.toml instead of env_key (local testing only).` |
+| `--requires-openai-auth` | `optional` | `Set requires_openai_auth = true on the custom provider.` |
+| `--expose-hidden-models` | `optional` | `Use the query-free /codex/models/all catalog path.` |
+| `--set-default` | `optional` | `Also set top-level model_provider to this provider id.` |
+| `--all-profiles` | `optional` | `all profiles` |
+| `--uninstall` | `optional` | `uninstall` |
+| `--dry-run` | `optional` | `dry run` |
+| `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
 ### use
 
-`Switch a profile's backend: dots (the bridge, Dot credits: own token, usage_url, local catalog) or codex (the built-in provider, Codex credits). status shows the current one. Restart the app to apply.`
+`Choose dots or codex for Codex. Restart the app to apply. Use status to check the provider. Use claude for Claude Code on Dot credits. Claude displays Claude list prices. Run dot_bridge usage --source bridge --wire messages --by session for bridge estimates.`
 
 ```sh
 dot_bridge use status
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `backend` | `backend Store arity 1, default None, required, choices dots, codex, status` | `backend` |
-| `--signed-in` | `signed_in StoreTrue arity 0, default False` | `dots: keep Desktop signed in. Desktop usage passthrough is experimental and off by default.` |
-| `--port` | `port Store/int arity 1, default None` | `dots: gateway port (default: the provider's port, else 18426).` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
-| `--no-max-models` | `no_max_models StoreTrue arity 0, default None` | `no max models` |
+| `--model MODEL` | `optional` | `Dot model or configured alias. Defaults to the profile model.` |
+| `--haiku-model HAIKU_MODEL` | `optional` | `Opt in to a separate Haiku target at low effort.` |
+| `--isolated-config CLAUDE_CONFIG_DIR` | `optional` | `Claude Code configuration directory.` |
+| `--status` | `at most one in group 1` | `Check managed Claude settings.` |
+| `--rollback` | `at most one in group 1` | `Restore the previous Claude settings.` |
+| `--scope {user,project,local}` | `optional, default user` | `Claude settings scope.` |
+| `{dots,codex,status,claude}` | `required` | `backend` |
+| `--signed-in` | `optional` | `dots: keep Desktop signed in. Desktop usage passthrough is experimental and off by default.` |
+| `--port N` | `optional` | `dots: gateway port (default: the provider's port, else 18426).` |
+| `--dry-run` | `optional` | `dry run` |
+| `--no-max-models` | `optional` | `no max models` |
+| `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
+
+### claude
+
+`Run Claude Code on Dot credits. Pass client arguments after --.`
+
+```sh
+dot_bridge claude --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--model MODEL` | `optional` | `Dot model or configured alias. Defaults to the profile model.` |
+| `--haiku-model HAIKU_MODEL` | `optional` | `Opt in to a separate Haiku target at low effort.` |
+| `--isolated-config CLAUDE_CONFIG_DIR` | `optional` | `Claude Code configuration directory.` |
+| `--dry-run` | `optional` | `Preview the gateway and model settings.` |
+| `--key-helper ORIGIN` | `optional` | `Internal Claude Code key helper for the managed gateway origin.` |
+| `-- CLAUDE_ARGS ...` | `optional` | `Pass Claude Code arguments after --.` |
 
 ### install-skill
 
@@ -232,14 +303,14 @@ dot_bridge use status
 dot_bridge install-skill --target codex --dry-run
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--target` | `target Store arity 1, default None, required, choices codex, claude-code, agents` | `target` |
-| `--claude-config-dir` | `claude_config_dir Store/Path arity 1, default None, local path` | `claude config dir` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
-| `--detach-link` | `detach_link StoreTrue arity 0, default False` | `Back up a shared skill link and install a local copy.` |
-| `--uninstall` | `uninstall StoreTrue arity 0, default False` | `uninstall` |
-| `--force` | `force StoreTrue arity 0, default False` | `Back up and replace (or with --uninstall remove) a differing copy; refresh a shared link target.` |
+| `--target {codex,claude-code,agents}` | `required` | `target` |
+| `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional` | `claude config dir` |
+| `--dry-run` | `optional` | `dry run` |
+| `--detach-link` | `optional` | `Back up a shared skill link and install a local copy.` |
+| `--uninstall` | `optional` | `uninstall` |
+| `--force` | `optional` | `Back up and replace (or with --uninstall remove) a differing copy; refresh a shared link target.` |
 
 ### install
 
@@ -249,11 +320,11 @@ dot_bridge install-skill --target codex --dry-run
 dot_bridge install --dry-run
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--dest` | `dest Store arity 1, default None, local path` | `Destination directory (default: ~/bin).` |
-| `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
-| `--setup-plan` | `setup_plan Store/loads arity 1, default None` | `Internal profile migration plan in JSON.` |
+| `--dest DEST` | `optional` | `Destination directory (default: ~/bin).` |
+| `--dry-run` | `optional` | `dry run` |
+| `--setup-plan SETUP_PLAN` | `optional` | `Internal profile migration plan in JSON.` |
 
 ### serve
 
@@ -263,51 +334,52 @@ dot_bridge install --dry-run
 dot_bridge serve --token-file FILE
 ```
 
-| Spelling | Binding and arity | Purpose |
+| Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--idle-refresh-days` | `idle_refresh_days Store/_positive_days arity 1, default None, group 1 optional` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `idle_refresh_days StoreConst arity 0, default None, group 1 optional` | `Disable idle refresh.` |
-| `--dot-pool` | `dot_pool Store arity 1, default None` | `Use this consented Dot account pool for worker generation.` |
-| `--hedge-first-output` | `hedge_first_output Store/float arity 1, default None` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
-| `--echo-fixture` | `echo_fixture Store arity 1, default None, choices text, tool, media, summary, error, rate-limit, unavailable` | `Fixed offline response for --force-plane echo.` |
-| `--host` | `host Store arity 1, default '127.0.0.1'` | `host` |
-| `--port` | `port Store/int arity 1, default 18426` | `port` |
-| `--token-file` | `token_file Append arity 1, default [], local path` | `File containing newline-separated bearer tokens or sha256:HEX.` |
-| `--token` | `token Append arity 1, default []` | `Bearer token (or PROFILE=TOKEN). Prefer --token-file.` |
-| `--token-sha256` | `token_sha256 Append arity 1, default []` | `Pre-hashed SHA-256 token (or PROFILE=HASH).` |
-| `--allowed-host` | `allowed_host Append arity 1, default []` | `Additional Host header allowlist entry.` |
-| `--allowed-file-root` | `allowed_file_root Store arity 1, default None, local path` | `Opt-in root directory for /mcp file tools (disabled by default on serve).` |
-| `--enable-destructive-tools` | `enable_destructive_tools StoreTrue arity 0, default False` | `Enable destructive /mcp tools (disabled by default on serve).` |
-| `--allow-danger-sandbox` | `allow_danger_sandbox StoreTrue arity 0, default False` | `Allow dangerous sandbox policies on aeon_child.` |
-| `--rate-limit-per-minute --rate-limit` | `rate_limit Store/int arity 1, default 600` | `Max requests per minute per principal (--rate-limit is the old spelling).` |
-| `--default-plane` | `default_plane Store arity 1, default 'worker', choices worker, room, subagent` | `Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; subagent spends Codex credits and needs --allow-codex-credits).` |
-| `--force-plane` | `force_plane Store arity 1, default None, choices worker, room, subagent, echo` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
-| `--allow-codex-credits` | `allow_codex_credits StoreTrue arity 0, default False` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.` |
-| `--dots-only` | `dots_only StoreTrue arity 0, default False` | `Same as --force-plane room. A cloud alias or request header takes priority.` |
-| `--fallback-plane` | `fallback_plane Store arity 1, default 'none', choices none, room, subagent` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
-| `--default-model` | `default_model Store arity 1, default None` | `Model for requests that name none.` |
-| `--default-effort` | `default_effort Store arity 1, default None` | `Reasoning effort for requests that name none.` |
-| `--mcp-tool-set` | `mcp_tool_set Store arity 1, default 'agents', choices agents, full, legacy` | `Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* tools that act on this PC and the Dot account) or legacy.` |
-| `--mcp-result-root` | `mcp_result_root Store arity 1, default None, local path` | `Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as {path, content} objects and use extract_files for client-side writes. save_to requires a root.` |
-| `--default-context-window` | `default_context_window Store/int arity 1, default None` | `Context window (at least 32000) for requests that name none; also the advertised window.` |
-| `--standard-context-window` | `standard_context_window StoreTrue arity 0, default False` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
-| `--worker-strategy` | `worker_strategy Append arity 1, default None, choices prewarm_orbit, fork, fork_full, direct_source, worker_tool_create` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
-| `--worker-max` | `worker_max Store/int arity 1, default 16` | `Worker turns running at once per profile; turns paused on client tools and warm spares are not counted, and live workers stay under twice this (default 16).` |
-| `--worker-turn-timeout` | `worker_turn_timeout Store/float arity 1, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
-| `--tool-deadline` | `tool_deadline Store/float arity 1, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
-| `--transcript-window-share` | `transcript_window_share Store/float arity 1, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
-| `--worker-environment` | `worker_environment Store arity 1, default 'none', choices none, managed, pc_readonly` | `Default environment of worker turns. none: the client's tools only. managed: the worker's own tools in a private Linux container. Profiles share one managed fork per account. Client tools stay off. pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for deliberate read-only inspection. The Dot's own workspace cannot host workers.` |
-| `--worker-pc-root` | `worker_pc_root Store arity 1, default None, local path` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
-| `--allow-environment-header` | `allow_environment_header StoreTrue arity 0, default False` | `Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).` |
-| `--environment-allow-writes` | `environment_allow_writes StoreTrue arity 0, default False` | `Managed containers: make /workspace writable on every turn (default read-only).` |
-| `--environment-network` | `environment_network StoreTrue arity 0, default False` | `Set network access for the turn sandbox. The proxy can work with this flag off. For isolation use MCP agent_spawn with environment=managed and network=false.` |
-| `--no-max-models` | `no_max_models StoreTrue arity 0, default False` | `Hide -max picker entries.` |
-| `--usage-passthrough` | `usage_passthrough StoreTrue arity 0, default False` | `Relay the signed-in Dot Desktop API.` |
-| `--desktop-upstream` | `desktop_upstream Store arity 1, default 'https://chatgpt.com/backend-api'` | `Desktop API base.` |
-| `--expose-cloud-models` | `expose_cloud_models StoreTrue arity 0, default False` | `Add <slug>-cloud entries to /v1/codex/models: the same model in a managed container.` |
-| `--no-reasoning-summaries` | `no_reasoning_summaries StoreTrue arity 0, default False` | `Drop worker reasoning summaries instead of streaming them as reasoning items.` |
-| `--dot` | `dot Store arity 1, default None` | `Default Dot when using room plane.` |
-| `--max-body-mib --max-body-mb` | `max_body_mib Store/int arity 1, default 64` | `Max HTTP JSON request body size in MiB (1..256, default 64; --max-body-mb is deprecated).` |
-| `--expose-hidden-models` | `expose_hidden_models StoreTrue arity 0, default False` | `Mark hidden models visible in GET /v1/codex/models.` |
-| `--log-requests` | `log_requests StoreTrue arity 0, default False` | `Emit zero-PII JSONL request and turn logs to stderr.` |
-| `--log-file` | `log_file Store arity 1, default None, local path` | `Append zero-PII JSONL logs here (default: CODEX_HOME/.dot_bridge/gateway-access.jsonl).` |
+| `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
+| `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--dot-pool DOT_POOL` | `optional` | `Use this consented Dot account pool for worker generation.` |
+| `--hedge-first-output N` | `optional` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
+| `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
+| `--host HOST` | `optional, default 127.0.0.1` | `host` |
+| `--port N` | `optional, default 18426` | `port` |
+| `--token-file TOKEN_FILE` | `optional, repeatable` | `File containing newline-separated bearer tokens or sha256:HEX.` |
+| `--token TOKEN` | `optional, repeatable` | `Bearer token (or PROFILE=TOKEN). Prefer --token-file.` |
+| `--token-sha256 TOKEN_SHA256` | `optional, repeatable` | `Pre-hashed SHA-256 token (or PROFILE=HASH).` |
+| `--allowed-host ALLOWED_HOST` | `optional, repeatable` | `Additional Host header allowlist entry.` |
+| `--allowed-file-root ALLOWED_FILE_ROOT` | `optional` | `Opt-in root directory for /mcp file tools (disabled by default on serve).` |
+| `--enable-destructive-tools` | `optional` | `Enable destructive /mcp tools (disabled by default on serve).` |
+| `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
+| `--rate-limit-per-minute, --rate-limit N` | `optional, default 600` | `Max requests per minute per principal (--rate-limit is the old spelling).` |
+| `--default-plane {worker,room,subagent}` | `optional, default worker` | `Plane for requests without a dot: slug or x-dot-bridge-plane header (default worker, Dot credits; subagent spends Codex credits and needs --allow-codex-credits).` |
+| `--force-plane {worker,room,subagent,echo}` | `optional` | `Order: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default. Clients can select the persistent room. Subagent needs --allow-codex-credits.` |
+| `--allow-codex-credits` | `optional` | `Allow the subagent plane (Codex credits): as --default-plane/--force-plane, in the x-dot-bridge-plane header and in /mcp tools. Never used as a fallback. Off by default.` |
+| `--dots-only` | `optional` | `Same as --force-plane room. A cloud alias or request header takes priority.` |
+| `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
+| `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
+| `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort for requests that name none.` |
+| `--mcp-tool-set {agents,full,legacy}` | `optional, default agents` | `Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* tools that act on this PC and the Dot account) or legacy.` |
+| `--mcp-result-root MCP_RESULT_ROOT` | `optional` | `Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as {path, content} objects and use extract_files for client-side writes. save_to requires a root.` |
+| `--default-context-window N` | `optional` | `Context window (at least 32000) for requests that name none; also the advertised window.` |
+| `--standard-context-window` | `optional` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
+| `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
+| `--worker-max N` | `optional, default 16` | `Worker turns running at once per profile; turns paused on client tools and warm spares are not counted, and live workers stay under twice this (default 16).` |
+| `--worker-turn-timeout N` | `optional, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
+| `--tool-deadline N` | `optional, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
+| `--transcript-window-share N` | `optional, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
+| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `Default environment of worker turns. none: the client's tools only. managed: the worker's own tools in a private Linux container. Profiles share one managed fork per account. Client tools stay off. pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for deliberate read-only inspection. The Dot's own workspace cannot host workers.` |
+| `--worker-pc-root WORKER_PC_ROOT` | `optional` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
+| `--allow-environment-header` | `optional` | `Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).` |
+| `--environment-allow-writes` | `optional` | `Managed containers: make /workspace writable on every turn (default read-only).` |
+| `--environment-network` | `optional` | `Set network access for the turn sandbox. The proxy can work with this flag off. For isolation use MCP agent_spawn with environment=managed and network=false.` |
+| `--no-max-models` | `optional` | `Hide -max picker entries.` |
+| `--usage-passthrough` | `optional` | `Relay the signed-in Dot Desktop API.` |
+| `--desktop-upstream DESKTOP_UPSTREAM` | `optional, default https://chatgpt.com/backend-api` | `Desktop API base.` |
+| `--expose-cloud-models` | `optional` | `Add <slug>-cloud entries to /v1/codex/models: the same model in a managed container.` |
+| `--no-reasoning-summaries` | `optional` | `Drop worker reasoning summaries instead of streaming them as reasoning items.` |
+| `--dot DOT` | `optional` | `Default Dot when using room plane.` |
+| `--max-body-mib, --max-body-mb N` | `optional, default 64` | `Max HTTP JSON request body size in MiB (1..256, default 64; --max-body-mb is deprecated).` |
+| `--expose-hidden-models` | `optional` | `Mark hidden models visible in GET /v1/codex/models.` |
+| `--log-requests` | `optional` | `Emit zero-PII JSONL request and turn logs to stderr.` |
+| `--log-file LOG_FILE` | `optional` | `Append zero-PII JSONL logs here (default: CODEX_HOME/.dot_bridge/gateway-access.jsonl).` |

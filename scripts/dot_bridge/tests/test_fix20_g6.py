@@ -87,8 +87,8 @@ def test_join_leave_reap_scope_and_local_only(tmp_path, path, token, kind, monke
     pc.peers.clear()
     assert workers.leave(khash)["verified_gone"]
     devices.devices[NODE_ID] = {"nodeId": NODE_ID, "tags": [TAG]}
-    assert workers.reap()["deleted"] == 1
-    assert devices.deleted == [NODE_ID, NODE_ID]
+    assert workers.reap()["deleted"] == 0  # Reappearance without a matching host proves no ownership.
+    assert devices.deleted == [NODE_ID]
     assert calls.count(("POST", "/oauth/token")) == int(kind == "oauth")
     assert workers.status()["config"]["credential_kind"] == ("oauth" if kind == "oauth" else "api_key")
     for method, data in asb.unary_calls:
@@ -227,9 +227,12 @@ def test_failed_deletion_names_permission_and_next_call(tmp_path, path, monkeypa
     khash = seed_worker(tmp_path, asb)
     workers = tw.TailnetWorkers(tmp_path, asb, tw.TailnetConfig(path), pc=pc)
 
+    old = "2025-01-01T00:00:00Z"
+    device = dict(tags=[TAG], nodeId=NODE_ID, hostname="worker", connectedToControl=False, created=old, lastSeen=old)
+
     def respond(req, timeout):
         if req.full_url.endswith("devices?fields=all"):
-            return Reply({"devices": [{"tags": [TAG], "nodeId": NODE_ID}]})
+            return Reply({"devices": [device]})
         return Reply(token, 403)
 
     monkeypatch.setattr(tw.urllib.request, "urlopen", respond)
@@ -239,6 +242,8 @@ def test_failed_deletion_names_permission_and_next_call(tmp_path, path, monkeypa
             workers.leave(khash)
         message = str(exc.value)
     else:
+        workers.registry.update(khash, lambda row: dict(row, status="archived"))
+        workers._set(khash, status="joined", tag=TAG, node_sha=tw.sha(NODE_ID), host_sha=tw.sha("worker"))
         report = workers.reap()
         assert report["failed"] == 1
         message = report["error"]
@@ -253,10 +258,18 @@ def test_expired_token_has_renewal_guidance(setup_cli):
 
 
 def test_failed_reap_exit(tmp_path, path, monkeypatch, capsys):
+    asb = NodeAsb(FakeApi(), FakePc())
+    khash = seed_worker(tmp_path, asb, status="archived")
+    workers = tw.TailnetWorkers(tmp_path, asb, tw.TailnetConfig(path))
+    workers._set(khash, status="joined", tag=TAG, node_sha=tw.sha(NODE_ID), host_sha=tw.sha("worker"))
+    monkeypatch.setattr("dot_bridge.container_lock.compute_root", lambda *_: tmp_path / "compute")
+    old = "2025-01-01T00:00:00Z"
+
     def respond(req, timeout):
         if req.method == "DELETE":
             return Reply({}, 403)
-        return Reply({"devices": [{"tags": [TAG], "nodeId": NODE_ID}]})
+        node = dict(tags=[TAG], nodeId=NODE_ID, hostname="worker", connectedToControl=False, created=old, lastSeen=old)
+        return Reply({"devices": [node]})
 
     monkeypatch.setattr(tw.urllib.request, "urlopen", respond)
     code = cli.main(

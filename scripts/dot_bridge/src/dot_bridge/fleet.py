@@ -9,6 +9,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from filelock import FileLock, Timeout
 
 from .activity import preview
 from .analytics import _ensure_private_dir
-from .errors import ValidationError
+from .errors import BridgeError, ValidationError
 from .exec_wrapper import _Win32JobGuard
 from .runtime_env import codex_child_env, find_codex_binary
 from .sessions import _atomic_write_json
@@ -60,11 +61,23 @@ def add_parser(parser, parent):
                 help="UTF-8 instructions.",
             )
             p.add_argument("--account", help="Provider profile or absolute Codex home. Keep the session home.")
-            p.add_argument("--effort", choices=("xhigh", "max"), help="Default xhigh, inherited on send.")
+            p.add_argument(
+                "--effort", help="Use a worker effort offered by the model. Default xhigh, inherited on send."
+            )
             p.add_argument("--model", help="Default gpt-6.3-astra, inherited on send.")
         if action == "run":
             p.add_argument(
                 "--out", type=Path, help="Checkpoint and report directory. Defaults to the working directory."
+            )
+            p.add_argument(
+                "--skip-git-repo-check",
+                action="store_true",
+                help="Explicitly allow a non-repository working directory.",
+            )
+            p.add_argument(
+                "--sandbox",
+                choices=("read-only", "workspace-write"),
+                help="Override the profile sandbox for the working directory. --out only selects report paths.",
             )
             p.add_argument("--idle-seconds", type=int, default=IDLE_SECONDS, help="Maximum time without a JSON event.")
             p.add_argument("--command-seconds", type=int, default=COMMAND_SECONDS, help="Maximum time per command.")
@@ -73,6 +86,9 @@ def add_parser(parser, parent):
 
 def provider(home):
     """Keep Codex's provider identity stable even if the selected account changes."""
+    from . import gateway
+
+    gateway.require_dot_settings(gateway._saved_settings(home))
     try:
         config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
         entry = config["model_providers"]["dot_bridge"]
@@ -87,12 +103,15 @@ def provider(home):
             or entry.get("experimental_bearer_token")
         ):
             raise ValueError
+        if (auth.get("args") or [])[-2:] == ["gateway", "token"] and config.get("model_provider") != "dot_bridge":
+            raise ValidationError(
+                "This account has disabled the gateway helper. Run dot_bridge use dots for that account."
+            )
         settings = {
             "name": "Dot Bridge",
             "base_url": base,
             "wire_api": "responses",
             "model_catalog_url": base + "/codex/models",
-            "usage_url": base + "/codex/usage",
             "requires_openai_auth": False,
         }
         for key in ("command", "args", "cwd", "timeout_ms", "refresh_interval_ms"):
@@ -105,14 +124,33 @@ def provider(home):
         raise ValidationError("Select a loopback dot_bridge provider with a profile auth command.") from None
 
 
+def _verify(home, values):
+    from . import gateway
+
+    base = values["model_providers.dot_bridge.base_url"]
+    match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1", base)
+    if not match or not gateway._wired(home, int(match[1])):
+        raise ValidationError("Fleet needs a managed Dot provider. Run dot_bridge use dots for the selected account.")
+    gateway.manage(home, "token", environ={})
+    if not gateway.verified_gateway(home, base, dot_only=True):
+        raise ValidationError("Cannot verify the Dot listener. Run dot_bridge gateway status for the selected account.")
+
+
 def command(row):
     values = provider(Path(row["account"]))
+    # A staged output identifies an execution attempt. Pure argv previews never start a gateway.
+    if row.get("pending_report"):
+        _verify(Path(row["account"]), values)
     values.update(model_reasoning_effort=row["effort"], approval_policy="never")
+    if row.get("sandbox"):
+        values["sandbox_mode"] = row["sandbox"]
     thread = row.get("thread")
     argv = [row["binary"], "exec"]
     if thread:
         argv.append("resume")
-    argv.extend(["--json", "-m", row["model"], "-o", row["report"]])
+    if row.get("skip_git_repo_check"):
+        argv.append("--skip-git-repo-check")
+    argv.extend(["--json", "-m", row["model"], "-o", row.get("pending_report", row["report"])])
     for key, value in values.items():
         argv.extend(["-c", key + "=" + json.dumps(value, ensure_ascii=False)])
     if thread:
@@ -180,6 +218,8 @@ def event(row, data, now):
             row["commands"].pop(key, None)
     if kind in ("turn.failed", "error", "stream.error", "transport.error"):
         record(row, "turn failed" if kind == "turn.failed" else "stream error")
+    elif kind == "turn.completed":
+        record(row, "Turn finished. Checking report delivery.")
     elif message := render(data):
         record(row, preview(message, 240))
 
@@ -194,7 +234,7 @@ def _start(argv, cwd, home, guard, source):
         cwd=cwd,
         stdin=source,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         start_new_session=os.name != "nt",
         creationflags=(0x00000004 | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0,
     )
@@ -270,7 +310,57 @@ def _read_events(stream, inbox, closed):
         put(None)
 
 
+def _stderr(stream, tail):
+    # Drain even a very noisy child without writing raw diagnostics to disk.
+    with stream:
+        while chunk := stream.read(4096):
+            tail.extend(chunk)
+            del tail[:-8192]
+
+
+def _exit(row, code, tail, seen):
+    message = bytes(tail).decode("utf8", "replace").strip()
+    # Codex may print startup warnings before its parser error.
+    diagnostic = message.rsplit("\n", 1)[-1]
+    refusal = (
+        not seen
+        and code
+        and (
+            re.fullmatch(r"Error: unknown configuration field `[\w.*-]+` for -c/--config\..*", diagnostic)
+            or diagnostic == "Not inside a trusted directory and --skip-git-repo-check was not specified."
+            or re.match(r"error: (unexpected argument|invalid value|the following required arguments)", message)
+        )
+    )
+    row["exit_code"] = code
+    row["classified_error"] = True
+    if code or row["attempt_admission"] == "uncertain":
+        row["error"] = f"Codex exited with status {code}. Check dot_bridge fleet list."
+
+    if refusal:
+        row["attempt_admission"] = "unsent"
+        if row["admission"] != "accepted":
+            row["admission"] = "unsent"
+        # Only retain known, fixed parser diagnostics. Other lines can contain paths or private text.
+        detail = "Codex rejected the command."
+        if (
+            diagnostic == "Not inside a trusted directory and --skip-git-repo-check was not specified."
+            or diagnostic
+            == (
+                "Error: unknown configuration field `model_providers.*.usage_url` for -c/--config. "
+                "Use a dedicated flag or set the key in config.toml."
+            )
+        ):
+            detail = diagnostic
+        retry = "send" if row.get("thread") else "run"
+        row["error"] = f"Codex exited with status {code}. {detail} Check codex exec --help before fleet {retry}."
+        return "launch failed"
+    if row["attempt_admission"] == "uncertain":
+        row["error"] = f"Codex exited with status {code}. " + DELIVERY_ERROR
+    return "nonzero exit" if code else "stream error"
+
+
 def attempt(folder, row, prompt):
+    row.pop("error", None)
     guard = _Win32JobGuard()
     closed = threading.Event()
     proc = None
@@ -279,6 +369,8 @@ def attempt(folder, row, prompt):
         with tempfile.TemporaryFile(dir=folder) as source:
             source.write(_input(row, prompt))
             source.seek(0)
+            if not row.get("pending_report"):
+                row["pending_report"] = _pending_report(row)
             argv = command(row)
             # A crash across launch cannot prove non-delivery.
             # A continuation launch cannot undo acceptance of the original brief.
@@ -289,10 +381,15 @@ def attempt(folder, row, prompt):
             try:
                 proc = _start(argv, row["cwd"], folder.parents[2], guard, source)
             except OSError:
+                row["error"] = "Cannot start Codex. Run dot_bridge doctor."
                 row["attempt_admission"] = "unsent"
                 if row["admission"] != "accepted":
                     row["admission"] = "unsent"
                 return "launch failed"
+        tail = bytearray()
+        stderr = threading.Thread(target=_stderr, args=(proc.stderr, tail), daemon=True)
+        stderr.start()
+        seen = False
         inbox = queue.Queue(maxsize=32)
         reader = threading.Thread(target=_read_events, args=(proc.stdout, inbox, closed), daemon=True)
         reader.start()
@@ -313,7 +410,8 @@ def attempt(folder, row, prompt):
             if code is not None:
                 exited = exited or time.monotonic()
                 if eof or (inbox.empty() and time.monotonic() - exited > 1):
-                    return "nonzero exit" if code else "stream error"
+                    stderr.join(timeout=1)
+                    return _exit(row, code, tail, seen)
             try:
                 item = inbox.get(timeout=0.2)
             except queue.Empty:
@@ -321,6 +419,7 @@ def attempt(folder, row, prompt):
             if item is None:
                 eof = True
                 continue
+            seen = True
             event(row, item, time.time())
             _atomic_write_json(state, row)
     finally:
@@ -329,6 +428,43 @@ def attempt(folder, row, prompt):
             _stop_tree(proc, guard)
         else:
             guard.close()
+
+
+DELIVERY_ERROR = (
+    "Delivery is uncertain. Check the Codex session and checkpoints. "
+    "Use a new Fleet name only after confirming that no work ran."
+)
+REPORT_ERROR = (
+    "The turn finished without a verified report. Check the Codex session and progress file. Do not resubmit."
+)
+
+
+def _report_digest(path):
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        data = path.read_bytes()
+        if data.decode("utf-8-sig").strip():
+            return hashlib.sha256(data).hexdigest()
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
+def _pending_report(row):
+    report = Path(row["report"])
+    return str(report.with_name(f".{report.name}.{secrets.token_hex(12)}.tmp"))
+
+
+def _publish(row):
+    pending = Path(row["pending_report"])
+    digest = _report_digest(pending)
+    if digest and row.get("exit_code") == 0 and not row.get("teardown_error"):
+        pending.replace(row["report"])
+        row["report_sha256"] = digest
+        return "completed"
+    row["error"] = REPORT_ERROR
+    return "report_failed"
 
 
 def supervise(folder, *, detached=False):
@@ -348,6 +484,9 @@ def supervise(folder, *, detached=False):
                     outcome = "stopped"
                     break
                 row["attempt"] = retry + 1
+                row.pop("exit_code", None)
+                row.pop("report_sha256", None)
+                row["pending_report"] = _pending_report(row)
                 try:
                     outcome = attempt(folder, row, prompt)
                 finally:
@@ -356,9 +495,11 @@ def supervise(folder, *, detached=False):
                 if row["terminal"] in ("completed", "failed"):
                     if outcome != "stream error":
                         row["teardown_error"] = outcome
-                    outcome = row["terminal"]
+                    outcome = _publish(row) if row["terminal"] == "completed" else "failed"
                     break
                 if outcome == "stopped":
+                    if row.get("attempt_admission") == "uncertain":
+                        outcome = "check_delivery"
                     break
                 admission = row.get("attempt_admission", row["admission"])
                 if admission == "uncertain":
@@ -378,14 +519,20 @@ def supervise(folder, *, detached=False):
                 deadline = time.monotonic() + min(60, 2 ** (retry + 1))
                 while time.monotonic() < deadline and not (folder / "stop").exists():
                     time.sleep(0.1)
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, BridgeError):
+                row["error"] = (
+                    "Fleet could not verify the provider. Run dot_bridge gateway status for the selected account."
+                )
             if row["terminal"] in ("completed", "failed"):
-                outcome = row["terminal"]
+                outcome = "report_failed" if row["terminal"] == "completed" else "failed"
+                if outcome == "report_failed":
+                    row["error"] = REPORT_ERROR
                 row["teardown_error"] = "supervisor error"
             else:
                 outcome = "check_delivery" if row.get("attempt_admission") == "uncertain" else "failed"
         finally:
-            if outcome in ("completed", "failed") and row["terminal"] == outcome:
+            if outcome in ("completed", "failed", "report_failed") and row["terminal"]:
                 row.pop("prompt", None)
             row["status"] = outcome
             record(row, outcome)
@@ -413,13 +560,30 @@ def busy(folder):
 def view(folder, row):
     result = {
         key: row[key]
-        for key in ("name", "status", "last_activity", "report", "attempt", "last_stall", "admission", "teardown_error")
+        for key in (
+            "name",
+            "status",
+            "last_activity",
+            "report",
+            "attempt",
+            "last_stall",
+            "admission",
+            "terminal",
+            "teardown_error",
+            "error",
+            "model",
+            "effort",
+            "sandbox",
+            "skip_git_repo_check",
+        )
         if key in row
     }
+    if row.get("error", "").startswith("Codex exited") and not row.get("classified_error"):
+        result["error"] = "Codex exited. Check the session before sending more work."
     if row["status"] in ACTIVE:
         if not busy(folder) and (row["status"] != "starting" or time.time() - row["last_event"] > 15):
             result["status"] = (
-                row.get("terminal")
+                ("report_failed" if row.get("terminal") == "completed" else "failed")
                 if row.get("terminal") in ("completed", "failed")
                 else (
                     "check_delivery"
@@ -429,6 +593,18 @@ def view(folder, row):
             )
         elif reason := stall(row, time.time()):
             result.update(status="stalled", last_stall=reason)
+    if result["status"] == "completed" and (
+        not row.get("report_sha256") or _report_digest(Path(row["report"])) != row["report_sha256"]
+    ):
+        result["status"] = "report_failed"
+    if result["status"] != "completed":
+        result["report"] = None
+    if result["status"] == "report_failed":
+        result.update(error=REPORT_ERROR, last_activity="report_failed")
+    if result["status"] not in ACTIVE and _uncertain(row):
+        result["status"] = "check_delivery"
+    if result["status"] == "check_delivery" and not result.get("error"):
+        result["error"] = DELIVERY_ERROR
     if row.get("last_event"):
         result["idle_s"] = max(0, int(time.time() - row["last_event"]))
     return result
@@ -450,16 +626,20 @@ def checkpoints(row):
 def watch(folders, args):
     seen = {}
     while True:
-        active = False
+        active = failed = False
         for folder in folders:
             row = load(folder)
             summary = view(folder, row)
             status = summary["status"]
             active |= status in ACTIVE or busy(folder)
             previous, seq, lines = seen.get(folder, (None, 0, []))
-            updates = [text for index, text in row["events"] if index > seq]
+            # Terminal delivery depends on the current file, even after a previous success.
+            updates = [text for index, text in row["events"] if index > seq and text != "completed"]
+            failed |= status not in ACTIVE | {"completed", "stopped"}
             if previous != status:
                 updates.append(status)
+                if summary.get("error"):
+                    updates.append(summary["error"])
             current = checkpoints(row)
             if lines != current:
                 overlap = next((i for i in range(min(len(lines), len(current)), 0, -1) if lines[-i:] == current[:i]), 0)
@@ -467,20 +647,29 @@ def watch(folders, args):
             seen[folder] = (status, row["sequence"], current)
             for line in updates:
                 print(
-                    json.dumps(dict(name=row["name"], activity=line)) if args.as_json else f"[{row['name']}] {line}",
+                    json.dumps(dict(name=row["name"], status=status, activity=line))
+                    if args.as_json
+                    else f"[{row['name']}] {line}",
                     flush=True,
                 )
         if args.once or not active:
-            return
+            return int(failed)
         time.sleep(0.4)
+
+
+def _uncertain(row):
+    return row["status"] == "check_delivery" or "uncertain" in (row.get("admission"), row.get("attempt_admission"))
 
 
 def stop(folder):
     (folder / "stop").touch()
     with FileLock(folder / "owner.lock", timeout=15):
         row = load(folder)
-        if row["status"] in ACTIVE:
-            row["status"] = "stopped"
+        if row["status"] in ACTIVE or (row.get("admission") == "unsent" and row["status"] == "launch failed"):
+            if row.get("terminal") == "completed":
+                row["status"] = "report_failed"
+            else:
+                row["status"] = "check_delivery" if _uncertain(row) else "stopped"
             _atomic_write_json(folder / "state.json", row)
         return row
 
@@ -497,6 +686,7 @@ def launch(folder, row):
     state = folder / "state.json"
     (folder / "stop").unlink(missing_ok=True)
     row.pop("teardown_error", None)
+    row.pop("error", None)
     row.update(
         status="starting",
         admission="unsent",
@@ -506,12 +696,15 @@ def launch(folder, row):
         last_activity="starting",
         last_event=time.time(),
     )
+    for key in ("pending_report", "report_sha256", "exit_code"):
+        row.pop(key, None)
     _atomic_write_json(state, row)
     # Use the same installed package (or checkout) regardless of the caller's cwd.
     bootstrap = (
         "import sys;sys.path.insert(0,sys.argv[1]);from dot_bridge.fleet import supervise,Path;"
         "supervise(Path(sys.argv[2]),detached=True)"
     )
+    proc = None
     try:
         proc = subprocess.Popen(
             [sys.executable, "-I", "-B", "-c", bootstrap, str(Path(__file__).resolve().parents[1]), str(folder)],
@@ -524,7 +717,9 @@ def launch(folder, row):
         end = time.monotonic() + 15
         while time.monotonic() < end:
             latest = load(folder)
-            if latest["status"] != "starting":
+            # Catch immediate parser exits while keeping long launches asynchronous.
+            pending = latest["status"] == "running" and latest.get("attempt_admission") == "uncertain"
+            if latest["status"] != "starting" and (not pending or time.monotonic() >= end - 13):
                 if proc.poll() is None:
                     threading.Thread(target=proc.wait, daemon=True).start()
                 return latest
@@ -533,6 +728,10 @@ def launch(folder, row):
             time.sleep(0.05)
         stop(folder)
     except OSError:
+        if proc is not None:
+            raise ValidationError(
+                "Fleet launch status unknown. Check dot_bridge fleet list before sending work."
+            ) from None
         row["status"] = "failed"
         _atomic_write_json(state, row)
     raise ValidationError("Fleet supervisor did not start. Check the CLI and profile.")
@@ -567,9 +766,22 @@ def submit(folder, args, home):
             args.effort,
             args.model,
         ]
+        revision = hashlib.sha256(json.dumps(intent[:4]).encode()).hexdigest()
+        if getattr(args, "sandbox", None) or getattr(args, "skip_git_repo_check", False):
+            intent.extend([args.sandbox, args.skip_git_repo_check])
         digest = hashlib.sha256(json.dumps(intent).encode()).hexdigest()
         if (folder / "state.json").exists():
             previous = load(folder)
+            if _uncertain(previous):
+                if previous.get("submission") != digest:
+                    return dict(
+                        previous,
+                        status="check_delivery",
+                        error=DELIVERY_ERROR,
+                    )
+                return previous
+            if previous.get("revision") == revision and previous.get("terminal") == "completed":
+                return previous
             if previous.get("submission") == digest and (
                 busy(folder) or previous.get("admission") != "unsent" or previous["status"] == "completed"
             ):
@@ -577,6 +789,10 @@ def submit(folder, args, home):
         if action == "run":
             if (folder / "state.json").exists():
                 previous = load(folder)
+                if not previous.get("thread") and previous.get("admission") == "accepted":
+                    raise ValidationError(
+                        "A turn ran without a session reference. Check the progress file before replacing it."
+                    )
                 if previous.get("thread") or busy(folder):
                     raise ValidationError("Name in use. Use fleet send to resume.")
             if min(args.idle_seconds, args.command_seconds) < 1 or not 0 <= args.retries <= 10:
@@ -591,6 +807,8 @@ def submit(folder, args, home):
                 sequence=0,
                 report=str(out / f"last-{folder.name}.md"),
                 checkpoint=str(out / f"progress-{folder.name}.md"),
+                sandbox=args.sandbox,
+                skip_git_repo_check=args.skip_git_repo_check,
                 effort="xhigh",
                 model="gpt-6.3-astra",
                 idle_seconds=args.idle_seconds,
@@ -607,21 +825,30 @@ def submit(folder, args, home):
             if Path(row[key]).is_symlink():
                 raise ValidationError("Fleet output cannot be a link.")
         account = account_home(args) if args.account else Path(row["account"])
-        provider(account)
+        values = provider(account)
+        from .hosts import checked_model
+
+        model = args.model if args.model is not None else row["model"]
+        effort = args.effort if args.effort is not None else row["effort"]
+        _, level = checked_model(account, model, effort, explicit=args.effort is not None)
         binary = find_codex_binary(reject_batch_shims=True)
         if not binary:
             raise ValidationError("Codex CLI is unavailable. Run dot_bridge doctor.")
+        _verify(account, values)
         if busy(folder):
             if not stall(row, time.time()) and row.get("status") != "backoff":
                 raise ValidationError("Session active. Wait or use fleet stop first.")
             row = stop(folder)
+            if _uncertain(row):
+                return row
         row.update(
             prompt=prompt,
             binary=binary,
             submission=digest,
+            revision=revision,
             account=str(account),
-            model=args.model or row["model"],
-            effort=args.effort or row["effort"],
+            model=model,
+            effort=level,
         )
         return launch(folder, row)
 
@@ -636,15 +863,21 @@ def run(args, home, emit):
             names = getattr(args, "names", None) or sorted(p.parent.name for p in root.glob("*/state.json"))
             folders = [directory(root, n) for n in names]
             if args.fleet_action == "watch":
-                watch(folders, args)
+                return watch(folders, args)
             else:
-                emit(dict(agents=[view(f, load(f)) for f in folders], dot=snapshot(home)), as_json=args.as_json)
-            return 0
+                agents = [view(f, load(f)) for f in folders]
+                failed = any(a["status"] not in ACTIVE | {"completed", "stopped"} for a in agents)
+                emit(
+                    dict(status="attention" if failed else "ok", agents=agents, dot=snapshot(home)),
+                    as_json=args.as_json,
+                )
+            return int(failed)
         folder = directory(root, args.name)
         _ensure_private_dir(folder)
         row = submit(folder, args, home)
-        emit(view(folder, row), as_json=args.as_json)
-        return int(row["status"] not in ACTIVE | {"completed", "stopped"})
+        summary = view(folder, row)
+        emit(summary, as_json=args.as_json)
+        return int(summary["status"] not in ACTIVE | {"completed", "stopped"})
     except Timeout:
         raise ValidationError("Fleet operation busy. Check fleet list.") from None
     except (UnicodeError, OSError):

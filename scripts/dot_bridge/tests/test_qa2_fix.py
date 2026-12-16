@@ -8,7 +8,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 import pytest
 from test_cloud_review import FILES, spawn, wait
 from test_cloud_review import client as client
-from test_fix_f import tool, wait_ready
+from test_fix_f import finish_batch, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 from test_worker_plane import notif
@@ -38,6 +38,8 @@ def test_mixed_batch(dispatcher, tmp_path, member_first):
     generation = call(d, "spawn", **args)["generation_id"]
     if member_first:
         assert wait_ready(d, ["ok"])[0]["status"] == "completed"
+    # The poll deadline includes fork acquisition, unlike the one-second turn limit.
+    finish_batch(d, "pair")
     result = tool(d, "wait", names=["pair"], all=True, timeout=d.team.max_wait)["structuredContent"]
     batch = result["ready"][0]
     if member_first:
@@ -69,6 +71,7 @@ def test_mixed_batch(dispatcher, tmp_path, member_first):
     assert (tmp_path / "ok.txt").read_bytes() == b"first\n"
     follow = dict(message="slow", request_key="second", timeout_s=1)
     call(d, "send", **follow)
+    finish_batch(d, "pair", turn=2)
     reply = tool(d, "wait", names=["pair"], timeout=2, all=True)["structuredContent"]
     assert not reply["pending"]
     # Every member of that follow-up timed out: the batch turn failed, with their shared code.

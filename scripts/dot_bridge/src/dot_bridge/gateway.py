@@ -16,6 +16,7 @@ end it; a job that forbids breakaway is reported as `job_breakaway: false`.
 
 import _thread
 import argparse
+import csv
 import hashlib
 import hmac
 import http.client
@@ -42,7 +43,7 @@ from filelock import FileLock
 
 from . import __version__
 from .analytics import _ensure_private_dir
-from .asb import MIN_MODEL_CONTEXT_WINDOW, known_efforts
+from .asb import DEFAULT_TURN_TIMEOUT_S, MIN_MODEL_CONTEXT_WINDOW, known_efforts
 from .auth import load_refresh_report
 from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, require_codex_credits
 from .errors import AuthError, BridgeError, ValidationError
@@ -55,6 +56,8 @@ DEPRECATED_MODES = {"dots-only": "room"}
 # Dot credits (credits.py): worker is the default; subagent (Codex credits) needs allow_codex_credits and is
 # never a fallback.
 DEFAULT_MODE = "worker"
+DEFAULT_CONFIRM_WAIT = 8.0
+WORKER_TIMEOUT_LIMITS_S = (60.0, 7 * 86400.0)
 FALLBACK_PLANES = ("none", "room")
 DEFAULT_FALLBACK = "none"
 DEFAULT_MAX_BODY_MIB = 64
@@ -129,6 +132,8 @@ class GatewaySettings:
     usage_passthrough: bool = False
     expose_max_models: bool = True
     idle_refresh_days: int = 0
+    confirm_wait_seconds: float = DEFAULT_CONFIRM_WAIT
+    worker_turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S
 
     def serve_settings(self) -> dict[str, Any]:
         out = asdict(self)
@@ -219,6 +224,8 @@ def gateway_settings(
     worker_subagents: str | None = None,
     allow_codex_credits: Any = None,
     idle_refresh_days: int | None = None,
+    confirm_wait_seconds: float | None = None,
+    worker_turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[GatewaySettings, list[str]]:
     """Validate settings, filling unset ones from ENV_TRANSLATIONS and ENV_OVERRIDES.
@@ -285,6 +292,11 @@ def gateway_settings(
         strategies = tuple(_choice_setting("workerStrategy", item, WORKER_STRATEGIES) for item in items)
         if len(set(strategies)) != len(strategies):
             raise ValidationError("Gateway workerStrategy names a strategy twice.")
+    low, high = WORKER_TIMEOUT_LIMITS_S
+    if type(worker_turn_timeout_s) not in (float, int) or not low <= worker_turn_timeout_s <= high:
+        raise ValidationError(
+            f"Invalid worker turn limit. Set --worker-turn-timeout between {low:g} and {high:g} seconds."
+        )
     wmax = None if worker_max is None else _int_setting("workerMax", worker_max, WORKER_MAX_LIMITS)
     if worker_environment == "pc_readonly":
         raise ValidationError(
@@ -337,12 +349,16 @@ def gateway_settings(
         binary,
         worker_strategy=strategies,
         worker_max=wmax,
+        worker_turn_timeout_s=float(worker_turn_timeout_s),
         worker_environment=wenv,
         expose_cloud_models=bool(expose_cloud_models),
         usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
         expose_max_models=expose_max_models,
         allow_codex_credits=bool(allow_codex_credits),
         idle_refresh_days=idle_refresh_days or 0,
+        confirm_wait_seconds=DEFAULT_CONFIRM_WAIT
+        if confirm_wait_seconds is None
+        else confirm_wait(confirm_wait_seconds),
         **given,
     )
     return settings, notes
@@ -368,6 +384,10 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
         "--rate-limit-per-minute",
         str(settings.rate_limit_per_minute),
     ]
+    if settings.worker_turn_timeout_s != DEFAULT_TURN_TIMEOUT_S:
+        argv += ["--worker-turn-timeout", str(settings.worker_turn_timeout_s)]
+    if settings.confirm_wait_seconds != DEFAULT_CONFIRM_WAIT:
+        argv += ["--confirm-wait-seconds", str(settings.confirm_wait_seconds)]
     if settings.default_model is not None:
         argv += ["--default-model", settings.default_model]
     if settings.default_effort is not None:
@@ -647,28 +667,69 @@ def _probe(port: int, token: str | None, instance: str | None = None) -> dict[st
     return None
 
 
+def require_dot_settings(settings: dict[str, Any]) -> None:
+    """Saved settings describe a route. They cannot authorize a new command."""
+    if (
+        settings.get("mode", DEFAULT_MODE) not in ("worker", "room", "dots-only")
+        or settings.get("allow_codex_credits", False) is not False
+        or settings.get("fallback") not in (None, "none", "room")
+    ):
+        raise ValidationError(
+            "The gateway may spend Codex credits. Stop any running gateway with dot_bridge gateway stop. "
+            "Run dot_bridge gateway configure --mode worker --port PORT using the provider port."
+        )
+
+
 def _managed_record(home: Path, base: str, dot_only: bool) -> dict[str, Any]:
     root = home / ".dot_bridge"
+    if not _active(root):
+        raise ValidationError("No managed gateway is running. Run dot_bridge gateway start.")
     record = _read_record(root / "managed.json")
     port = record["port"]
-    if base != f"http://127.0.0.1:{port}/v1" or not _active(root):
-        raise ValidationError("No matching gateway lease.")
-    if dot_only and (
-        record["mode"] not in ("worker", "room")
-        or record["settings"].get("allow_codex_credits")
-        or not _wired(home, port)
-    ):
-        raise ValidationError("Expected a managed Dot-only gateway.")
+    if base != f"http://127.0.0.1:{port}/v1":
+        raise ValidationError(f"The endpoint differs from managed port {port}. Check dot_bridge gateway status.")
+    if dot_only:
+        if record["mode"] not in ("worker", "room"):
+            raise ValidationError(
+                "The gateway uses a Codex plane. Run dot_bridge gateway stop. "
+                f"Then run dot_bridge gateway start --mode worker --port {port}."
+            )
+        if record["settings"].get("allow_codex_credits"):
+            raise ValidationError(
+                "The gateway allows Codex credits. Run dot_bridge gateway stop. "
+                f"Run dot_bridge gateway start --mode {record['mode']} --port {port} without --allow-codex-credits."
+            )
+        require_dot_settings(record["settings"])
+        if not _wired(home, port):
+            raise ValidationError(
+                f"The default provider does not match this gateway. Run dot_bridge use dots --port {port}."
+            )
     return record
 
 
-def verified_gateway(home: Path, base: str, *, dot_only: bool = False) -> bool:
+def gateway_refusal(home: Path, base: str, *, dot_only: bool = False) -> str | None:
+    """Explain a failed check without returning credentials or trusting the listener's text."""
     try:
         record = _managed_record(home, base, dot_only)
         token = _reusable_token(home / ".dot_bridge" / "managed-token.txt")
-        return bool(_probe(record["port"], token, record["instance"]))
-    except (BridgeError, OSError, ValueError, AttributeError, TypeError):
-        return False
+        if not token:
+            return (
+                "The gateway credential is unavailable. Run dot_bridge gateway stop. Then run dot_bridge gateway start."
+            )
+        proof = _probe(record["port"], token, record["instance"])
+        if proof is None:
+            return "The gateway is busy. Retry dot_bridge gateway status shortly."
+        if not proof:
+            return "Gateway identity verification failed. Run dot_bridge gateway status before sending requests."
+        return None
+    except BridgeError as exc:
+        return str(exc)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "Cannot read the managed gateway settings. Run dot_bridge gateway status."
+
+
+def verified_gateway(home: Path, base: str, *, dot_only: bool = False) -> bool:
+    return gateway_refusal(home, base, dot_only=dot_only) is None
 
 
 def managed_request(
@@ -691,7 +752,7 @@ def managed_request(
             or conn.sock is None
             or not _valid_proof(json.loads(data), token, record["instance"], nonce)
         ):
-            raise ValidationError("Gateway identity check failed.")
+            raise ValidationError("Gateway identity check failed. Run dot_bridge gateway status.")
         conn.auto_open = False
         conn.sock.settimeout(timeout)
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
@@ -784,45 +845,87 @@ def _listener_pid(port: int) -> int | None:
     return None
 
 
-def _port_in_use(port: int) -> BridgeError:
-    pid = _listener_pid(port)
-    owner = f" (PID {pid})" if pid else ""
-    if _answers_healthz(port):
-        return BridgeError(
-            f"Port {port} already serves another dot_bridge gateway (another Codex home or a manual serve){owner}. "
-            "Choose a different gateway port, or stop that gateway.",
-            code="port_in_use",
-        )
-    return BridgeError(
-        f"Port {port} on 127.0.0.1 is in use by another program{owner}. Choose a different gateway port or stop it.",
-        code="port_in_use",
+def _process_name(pid: int) -> str | None:
+    """Read only the executable name, never the command line."""
+    windows = os.name == "nt"
+    cmd = (
+        ["tasklist.exe", "/FO", "CSV", "/NH", "/FI", f"PID eq {pid}"]
+        if windows
+        else ["ps", "-p", str(pid), "-o", "comm="]
     )
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=2,
+            creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+            check=True,
+        )
+        name = result.stdout.strip()
+        if windows:
+            row = next(csv.reader([name]))
+            if len(row) < 2 or row[1] != str(pid):
+                return None
+            name = row[0]
+        return re.sub(r"[^\w. +()-]", "_", Path(name).name)[:128] or None
+    except (OSError, subprocess.SubprocessError, csv.Error, StopIteration):
+        return None
+
+
+def _occupied(port: int) -> dict[str, Any]:
+    pid = _listener_pid(port)
+    name = _process_name(pid) if pid else None
+    owner = f"{name or 'unknown process'} (PID {pid})" if pid else "an unidentified listener or port reservation"
+    message = (
+        f"Port {port} on 127.0.0.1 is in use by {owner}. "
+        "Codex may send prompts there even if authentication fails. "
+        "Close the client before changing ports. Run dot_bridge use dots --port PORT with a free port."
+    )
+    return {"pid": pid, "process": name, "port": port, "message": message}
+
+
+def _port_in_use(port: int) -> BridgeError:
+    listener = _occupied(port)
+    return BridgeError(listener["message"], code="port_in_use", details={"foreign_listener": listener})
+
+
+def provider_listener(home: Path, base: str | None) -> dict[str, Any]:
+    """Check the configured loopback provider without starting or stopping a gateway."""
+    match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1/?", base or "")
+    if base and not match:
+        return {}
+    root = home / ".dot_bridge"
+    try:
+        port = int(match[1]) if match else _saved_settings(home).get("port")
+        if type(port) is not int or not 0 < port <= 65535 or _port_free(port):
+            return {}
+        if _active(root):
+            record = _read_record(root / "managed.json")
+            if record["port"] == port:
+                proof = _probe(port, _reusable_token(root / "managed-token.txt"), record["instance"])
+                if proof is None:
+                    return {"error": "Gateway is busy. Retry dot_bridge gateway status before sending requests."}
+                if proof:
+                    return {}
+    except (OSError, BridgeError):
+        return {"error": "Cannot verify the saved gateway. Run dot_bridge gateway status before sending requests."}
+    listener = _occupied(port)
+    return {"foreign_listener": listener, "error": listener["message"]}
+
+
+def _warn_occupied(out, port):
+    if not _port_free(port):
+        listener = _occupied(port)
+        out.update(foreign_listener=listener, error=listener["message"], error_code="port_in_use")
+        out["advisories"].append(listener["message"])
 
 
 def _active(root: Path) -> bool:
-    """Probe an existing lease without FileLock's create, truncate or unlink behavior."""
-    try:
-        lease = (root / "gateway.owner").open("rb")
-    except FileNotFoundError:
-        return False
-    with lease:
-        # Match FileLock's byte range on Windows and its whole-file flock on Unix.
-        if os.name == "nt":
-            import msvcrt
+    from .status import gateway_lease_active
 
-            try:
-                msvcrt.locking(lease.fileno(), msvcrt.LK_NBLCK, 1)
-            except PermissionError:
-                return True
-            msvcrt.locking(lease.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            try:
-                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-        return False
+    return gateway_lease_active(root)
 
 
 def managed_owner(home: Path) -> dict[str, Any]:
@@ -902,7 +1005,15 @@ def _saved_settings(home: Path) -> dict[str, Any]:
         # Upgrade a profile last launched before settings survived an orderly stop.
         try:
             record = json.loads((root / "managed.json").read_text(encoding="utf-8"))
-            settings = record.get("settings", {}) if isinstance(record, dict) else {}
+            if not isinstance(record, dict) or record.get("settings") is None:
+                legacy = _read_record(root / "managed.json")
+                return {"mode": legacy["mode"], "port": legacy["port"]}
+            settings = record["settings"]
+            if not isinstance(settings, dict):
+                raise ValidationError("Unknown gateway policy. Run dot_bridge gateway configure --port PORT.")
+            for key in ("mode", "port"):
+                if key in record and settings.setdefault(key, record[key]) != record[key]:
+                    raise ValidationError("Gateway settings disagree. Run dot_bridge gateway status --owner-only.")
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
@@ -931,11 +1042,24 @@ def provider_port(home: Path, port: int, *, dry_run: bool, max_models: bool | No
     path = root / "gateway-settings.json"
     with FileLock(str(root / "gateway.lock"), timeout=30) if not dry_run else nullcontext():
         saved = _saved_settings(home)
-        running = _active(root)
-        if running and _read_record(root / "managed.json")["port"] != port:
-            raise ValidationError("Stop this home's running gateway before changing its port.")
+        require_dot_settings(saved)
         moving = bool(saved) and saved.get("port") != port
-        if not running and (moving or check_port) and not _port_free(port):
+        if _active(root):
+            record = _read_record(root / "managed.json")
+            if record["port"] != port:
+                raise ValidationError("Stop this home's running gateway before changing its port.")
+            require_dot_settings(record)
+            require_dot_settings(record["settings"])
+            proof = _probe(port, _reusable_token(root / "managed-token.txt"), record["instance"])
+            if proof is None:
+                raise BridgeError("Gateway is busy. Retry dot_bridge gateway status shortly.", code="gateway_busy")
+            if not proof:
+                if not _port_free(port):
+                    raise _port_in_use(port)
+                raise BridgeError(
+                    "Gateway identity verification failed. Run dot_bridge gateway status.", code="gateway_unhealthy"
+                )
+        elif not _port_free(port):
             raise _port_in_use(port)
         if (
             not moving
@@ -1232,6 +1356,7 @@ def manage(
         profile = backend_state(home, read_home_config(home))
         token_only = action == "token"
         options = {key: value for key, value in options.items() if value is not None}
+        opted_in = not token_only and options.get("allow_codex_credits") is True
         settings_env = environ
         if token_only:
             match = re.fullmatch(r"http://127\.0\.0\.1:(\d+)/v1", profile.get("base_url") or "")
@@ -1239,6 +1364,7 @@ def manage(
                 raise ValidationError("gateway token requires this home's managed loopback provider.")
             expected = int(match[1])
             options = _saved_settings(home)
+            require_dot_settings(options)
             if options:
                 settings_env = {}
             mode = options.pop("mode", DEFAULT_MODE)
@@ -1250,10 +1376,16 @@ def manage(
             saved = _saved_settings(home)
             port = saved.pop("port", None)
             if port is None:
-                raise ValidationError("No saved gateway port. Run profile setup or pass --port.")
+                configured = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1", profile.get("base_url") or "")
+                if not configured:
+                    raise ValidationError("No saved gateway port. Run profile setup or pass --port.")
+                port = int(configured[1])
             saved_mode = saved.pop("mode", DEFAULT_MODE)
             if mode is None:
                 mode = saved_mode
+            if action == "start" and not opted_in:
+                saved.pop("allow_codex_credits", None)
+                require_dot_settings({**saved, "mode": mode})
             options = {**saved, **options}
             settings_env = {}
         if options.get("usage_passthrough") is None or (action != "configure" and profile["auth_mode"] != "signed_in"):
@@ -1309,6 +1441,9 @@ def manage(
         active = _active(root)
         if active:
             record = _read_record(path)
+            if action == "start" and not opted_in:
+                require_dot_settings(record)
+                require_dot_settings(record["settings"])
             pending = root / f"gateway-update-{record['instance']}"
             if token_only:
                 # Cancel a queued update if the checkout reverted. If the accept loop
@@ -1352,7 +1487,18 @@ def manage(
             if same_endpoint and settings.usage_passthrough and out["healthy"] and wired and running.usage_passthrough:
                 out["passthrough_healthy"] = passthrough_health(settings.port, record["instance"])["healthy"]
             if action != "start":
+                if proof is None:
+                    out.update(
+                        error="Gateway is busy. Retry dot_bridge gateway status shortly.", error_code="gateway_busy"
+                    )
+                    out["advisories"].append(out["error"])
+                elif not proof:
+                    _warn_occupied(out, record["port"])
+                if settings.port != record["port"]:
+                    _warn_occupied(out, settings.port)
                 return out
+            if not token_only and (settings.port != record["port"] or not proof) and not _port_free(settings.port):
+                raise _port_in_use(settings.port)
             # Only the profile's leased child can be replaced. A stale record alone
             # falls through to the ordinary free-port check, never to a PID kill.
             can_repair = token_only and wired and record["port"] == settings.port
@@ -1379,11 +1525,12 @@ def manage(
         out["overrides"] = settings.overrides()
         if action != "start":
             out["advisories"] = _advisories(settings, out, home)
+            _warn_occupied(out, settings.port)
             return out
-        if not wired:
-            raise ValidationError("Run install-provider --set-default for the same home and loopback port first.")
         if not _port_free(settings.port):
             raise _port_in_use(settings.port)
+        if not wired:
+            raise ValidationError("Run install-provider --set-default for the same home and loopback port first.")
         try:
             refresh_codex, source = locate_refresh_codex(settings.codex_bin)
             token_refresh: dict[str, Any] = {"available": True, "source": source}
@@ -1477,6 +1624,29 @@ def _running_settings(record: dict[str, Any], requested: GatewaySettings) -> Gat
         return requested
 
 
+def confirm_wait(value: float) -> float:
+    if type(value) not in (float, int) or not 0 <= value <= sys.float_info.max:
+        raise ValidationError(
+            "Invalid confirmation wait. Set --confirm-wait-seconds to a finite number of seconds starting at zero."
+        )
+    return float(value)
+
+
+def add_confirm_wait_argument(parser: argparse.ArgumentParser, *, managed: bool) -> None:
+    def seconds(value: str) -> float:
+        try:
+            return confirm_wait(float(value))
+        except ValidationError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from exc
+
+    parser.add_argument(
+        "--confirm-wait-seconds",
+        type=seconds,
+        default=None if managed else DEFAULT_CONFIRM_WAIT,
+        help="Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.",
+    )
+
+
 def _positive_days(value: str) -> int:
     days = int(value)
     if days <= 0:
@@ -1526,6 +1696,12 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-body-mib", type=int)
     parser.add_argument("--rate-limit-per-minute", type=int)
     add_idle_refresh_argument(parser)
+    add_confirm_wait_argument(parser, managed=True)
+    parser.add_argument(
+        "--worker-turn-timeout",
+        type=float,
+        help=f"Worker turn limit in seconds, excluding client tool waits (default {DEFAULT_TURN_TIMEOUT_S:g}).",
+    )
     parser.add_argument("--default-model")
     parser.add_argument("--default-effort")
     parser.add_argument("--default-context-window", type=int)
@@ -1556,6 +1732,12 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     expected = getattr(args, "expected_owner", None)
+    limit = getattr(args, "worker_turn_timeout", None)
+    if limit is not None and args.action not in ("start", "configure", "status"):
+        raise ValidationError("Use --worker-turn-timeout with gateway start, configure or status.")
+    wait = getattr(args, "confirm_wait_seconds", None)
+    if wait is not None and args.action not in ("start", "configure", "status"):
+        raise ValidationError("Use --confirm-wait-seconds with gateway start, configure or status.")
     days = getattr(args, "idle_refresh_days", None)
     if days is not None and args.action not in ("start", "configure", "status"):
         raise ValidationError("Idle refresh applies to gateway start, configure or status only.")
@@ -1582,6 +1764,8 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         default_context_window=args.default_context_window,
         codex_bin=args.codex_bin,
         rotate_token=args.rotate_token,
+        **({"confirm_wait_seconds": wait} if wait is not None else {}),
+        **({"worker_turn_timeout_s": limit} if limit is not None else {}),
         **({"idle_refresh_days": days} if days is not None else {}),
         **({"expected_owner": expected} if expected is not None else {}),
         worker_strategy=args.worker_strategy,
