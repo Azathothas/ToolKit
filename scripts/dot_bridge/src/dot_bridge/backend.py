@@ -1580,6 +1580,24 @@ class DotsBackendClient:
             },
         )
 
+    def register_computer(self, installation_id: str, display_name: str) -> str:
+        """Upsert one Local Work computer. The executor is also its environment."""
+        if not installation_id.strip() or not display_name.strip():
+            raise ValidationError("Registration needs a name and installation. Run dot_bridge computer register.")
+        reply = self.request_json(
+            "POST",
+            BACKEND_PATHS["flora_executor"],
+            json_body={
+                "installation_id": installation_id,
+                "displayName": display_name,
+                "selected_capability_roots": [],
+            },
+        )
+        executor = reply.get("executor_id") if isinstance(reply, dict) else None
+        if not isinstance(executor, str) or not executor.strip():
+            raise BackendError("ChatGPT returned no executor. Retry dot_bridge computer register.")
+        return executor
+
     def computer_action(
         self,
         environment_id: str,
@@ -1587,6 +1605,7 @@ class DotsBackendClient:
         *,
         dot_name: str | None = None,
         body: dict[str, Any] | None = None,
+        expected_thread_id: str | None = None,
     ) -> dict[str, Any]:
         allowed = ("connect", "connect-and-replace", "disconnect")
         if action not in allowed:
@@ -1597,11 +1616,13 @@ class DotsBackendClient:
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         env_q = urllib.parse.quote(environment_id, safe="")
         params = None
-        if action == "connect":
-            inventory = self._computer_inventory(dot_id, include_cloud=True, include_shareable_computers=True)
-            thread_id = inventory.get("thread_id") if isinstance(inventory, dict) else None
+        if action in ("connect", "connect-and-replace"):
+            thread_id = expected_thread_id
+            if thread_id is None:
+                inventory = self._computer_inventory(dot_id, include_cloud=True, include_shareable_computers=True)
+                thread_id = inventory.get("thread_id") if isinstance(inventory, dict) else None
             if not isinstance(thread_id, str) or not thread_id.strip():
-                raise BackendError("Computer list lacks a thread_id. Check the Dot thread before connecting.")
+                raise BackendError("Computer list lacks a thread_id. Run dot_bridge computers before connecting.")
             params = {"expected_thread_id": thread_id}
         res = self.request_json(
             "POST",

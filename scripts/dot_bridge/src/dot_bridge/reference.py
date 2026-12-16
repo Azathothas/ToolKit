@@ -17,6 +17,37 @@ MUTATION_POLICY = (
 def manual_prose(text):
     replacements = (
         (
+            "Check `queue_reason` and `queued_s` in `agent_list`. A missing cloud configuration",
+            "Check `queue_reason` and `queued_s` in `agent_list`.\n\nA missing cloud configuration",
+        ),
+        (
+            "For `remote_archive: pending`, wait for the active turn to finish and repeat close. "
+            "For `status: cleanup_pending`, repeat close to check the stop.",
+            "For `remote_archive: pending` or `status: cleanup_pending`, check `agent_list`. "
+            "A fork or its slot can still need cleanup. Follow `retry_advice` and repeat close after `retry_after_s`.",
+        ),
+        (
+            "Collect unread completions once, answer in `text`.",
+            "Collect each completion once per session. Check `delivery` before acting on a result.",
+        ),
+        (
+            "Close reserves keys for seven days.",
+            "<!--fact:agents.key_rule--><!--/fact-->",
+        ),
+        (
+            "Before direct `env_exec`, check `inputs_ready`.",
+            "<!--fact:agents.readiness_rule--><!--/fact--> Check `env_status` before direct `env_exec`.",
+        ),
+        (
+            "The server waits through the cool-down and retries container admission.",
+            "The server retries container admission within `queue_timeout_s`. "
+            "Check `queue_reason` and `queued_s` in `agent_list`.",
+        ),
+        (
+            "The turn timeout starts after preparation.",
+            "<!--fact:agents.turn_clock--><!--/fact-->",
+        ),
+        (
             "- A Tailscale OAuth client limited to that tag (scopes `auth_keys` and `devices:core`). "
             "Put its `client_id=` and `client_secret=` lines in a file and pass it with `--tailscale-oauth-file` "
             "or `DOT_BRIDGE_TS_OAUTH_FILE`. There is no default path.\n"
@@ -51,6 +82,14 @@ def manual_prose(text):
         (
             "Later answers include `confirmed`, `duration_ms` and `completed_at`.",
             "Compact answers include `confirmed`, `duration_ms` and `completed_at`.",
+        ),
+        (
+            "Compact answers include `confirmed`, `duration_ms` and `completed_at`.",
+            "Compact answers show `confirmed`. With `timing: buffered`, treat missing durations as unknown.",
+        ),
+        (
+            "Each `assignments` row gives `status`, `confirmed`, `duration_ms` and `completed_at`.",
+            "Check `assignments[].confirmed` for each helper. Each row reports status and available timing.",
         ),
         (
             "The combined UTF-8 content limit is <!--fact:agents.http_extract_mib-->",
@@ -100,7 +139,8 @@ def manual_prose(text):
         ),
         (
             "Check `inputs_ready` before direct `env_exec`. ",
-            "Before direct `env_exec`, check `inputs_ready`.\n\nCheck `missing_outputs` for absent files. "
+            "<!--fact:agents.readiness_rule--><!--/fact--> Check `env_status` before direct `env_exec`.\n\n"
+            "Check `missing_outputs` for absent files. "
             "Export available files with `agent_result` and `export_artifacts=true`. "
             "Use `strip_prefix` to remove a matching folder prefix. Batch exports keep assignment folders.\n\n",
         ),
@@ -260,7 +300,7 @@ MANUAL_ROWS = (
         "| `request_key` | Spawn and send share keys until close.",
         "| `request_key` | Spawn and send share keys. Repeat an identical request to check delivery. "
         "A match returns `replayed: true`. Changes or retired keys cause `request_key_conflict`. "
-        "Close reserves keys for seven days. |\n"
+        "<!--fact:agents.key_rule--><!--/fact--> |\n"
         "| `expect_input` | Request a first-turn question on a spawn or assignment. "
         "Managed batches with multiple assignments reject this option. Spawn each question separately. |",
     ),
@@ -381,6 +421,8 @@ OUTBOUND = [
     ("GET", "/tbo/by-thread/{thread}", "backend.py wire.py"),
     ("GET", "/tbo/{dot}/root-thread", "backend.py wire.py"),
     ("POST", "/tbo/start_dot_thread/{dot}", "backend.py wire.py"),
+    ("POST", wire.default_value("backend.paths")["flora_executor"], "backend.py wire.py"),
+    ("Codex forward", "https://codex-cloud-environments.chatgpt.com/api", "headless.py"),
     ("GET", "/tbo/{dot}/computers", "backend.py wire.py"),
     ("GET", "/wham/usage", "backend.py wire.py"),
     ("GET", "/wham/models", "backend.py wire.py"),
@@ -711,9 +753,11 @@ The gateway checks the signed-in account before lookup. Changing accounts requir
 Keep the same session, input, tools, output limits, stops, thinking and wire format. Independent unkeyed turns stay
 independent. Receipts contain private responses and recovery metadata. Generated image bytes stay out of receipts.
 
-For upstream_unavailable, observe Retry-After. Retry on the same owner. Only after independent confirmation that
-the original turn was never admitted, use the reference from the error with
-`python -m dot_bridge.replay resolve REF --codex-home HOME --confirm-not-admitted`.
+For an unknown submission, wait the number of seconds in `reconcile_after` or `Retry-After`.
+Retry the same request on the same owner. The gateway checks the original worker before it sends anything again.
+Run `dot_bridge replay status --codex-home HOME` for pending references, ages, phases and remote evidence.
+Run `dot_bridge replay resolve REF --codex-home HOME` to clear a verified non-admission.
+Use `--confirm-not-admitted` only after independently verifying that an unknown request never ran.
 
 For explicit tool-free title requests, the gateway can return a local title from the first user text in JSON or SSE.
 Structured output honors the title and optional description bounds. The access log separates title_generation,
@@ -866,7 +910,10 @@ Dispatcher shutdown retires its handles.
 
 CLI handles survive exit. The --draft option starts a threadless owned configuration without approval or snapshot.
 
-Doctor and `dot_bridge env gc` retry pending cleanup and preserve running forks and drafts.
+Doctor and `dot_bridge env gc` check pending cleanup and preserve running forks and drafts.
+Check `managed_slot` for the reservation state, owner status and retry delay. Follow the recovery command.
+If the bridge cannot verify a release, check `blocked_check` and the inventory. Keep the reservation files.
+
 Stop MCP handles in the same session. Unrecorded upstream drafts cannot be enumerated.
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 

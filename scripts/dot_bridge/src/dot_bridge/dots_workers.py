@@ -373,7 +373,7 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
     operation = (
         "Use your own Dot background worker feature to launch a fresh worker for each assignment in parallel. "
         "Do not fork previous history. "
-        if row["turn"] == 1
+        if row["turn"] == 1 or row.get("_kind") == "spawn"
         else "Send the new assignment to each named background worker of this team as a follow-up. "
         "Report an error if any previous worker is unavailable. "
     )
@@ -496,7 +496,7 @@ def worker_key(row: dict, helper: str) -> str:
 
 def _helper_prompts(row: dict, prompt: str, assignments: list | None) -> dict[str, str]:
     names = row["helpers"]
-    if row["turn"] > 1 or not assignments:
+    if not assignments:
         return {name: prompt for name in names}
     by_name = {a["name"]: a["prompt"] for a in assignments}
     if not (prompt or "").strip():
@@ -760,6 +760,8 @@ def _can_replace(row, name):
     own = ((turn.get("settings") or {}).get("confirmed") or {}).get(name, {})
     # A member whose start failed before any worker existed has no history to lose either.
     failed_start = own.get("status") == "failed" and data.get("error_stage") in ("queue", "acquire", "fork", "verify")
+    if own.get("error_code") == "not_submitted":
+        return data.get("submission") == "rejected" and data.get("remote_turn_created") is False
     if turn.get("status") != "cancelled" and not failed_start:
         return False
     archive = data.get("remote_archive", row.get("cancel_archive"))
@@ -995,9 +997,18 @@ def run_dot_workers(
             progress(label, None, helper_phase=(name, phase, attempt))
 
     startups = {
-        name: WorkerStartup(acquire_deadline, stop, lambda phase, attempt, h=name: report(h, phase, attempt))
+        name: WorkerStartup(
+            acquire_deadline,
+            stop,
+            lambda phase, attempt, h=name: report(h, phase, attempt),
+            queue_timeout_s=row.get("_fork_queue_budget"),
+        )
         for name in helpers
     }
+
+    if checkpoint := row.get("_checkpoint"):
+        for member, startup in startups.items():
+            startup.checkpoint = lambda state, thread, turn, h=member: checkpoint(h, state, thread, turn)
 
     # Monotonic marks per member: acquire, acquired, drive, admitted, end (the latency breakdown).
     marks: dict[str, dict[str, float]] = {name: {} for name in helpers}
@@ -1115,7 +1126,7 @@ def run_dot_workers(
         )
         if "failed" in archives or "unknown" in archives and isinstance(first, WorkerUnavailable):
             raise BridgeError("Worker cleanup unconfirmed.", code="cleanup_pending") from first
-        if isinstance(first, WorkerUnavailable) and row["turn"] > 1:
+        if isinstance(first, WorkerUnavailable) and row["turn"] > 1 and row.get("_kind") != "spawn":
             raise BridgeError("The Dot workers of this team are unavailable.", code="worker_unavailable") from first
         raise first
     for name, session in sessions.items():
@@ -1125,6 +1136,9 @@ def run_dot_workers(
                 f"The Dot worker for {name} was lost; its history cannot continue. Close and respawn.",
                 code="worker_lost",
             )
+    if checkpoint:
+        for member, session in sessions.items():
+            checkpoint(member, "prepared", session.thread_id, None)
     progress(
         "waiting for Dot workers",
         None,
@@ -1637,6 +1651,7 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
     work remains. Managed workers also report the container state.
     """
     outcomes, containers = [], []
+    reservation = None
     settleable = getattr(pool, "reconcile_forks", None) is not None
     previous = row.get("released") or {}
     earlier = list(previous.get("uncertain_forks") or ())
@@ -1663,6 +1678,9 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
                 data.update(
                     retryable=False, retry_safe=False, suggested_action="Verify remote cleanup before retrying."
                 )
+        if res.get("reservation"):
+            reservation = res["reservation"]
+        refs.extend(res.get("uncertain_forks", ()))
         outcomes.append(_archive_history(row, name, res["remote_archive"], settled))
         if res.get("container"):
             containers.append(res["container"])
@@ -1676,10 +1694,12 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
 
     archive = combine([o if o in FINAL_STATES or o == "pending" else "failed" for o in outcomes]) or "not_needed"
     out = {"remote_archive": archive}
+    if reservation:
+        out["reservation"] = reservation
     if settleable and archive in ("unknown", "ambiguous"):
         # Settled by the fork ledger: nothing was archived for it and nothing is left to retry.
         out["fork_final"] = True
-    if settled or trimmed:
+    if settled or trimmed or refs:
         if archive in ("pending", "failed"):
             out["uncertain_forks"] = sorted(set(refs))
         out["settled_forks"] = True

@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=6e12c10c3b65c793bd78001f66f546d3790035ecf3782dde66318ae30b643c2a -->
+<!-- bridge-sha256: PinnedSha256=23413f975346e9d68d3a6a2783ddc0d9108c72506aded372ad4c5eceaf688e2d -->
 
 # dot-bridge-operator
 
@@ -196,6 +196,41 @@ dot_bridge fleet stop docs
 dot_bridge version
 ```
 
+### replay
+
+`Check pending provider submissions and resolve verified refusals.`
+
+```sh
+dot_bridge replay status
+```
+
+Use the original provider profile. Run `dot_bridge replay status` to see pending submissions. Check `ref`, `age_s`, `phase`, `lookup`, `remote_status` and `reconcile_after` in seconds. Wait for the retry interval. Repeat the same request on the same owner.
+
+Run `dot_bridge replay resolve REF` to clear a verified non-admission. The bridge rejects stale or ambiguous references. It rechecks the receipt and refuses active or admitted work.
+
+For unknown submissions, independently verify that the request never ran. Only then use `--confirm-not-admitted`. Clearing a receipt does not cancel remote work.
+
+### replay status
+
+`List pending submissions and remote evidence.`
+
+```sh
+dot_bridge replay status --json
+```
+
+### replay resolve
+
+`Clear one verified non-admission.`
+
+```sh
+dot_bridge replay resolve REF
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `ref` | `ref Store arity 1, default None, required` | `Redacted reference from dot_bridge replay status.` |
+| `--confirm-not-admitted` | `confirm_not_admitted StoreTrue arity 0, default False` | `Clear an unknown submission only after you independently verify that it never ran.` |
+
 ### profiles
 
 `List discovered cg_profile entries.`
@@ -374,6 +409,84 @@ dot_bridge computers
 | `--include-cloud` | `include_cloud StoreTrue arity 0, default False` | `include cloud` |
 | `--action` | `action Store arity 1, default None, choices connect, connect-and-replace, disconnect` | `action` |
 | `--environment-id` | `environment_id Store arity 1, default None` | `environment id` |
+
+### computer
+
+`Opt in to headless Local Work on a Linux host.`
+
+```sh
+dot_bridge computer --help
+```
+
+Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same ChatGPT user and workspace. Keep the same profile and Dot throughout. Check the sandbox with `dot_bridge computer status`.
+
+Registration, serving and attachment require a working Linux sandbox. Install Bubblewrap (`bwrap`) and enable user namespaces. The bridge refuses to register, serve or attach on Windows.
+
+Run `dot_bridge computer register` once. Run `dot_bridge computer serve` from a dedicated folder without secrets. The sandbox shares host networking. It mounts this folder read-only at `/work`. With `--allow-unsandboxed`, commands run with your full host permissions for this session. The sandbox check still applies.
+
+In another terminal, run `dot_bridge computer attach` when status shows `connected=true`. The desktop stays attached unless you pass `--replace`. Check `usable` before sending work. Run `dot_bridge computer detach` to disconnect this computer. Stopping the service also tries to detach it. Only the ChatGPT UI can delete a registration.
+
+### computer register
+
+`Register this host or update its name.`
+
+```sh
+dot_bridge computer register --display-name build-host
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--display-name` | `display_name Store arity 1, default None` | `Computer name in ChatGPT. Defaults to the host name.` |
+
+### computer serve
+
+`Run in the foreground. By default, the executor shares the current directory read-only at /work.`
+
+```sh
+dot_bridge computer serve
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
+| `--allow-unsandboxed` | `allow_unsandboxed StoreTrue arity 0, default False` | `Allow commands with your full host permissions for this run. The sandbox check still applies.` |
+
+### computer attach
+
+`Add this computer beside the desktop.`
+
+```sh
+dot_bridge computer attach
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
+| `--replace` | `replace StoreTrue arity 0, default False` | `Replace existing attachments on this Dot.` |
+
+### computer detach
+
+`Disconnect this computer only.`
+
+```sh
+dot_bridge computer detach
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
+
+### computer status
+
+`Check registration, connection, attachment, usability and sandbox.`
+
+```sh
+dot_bridge computer status
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
 
 ### environment
 
@@ -996,7 +1109,7 @@ Check availability for `cursor, dot, include_personal, limit, profile`.
 
 `Connect, replace, or disconnect a computer environment on a Dot.`
 
-For `connect`, the bridge reads the Dot's computer list. It passes `thread_id` as `expected_thread_id` in the query. The JSON body is empty. If the list lacks `thread_id`, check the Dot thread.
+For `connect` and `connect-and-replace`, the bridge reads the Dot's computer list. It passes `thread_id` as `expected_thread_id` in the query. The JSON body is empty. If the list lacks `thread_id`, check the Dot thread.
 
 `dot_computer_action({"action": "connect", "environment_id": "ENV_ID"})`
 
@@ -1370,6 +1483,8 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `GET` | `/tbo/by-thread/{thread}` | `backend.py wire.py` |
 | `GET` | `/tbo/{dot}/root-thread` | `backend.py wire.py` |
 | `POST` | `/tbo/start_dot_thread/{dot}` | `backend.py wire.py` |
+| `POST` | `/flora/cca/executor` | `backend.py wire.py` |
+| `Codex forward` | `https://codex-cloud-environments.chatgpt.com/api` | `headless.py` |
 | `GET` | `/tbo/{dot}/computers` | `backend.py wire.py` |
 | `GET` | `/wham/usage` | `backend.py wire.py` |
 | `GET` | `/wham/models` | `backend.py wire.py` |
@@ -1443,7 +1558,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `backend.base_url` | `https://chatgpt.com/backend-api` |
 | `backend.dot_fields` | `['id', 'primary', 'room', 'root_thread', 'scope']` |
 | `backend.headers` | `['account_id']` |
-| `backend.paths` | `['accounts_check', 'daily_token_usage', 'daily_workspace_usage', 'dot', 'dot_activity_items', 'dot_activity_topics', 'dot_automation_action', 'dot_automations', 'dot_by_thread', 'dot_computer_action', 'dot_computers', 'dot_environment_action', 'dot_environment_status', 'dot_room', 'dot_root_thread', 'dot_runtime_action', 'dot_threads', 'dots', 'installed_plugins', 'models', 'plan_limit_history', 'primary_dot', 'reset_credits', 'start_dot_thread', 'thread_usage', 'usage']` |
+| `backend.paths` | `['accounts_check', 'daily_token_usage', 'daily_workspace_usage', 'dot', 'dot_activity_items', 'dot_activity_topics', 'dot_automation_action', 'dot_automations', 'dot_by_thread', 'dot_computer_action', 'dot_computers', 'dot_environment_action', 'dot_environment_status', 'dot_room', 'dot_root_thread', 'dot_runtime_action', 'dot_threads', 'dots', 'flora_executor', 'installed_plugins', 'models', 'plan_limit_history', 'primary_dot', 'reset_credits', 'start_dot_thread', 'thread_usage', 'usage']` |
 | `backend.room_headers` | `['client_version', 'expected_account', 'thread_route']` |
 | `backend.room_message_fields` | `['author', 'created_at', 'deleted_at', 'id', 'metadata', 'request_id', 'turn_trigger', 'updated_at']` |
 | `backend.room_paths` | `['live', 'messages', 'prepare', 'ws_url']` |
@@ -1665,8 +1780,8 @@ It removes other bridge variables before setting the managed instance. The child
 | `CLIENTNAME` | `PS` | `Clean mode session copy as CLIENTNAME` | `False` |
 | `CODEX_CA_CERTIFICATE` | `remote_mcp` | `Remote client public relay CA file` | `False` |
 | `CODEX_ELECTRON_RESOURCES_PATH` | `runtime_env` | `Codex resources discovery` | `False` |
-| `CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE` | `exec_wrapper` | `Wrapper lifetime` | `False` |
-| `CODEX_HOME` | `profiles, wire, cloud_env, post_install, install_mcp` | `Profile selection, login and checks of older MCP entries` | `False` |
+| `CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE` | `exec_wrapper, headless` | `Wrapper lifetime. Local Work removes this setting before launch.` | `False` |
+| `CODEX_HOME` | `profiles, wire, cloud_env, post_install, install_mcp, headless` | `Profile selection, login and checks of older MCP entries. The sandbox uses /tmp/codex.` | `False` |
 | `CODEX_THREAD_ID` | `exec_store` | `Process discovery by tag` | `False` |
 | `CODEX_TOOL_CALL_ID` | `exec_store` | `Process discovery by tag` | `False` |
 | `CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH` | `runtime_env` | `Avoid selecting the wrapper as Codex` | `False` |
@@ -1712,7 +1827,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_BASE_URL` | `backend, gateway` | `Room backend base` | `False` |
 | `DOT_BRIDGE_CLOUD_ENV_CONFIG` | `cloud_worker_env` | `Online selection before saved choice, wire and named config` | `False` |
 | `DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE` | `cloud_worker_env` | `Owned offline selection by name or ID` | `False` |
-| `DOT_BRIDGE_CODEX_BIN` | `runtime_env, gateway` | `Codex executable override` | `False` |
+| `DOT_BRIDGE_CODEX_BIN` | `runtime_env, gateway, headless` | `Codex executable override. Use a native Linux binary for Local Work.` | `False` |
 | `DOT_BRIDGE_CODEX_CLI_VERSION` | `runtime_env, contract, gateway` | `CLI version override` | `False` |
 | `DOT_BRIDGE_CODEX_DESKTOP_VERSION` | `runtime_env, gateway` | `Desktop version override` | `False` |
 | `DOT_BRIDGE_CONTEXT_WINDOW` | `asb, analytics, gateway` | `Context size or default, otherwise model maximum where supported` | `False` |
@@ -1763,7 +1878,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DTN_ID_HELPER` | `tailnet_worker` | `Helper recursion sentinel` | `False` |
 | `EDITOR` | `PS, env.sh` | `Fallback editor` | `False` |
 | `GOPATH` | `env.sh` | `Go workspace selection` | `False` |
-| `HOME` | `dot_bridge, workspace_exec, cloud_worker_env, tailnet_worker, env.sh, rootbox` | `Worker and launcher homes` | `False` |
+| `HOME` | `dot_bridge, workspace_exec, cloud_worker_env, tailnet_worker, env.sh, rootbox, headless` | `Worker and launcher homes. The Local Work sandbox uses /tmp.` | `False` |
 | `HOMEDRIVE` | `PS` | `Clean mode session copy as HOMEDRIVE` | `False` |
 | `HOMEPATH` | `PS` | `Clean mode session copy as HOMEPATH` | `False` |
 | `HTTPS_PROXY` | `rootbox` | `Proxy pass-through, literal case` | `False` |
@@ -1776,7 +1891,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `NPM_CONFIG_PREFIX` | `env.sh` | `Node prefix` | `False` |
 | `OS` | `dot_bridge.ps1` | `Windows_NT launcher branch` | `False` |
 | `PAGER` | `env.sh` | `Pager` | `False` |
-| `PATH` | `runtime_env, gateway, workspace_exec, dot_bridge.cmd, PS, env.sh, tailnet_worker` | `Discovery and child forwarding` | `False` |
+| `PATH` | `runtime_env, gateway, workspace_exec, dot_bridge.cmd, PS, env.sh, tailnet_worker, headless` | `Discovery and child forwarding. The Local Work sandbox uses /usr/bin:/bin.` | `False` |
 | `PATHEXT` | `gateway` | `Windows child fallback` | `False` |
 | `PROCESSOR_ARCHITECTURE` | `install.ps1` | `Windows architecture` | `False` |
 | `PROCESSOR_ARCHITEW6432` | `install.ps1` | `Native Windows architecture under emulation` | `False` |
@@ -1847,7 +1962,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/agents/team.lock` | `Workers and cloud` | `agents` | `Team serialization` |
 | `D/agents/{custody-name-sha256}.closed` | `Workers and cloud` | `agents` | `Hash of custody and name. Close receipts and retired key hashes last seven days.` |
 | `D/agents/{name-sha256}.closed` | `Workers and cloud` | `agents` | `Legacy close receipt. Check ownership before using it when the current receipt is missing.` |
-| `D/agents/{name-sha256}.json` | `Workers and cloud` | `agents` | `Agent record` |
+| `D/agents/{name-sha256}.json` | `Workers and cloud` | `agents` | `Worker, delivery receipts and claims until close` |
 | `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
 | `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
@@ -1859,6 +1974,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
+| `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
+| `D/computer.lock` | `Local Work` | `headless` | `Protect the registration record` |
+| `D/computer.serve.lock` | `Local Work` | `headless` | `Allow one service or registration at a time per profile` |
 | `D/contract.json` | `Setup and client` | `contract` | `Last contract state` |
 | `D/delegations/results.lock` | `Sessions and reporting` | `delegate` | `Result update` |
 | `D/delegations/{id}.cancel` | `Sessions and reporting` | `delegate` | `Stop request` |
@@ -1913,9 +2031,10 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |
 | `D/wire.json or DOT_BRIDGE_WIRE_FILE` | `Setup and client` | `wire` | `Wire overrides` |
 | `D/workers/drift.json` | `Workers and cloud` | `worker_plane` | `Protocol drift counts` |
-| `D/workers/fork-ledger.json` | `Workers and cloud` | `fork_ledger` | `Prune created thread IDs after six hours and settled attempts after seven days on the next update` |
+| `D/workers/fork-ledger.json` | `Workers and cloud` | `fork_ledger` | `Record slot recovery checks. Prune created thread IDs after six hours and settled attempts after seven days on the next update` |
 | `D/workers/fork-ledger.json.lock` | `Workers and cloud` | `fork_ledger` | `Persistent lock for fork ledger updates` |
 | `D/workers/fork-slot-{index}.lock` | `Workers and cloud` | `worker_plane` | `Fork capacity` |
+| `D/workers/managed-owner.json` | `Workers and cloud` | `worker_plane` | `Account, host, worker, owner and process identity for fork recovery` |
 | `D/workers/managed.lock` | `Workers and cloud` | `worker_plane` | `Serialize managed allocation and cleanup` |
 | `D/workers/registry.corrupt-{stamp}.json` | `Workers and cloud` | `worker_plane` | `Quarantine` |
 | `D/workers/registry.json` | `Workers and cloud` | `worker_plane` | `Worker registry` |
@@ -2048,13 +2167,13 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `batch_failed` | `agent_spec` | `Every assignment failed. Causes differ. Inspect failed_members. Follow next_call.` |
 | `bridge_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `busy` | `agent_spec` | `The session has no free worker slots or a follow-up already occupies the queue. Call agent_wait before retrying.` |
-| `cancelled` | `agent_spec` | `The request was cancelled. Check delivery before starting another request.` |
+| `cancelled` | `agent_spec` | `The turn stopped before completion. Call agent_list to check for pending work.` |
 | `catalog_busy` | `catalog` | `Check pending work and retry only after the indicated delay.` |
 | `cleanup_pending` | `agent_spec` | `Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry agent_close or use env gc for standalone leases.` |
 | `client_disconnected` | `provider_bridge` | `Inspect worker status before starting another turn.` |
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
-| `closed_generation` | `agent_spec` | `This worker closed. The bridge reserves its keys for seven days. Check key_expires_at. Call agent_spawn with a fresh request_key.` |
-| `cloud_env_busy` | `agent_spec` | `The account's one cloud container is in use (another managed worker is open, or one closed moments ago). Close the other managed worker with agent_close and retry after retry_after_s seconds.` |
+| `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at. Call agent_spawn with a fresh request_key.` |
+| `cloud_env_busy` | `agent_spec` | `The account's cloud container is in use, reserved or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update.` |
 | `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
 | `cloud_env_expired` | `agent_spec` | `The worker's cloud container lease expired; it cannot be revived. Close this worker and spawn again.` |
@@ -2086,7 +2205,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `environment_not_found` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `environment_not_ready` | `env_access mcp_stdio` | `Inspect the redacted cause and operation status before retrying.` |
 | `environment_unsupported` | `agent_spec` | `That environment is not available to workers. Use environment=managed or none.` |
-| `environment_unverified` | `agent_spec` | `The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run dot_bridge cloudenv verify; dot_bridge env gc releases anything left.` |
+| `environment_unverified` | `agent_spec` | `The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run dot_bridge cloudenv verify. Check pending items after dot_bridge env gc.` |
 | `error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
 | `exec_control_error` | `exec_proxy` | `Inspect the redacted cause and operation status before retrying.` |
 | `exec_control_missing_target` | `exec_proxy` | `Correct the input or enable the required server feature.` |
@@ -2118,13 +2237,13 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `inherited_history` | `worker_plane` | `Discard the fork. Check the seed source and its inherited turns.` |
 | `input_file_refused` | `agent_spec` | `Check the root, paths, media format and input limits.` |
 | `input_upload_failed` | `agent_spec` | `The input files could not be written into the container. Close and spawn again.` |
-| `inputs_not_ready` | `agent_spec` | `Wait for inputs_ready=true in agent_list before running a command.` |
+| `inputs_not_ready` | `agent_spec` | `File staging has not finished. inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.` |
 | `insufficient_quota` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `internal_error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
-| `interrupted` | `asb env_access` | `Inspect the redacted cause and operation status before retrying.` |
+| `interrupted` | `asb env_access agents` | `Work stopped or the owner exited. Check agent_result for worker progress. Do not resend while admission remains unknown.` |
 | `invalid_argument` | `asb` | `Correct the input or enable the required server feature.` |
 | `invalid_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
-| `invalid_binding` | `provider_bridge` | `Correct the input or enable the required server feature.` |
+| `invalid_binding` | `provider_bridge replay` | `The binding or turn receipt is invalid. Verify the original result before retrying.` |
 | `invalid_compressed_body` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_file_upload` | `artifacts` | `Check multipart fields and file size.` |
 | `invalid_json` | `http_server` | `Correct the input or enable the required server feature.` |
@@ -2154,6 +2273,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `not_found` | `worker_plane errors` | `The backend has no such resource or route. Run dot_bridge doctor.` |
 | `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `not_owner` | `agent_spec` | `Another session owns this worker. After the owner exits, call agent_adopt.` |
+| `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check agent_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
 | `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial=true.` |
@@ -2169,6 +2289,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `pricing_invalid` | `pricing` | `Correct the input or enable the required server feature.` |
 | `profile_isolation_error` | `errors` | `Use the selected home or explicitly allow the intended profile.` |
 | `purged` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
+| `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Check agent_list before retrying.` |
 | `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
 | `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2179,7 +2300,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `refresh_unavailable` | `auth runtime_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `registry_busy` | `agent_spec` | `Another process holds the worker registry. Retry shortly.` |
 | `registry_unavailable` | `agent_spec` | `The local worker registry could not be written. Retry shortly.` |
-| `request_key_conflict` | `agent_spec` | `This key identifies another request. Close reserves keys for seven days. Use a new request_key for new work with agent_spawn or agent_send.` |
+| `request_key_conflict` | `agent_spec` | `This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with agent_spawn or agent_send.` |
 | `request_timeout` | `agent_spec http_server` | `Check pending work and retry only after the indicated delay.` |
 | `result_file_refused` | `agent_spec` | `The bridge refused a file operation. Check paths, FILE markers and limits. Retry agent_result with corrected arguments.` |
 | `room_busy` | `agent_spec` | `Another Dot room turn is running. Retry shortly.` |
@@ -2219,7 +2340,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `turn_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_finished` | `asb provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_stalled` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
-| `turn_timeout` | `agent_spec` | `Startup or execution timed out. Check submission and next_call before retrying. The Dot turn timeout starts at admission (turn creation). For a partial draft, call agent_result with save_to and allow_partial=true.` |
+| `turn_timeout` | `agent_spec` | `Startup or execution timed out. Check submission and next_call before retrying. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `unconfirmed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected` | `contract` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected_error` | `cli` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2235,7 +2356,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `unsupported_service_tier` | `agent_spec` | `Dot routes cannot confirm Fast. Omit service_tier or use default.` |
 | `unsupported_transfer_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `update_config_unavailable` | `agent_spec` | `The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats.` |
-| `upstream_unavailable` | `agent_spec` | `The service was unavailable. If remote_turn_created is true, check agent_result first. Follow next_call. If retry_after_ms applies, wait that long before retrying.` |
+| `upstream_unavailable` | `agent_spec` | `The service was unavailable. If remote_turn_created is true, check agent_result first. Follow next_call. If retry_after_ms applies, wait that long before retrying. For an unknown provider submission, wait reconcile_after seconds and check dot_bridge replay status.` |
 | `usage_limit_exceeded` | `agent_spec` | `The Codex quota refused the turn. Use backend=dots or wait for the reset.` |
 | `validation_error` | `agent_spec` | `An argument or combination is invalid. Check the named fields and retry.` |
 | `wait_deadline` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |

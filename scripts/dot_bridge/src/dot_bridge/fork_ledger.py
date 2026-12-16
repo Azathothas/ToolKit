@@ -133,6 +133,14 @@ class ForkLedger:
                 raise OSError("Invalid fork record. Check the fork journal before retrying.")
             _atomic_write_json(self.path, data)
 
+    def record_reconciliation(self, ref, *, state, age_s, checks):
+        """Keep local release evidence separate from remote Fork attempts and their lookup queue."""
+        with self._edit() as data:
+            events = data.setdefault("reconciliations", {})
+            if not isinstance(events, dict):
+                raise OSError("The fork journal contains invalid release evidence. Check dot_bridge doctor.")
+            events[ref] = {"state": state, "at": self.clock(), "age_s": age_s, "checks": checks}
+
     def note_made(self, thread_id: str) -> None:
         with self._edit() as data:
             data["made"][thread_id] = self.clock()

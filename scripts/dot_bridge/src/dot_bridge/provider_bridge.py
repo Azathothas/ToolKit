@@ -51,7 +51,6 @@ from .asb import (
     checked_input,
     max_context_window,
     rejected_before_commit,
-    turn_status_class,
 )
 from .cloud_env import (
     DOT_WORKSPACE_REFUSAL,
@@ -2067,6 +2066,8 @@ class WorkerBridge:
         if resume_only and not saved:
             raise BridgeError("An active receipt is required to reattach.", code="conversation_conflict")
         if saved:
+            if receipt.delay():
+                raise receipt.unresolved()
             if not saved.get("key"):
                 raise receipt.unresolved()
             binding = st.store.get(saved["key"])
@@ -2132,6 +2133,9 @@ class WorkerBridge:
                     st.store.save(binding, required=True)
                     receipt.save(
                         state="active" if exchange.handle.turn_id else "submitting",
+                        phase="admitted",
+                        created_at=receipt.data.get("created_at", time.time()),
+                        client_message_id=receipt.data.get("client_message_id"),
                         baseline=receipt.data.get("baseline"),
                         previous_prefix=receipt.data.get("previous_prefix"),
                         key=binding.key,
@@ -2156,6 +2160,9 @@ class WorkerBridge:
         saved = receipt.data
         if binding.prefix not in (saved.get("previous_prefix"), saved.get("prefix")):
             raise receipt.unresolved()
+        if replay.undispatched(saved):
+            receipt.rejected()
+            return
         try:
             session = st.pool.acquire(
                 binding.worker_key or binding.key,
@@ -2168,38 +2175,18 @@ class WorkerBridge:
                 environment=environment,
                 binding=saved,
             )
-            rows = replay.recent_turns(session)
         except BridgeError as exc:
             raise receipt.unresolved() from exc
-        turn = saved.get("turn_id")
-        if not turn:
-            if (
-                "baseline" not in saved
-                or not rows
-                or rows[0]["id"] == saved["baseline"]
-                or (rows[1]["id"] if len(rows) > 1 else None) != saved["baseline"]
-            ):
-                raise receipt.unresolved()
-            turn = rows[0]["id"]
-        row = next((r for r in rows if r["id"] == turn), {})
-        status = turn_status_class(row.get("status"))
-        if status in ("failed", "interrupted"):
-            if resume_only:
-                raise receipt.unresolved()
-            if live := binding.live_handle():
-                if live.turn_id != turn:
-                    raise receipt.unresolved()
-                live._driver.detach()
-            receipt.rejected()
-            binding.calls = {}
-            binding.paused = {}
-            binding.handle = None
-            if saved.get("submitted"):
-                # A failed tool turn is terminal. Rebuild from the verified transcript on retry.
-                binding.hash_version = 0
-                st.store.save(binding, required=True)
-            return
+        result = replay.lookup(session.pool.asb, session.thread_id, saved)
         submitted = saved.get("submitted", [])
+        if result.outcome == "not_admitted" and not submitted and not saved.get("turn_id"):
+            # Only the original request, under its receipt and binding locks, may retry this mutation.
+            receipt.rejected()
+            return
+        turn = result.turn_id or saved.get("turn_id")
+        status = result.status
+        if not turn:
+            raise receipt.unresolved()
         if submitted:
             # RespondServerRequest can time out after commit. A disconnected
             # driver defers Attach while it still believes the old call pending.
@@ -2245,7 +2232,7 @@ class WorkerBridge:
                     return True
                 if not calls and live.status not in TERMINAL_TURN_STATES and status != "in_progress":
                     raise receipt.unresolved()
-        elif not status:
+        elif result.outcome != "admitted":
             raise receipt.unresolved()
         binding.answered = list(dict.fromkeys([*binding.answered, *submitted])) if submitted else []
         binding.calls = {}
@@ -2255,7 +2242,7 @@ class WorkerBridge:
         binding.environment = environment.mode
         binding.prefix = saved["prefix"]
         st.store.save(binding, required=True)
-        receipt.save(**(saved | dict(state="active", turn_id=turn)))
+        receipt.save(**(saved | dict(state="active", phase="admitted", turn_id=turn)))
 
     def _admit(
         self,
@@ -2366,6 +2353,8 @@ class WorkerBridge:
                 if req.receipt:
                     req.receipt.save(
                         state="submitting",
+                        phase="tool_delivery",
+                        created_at=req.receipt.data.get("created_at", time.time()),
                         key=binding.key,
                         turn_id=live.turn_id,
                         generation=binding.generation,
@@ -2379,7 +2368,7 @@ class WorkerBridge:
                 self._continue(binding, live, delta, receipt=req.receipt)
             except BridgeError as exc:
                 if req.receipt:
-                    raise req.receipt.unresolved() from exc
+                    raise req.receipt.unresolved(schedule=False) from exc
                 raise
             else:
                 binding.prefix = full_hashes
@@ -2491,6 +2480,8 @@ class WorkerBridge:
             st.store.save(binding, required=True)
             req.receipt.save(
                 state="submitting",
+                phase="prepared",
+                created_at=time.time(),
                 key=binding.key,
                 thread_hash=short_hash(session.thread_id, 32),
                 generation=session.generation,
@@ -2500,9 +2491,10 @@ class WorkerBridge:
                 response_id=req.receipt.response_id,
             )
         try:
-            handle = session.start_turn(
-                text, model=req.model, effort=req.effort, client_policy=req.client_policy, **_file_options(req)
-            )
+            with replay.submitting(req.receipt):
+                handle = session.start_turn(
+                    text, model=req.model, effort=req.effort, client_policy=req.client_policy, **_file_options(req)
+                )
         except BridgeError as exc:
             rejected = (
                 rejected_before_commit(exc)

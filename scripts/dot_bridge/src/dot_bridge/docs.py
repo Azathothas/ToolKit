@@ -105,6 +105,9 @@ def facts(spec):
         "agents.turn_rule": a.TURN_RULE,
         "agents.turn_clock": a.TURN_CLOCK,
         "agents.startup_rule": a.STARTUP_RULE,
+        "agents.key_rule": a.KEY_RULE,
+        "agents.readiness_rule": a.READINESS_RULE,
+        "agents.last_successful_rule": a.LAST_SUCCESSFUL_RULE,
         "agents.window_rule": a.WINDOW_RULE,
         "agents.http_extract_mib": a.MAX_RESULT_FILE_BYTES // MIB,
         "codex.host_timeout_s": DEFAULT_TOOL_TIMEOUT_SEC,
@@ -198,6 +201,7 @@ def handwritten(files):
 def description_numbers(tool, ad, known):
     """Match numbers against the described field, including defaults absent from JSON Schema."""
     special = {
+        ("agent_spawn", ""): {known["agents.running_workers"]},
         ("agent_wait", "include_text"): {known["agents.wait_preview_chars"]},
         ("agent_spawn", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
         ("agent_send", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
@@ -310,7 +314,8 @@ def cli_text(spec, owner=None):
     ]
     shared = spec.cli[""].options
     for key, cmd in spec.cli.items():
-        if key and owner and cmd.owner != owner:
+        share = owner == "dot-bridge-cloud" and key.split(" ", 1)[0] in {"computer", "replay"}
+        if key and owner and cmd.owner != owner and not share:
             continue
         out.append("### " + (key or "Shared controls"))
         out.append(literal(cmd.summary))
@@ -322,6 +327,41 @@ def cli_text(spec, owner=None):
         ]
         if options:
             out.append(table(["Spelling", "Binding and arity", "Purpose"], options))
+        if key == "computer":
+            out.append(
+                "Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same "
+                "ChatGPT user and workspace. Keep the same profile and Dot throughout. "
+                "Check the sandbox with `dot_bridge computer status`.\n\n"
+                "Registration, serving and attachment require a working Linux sandbox. "
+                "Install Bubblewrap (`bwrap`) and enable user namespaces. "
+                "The bridge refuses to register, serve or attach on Windows.\n\n"
+                "Run `dot_bridge computer register` once. Run `dot_bridge computer serve` from a dedicated folder "
+                "without secrets. The sandbox shares host networking. It mounts this folder read-only at `/work`. "
+                "With `--allow-unsandboxed`, commands run with your full host permissions for this session. "
+                "The sandbox check still applies.\n\n"
+                "In another terminal, run `dot_bridge computer attach` when status shows `connected=true`. "
+                "The desktop stays attached unless you pass `--replace`. Check `usable` before sending work. "
+                "Run `dot_bridge computer detach` to disconnect this computer. Stopping the service also tries "
+                "to detach it. Only the ChatGPT UI can delete a registration."
+            )
+        if key == "replay":
+            out.append(
+                "Use the original provider profile. Run `dot_bridge replay status` to see pending submissions. "
+                "Check `ref`, `age_s`, `phase`, `lookup`, `remote_status` and `reconcile_after` in seconds. "
+                "Wait for the retry interval. Repeat the same request on the same owner.\n\n"
+                "Run `dot_bridge replay resolve REF` to clear a verified non-admission. "
+                "The bridge rejects stale or ambiguous references. "
+                "It rechecks the receipt and refuses active or admitted work.\n\n"
+                "For unknown submissions, independently verify that the request never ran. "
+                "Only then use `--confirm-not-admitted`. "
+                "Clearing a receipt does not cancel remote work."
+            )
+        if key == "install-mcp":
+            out.append(
+                "Even a dry run checks the selected Claude CLI. "
+                "Its `--version` command must exit successfully within five seconds. "
+                "If the check fails, retry with `--claude-cli PATH`."
+            )
         if key == "delegate":
             out.append(
                 "The CLI window minimum applies to `delegate`. "
@@ -362,49 +402,94 @@ def worker_help(name):
     """Shared guidance for the client's skill and the manual."""
     if name == "dot_computer_action":
         return (
-            "For `connect`, the bridge reads the Dot's computer list. "
+            "For `connect` and `connect-and-replace`, the bridge reads the Dot's computer list. "
             "It passes `thread_id` as `expected_thread_id` in the query. The JSON body is empty. "
             "If the list lacks `thread_id`, check the Dot thread."
+        )
+    if name == "agent_capabilities":
+        return (
+            "Check `confirmation_fields` for the receipt format. "
+            "Read `confirmed` on compact results and `assignments[].confirmed` on batch results. "
+            "For details, call `agent_result` with `verbose=true`. "
+            "Look up each worker by name in `settings.confirmed`."
         )
     if name == "agent_spawn":
         return (
             f"Dot workers accept `context_window` from {agent_spec.DOTS_CONTEXT_WINDOW_MIN} to the model maximum. "
             f"{agent_spec.TURN_CLOCK} {agent_spec.STARTUP_RULE}\n\n"
+            "Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. "
+            f"Choose 1 to {agent_spec.SPAWN_TIMEOUT_MAX_S} seconds. "
+            f"The default queue limit is {agent_spec.QUEUE_TIMEOUT_DEFAULT_S} seconds. "
+            "Follow-ups inherit the spawn limit unless you override it. "
+            "If the wait exceeds that limit, the bridge returns `queue_timeout`. "
+            "Check `agent_list` before retrying.\n\n"
+            "Managed workers use a proxy by default. Set `network=false` to block network traffic. "
+            "Use `allow_writes=true` for a writable `/workspace`. The worker joins the tailnet after turn one "
+            "if you set `tailnet=true`.\n\n"
             "Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`. "
             "Direct workers can read small binary files as base64 text in `content`. "
             "Use managed storage for raw bytes."
         )
     if name == "agent_send":
         return (
+            "Suppose helpers `edge` and `copy` finished their first turn together. "
+            "Each send returns a batch turn number (`turn_scope=batch`). "
+            "Keep each helper name with the returned `turn`.\n\n"
+            '- Send `agent_send(name="edge", message="Check the boundary")`. '
+            'If it returns turn 2, read `agent_result(name="edge", turn=2)` after completion.\n'
+            '- Send `agent_send(name="copy", message="Check the wording")`. '
+            'If it returns turn 3, read `agent_result(name="copy", turn=3)` after completion.\n\n'
             "For `submission=unknown`, check `agent_list`. Never resend unconfirmed work. "
             "For a started turn, call `agent_wait`. After rejection, wait for the retry delay. "
             "Repeat the same send with the same key only when `request_key_reusable=true`.\n\n"
             "To restart one assignment, send it a message with `interrupt=true`. "
+            f"The interrupted turn reports `outcome={agent_spec.CANCELLED_BY_REQUEST}`. "
             "If the backend shares cancellation, queue the message with `interrupt=false`."
+        )
+    if name == "agent_adopt":
+        return (
+            "After the owner exits, use the parent name from `agent_list`. The bridge checks each interrupted "
+            "turn and assignment. Use `agent_wait` while recovery follows active work.\n\n"
+            "For `interrupted`, read the original turn with `agent_result`. Do not resend uncertain work. "
+            "For `not_submitted`, follow `next_call`. Reuse the key only with `request_key_reusable=true`."
         )
     if name == "agent_close":
         return (
             "Use the batch name for `agent_close` and `agent_adopt`. "
             "Collect outstanding results with `agent_wait` before closing the batch. "
             "For `unread_results`, collect the remaining deliveries before retrying. "
+            "During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. "
+            "With `discard_unread=true` it stops local observation. "
             "For pending fork cleanup, check `agent_list` and follow `retry_advice`.\n\n"
-            "The bridge reserves request keys for seven days. Check `key_expires_at` after `closed_generation`. "
+            f"{agent_spec.KEY_RULE} Check `key_expires_at` after `closed_generation`. "
             "Use a fresh key with `agent_spawn` for new work."
         )
     if name == "agent_wait":
         return (
-            "Each wait collects results once, even with `include_text=false`. "
-            "`undelivered` means the session has yet to collect a result. "
-            "A normal `agent_result` read leaves it in the inbox. Set `ack=true` there to collect it. "
+            "Each session collects each completion once through `agent_wait`, even with `include_text=false`. "
+            "Another session can receive the same `completion_id`. "
+            "Check each ready entry and assignment for `delivery=first` or `delivery=redelivered`. "
+            "The wait summary says `collected` unless any completion repeats. Then it says `redelivered`. "
+            "`delivery_pending=true` means the bridge still awaits confirmation of an earlier delivery.\n\n"
+            "`first_delivered_at` records the first collection time in UTC. "
+            "`first_delivered_by` gives the session label. Legacy receipts can show a null time and an unknown label. "
+            "Confirm an interruption and its recovered answer separately. Both share one claim. "
+            "The roster shows `unread=true` and `undelivered=true` until a session confirms each result. "
             "If a name fails validation, check `valid_names` before retrying.\n\n"
             "Use `total_chars` for answer length and `total_bytes` for UTF-8 size. "
             "`first_line` previews the answer. Use `verbose=true` for diagnostics, latency and `timing_scope`. "
             "`run_ms` measures admission through the terminal event. First-turn uploads can overlap execution. "
             "Follow-up uploads precede admission. Turn duration includes synchronous cleanup. "
-            "Later exports count separately."
+            "Later exports count separately.\n\n"
+            "With `timing: buffered`, output may arrive in a batch. Work under one millisecond can look identical. "
+            "Treat missing `run_ms`, `duration_ms` or `first_output_ms` as unknown. "
+            "For overruns, compare `requested_timeout_ms` with `run_ms`. "
+            "`timeout_overrun_ms` measures extra time beyond the requested limit."
         )
     if name == "agent_list":
         return (
+            f"{agent_spec.READINESS_RULE} `exec_ready` indicates that the worker session has started.\n\n"
+            "Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. "
             "Check `assignment_status` for each worker's phase and `queue_estimate_s`. "
             "The estimate stays null until this queue has timing samples. "
             "It uses the median time and queue position. "
@@ -413,8 +498,21 @@ def worker_help(name):
         )
     if name == "agent_result":
         return (
-            "Read past successes with `last_successful=true`. Each member gets its latest successful answer. "
-            "Members share the page limit. Delivery stays pending.\n\n"
+            "Use `last_successful=true` for each member's latest completed turn. Members share the page limit. "
+            "Completion alone does not validate files. "
+            "Check `artifact_validation` for `valid`, `invalid` or `no_files`.\n\n"
+            "For the last extractable answer, combine `last_successful=true` with `extract_files=true`. "
+            "There is no separate `last_extractable` option. Use `expected_files` to require an exact set of paths. "
+            "An invalid base64 block can make this select an earlier turn. Check `turn` before using the files.\n\n"
+            "An ordinary read leaves delivery unchanged. Set `ack=true` to collect the result. "
+            "Verify the output before claiming it. "
+            "To claim it across sessions, also set `expected_completion_id` to its `completion_id`. "
+            "Only the first claimant gets `claimed=true`. Check `claimed_by` and `claimed_at` for the winner.\n\n"
+            "With `claimed=false`, skip the external action. A lost reply leaves the claim in place. "
+            "Even with `acknowledged=true`, act only on `claimed=true`.\n\n"
+            "A batch claim covers all members together. A prior member claim blocks the batch claim. "
+            "Other members remain available. "
+            "Keep external actions idempotent by `completion_id`.\n\n"
             "Pin the generation, member and turn for historical reads. "
             "`later_turns` lists newer work separately. If `next_call` is empty, stop polling that result.\n\n"
             "With a positive `offset` or a `limit`, `save_to` writes a page only. "
@@ -454,7 +552,8 @@ def mcp_text(spec, owner=None):
     if owner in (None, "dot-bridge"):
         out.append(
             "For worker calls, `isError=true` means the call failed without a usable result. "
-            "Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed) "
+            "Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), "
+            f"`{agent_spec.CANCELLED_BY_REQUEST}` (caller stopped work) "
             "or `usable_draft` (partial answer)."
         )
     for name, t in sorted(spec.tools.items()):

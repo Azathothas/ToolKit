@@ -1386,6 +1386,8 @@ def create_http_server(
                 if exc.code in ("dot_worker_limit", "rate_limit_exceeded", "upstream_unavailable"):
                     extra.setdefault("Retry-After", "2")
                 fields = _limit_fields(exc, extra) if exc.code == dot_limits.WORKER else {}
+                if exc.details.get("reconcile_after"):
+                    fields["reconcile_after"] = exc.details["reconcile_after"]
                 self._send_error(
                     503,
                     dot_limits.refusal_text(fields) if exc.code == dot_limits.WORKER else str(exc),
@@ -2686,6 +2688,14 @@ def create_http_server(
                 try:
                     self._serve_pool(principal, req, log, started, environment.mode, body)
                 except BridgeError as exc:
+                    # The pool wraps reattachment failures. Retain this receipt's retry schedule.
+                    cause = exc.__context__
+                    if (
+                        exc.code == "pool_uncertain"
+                        and isinstance(cause, BridgeError)
+                        and cause.details.get("reconcile_after")
+                    ):
+                        exc = cause
                     self._generation_error(exc, log, started)
                 return
             try:

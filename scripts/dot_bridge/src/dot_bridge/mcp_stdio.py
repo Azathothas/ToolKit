@@ -1083,6 +1083,8 @@ class McpDispatcher:
                 )
             if name.startswith("env_") and exc.code == "cleanup_pending" and exc.details.get("worker"):
                 err_payload.update(worker=exc.details["worker"])
+                if exc.details.get("setup_error"):
+                    err_payload["setup_error"] = exc.details["setup_error"]
             if exc.code == "worker_lost":
                 err_payload.update({k: exc.details[k] for k in ("acquisition", "next_call") if k in exc.details})
             if name == "agent_spawn" and self.team is not None:
@@ -2387,7 +2389,22 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
 
     def h_stop(args, ctx):
         worker = args["worker"]
-        lease = dispatcher._owned_lease(ctx, worker)
+        try:
+            lease = dispatcher._owned_lease(ctx, worker)
+        except BridgeError as exc:
+            if exc.code != "unknown_id":
+                raise
+            # Failed starts never entered the standalone map. Only stop can use this fallback.
+            manager = environments(ctx)
+            record = manager.records().get(worker, {})
+            if record.get("state") != "cleanup_pending":
+                raise
+            return manager.stop(
+                worker,
+                owner=dispatcher._env_owner(ctx),
+                pending_only=True,
+                setup_owner=dispatcher._agent_team(ctx).session if record.get("setup_owner") else None,
+            )
         result = lease.manager.stop(worker, owner=lease.owner)
         with dispatcher._team_lock:
             if dispatcher._standalone.get(worker) is lease:
@@ -2486,6 +2503,13 @@ _META_KEYS = (
     "total_bytes",
     "eof",
     "completion_id",
+    "delivery",
+    "delivery_pending",
+    "first_delivered_at",
+    "first_delivered_by",
+    "claimed",
+    "claimed_at",
+    "claimed_by",
     "partial",
     "capped_at",
     "next_offset",
@@ -2573,10 +2597,17 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
         usable = usable or (not page.get("failed_members") and text.strip() and not echoed)
         if not name.startswith("agent_"):
             return page.get("error_code") == "orbit_daily_limit" and not usable
-        page["outcome"] = "usable_draft" if usable else "worker_failure"
+        # Owner loss can drop a follow-up. Remote recovery alone cannot identify who cancelled a turn.
+        if page.get("outcome") == agent_spec.CANCELLED_BY_REQUEST or (
+            page.get("status") == "cancelled" and page.get("follow_up") != "dropped" and not page.get("recovered")
+        ):
+            page["outcome"] = agent_spec.CANCELLED_BY_REQUEST
+        else:
+            page["outcome"] = "usable_draft" if usable else "worker_failure"
         outcomes.add(page["outcome"])
     if outcomes:
-        structured["outcome"] = "usable_draft" if "usable_draft" in outcomes else "worker_failure"
+        priority = ("usable_draft", "worker_failure", agent_spec.CANCELLED_BY_REQUEST)
+        structured["outcome"] = next(outcome for outcome in priority if outcome in outcomes)
     return False
 
 

@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 from websockets.exceptions import WebSocketException
 
-from . import dot_limits, upstream, wire
+from . import dot_limits, replay, upstream, wire
 from .agent_spec import CONTEXT_WINDOW_FALLBACK
 from .artifacts import FileScope
 from .auth import AccountPin, AuthManager
@@ -123,6 +123,8 @@ class WorkerStartup:
     peak_attempts: int = 1
     admitted_at: float | None = None
     turn_timeout_s: float | None = None
+    checkpoint: Callable[[str, str, str | None], None] | None = None
+    queue_timeout_s: float | None = None
 
     @property
     def submission(self) -> str:
@@ -860,7 +862,7 @@ def _tool_items(items: list[dict]) -> list[dict]:
     return result or [{"inputText": {"text": ""}}]
 
 
-def _recover_items(client, thread_id: str, turn_id: str, images: GeneratedImages) -> str:
+def scoped_items(client, thread_id: str, turn_id: str) -> list[dict]:
     """Only accept a complete, turn-scoped history. Never fetch an item's savedPath."""
     page = client.list_items(thread_id, turn_id=turn_id, limit=200)
     data = page.get("data")
@@ -878,7 +880,11 @@ def _recover_items(client, thread_id: str, turn_id: str, images: GeneratedImages
         )
     ):
         raise AsbRpcError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
-    snapshot = {"items": items}
+    return items
+
+
+def _recover_items(client, thread_id: str, turn_id: str, images: GeneratedImages) -> str:
+    snapshot = {"items": scoped_items(client, thread_id, turn_id)}
     images.snapshot(snapshot, turn_id, thread_id)
     return images.text
 
@@ -1017,6 +1023,48 @@ class _StreamCloser:
         self._stop.set()
         if self._wake is not None:
             self._wake()
+
+
+@contextmanager
+def watch_turns(client, identities):
+    """Attach read-only observers. A matching terminal event prompts an authoritative history read."""
+    changed = threading.Event()
+    cancel = threading.Event()
+    streams = []
+    lock = threading.Lock()
+
+    def track(response):
+        with lock:
+            if not cancel.is_set():
+                streams.append(response)
+                return
+        response.close()
+
+    def read(thread_id, turn_id):
+        try:
+            for event in client.attach(thread_id, cancel_event=cancel, on_response=track):
+                kind, body = _extract_event(event)
+                if kind == "turnCompleted":
+                    thread, turn = _extract_event_scope(event, body)
+                    if thread in (None, thread_id) and turn == turn_id:
+                        changed.set()
+                        return
+        except Exception:
+            # A reconnect failure must never interrupt the worker. History polling still works.
+            changed.set()
+
+    readers = [threading.Thread(target=read, args=pair, daemon=True) for pair in identities]
+    for reader in readers:
+        reader.start()
+    try:
+        yield changed
+    finally:
+        with lock:
+            cancel.set()
+        for stream in streams:
+            stream.close()
+        for reader in readers:
+            reader.join(timeout=0.3)
 
 
 def archive_after_turn(client, thread_id):
@@ -1320,6 +1368,7 @@ class AsbClient:
         turn_context: dict[str, Any] | None = None,
         sandbox_policy: dict[str, Any] | None = None,
         deadline: float | None = None,
+        client_user_message_id: str | None = None,
     ) -> dict[str, Any]:
         """Start a turn. `effort=None` omits the field; every other None field is never sent."""
         _validate_policy(
@@ -1329,7 +1378,7 @@ class AsbClient:
         )
         req: dict[str, Any] = {
             "threadId": thread_id,
-            "clientUserMessageId": str(uuid.uuid4()),
+            "clientUserMessageId": client_user_message_id or str(uuid.uuid4()),
             "model": model or DEFAULT_ASB_MODEL,
             "input": {"values": input_values(text)},
         }
@@ -1646,27 +1695,44 @@ class AsbClient:
         """Best-effort ListTurns recovery if Attach drops mid-turn or right as the turn ends."""
         if not expected_turn_id:
             return None
-        try:
-            turns_res = self.list_turns(thread_id, limit=20)
-        except Exception:
-            if propagate_error:
-                raise
-            return None
-        data = turns_res.get("data")
-        turns = data.get("values") if isinstance(data, dict) else turns_res.get("turns")
-        if not isinstance(turns, list):
-            return None
-        for turn in turns:
-            if not isinstance(turn, dict):
-                continue
-            if _scope_id("thread", turn) not in (None, thread_id):
-                continue
-            if turn.get("id") != expected_turn_id:
+        # Pinned recovery can follow older pages. Ordinary stream repair stays on the newest page.
+        pages = 20 if verify_history or propagate_error else 1
+        seen = set()
+        options = {}
+        for _ in range(pages):
+            try:
+                turns_res = self.list_turns(thread_id, limit=20, **options)
+            except Exception:
+                if propagate_error:
+                    raise
+                return None
+            data = turns_res.get("data")
+            turns = data.get("values") if isinstance(data, dict) else turns_res.get("turns")
+            if not isinstance(turns, list):
+                return None
+            turn = next(
+                (
+                    item
+                    for item in turns
+                    if isinstance(item, dict)
+                    and item.get("id") == expected_turn_id
+                    and _scope_id("thread", item) in (None, thread_id)
+                ),
+                None,
+            )
+            if turn is None:
+                cursor = turns_res.get("nextCursor") or turns_res.get("next_cursor")
+                if not isinstance(cursor, str) or not cursor or cursor in seen:
+                    return None
+                seen.add(cursor)
+                options["cursor"] = cursor
                 continue
             for envelope in (turns_res, data, turn):
                 if isinstance(envelope, dict):
                     _check_scope(envelope, expected_turn_id, thread_id)
             status_class = turn_status_class(turn.get("status"))
+            if verify_history and status_class == "in_progress":
+                return "running", "", None, None
             dur = turn.get("durationMs")
             dur_int = int(dur) if isinstance(dur, (int, float)) else None
             if dot_limits.daily_notice(turn):
@@ -1687,6 +1753,7 @@ class AsbClient:
             if status_class == "failed":
                 err_obj = turn.get("error") if isinstance(turn.get("error"), dict) else {"message": "Turn failed"}
                 return ("failed", text, dur_int, err_obj)
+            return None
         return None
 
     def run_turn(
@@ -2847,6 +2914,7 @@ class AsbTurnDriver:
         # Milliseconds from admission to the model's first output (diagnoses slow first turns).
         self.first_output_ms: int | None = None
         self._admitted_at = 0.0
+        self._checkpoint = None
         self._last_event_at = 0.0
         self._pump: threading.Thread | None = None
 
@@ -2927,11 +2995,17 @@ class AsbTurnDriver:
                 startup = worker_startup.get()
                 if startup:
                     startup.remaining(self.connect_timeout_s)
+                    self._checkpoint = startup.checkpoint
+                    if self._checkpoint:
+                        self._checkpoint("dispatching", self.thread_id, None)
                     startup.turn_created = None  # The response can be lost after commit.
+                receipt = replay.current_receipt.get()
+                identity = {"client_user_message_id": receipt.dispatch()} if receipt else {}
                 before_dispatch = False
                 added = self.asb.add_user_message(
                     self.thread_id,
                     text,
+                    **identity,
                     model=model,
                     effort=effort,
                     service_tier=service_tier,
@@ -2949,6 +3023,8 @@ class AsbTurnDriver:
                     **({"sandbox_policy": sandbox_policy} if sandbox_policy is not None else {}),
                 )
                 self.turn_id = _scope_id("turn", added)
+                if receipt and self.turn_id:
+                    receipt.admitted(self.turn_id)
                 if startup:
                     startup.turn_created = True
             except BaseException as exc:
@@ -2957,6 +3033,8 @@ class AsbTurnDriver:
                 startup = worker_startup.get()
                 if startup and startup.turn_created is None and rejected_before_commit(exc):
                     startup.turn_created = False
+                    if self._checkpoint:
+                        self._checkpoint("rejected", self.thread_id, None)
                 self._reader_cancel.set()
                 self._close_streams()
                 with self._lock:
@@ -2974,6 +3052,8 @@ class AsbTurnDriver:
             if outcome not in ADMISSION_PROCEEDS:
                 if startup:
                     startup.turn_created = bool(self.turn_id) if outcome else (True if self.turn_id else None)
+                    if self._checkpoint:
+                        self._checkpoint(startup.submission, self.thread_id, self.turn_id)
                 if outcome is None:
                     note_drift("admission", [], home=self.drift_home)
                 self._reader_cancel.set()
@@ -2997,6 +3077,8 @@ class AsbTurnDriver:
             if startup.turn_timeout_s is not None:
                 turn_end = startup.admitted_at + startup.turn_timeout_s
                 self.deadline = min(self.deadline, turn_end) if self.deadline is not None else turn_end
+        if self._checkpoint:
+            self._checkpoint("admitted", self.thread_id, self.turn_id)
         self._pump = threading.Thread(target=self._run_pump, name=f"asb-turn-{self.thread_id[:8]}", daemon=True)
         self._pump.start()
         return {"turn_id": self.turn_id, "admission": admission}
@@ -3485,6 +3567,8 @@ class AsbTurnDriver:
                 self.dropped_events += 1
                 return
             self.turn_id = turn_id
+            if self._checkpoint:
+                self._checkpoint("admitted", self.thread_id, turn_id)
         self.events_count += 1
         self._last_event_at = self._clock()
         if self.first_event_ms is None:

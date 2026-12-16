@@ -690,6 +690,19 @@ def _computer_inventory(backend):
     return listed[keys[0]]
 
 
+def _verified_computers(backend):
+    """Only PCs and the built-in workspace can remain when managed capacity is clear."""
+    seen = set()
+    for computer in _computer_inventory(backend):
+        identity = _environment_id(computer)
+        if identity in seen or computer.get("kind") not in ("user", "openai_cloud"):
+            raise BridgeError(
+                "Computer inventory is ambiguous. Retry dot_bridge env gc.", code="environment_unverified"
+            )
+        seen.add(identity)
+    return seen
+
+
 def _other_environments(backend, candidates):
     return candidates - {_environment_id(row) for row in _computer_inventory(backend)}
 
@@ -825,11 +838,21 @@ class Environments:
             row["create_intent"] = True
             row["create_at"] = time.time()
             save()
-            res = service._call(
-                "CREATE_ONBOARDING",
-                {"environment_config_id": row["environment_config_id"], "start_thread": False},
-                timeout=120,
-            )
+            # Both launch paths select a vacant, private, owned config under the account draft mutex.
+            try:
+                res = service._call(
+                    "CREATE_ONBOARDING",
+                    {"environment_config_id": row["environment_config_id"], "start_thread": False},
+                    timeout=120,
+                )
+            except (BridgeError, TimeoutError, ConnectionError) as exc:
+                from .asb import rejected_before_commit
+
+                if not rejected_before_commit(exc) and getattr(exc, "status_code", None) != 409:
+                    self._observe_lost_create(service, row, save)
+                raise
+            if not _field(res, "draft_id") and not _field(res, "environment_id"):
+                self._observe_lost_create(service, row, save)
             row.update(draft_id=_field(res, "draft_id"), environment_id=_field(res, "environment_id"))
             save()
             if not all(isinstance(v, str) and v.strip() == v and v for v in (row["draft_id"], row["environment_id"])):
@@ -1020,6 +1043,8 @@ class Environments:
         try:
             if worker not in self.records():
                 return None
+            if failure is not None:
+                row["setup_error"] = getattr(failure, "code", type(failure).__name__)
             return self._stop(worker, row) if run is None else run(self._stop, worker, row)
         except Exception as exc:
             if failure is None:
@@ -1040,6 +1065,11 @@ class Environments:
         from .cloud_worker_env import ConfigService, _field
 
         service = ConfigService(self.asb)
+        if row.get("observed_draft") and "discard_revision" not in row:
+            cfg = service.read(row["environment_config_id"])
+            if self._draft_identity(cfg, row) != row["observed_draft"]:
+                raise BridgeError("The draft changed. Check dot_bridge doctor.", code="environment_unverified")
+            _check_attachment(row, self.backend, self.asb)
         if not row.get("draft_id") and row.get("environment_id"):
             # A config name or revision alone cannot identify our draft.
             cfg = service.read(row["environment_config_id"])
@@ -1096,14 +1126,49 @@ class Environments:
             revision = int(revision)
         if type(revision) is not int or revision < 0:
             raise BridgeError("Cannot verify draft revision.", code="environment_unverified")
+        observed = row.get("observed_draft", {}).get("revision")
+        if observed is not None and str(observed) != str(revision):
+            raise BridgeError("The observed draft changed. Check dot_bridge doctor.", code="environment_unverified")
         if row.get("discard_revision", revision) != revision:
             raise BridgeError("Draft revision changed.", code="environment_unverified")
         row["discard_revision"] = revision
         self._store(worker, row)
         service._call("DISCARD_ONBOARDING", {**request, "expected_revision": revision})
 
-    def _draft_never_created(self, row):
-        """Require positive evidence of absence before releasing an uncertain draft slot."""
+    @staticmethod
+    def _draft_identity(cfg, row):
+        from .cloud_worker_env import SHARE_PRIVATE, _field
+
+        draft = cfg.get("draft")
+        if (
+            cfg.get("id") != row["environment_config_id"]
+            or _field(cfg, "is_owner") is not True
+            or _field(cfg, "share_settings") != SHARE_PRIVATE
+            or not isinstance(draft, dict)
+            or _field(draft, "is_owner") is False
+        ):
+            return None
+        ident = _field(draft, "draft_id") or draft.get("id")
+        if not isinstance(ident, str) or not ident.strip() or ident.strip() != ident or draft.get("id", ident) != ident:
+            return None
+        return {"draft_id": ident, "environment_id": _environment_id(draft), "revision": _field(draft, "revision")}
+
+    def _observe_lost_create(self, service, row, save):
+        # Pin a candidate while we still hold the creation mutex. A later GC must never guess
+        # based only on the config name or adopt a replacement draft.
+        row["create_ended_at"] = time.time()
+        try:
+            save()
+            observed = self._draft_identity(service.read(row["environment_config_id"]), row)
+            if observed:
+                row["observed_draft"] = observed
+                save()
+        except Exception:
+            # A failed secondary lookup cannot replace the original create failure.
+            return
+
+    def _reconcile_draft(self, worker, row):
+        """After the grace period verify absence, or recover the exact draft observed during creation."""
         from .cloud_worker_env import ConfigService, _field
 
         if row["mode"] != "draft" or any(row.get(k) for k in ("draft_id", "thread_id", "environment_id")):
@@ -1117,17 +1182,30 @@ class Environments:
         if not isinstance(config_id, str) or not config_id.strip():
             return False
         cfg = ConfigService(self.asb).read(config_id)
-        if cfg.get("id") != config_id or _field(cfg, "is_owner") is not True or _field(cfg, "draft") is not None:
-            # Owning the configuration does not prove we created its current draft.
+        if cfg.get("id") != config_id or _field(cfg, "is_owner") is not True:
             return False
-        computers = _computer_inventory(self.backend)
-        seen = set()
-        for computer in computers:
-            identity = _environment_id(computer)
-            if identity in seen or computer.get("kind") not in ("user", "openai_cloud"):
+        known = _verified_computers(self.backend)
+        if _field(cfg, "draft") is None:
+            return True
+        candidate = self._draft_identity(cfg, row)
+        if not candidate or candidate["environment_id"] in known:
+            return False
+        if observed := row.get("observed_draft"):
+            if observed != candidate:
                 return False
-            seen.add(identity)
-        return True
+        else:
+            # If immediate reads also failed, require a creation timestamp within this exact RPC.
+            from .fork_ledger import epoch_of
+
+            created = epoch_of(_field(cfg["draft"], "created_at"))
+            ended = epoch_of(row.get("create_ended_at"))
+            if created is None or ended is None or not started <= created <= ended <= started + 120:
+                return False
+            row["observed_draft"] = candidate
+        # Use the normal revision-checked discard and verified stop path. Keep this evidence on retry.
+        row.update(draft_id=candidate["draft_id"], environment_id=candidate["environment_id"])
+        self._store(worker, row)
+        return False
 
     def _stop(self, worker, row):
         from .errors import ThreadNotFoundError
@@ -1167,8 +1245,10 @@ class Environments:
                 if row["mode"] == "draft":
                     if row.get("draft_id") or row.get("environment_id"):
                         self._discard(worker, row)
-                    elif self._draft_never_created(row):
+                    elif self._reconcile_draft(worker, row):
                         row["create_intent"] = provisioned = False
+                    elif row.get("draft_id") and row.get("environment_id"):
+                        self._discard(worker, row)
                     else:
                         raise BridgeError(
                             "The draft has no verified receipt. Retry dot_bridge env gc after the grace period.",
@@ -1197,23 +1277,42 @@ class Environments:
                 self._store(worker, None)
         except Exception as exc:
             raise BridgeError(
-                "Termination unverified. Retry env stop or env gc.", code="cleanup_pending", details={"worker": worker}
+                "The bridge could not verify termination. Retry dot_bridge env gc.",
+                code="cleanup_pending",
+                details={"worker": worker, **self._setup_error(row)},
             ) from exc
         return {**status, "worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
 
-    def stop(self, worker, *, owner=None):
+    @staticmethod
+    def _setup_error(row):
+        return {"setup_error": row["setup_error"]} if row.get("setup_error") else {}
+
+    def stop(self, worker, *, owner=None, pending_only=False, setup_owner=None):
         try:
             with self._operation(worker):
                 row = self.records().get(worker)
-                if not row or row.get("owner") != (_sha(owner, 64) if owner is not None else None):
-                    raise BridgeError("Unknown standalone environment.", code="unknown_id")
-                return self._stop(worker, row)
+                own = row and row.get("owner") == (_sha(owner, 64) if owner is not None else None)
+                if pending_only and row:
+                    if row.get("setup_owner"):
+                        own = setup_owner is not None and row["setup_owner"] == _sha(setup_owner, 64)
+                    own = own and row.get("state") == "cleanup_pending"
+                if not own:
+                    raise BridgeError("This session has no matching lease. Check dot_bridge env gc.", code="unknown_id")
+                return {**self._stop(worker, row), **self._setup_error(row)}
         except Timeout as exc:
             raise BridgeError("Environment transition in progress.", code="cleanup_pending") from exc
 
     def gc(self):
         released, pending, active = [], [], []
-        for worker in self.records():
+        try:
+            rows = self.records()
+        except BridgeError as exc:
+            result = {"released": [], "pending": ["leases"], "active": [], "error_code": exc.code}
+            self._check_fork(result, inspect_only=True)
+            if "managed_slot" not in result:
+                raise
+            return result
+        for worker in rows:
             try:
                 with self._operation(worker):
                     row = self.records().get(worker)
@@ -1226,7 +1325,18 @@ class Environments:
                     released.append(worker)
             except (Timeout, BridgeError, OSError):
                 pending.append(worker)
-        return {"released": released, "pending": pending, "active": sorted(active)}
+        result = {"released": released, "pending": pending, "active": sorted(active)}
+        self._check_fork(result)
+        return result
+
+    def _check_fork(self, result, *, inspect_only=False):
+        from .worker_plane import reconcile_managed_fork
+
+        status = reconcile_managed_fork(self.home, self.backend, self.asb, inspect_only=inspect_only, diagnose=True)
+        if status:
+            result["managed_slot"] = status
+            if status["state"] != "released" and status["owner_liveness"] != "alive":
+                result["pending"].append("managed_fork")
 
 
 def doctor_environments(home, backend, asb):
@@ -1242,11 +1352,27 @@ def doctor_cleanup(home, args):
     from .backend import DotsBackendClient
 
     try:
-        records = Environments(home, None, None).records()
-        if all(row.get("state") == "running" for row in records.values()):
-            return {"released": [], "pending": [], "active": sorted(records)}
+        local = getattr(args, "local_only", False)
+        try:
+            records = Environments(home, None, None).records()
+        except BridgeError as exc:
+            pending = ["leases"]
+            report = {"released": [], "pending": pending, "active": [], "error_code": exc.code}
+            local = True
+        else:
+            pending = [name for name, row in records.items() if row.get("state") != "running"]
+            report = {"released": [], "pending": sorted(pending), "active": sorted(records.keys() - set(pending))}
+        if args is None:
+            return report
+        # Account reservations outlive both the registry and the managed gate. Check even a cold profile.
+        roots = (home / ".dot_bridge" / "compute", Path.home() / ".dot_bridge" / "compute")
+        if (local or not pending) and not any(root.is_dir() for root in roots):
+            return report
         auth = AuthManager(home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
+            if local:
+                Environments(home, backend, asb)._check_fork(report, inspect_only=True)
+                return report
             return doctor_environments(home, backend, asb)
     except (BridgeError, OSError, Timeout) as exc:
         return {"pending": True, "error_code": getattr(exc, "code", "registry_unavailable")}

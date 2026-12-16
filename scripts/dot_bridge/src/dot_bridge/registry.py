@@ -43,10 +43,12 @@ ENVIRONMENT = {
     "CLAUDE_CONFIG_DIR": Environment("hosts, usage_sources", "Claude config, skills, repair commands and usage", False),
     "CLIENTNAME": Environment("PS", "Clean mode session copy as CLIENTNAME", False),
     "CODEX_ELECTRON_RESOURCES_PATH": Environment("runtime_env", "Codex resources discovery", False),
-    "CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE": Environment("exec_wrapper", "Wrapper lifetime", False),
+    "CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE": Environment(
+        "exec_wrapper, headless", "Wrapper lifetime. Local Work removes this setting before launch.", False
+    ),
     "CODEX_HOME": Environment(
-        "profiles, wire, cloud_env, post_install, install_mcp",
-        "Profile selection, login and checks of older MCP entries",
+        "profiles, wire, cloud_env, post_install, install_mcp, headless",
+        "Profile selection, login and checks of older MCP entries. The sandbox uses /tmp/codex.",
         False,
     ),
     "CODEX_THREAD_ID": Environment("exec_store", "Process discovery by tag", False),
@@ -112,7 +114,9 @@ ENVIRONMENT = {
     "DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE": Environment(
         "cloud_worker_env", "Owned offline selection by name or ID", False
     ),
-    "DOT_BRIDGE_CODEX_BIN": Environment("runtime_env, gateway", "Codex executable override", False),
+    "DOT_BRIDGE_CODEX_BIN": Environment(
+        "runtime_env, gateway, headless", "Codex executable override. Use a native Linux binary for Local Work.", False
+    ),
     "DOT_BRIDGE_CODEX_CLI_VERSION": Environment("runtime_env, contract, gateway", "CLI version override", False),
     "DOT_BRIDGE_CODEX_DESKTOP_VERSION": Environment("runtime_env, gateway", "Desktop version override", False),
     "DOT_BRIDGE_CONTEXT_WINDOW": Environment(
@@ -184,8 +188,8 @@ ENVIRONMENT = {
     "EDITOR": Environment("PS, env.sh", "Fallback editor", False),
     "GOPATH": Environment("env.sh", "Go workspace selection", False),
     "HOME": Environment(
-        "dot_bridge, workspace_exec, cloud_worker_env, tailnet_worker, env.sh, rootbox",
-        "Worker and launcher homes",
+        "dot_bridge, workspace_exec, cloud_worker_env, tailnet_worker, env.sh, rootbox, headless",
+        "Worker and launcher homes. The Local Work sandbox uses /tmp.",
         False,
     ),
     "HOMEDRIVE": Environment("PS", "Clean mode session copy as HOMEDRIVE", False),
@@ -205,8 +209,8 @@ ENVIRONMENT = {
     "OS": Environment("dot_bridge.ps1", "Windows_NT launcher branch", False),
     "PAGER": Environment("env.sh", "Pager", False),
     "PATH": Environment(
-        "runtime_env, gateway, workspace_exec, dot_bridge.cmd, PS, env.sh, tailnet_worker",
-        "Discovery and child forwarding",
+        "runtime_env, gateway, workspace_exec, dot_bridge.cmd, PS, env.sh, tailnet_worker, headless",
+        "Discovery and child forwarding. The Local Work sandbox uses /usr/bin:/bin.",
         False,
     ),
     "PATHEXT": Environment("gateway", "Windows child fallback", False),
@@ -353,6 +357,16 @@ FILES = {
     ),
     "D/refresh-last.json": FileFamily("D/refresh-last.json", "Setup and client", "auth", "Refresh report"),
     "D/circuit-*.json": FileFamily("D/circuit-*.json", "Setup and client", "upstream", "Open circuit expiry"),
+    "D/computer.json": FileFamily(
+        "D/computer.json",
+        "Local Work",
+        "headless",
+        "Private installation, owner digest, executor and active service settings",
+    ),
+    "D/computer.lock": FileFamily("D/computer.lock", "Local Work", "headless", "Protect the registration record"),
+    "D/computer.serve.lock": FileFamily(
+        "D/computer.serve.lock", "Local Work", "headless", "Allow one service or registration at a time per profile"
+    ),
     "D/replay/*": FileFamily(
         "D/replay/*", "Setup and client", "replay", "Private account-scoped worker turn receipts and locks"
     ),
@@ -594,7 +608,7 @@ FILES = {
         "D/bindings/{hash40}.json", "Workers and cloud", "provider_bridge", "Conversation mapping"
     ),
     "D/agents/{name-sha256}.json": FileFamily(
-        "D/agents/{name-sha256}.json", "Workers and cloud", "agents", "Agent record"
+        "D/agents/{name-sha256}.json", "Workers and cloud", "agents", "Worker, delivery receipts and claims until close"
     ),
     "D/agents/{name-sha256}.closed": FileFamily(
         "D/agents/{name-sha256}.closed",
@@ -612,7 +626,8 @@ FILES = {
         "D/workers/fork-ledger.json",
         "Workers and cloud",
         "fork_ledger",
-        "Prune created thread IDs after six hours and settled attempts after seven days on the next update",
+        "Record slot recovery checks. Prune created thread IDs after six hours "
+        "and settled attempts after seven days on the next update",
     ),
     "D/workers/fork-ledger.json.lock": FileFamily(
         "D/workers/fork-ledger.json.lock", "Workers and cloud", "fork_ledger", "Persistent lock for fork ledger updates"
@@ -674,6 +689,12 @@ FILES = {
     ),
     "D/workers/{hash}.acquire.lock": FileFamily(
         "D/workers/{hash}.acquire.lock", "Workers and cloud", "worker_plane", "Binding acquisition"
+    ),
+    "D/workers/managed-owner.json": FileFamily(
+        "D/workers/managed-owner.json",
+        "Workers and cloud",
+        "worker_plane",
+        "Account, host, worker, owner and process identity for fork recovery",
     ),
     "D/workers/managed.lock": FileFamily(
         "D/workers/managed.lock", "Workers and cloud", "worker_plane", "Serialize managed allocation and cleanup"
@@ -1047,11 +1068,18 @@ FAILURES = {
     ),
     "internal_error": Failure("other", "delegate", "Inspect the redacted cause and operation status before retrying."),
     "interrupted": Failure(
-        "other", "asb env_access", "Inspect the redacted cause and operation status before retrying."
+        "other",
+        "asb env_access agents",
+        "Work stopped or the owner exited. Check agent_result for worker progress. "
+        "Do not resend while admission remains unknown.",
     ),
     "invalid_argument": Failure("other", "asb", "Correct the input or enable the required server feature."),
     "invalid_bearer_token": Failure("other", "http_server", "Correct the input or enable the required server feature."),
-    "invalid_binding": Failure("other", "provider_bridge", "Correct the input or enable the required server feature."),
+    "invalid_binding": Failure(
+        "other",
+        "provider_bridge replay",
+        "The binding or turn receipt is invalid. Verify the original result before retrying.",
+    ),
     "invalid_compressed_body": Failure(
         "other", "http_server", "Correct the input or enable the required server feature."
     ),

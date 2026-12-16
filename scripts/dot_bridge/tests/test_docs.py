@@ -24,6 +24,30 @@ def test_reference_bytes_and_coverage():
     assert docs.run().startswith("Bridge coverage 100%")
 
 
+def test_local_work_and_replay_guidance(spec):
+    outputs = dict(docs.outputs(spec))
+    for path in (
+        docs.BRIDGE / "README.md",
+        docs.SKILLS / "dot-bridge-cloud/SKILL.md",
+        docs.SKILLS / "dot-bridge-operator/SKILL.md",
+    ):
+        text = outputs[path]
+        computer = text.split("### computer\n")[1].split("### ")[0]
+        for term in ("opt-in", "codex login", "bwrap", "Windows", "--replace", "ChatGPT UI", "--allow-unsandboxed"):
+            assert term in computer, path
+        replay = text.split("### replay\n")[1].split("### ")[0]
+        for term in ("replay status", "replay resolve REF", "--confirm-not-admitted", "admitted", "reconcile_after"):
+            assert term in replay, path
+
+
+def test_local_work_dependencies():
+    from dot_bridge import headless, wire
+
+    for endpoint in (wire.default_value("backend.paths")["flora_executor"], headless._REMOTE):
+        assert endpoint in python_references(repr(endpoint))["routes"]
+        assert any(row[1] == endpoint for row in docs.OUTBOUND)
+
+
 def test_unregistered_flag(monkeypatch, spec):
     from dataclasses import replace
 

@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=c81116e4085a2cae6177c7703fc3610faeec8048da1603d36f4d49fc5b11d353 -->
+<!-- bridge-sha256: PinnedSha256=76a1b11afba71e278f84a7f5017fa3c2e8f672aca66ad2d17124326c157fbe19 -->
 
 # dot-bridge-cloud
 
@@ -29,7 +29,9 @@ The default provider display name is "Dot Bridge". Monthly estimates use the API
 ## Managed worker on the gateway host
 
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
-Use Dot credits. Check the route and wait for the first turn. Check `inputs_ready` before direct file access.
+Use Dot credits. Check the route. Wait for the first turn.
+
+inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
 Each account can run one managed fork and one draft per owned configuration.
 A worker can keep its container for follow-ups.
@@ -125,6 +127,119 @@ dot_bridge --help
 | `--allow-direct-refresh` | `allow_direct_refresh StoreTrue arity 0, default False` | `Allow auth.lock direct OAuth refresh.` |
 | `--base-url` | `base_url Store arity 1, default None` | `Override Plane 1 ChatGPT backend-api URL.` |
 | `--asb-url` | `asb_url Store arity 1, default None` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
+
+### replay
+
+`Check pending provider submissions and resolve verified refusals.`
+
+```sh
+dot_bridge replay status
+```
+
+Use the original provider profile. Run `dot_bridge replay status` to see pending submissions. Check `ref`, `age_s`, `phase`, `lookup`, `remote_status` and `reconcile_after` in seconds. Wait for the retry interval. Repeat the same request on the same owner.
+
+Run `dot_bridge replay resolve REF` to clear a verified non-admission. The bridge rejects stale or ambiguous references. It rechecks the receipt and refuses active or admitted work.
+
+For unknown submissions, independently verify that the request never ran. Only then use `--confirm-not-admitted`. Clearing a receipt does not cancel remote work.
+
+### replay status
+
+`List pending submissions and remote evidence.`
+
+```sh
+dot_bridge replay status --json
+```
+
+### replay resolve
+
+`Clear one verified non-admission.`
+
+```sh
+dot_bridge replay resolve REF
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `ref` | `ref Store arity 1, default None, required` | `Redacted reference from dot_bridge replay status.` |
+| `--confirm-not-admitted` | `confirm_not_admitted StoreTrue arity 0, default False` | `Clear an unknown submission only after you independently verify that it never ran.` |
+
+### computer
+
+`Opt in to headless Local Work on a Linux host.`
+
+```sh
+dot_bridge computer --help
+```
+
+Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same ChatGPT user and workspace. Keep the same profile and Dot throughout. Check the sandbox with `dot_bridge computer status`.
+
+Registration, serving and attachment require a working Linux sandbox. Install Bubblewrap (`bwrap`) and enable user namespaces. The bridge refuses to register, serve or attach on Windows.
+
+Run `dot_bridge computer register` once. Run `dot_bridge computer serve` from a dedicated folder without secrets. The sandbox shares host networking. It mounts this folder read-only at `/work`. With `--allow-unsandboxed`, commands run with your full host permissions for this session. The sandbox check still applies.
+
+In another terminal, run `dot_bridge computer attach` when status shows `connected=true`. The desktop stays attached unless you pass `--replace`. Check `usable` before sending work. Run `dot_bridge computer detach` to disconnect this computer. Stopping the service also tries to detach it. Only the ChatGPT UI can delete a registration.
+
+### computer register
+
+`Register this host or update its name.`
+
+```sh
+dot_bridge computer register --display-name build-host
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--display-name` | `display_name Store arity 1, default None` | `Computer name in ChatGPT. Defaults to the host name.` |
+
+### computer serve
+
+`Run in the foreground. By default, the executor shares the current directory read-only at /work.`
+
+```sh
+dot_bridge computer serve
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
+| `--allow-unsandboxed` | `allow_unsandboxed StoreTrue arity 0, default False` | `Allow commands with your full host permissions for this run. The sandbox check still applies.` |
+
+### computer attach
+
+`Add this computer beside the desktop.`
+
+```sh
+dot_bridge computer attach
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
+| `--replace` | `replace StoreTrue arity 0, default False` | `Replace existing attachments on this Dot.` |
+
+### computer detach
+
+`Disconnect this computer only.`
+
+```sh
+dot_bridge computer detach
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
+
+### computer status
+
+`Check registration, connection, attachment, usability and sandbox.`
+
+```sh
+dot_bridge computer status
+```
+
+| Spelling | Binding and arity | Purpose |
+| --- | --- | --- |
+| `--dot` | `dot Store arity 1, default None` | `Dot name. Defaults to the primary Dot.` |
 
 ### env
 

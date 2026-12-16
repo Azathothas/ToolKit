@@ -6885,6 +6885,16 @@ every track scores 9/10 or more on a release.
 
 `TOOL-90` fixes the findings.
 
+## Rounds 10 and 11 and the user trial on 0.1.4
+
+| Track | Client | Score |
+| --- | --- | --- |
+| Round 10 rubric | Codex CLI, `gpt-6.3-astra` xhigh, ajam Dot | 10.0/10, no cap |
+| Round 11 rubric | Claude Code session, Opus 5.5 medium, ajam Dot | 9.8/10, no cap |
+| Real-user trial | The operator's Codex agent, owner-loss stress | 6/10 for exclusive unsupervised delegation |
+
+`TOOL-91` fixes the owner-loss findings. The three tracks have not yet run on 0.1.5.
+
 ## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
 
 **Source** GitHub issues 51 to 64 (the first external user, 2026-12-15) and blind rounds 3, 4 and 5.
@@ -7017,4 +7027,48 @@ uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m
 
 Require exit zero. A live, read-only `tailnet setup --dry-run` with an API key reported the credential
 kind and readiness, and nothing was applied. Repeat the three blind tracks on the release and record the scores in `TOOL-87`.
+
+## TOOL-91. Survive owner loss, reconcile uncertain submissions and add opt-in headless Local Work
+
+**Source** the operator's owner-loss stress trial on 0.1.4, a live gateway stall, GitHub issues 54, 63 and 69, and the operator's decision on headless Local Work, 2026-12-16.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+On 0.1.4 the blind rounds scored 10.0 and 9.8, but the operator's agent scored 6/10 for unsupervised use
+after killing the bridge mid-work. Interrupted turns were not recovered by identity, so "collected" held
+only within one session. A fork reservation stayed held for hours after its owner died, while close
+reported nothing to archive. A gateway refused every retry for one conversation until someone resolved
+an uncertain submission by hand.
+
+## Premise
+
+Submission and delivery evidence lived in memory. Reservations carried no owner identity. The
+gateway had no way to check the remote turn.
+
+## Approach
+
+- Submission evidence is persisted. Adopt or result looks the remote turn up by identity and recovers, re-attaches or retries safely.
+- A durable delivery record and an atomic claim make cross-session handoff safe.
+- Reservations record their owner process. An orphaned reservation, legacy ones included, is released only when every ownership check passes. doctor reports one that is held.
+- The gateway reconciles uncertain submissions itself. `dot_bridge replay status` and `replay resolve` expose them.
+- Managed work has a queue deadline and an execution-ready signal.
+- An opt-in `dot_bridge computer` command set registers and serves a headless Local Work host, and refuses a host without a working sandbox.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q
+uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
+```
+
+Require exit zero. A reservation held for 10078 s on a live profile was released by `env gc` after all
+six checks passed, and the managed preflight then reported ready. Run the three blind tracks on the
+release, including the operator's active-crash retest, and record the scores in `TOOL-87`.
 

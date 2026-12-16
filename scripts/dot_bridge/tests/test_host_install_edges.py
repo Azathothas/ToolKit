@@ -220,6 +220,8 @@ def test_the_claude_cli_path_is_finished_the_same_way(tmp_path, monkeypatch):
     monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: str(executable))
 
     def fake_claude(command, **kwargs):
+        if command[1:] == ["--version"]:
+            return subprocess.CompletedProcess(command, 0)
         doc = json.loads(path.read_text())
         if command[2] == "add-json":
             doc.setdefault("mcpServers", {})[command[-2]] = json.loads(command[-1])

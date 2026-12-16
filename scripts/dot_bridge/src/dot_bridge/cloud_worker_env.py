@@ -450,6 +450,7 @@ def _int(value: Any) -> int | None:
 LOOKUP_S = 8.0
 _lookup_end = ContextVar("cloud_lookup_end", default=None)
 _preparing = ContextVar("cloud_preparation", default=None)
+_setup_owner = ContextVar("cloud_setup_owner", default=None)
 _cleanup_context = ContextVar("cloud_cleanup_context", default=None)
 _admitted = ContextVar("cloud_admission", default=None)
 
@@ -488,12 +489,13 @@ def preflight(pool):
     return result
 
 
-def prepare(pool, selection, stop, *, offline, deadline=None):
+def prepare(pool, selection, stop, *, offline, deadline=None, owner=None):
     # Only reuse the admission read in this thread, for the first resolution.
     # After first-use setup, prepare_managed and the fork must both read fresh.
     cleanup = _cleanup_context.set(copy_context())
     token = _admitted.set(selection)
     cancellation = _preparing.set(stop)
+    session = _setup_owner.set(owner)
     try:
         with request_deadline(deadline, cancel=stop) if deadline is not None else nullcontext():
             _check_cancelled()
@@ -502,6 +504,7 @@ def prepare(pool, selection, stop, *, offline, deadline=None):
             return result
     finally:
         _cleanup_context.reset(cleanup)
+        _setup_owner.reset(session)
         _preparing.reset(cancellation)
         _admitted.reset(token)
 
@@ -1430,6 +1433,8 @@ def _snapshot_lease(asb, config_id):
     root = compute_root(home, asb)
     worker = "env-" + uuid.uuid4().hex
     row = dict(mode="draft", created=time.time(), state="starting", account=root.name, create_intent=False)
+    if owner := _setup_owner.get():
+        row["setup_owner"] = short_hash(owner, 64)
     with DotsBackendClient(asb.auth) as backend:
         manager = Environments(home, backend, asb)
         failure = None

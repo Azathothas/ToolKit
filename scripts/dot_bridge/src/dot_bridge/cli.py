@@ -144,6 +144,16 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
 
     fleet.add_parser(_add("fleet", "Run and monitor local Codex sessions on Dot credits."), sub_globals)
     _add("version", "Print dot_bridge version.")
+    recovery = _add("replay", "Check pending provider submissions and resolve verified refusals.")
+    actions = recovery.add_subparsers(dest="replay_action", required=True)
+    actions.add_parser("status", parents=[sub_globals], help="List pending submissions and remote evidence.")
+    resolve = actions.add_parser("resolve", parents=[sub_globals], help="Clear one verified non-admission.")
+    resolve.add_argument("ref", help="Redacted reference from dot_bridge replay status.")
+    resolve.add_argument(
+        "--confirm-not-admitted",
+        action="store_true",
+        help="Clear an unknown submission only after you independently verify that it never ran.",
+    )
     post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
     post.add_argument(
         "--yes", action="store_true", help="Accept a private Codex CLI download, or remove an older private copy."
@@ -226,6 +236,39 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_comp.add_argument("--include-cloud", action="store_true")
     p_comp.add_argument("--action", choices=["connect", "connect-and-replace", "disconnect"])
     p_comp.add_argument("--environment-id")
+
+    computer = _add("computer", "Opt in to headless Local Work on a Linux host.")
+    computer.description = (
+        "Headless Local Work is opt-in. Sign in on this host with codex login as the same ChatGPT user. "
+        "Linux needs working Bubblewrap and user namespaces. Windows needs a desktop sandbox that we cannot verify. "
+        "The sandbox shares host networking for the local forwarder. Only share work directories without secrets. "
+        "Your profile stores the registration in .dot_bridge/computer.json. "
+        "Run register first. Run serve from a dedicated work directory. Run attach in another terminal. "
+        "Use the same profile and Dot throughout. Stop serve to detach. Only the ChatGPT UI can delete a registration."
+    )
+    commands = computer.add_subparsers(dest="computer_command", required=True)
+    for name, help_text in (
+        ("register", "Register this host or update its name."),
+        ("serve", "Run in the foreground. By default, the executor shares the current directory read-only at /work."),
+        ("attach", "Add this computer beside the desktop."),
+        ("detach", "Disconnect this computer only."),
+        ("status", "Check registration, connection, attachment, usability and sandbox."),
+    ):
+        command = commands.add_parser(
+            name, help=help_text, description=help_text, parents=[sub_globals], allow_abbrev=False
+        )
+        if name == "register":
+            command.add_argument("--display-name", help="Computer name in ChatGPT. Defaults to the host name.")
+        else:
+            command.add_argument("--dot", help="Dot name. Defaults to the primary Dot.")
+        if name == "serve":
+            command.add_argument(
+                "--allow-unsandboxed",
+                action="store_true",
+                help="Allow commands with your full host permissions for this run. The sandbox check still applies.",
+            )
+        if name == "attach":
+            command.add_argument("--replace", action="store_true", help="Replace existing attachments on this Dot.")
 
     p_env = _add("environment", "Inspect or act on a Dot environment.")
     p_env.add_argument("--dot")
@@ -1423,19 +1466,11 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     checks["tailnet"] = {"credential_kind": TailnetConfig(TailnetConfig.credential_path()).credential_kind()}
 
-    if getattr(args, "local_only", False):
-        from .env_access import Environments
-
-        records = Environments(pctx.codex_home, None, None).records()
-        pending = [name for name, row in records.items() if row.get("state") != "running"]
-        checks["environments"] = {
-            "pending": sorted(pending),
-            "active": sorted(records.keys() - set(pending)),
-            "released": [],
-        }
-    else:
-        checks["environments"] = doctor_cleanup(pctx.codex_home, args)
-    if checks["environments"].get("pending"):
+    checks["environments"] = doctor_cleanup(pctx.codex_home, args)
+    fork = checks["environments"].get("managed_slot", {})
+    if fork.get("recovery") and fork["owner_liveness"] != "alive":
+        issues.append(f"Managed fork owner status is {fork['owner_liveness']}. Run {fork['recovery']}.")
+    elif checks["environments"].get("pending"):
         issues.append("Environment cleanup pending. Retry dot_bridge env gc.")
     checks["ok"] = len(issues) == 0
     checks["issues"] = issues
@@ -1449,7 +1484,9 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
     if args.env_verb in ("start", "stop", "gc", "preflight"):
         result = env_command(args, pctx.codex_home, backend, asb)
         if result.get("pending"):
-            result["recovery"] = "Cleanup remains pending. Retry dot_bridge env gc and check pending."
+            result["recovery"] = result.get("managed_slot", {}).get(
+                "recovery", "Cleanup remains pending. Retry dot_bridge env gc and check pending."
+            )
         _emit(result, as_json=args.as_json)
         return int(bool(result.get("pending")) or result.get("ready") is False)
 
@@ -1827,6 +1864,22 @@ def main(argv: list[str] | None = None) -> int:
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
+        if args.command == "replay":
+            from . import replay
+
+            auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
+            with AsbClient(auth, asb_url=args.asb_url) as asb:
+                if args.replay_action == "status":
+                    report = replay.status(pctx.codex_home, asb)
+                else:
+                    try:
+                        report = replay.resolve(
+                            pctx.codex_home, args.ref, asb, confirm_not_admitted=args.confirm_not_admitted
+                        )
+                    except ValueError as exc:
+                        raise ValidationError(str(exc)) from exc
+            _emit(report, as_json=args.as_json)
+            return 0
         if args.command == "fleet":
             from . import fleet
 
@@ -1846,6 +1899,12 @@ def main(argv: list[str] | None = None) -> int:
 
         # Backend wire overrides (wire.json) are read from the resolved profile's home.
         wire.bind_home(pctx.codex_home)
+
+        if args.command == "computer":
+            from .headless import computer_command
+
+            _emit(computer_command(args, pctx.codex_home), as_json=args.as_json)
+            return 0
 
         if args.command == "exec-recorder" or (args.command == "exec" and args.exec_command == "proxy"):
             host, port = _parse_listen_host_port(args.listen)

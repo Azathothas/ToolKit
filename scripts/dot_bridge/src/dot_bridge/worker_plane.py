@@ -23,11 +23,12 @@ import logging
 import os
 import re
 import secrets
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,7 +81,7 @@ from .cloud_env import (
     validate_pc_root,
     wait_stopped,
 )
-from .container_lock import ContainerLock, compute_root
+from .container_lock import COOLDOWN_MAX_S, ContainerLock, _hash, compute_root
 from .credits import require_codex_credits
 from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
@@ -1370,7 +1371,358 @@ def settings_mismatch(requested: dict, confirmed: dict) -> dict[str, dict[str, A
     return out
 
 
-def managed_reservation_status(home, backend, asb, rows, khash=None):
+def _process_start(pid):
+    """OS process birth stamp, independent of wall-clock changes and PID reuse."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            if not handle:
+                # Only ERROR_INVALID_PARAMETER proves that the PID does not exist.
+                return "" if ctypes.get_last_error() == 87 else None
+            handle = wintypes.HANDLE(handle)
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if kernel.GetProcessTimes(handle, *(ctypes.byref(v) for v in times)):
+                    return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+            finally:
+                kernel.CloseHandle(handle)
+        elif Path("/proc/self/stat").exists():
+            stamp = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[19]
+            return stamp.decode("ascii")
+        else:
+            return subprocess.check_output(["ps", "-p", str(pid), "-o", "lstart="], timeout=2).decode().strip()
+    except (OSError, ValueError, OverflowError, IndexError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _pid_alive(pid):
+    if os.name == "nt":
+        return _process_start(pid) != ""
+    from .container_lock import _pid_alive as alive
+
+    return alive(pid)
+
+
+def _fork_owner(registry, slot, held):
+    path = registry.root / "managed-owner.json"
+    try:
+        proof = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "unknown", None
+    if not isinstance(proof, dict) or any(proof.get(k) != held.get(k) for k in ("session", "worker")):
+        return "unknown", None
+    owner, pid = proof.get("owner"), proof.get("pid")
+    if (
+        proof.get("account") != slot.dir.parent.name
+        or proof.get("host") != _hash(slot.host)
+        or not isinstance(owner, str)
+        or not re.fullmatch("[a-f0-9]{32}", owner)
+        or type(pid) is not int
+        or pid <= 0
+        or not isinstance(proof.get("process_start"), str)
+        or not proof["process_start"].strip()
+    ):
+        return "unknown", None
+    lease = registry.root / (owner + ".owner")
+    if not _pid_alive(pid):
+        return "dead", lease
+    started = _process_start(pid)
+    if not started:
+        return "unknown", lease
+    return ("alive" if started == proof["process_start"] else "dead"), lease
+
+
+def _claim_phase(registry, held, journal, view):
+    """Check both copies without triggering registry repair. Label unreadable evidence too."""
+    worker, session = held["worker"], held["session"]
+    for label, path in (("registry", registry.path), ("registry_backup", registry.backup)):
+        view["blocked_check"] = label
+        try:
+            rows = _parse_registry(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        if worker in rows or any(r.get("compute_owner") == session for r in rows.values()):
+            return "registered"
+    view["blocked_check"] = "fork_journal"
+    data = journal._load()
+    keys = {worker, session}
+    if keys.intersection(data["made"]):
+        return "fork_journal"
+    for ref, entry in data["uncertain"].items():
+        claim = entry.get("reservation", {})
+        if (
+            claim.get("worker") == worker
+            or claim.get("compute_owner") == session
+            or ref in keys
+            or entry["source"] in keys
+            or keys.intersection(entry["archived"])
+        ):
+            return "fork_journal"
+    view.pop("blocked_check")
+    return "acquiring"
+
+
+def _legacy_receipt(agents, held, view):
+    """Only the full worker hash binds an account reservation to this profile's close history."""
+    view["blocked_check"] = "closed_generation"
+    matches = []
+    for path in agents.iterdir():
+        if path.suffix != ".closed":
+            continue
+        mark = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(mark, dict) or path.is_symlink():
+            return None
+        generation, name = mark.get("generation_id"), mark.get("name")
+        if (
+            not isinstance(generation, str)
+            or not re.fullmatch("[a-f0-9]{32}", generation)
+            or not isinstance(name, str)
+            or not name
+        ):
+            return None
+        if key_hash(f"agent:{generation}:{name}") == held["worker"]:
+            matches.append(mark)
+    if len(matches) != 1:
+        return None
+    mark = matches[0]
+    closed = epoch_of(mark.get("closed_at"))
+    if (
+        closed is None
+        or not held["since"] <= closed <= time.time()
+        or mark.get("remote_archive") not in ("not_needed", "confirmed")
+        or mark.get("status", "closed") != "closed"
+    ):
+        return None
+    view["blocked_check"] = "active_generation"
+    for path in agents.iterdir():
+        if path.suffix != ".json":
+            continue
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("id"), str)
+            or not re.fullmatch("[a-f0-9]{32}", row["id"])
+            or row["id"] == mark["generation_id"]
+        ):
+            return None
+    return mark
+
+
+def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only):
+    from .env_access import _verified_computers
+
+    worker, session = held["worker"], held["session"]
+    agents = registry.root.parent / "agents"
+    view.update(reason="owner_unknown", blocked_check="process_identity")
+    if (
+        any(
+            k in held
+            for k in ("pid", "process_start", "owner_pid", "owner_started_at", "process_start_time", "start_time")
+        )
+        or held.get("v") != 1
+        or held.get("holder") != f"managed session {session[:8]}"
+        or not re.fullmatch("[a-f0-9]{64}", worker)
+    ):
+        return
+
+    # The account file historically had no process fields. Never downgrade a damaged sidecar.
+    def local_proof():
+        view["blocked_check"] = "reservation_changed"
+        if slot.holder() != held:
+            return None
+        view["blocked_check"] = "process_identity"
+        try:
+            proof = json.loads((registry.root / "managed-owner.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            pass
+        else:
+            if (
+                not isinstance(proof, dict)
+                or proof.get("worker") in (None, worker)
+                or proof.get("session") in (None, session)
+            ):
+                return None
+        view["blocked_check"] = "age"
+        acquired = epoch_of(held.get("acquired_at"))
+        if (
+            acquired is None
+            or abs(held["since"] - acquired) > 2
+            or slot.clock() - max(held["since"], acquired) <= COOLDOWN_MAX_S + 300
+        ):
+            return None
+        mark = _legacy_receipt(agents, held, view)
+        if not mark:
+            return None
+        view["phase"] = _claim_phase(registry, held, journal, view)
+        if view["phase"] != "acquiring":
+            return None
+        view["blocked_check"] = "owner_lock"
+        owners = {session, worker, mark["generation_id"]}
+        # The profile gate uses the agent name and team session, unlike the account slot.
+        profile = leases.legacy_slot
+        local = profile._read(profile.path)
+        if local is not None and local.get("worker") in (mark["name"], worker):
+            owner = local.get("session")
+            if not isinstance(owner, str) or not re.fullmatch("[a-f0-9]{32}", owner):
+                return None
+            owners.add(owner)
+        for record in (held, mark):
+            if "owner" in record:
+                owner = record["owner"]
+                if not isinstance(owner, str) or not re.fullmatch("[a-f0-9]{32}", owner):
+                    return None
+                owners.add(owner)
+        view["blocked_check"] = "pending_draft"
+        identities = owners | {key_hash(owner) for owner in owners}
+        for row in leases.records().values():
+            if row["mode"] != "draft" or row.get("account") not in (None, slot.dir.parent.name):
+                continue
+            links = [
+                row[k] for k in ("setup_owner", "owner", "compute_owner", "worker", "session") if row.get(k) is not None
+            ]
+            if not links or any(not isinstance(link, str) or not link or link in identities for link in links):
+                return None
+        return mark, owners
+
+    initial = local_proof()
+    if not initial:
+        return
+    view.update(blocked_check="inventory", inventory="unverified")
+    if inspect_only:
+        return
+    with request_deadline(time.monotonic() + 10):
+        _verified_computers(leases.backend)
+    view["inventory"] = "clear"
+    # Do not hold the team or registry locks across the inventory request.
+    with ExitStack() as locks:
+        view["blocked_check"] = "owner_lock"
+        locks.enter_context(gate or FileLock(str(registry.root / "managed.lock"), timeout=0))
+        locks.enter_context(FileLock(str(registry.root / (worker + ".acquire.lock")), timeout=0))
+        for label, lock in (
+            ("closed_generation", FileLock(str(agents / "team.lock"))),
+            ("registry", registry.lock),
+            ("fork_journal", journal.lock),
+            ("pending_draft", leases.lock),
+            ("owner_lock", leases.legacy_slot.mutex),
+            ("reservation_changed", slot.mutex),
+        ):
+            view["blocked_check"] = label
+            locks.enter_context(lock.acquire(timeout=0))
+        current = local_proof()
+        if not current:
+            return
+        view["blocked_check"] = "closed_generation"
+        if current != initial:
+            return
+        view["blocked_check"] = "owner_lock"
+        for owner in sorted(current[1]):
+            for root in (agents, registry.root):
+                path = root / (owner + ".owner")
+                if path.is_symlink():
+                    return
+                if path.exists():
+                    locks.enter_context(FileLock(str(path), timeout=0))
+        checks = dict(
+            legacy=True, closed_generation=True, no_references=True, inventory=True, age=True, owner_unlocked=True
+        )
+        ref = key_hash(f"{worker}:{session}")
+        view["blocked_check"] = "journal_write"
+        journal.record_reconciliation(ref, state="prepared", age_s=view["age_s"], checks=checks)
+        view["blocked_check"] = "reservation_changed"
+        if slot.release(session=session, worker=worker, stopped=False, provisioned=False) != "released":
+            return
+        view.update(state="released", reason="legacy_closed", checks=checks)
+        for key in ("blocked_check", "retry_after_s", "recovery"):
+            view.pop(key)
+        try:
+            journal.record_reconciliation(ref, state="released", age_s=view["age_s"], checks=checks)
+        except OSError:
+            # The prepared record already contains the complete proof. Never restore a released slot.
+            view["journal_state"] = "prepared"
+
+
+def reconcile_managed_fork(
+    home, backend, asb, *, registry=None, gate=None, workers=None, inspect_only=False, diagnose=False
+):
+    """Inspect one account fork. Exclude standalone leases and never archive a remote candidate."""
+    from .env_access import Environments, _verified_computers
+
+    slot = ContainerLock.compute(compute_root(home, asb))
+    held = slot.holder()
+    if not held or str(held.get("session", "")).startswith("env-"):
+        return None
+    if workers is not None and held.get("worker") not in workers:
+        return None
+    registry = registry or WorkerRegistry(home / ".dot_bridge" / "workers")
+    since = held.get("since")
+    age = max(0, int(slot.clock() - since)) if type(since) in (int, float) and epoch_of(since) is not None else None
+    view = {
+        "state": held.get("state", "held"),
+        "reason": "reserved",
+        "phase": "unknown",
+        "owner_liveness": "unknown",
+        "age_s": age,
+        "retry_after_s": 120,
+        "recovery": f'dot_bridge --codex-home "{home}" env gc --json',
+    }
+    if age is None:
+        view["blocked_check"] = "age"
+        return view
+    if view["state"] != "held" or not all(isinstance(held.get(k), str) and held[k] for k in ("worker", "session")):
+        view["blocked_check"] = "reservation_changed"
+        return view
+    try:
+        view["blocked_check"] = "process_identity"
+        live, lease = _fork_owner(registry, slot, held)
+        view["owner_liveness"] = live
+        journal = ForkLedger(registry.root, time.time)
+        if live == "unknown" and re.fullmatch("[a-f0-9]{48}", held["session"]):
+            _legacy_fork(slot, held, registry, journal, Environments(home, backend, asb), gate, view, inspect_only)
+            return view
+        view["phase"] = _claim_phase(registry, held, journal, view)
+        if live == "unknown" and view["phase"] == "acquiring":
+            view["blocked_check"] = "process_identity"
+        if live == "unknown" and diagnose and not inspect_only and view["phase"] == "acquiring":
+            # A clear inventory cannot identify the owner. Report the two checks independently.
+            view.update(reason="owner_unknown", inventory="unverified")
+            with request_deadline(time.monotonic() + 10):
+                _verified_computers(backend)
+            view["inventory"] = "clear"
+        if live != "dead" or inspect_only or view["phase"] != "acquiring":
+            return view
+        view["blocked_check"] = "owner_lock"
+        owner_lock = FileLock(str(lease), timeout=0) if lease.exists() else nullcontext()
+        with gate or FileLock(str(registry.root / "managed.lock"), timeout=0), owner_lock:
+            if slot.holder() != held:
+                return view
+            view.update(reason="inventory_unverified", inventory="unverified", blocked_check="inventory")
+            with request_deadline(time.monotonic() + 10):
+                _verified_computers(backend)
+            view.update(reason="reservation_changed", inventory="clear", blocked_check="reservation_changed")
+            with registry.lock.acquire(timeout=0), journal.lock.acquire(timeout=0), slot.mutex.acquire(timeout=0):
+                if slot.holder() != held or _fork_owner(registry, slot, held)[0] != "dead":
+                    return view
+                view["phase"] = _claim_phase(registry, held, journal, view)
+                if view["phase"] != "acquiring":
+                    return view
+                outcome = slot.release(session=held["session"], worker=held["worker"], stopped=False, provisioned=False)
+                if outcome == "released":
+                    view.update(state="released", reason="owner_exited")
+                    view.pop("retry_after_s")
+                    view.pop("recovery")
+    except (Timeout, OSError, BridgeError, ValueError, OverflowError, RecursionError):
+        # Missing, foreign or unreadable evidence never authorizes a release.
+        pass
+    return view
+
+
+def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry=None, gate=None):
     from .env_access import Environments
 
     for h, row in rows.items():
@@ -1381,17 +1733,21 @@ def managed_reservation_status(home, backend, asb, rows, khash=None):
         if live or pending:
             return {
                 "holder": h[:12],
+                "state": "held" if live else "stopping",
                 "reason": "live_managed_worker" if live else "container_stopping",
                 "retry_after_s": int(CLOUD_ENV_BUSY_RETRY_S),
             }
     if any("account" not in r or r["mode"] == "fork" for r in Environments(home, backend, asb).records().values()):
-        return {"reason": "standalone", "retry_after_s": 120}
+        return {"state": "held", "reason": "standalone", "retry_after_s": 120}
     slot = ContainerLock.compute(compute_root(home, asb))
+    detail = reconcile_managed_fork(home, backend, asb, registry=registry, gate=gate)
     held = slot.holder()
     if held and (not khash or held.get("session") != rows.get(khash, {}).get("compute_owner")):
-        return {"reason": "reserved", "retry_after_s": 120}
+        if detail and detail["state"] != "released":
+            return {**detail, "held_s": detail["age_s"]}
+        return {"state": "held", "reason": "reserved", "retry_after_s": 120}
     if left := slot.cooldown_left():
-        return {"reason": "capacity", "retry_after_s": int(left) + 1}
+        return {"state": "cooldown", "reason": "capacity", "retry_after_s": int(left) + 1}
     return None
 
 
@@ -1491,6 +1847,7 @@ class WorkerPool:
             client, path, use_cache=False
         )
         self.registry = WorkerRegistry(self.root)
+        self._managed_lock = FileLock(str(self.root / "managed.lock"), timeout=0)
         self.forks = ForkLedger(self.root, clock, lock_budget=_journal_budget)
         self.owner = secrets.token_hex(16)
         self._lock = threading.RLock()
@@ -2281,6 +2638,19 @@ class WorkerPool:
             raise StrategyFailed("No Dot worker thread is available.", code="no_source")
         return sources
 
+    @staticmethod
+    def _queue_budget(startup):
+        """The fork count and source gates share one budget across retries."""
+        if startup is None or startup.queue_timeout_s is None:
+            return FORK_QUEUE_TIMEOUT_S
+        spent = startup.timings.get("fork_queue_ms", 0) / 1000
+        if startup.queued_at is not None:
+            spent += time.monotonic() - startup.queued_at
+        left = startup.queue_timeout_s - spent
+        if left <= 0:
+            raise BridgeError("The fork queue wait expired. Check agent_list before retrying.", code="queue_timeout")
+        return left
+
     @contextmanager
     def _fork_slot(self):
         """Profile-wide counting semaphore, including other stdio servers and spare refills."""
@@ -2290,7 +2660,7 @@ class WorkerPool:
             startup.phase("queue")
         while True:
             left = startup_timeout(FORK_QUEUE_TIMEOUT_S)
-            left = min(left, queued + FORK_QUEUE_TIMEOUT_S - time.monotonic())
+            left = min(left, self._queue_budget(startup), queued + FORK_QUEUE_TIMEOUT_S - time.monotonic())
             if left <= 0:
                 raise BridgeError("Profile fork queue timed out.", code="worker_unavailable")
             for index in range(self.fork_concurrency):
@@ -2555,9 +2925,12 @@ class WorkerPool:
     @staticmethod
     @contextmanager
     def _wait_source(gate):
+        startup = worker_startup.get()
         end = time.monotonic() + startup_timeout(FORK_QUEUE_TIMEOUT_S)
         while True:
-            remaining = min(end - time.monotonic(), startup_timeout(FORK_QUEUE_TIMEOUT_S))
+            remaining = min(
+                end - time.monotonic(), startup_timeout(FORK_QUEUE_TIMEOUT_S), WorkerPool._queue_budget(startup)
+            )
             try:
                 gate.acquire(timeout=max(0, min(remaining, 0.05)), poll_interval=0.01)
                 break
@@ -2565,6 +2938,7 @@ class WorkerPool:
                 if time.monotonic() >= end:
                     raise
         try:
+            WorkerPool._queue_budget(startup)
             yield
         finally:
             gate.release()
@@ -2787,7 +3161,14 @@ class WorkerPool:
             with self.registry.lock:
                 if self.registry.load().get(key, {}).get("compute_owner") == owner:
                     return True
-            return slot.released(owner, key) or _ForkReservation(slot, key, owner).release()
+            # Owner-loss recovery may already have freed this exact claim, even several leases ago.
+            held = slot.holder()
+            if not held or held.get("session") != owner:
+                return True
+            from .env_access import _verified_computers
+
+            _verified_computers(self.backend)
+            return _ForkReservation(slot, key, owner).release()
 
     def reconcile_forks(self, refs: list[str] | None = None, *, limit: int = JANITOR_MAX_ARCHIVES) -> dict[str, str]:
         """Settle uncertain Fork attempts (`refs`, else up to `limit` open ones): ref -> state, see
@@ -2946,6 +3327,7 @@ class WorkerPool:
                     "worker_unavailable",
                     "cloud_env_busy",
                     "upstream_unavailable",
+                    "queue_timeout",
                     "turn_timeout",
                 ):
                     raise
@@ -3502,7 +3884,23 @@ class WorkerPool:
             try:
                 if gate is not None:
                     slot = ContainerLock.compute(compute_root(self.home, self.asb))
-                    owner = secrets.token_hex(24)
+                    owner = "v2-" + secrets.token_hex(24)
+                    # Publish proof before taking the durable slot. A crash before the fork journal
+                    # opens must still leave the next process enough evidence to release this claim.
+                    if held := slot.holder():
+                        raise slot._busy(held)
+                    _atomic_write_json(
+                        self.root / "managed-owner.json",
+                        {
+                            "session": owner,
+                            "worker": khash,
+                            "account": slot.dir.parent.name,
+                            "host": _hash(slot.host),
+                            "owner": self.owner,
+                            "pid": os.getpid(),
+                            "process_start": _process_start(os.getpid()),
+                        },
+                    )
                     slot.acquire(client="managed", session=owner, worker=khash)
                     claim = _ForkReservation(slot, khash, owner)
                 self._reserve_slot(key, evict=_spare_for is None)
@@ -3709,11 +4107,42 @@ class WorkerPool:
             raise BridgeError("Managed worker history is unavailable.", code="worker_lost")
         return khash
 
+    def _unbound_archive(self, khash):
+        """Owner loss can precede publication of both the worker binding and the agent's fork refs."""
+        slot = ContainerLock.compute(compute_root(self.home, self.asb))
+        detail = reconcile_managed_fork(
+            self.home, self.backend, self.asb, registry=self.registry, gate=self._managed_lock, workers={khash}
+        )
+        refs = [
+            ref
+            for ref, item in self.forks._load()["uncertain"].items()
+            if (claim := item.get("reservation"))
+            and claim["worker"] == khash
+            and claim["compute_account"] == slot.dir.parent.name
+            and item["state"] == "open"
+        ]
+        state = "not_needed"
+        if refs:
+            from .fork_ledger import combine
+
+            state = combine(list(self.reconcile_forks(refs).values())) or "pending"
+        held = slot.holder()
+        if held and held.get("worker") == khash:
+            return {
+                "remote_archive": "pending",
+                "reservation": "held",
+                "reason": (detail or {}).get("reason", "reserved"),
+                "uncertain_forks": refs,
+            }
+        return {"remote_archive": state, **({"uncertain_forks": refs} if refs else {})}
+
     def managed_slot_busy(self, khash: str | None = None) -> dict[str, Any] | None:
         """Admission preview. The atomic claim in acquire is authoritative."""
         with self.registry.lock:
             rows = self.registry.load()
-        return managed_reservation_status(self.home, self.backend, self.asb, rows, khash)
+        return managed_reservation_status(
+            self.home, self.backend, self.asb, rows, khash, registry=self.registry, gate=self._managed_lock
+        )
 
     def _check_compute_owner(self, khash, row):
         if not row or "compute_owner" not in row or row.get("compute_released"):
@@ -3776,7 +4205,7 @@ class WorkerPool:
 
     def _managed_gate(self, khash: str) -> FileLock:
         """Serialize local registry changes before taking the durable account fork slot."""
-        gate = FileLock(str(self.root / "managed.lock"))
+        gate = self._managed_lock
         try:
             gate.acquire(timeout=0)
         except Timeout as exc:
@@ -4246,7 +4675,7 @@ class WorkerPool:
                 if archive and row and row.get("status") == "archived" and row.get("container"):
                     return self._recheck_stop(khash, row, verify_container_s)
                 if not row or row.get("status") in ("archived", "released") or not row.get("thread_id"):
-                    return {"remote_archive": "not_needed"}
+                    return self._unbound_archive(khash)
                 if self._owner_alive(row.get("owner")) and row.get("owner") != self.owner:
                     raise BridgeError("This worker key is held by another live process.", code="not_owner")
                 if not archive:
@@ -4415,7 +4844,7 @@ class WorkerPool:
         if row and row.get("status") == "archived" and row.get("container"):
             return self._recheck_stop(khash, row, verify_container_s)
         if not row or row.get("status") in ("archived", "released") or not row.get("thread_id"):
-            return {"remote_archive": "not_needed"}
+            return self._unbound_archive(khash)
         session = self._session_from_row("hash:" + khash, row, {})
         session.key_hash = khash
         outcome, container = self._retire(session, verify_container_s=verify_container_s, detached=row)

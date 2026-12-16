@@ -85,6 +85,12 @@ OWNERS = {
             "elicitation": "elicitation MSG_ID",
             "threads": "threads",
             "computers": "computers",
+            "computer": "computer --help",
+            "computer register": "computer register --display-name build-host",
+            "computer serve": "computer serve",
+            "computer attach": "computer attach",
+            "computer detach": "computer detach",
+            "computer status": "computer status",
             "environment": "environment",
             "runtime": "runtime pause",
             "automations": "automations",
@@ -114,6 +120,9 @@ OWNERS = {
             "contract": "contract",
             "acceptance": "acceptance",
             "gateway": "gateway status --owner-only",
+            "replay": "replay status",
+            "replay status": "replay status --json",
+            "replay resolve": "replay resolve REF",
             "acp": "acp",
             "exec": "exec --help",
             "exec wrap": "exec wrap --print-wiring",
@@ -261,7 +270,9 @@ Use live acceptance only with permission to spend credits. Compare route, fallba
     "dot-bridge-cloud": """## Managed worker on the gateway host
 
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
-Use Dot credits. Check the route and wait for the first turn. Check `inputs_ready` before direct file access.
+Use Dot credits. Check the route. Wait for the first turn.
+
+{fact:agents.readiness_rule}
 
 Each account can run one managed fork and one draft per owned configuration.
 A worker can keep its container for follow-ups.

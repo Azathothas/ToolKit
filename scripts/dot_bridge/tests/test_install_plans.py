@@ -216,6 +216,8 @@ def project(tmp_path, monkeypatch):
     calls = []
 
     def fake_run(command, **kwargs):
+        if command[1:] == ["--version"]:
+            return subprocess.CompletedProcess(command, 0)
         calls.append(command)
         config = Path.home() / ".claude.json"
         doc = json.loads(config.read_text()) if config.exists() else {}
@@ -281,6 +283,7 @@ def test_63_desktop_bundled_cli_is_found_only_when_present(tmp_path, monkeypatch
     assert found == str(local / "Claude-Data/claude_x/claude-code/2.1.345/abc/claude.exe")
     monkeypatch.setattr(hosts.shutil, "which", lambda name: None)
     monkeypatch.setattr(hosts, "claude_desktop_cli", lambda environ=None: found)
+    monkeypatch.setattr(hosts.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0))
     assert hosts.find_claude_cli() == {"path": found, "source": "desktop"}
 
 
@@ -322,7 +325,7 @@ def test_64_document_rows_name_their_absolute_targets(project, capsys, tmp_path)
 # Commands that need a live account, a server, a remote host or a running process. Reviewed: each emits
 # through _emit or its own JSON writer when it runs. A new command must join one of the two lists.
 NOT_OFFLINE = {
-    "acceptance", "acp", "activity", "automations", "cloudenv", "computers", "contract", "delegate",
+    "acceptance", "acp", "activity", "automations", "cloudenv", "computer", "computers", "contract", "delegate",
     "download", "elicitation", "env", "environment", "exec", "exec-recorder", "fleet", "gateway", "install-provider",
     "list", "logs", "mark-read", "mcp", "mcp-probe", "models", "plugins", "project", "quota", "react", "read",
     "runtime", "send", "serve", "tailnet", "threads", "upload", "usage", "use", "watch", "watch-codex",
@@ -334,6 +337,7 @@ def _offline_cases(home: Path, tmp: Path):
     return {
         "version": ["version"],
         "profiles": ["profiles"],
+        "replay": ["--codex-home", str(home), "replay", "status"],
         "analytics": ["--codex-home", str(home), "analytics"],
         "stats": ["--codex-home", str(home), "stats"],
         "post-install": ["--codex-home", str(home), "post-install", "--dry-run"],

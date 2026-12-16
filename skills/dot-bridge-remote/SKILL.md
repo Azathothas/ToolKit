@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=9ad405a91d1ff6bc51ffe91945bda209eab89c58a5bed858df2b0336bfcbb8f8 -->
+<!-- bridge-sha256: PinnedSha256=1bc635844b6af11c2d484eb1a6dd57cc13666929b26fa5fdc2854c96b6e91fe1 -->
 
 # dot-bridge-remote
 
@@ -158,6 +158,8 @@ dot_bridge install-mcp --dry-run
 | `--all-profiles` | `all_profiles StoreTrue arity 0, default False` | `all profiles` |
 | `--uninstall` | `uninstall StoreTrue arity 0, default False` | `uninstall` |
 | `--dry-run` | `dry_run StoreTrue arity 0, default False` | `dry run` |
+
+Even a dry run checks the selected Claude CLI. Its `--version` command must exit successfully within five seconds. If the check fails, retry with `--claude-cli PATH`.
 
 ### setup-profile
 

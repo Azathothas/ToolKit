@@ -362,6 +362,7 @@ _SPECS: dict[str, _Spec] = {
             "dot_by_thread": "/tbo/by-thread/{thread}",
             "dot_root_thread": "/tbo/{dot}/root-thread",
             "start_dot_thread": "/tbo/start_dot_thread/{dot}",
+            "flora_executor": "/flora/cca/executor",
             "dot_computers": "/tbo/{dot}/computers",
             "dot_computer_action": "/tbo/{dot}/computers/{environment}/{action}",
             "dot_environment_status": "/tbo/{dot}/environment/status",

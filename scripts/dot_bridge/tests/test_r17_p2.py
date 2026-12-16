@@ -2,7 +2,7 @@
 from unittest.mock import Mock
 
 import pytest
-from provider_harness import Harness, fixture
+from provider_harness import Harness, fixture, sse_events
 from test_provider_bridge import codex_turn_script, completed, follow_up
 from test_resilience import BODY, HEADERS, PATH
 from test_worker_plane import done, notif, tool_req
@@ -81,7 +81,13 @@ def test_reconcile_start(gateway, status):
 
     def lost(t, text, **kwargs):
         res = send(t, text, **kwargs)
-        h.asb.listed_turns[t] = [dict(id=res["turn"]["id"], status="TURN_STATUS_" + status)]
+        h.asb.listed_turns[t] = [
+            dict(
+                id=res["turn"]["id"],
+                status="TURN_STATUS_" + status,
+                clientUserMessageId=kwargs["client_user_message_id"],
+            )
+        ]
         raise AsbRpcError("lost", status_code=504)
 
     h.asb.add_user_message = lost
@@ -94,11 +100,11 @@ def test_reconcile_start(gateway, status):
         h.asb.feed(t).put(done(t, "turn-1"))
     r = h.post(PATH, BODY, HEADERS)
     assert r.status_code == 200, r.text[:200]
-    assert (
-        completed(r)["output_text"]
-        == {"FAILED": "echo:question", "COMPLETED": "from items", "IN_PROGRESS": "restored"}[status]
-    )
-    assert len(h.asb.added) == (2 if status == "FAILED" else 1)
+    if status == "FAILED":
+        assert sse_events(r.text)[-1]["type"] == "response.failed"
+    else:
+        assert completed(r)["output_text"] == {"COMPLETED": "from items", "IN_PROGRESS": "restored"}[status]
+    assert len(h.asb.added) == 1
 
 
 def test_unknown_requires_operator(gateway):
@@ -338,7 +344,9 @@ def test_operator_reference_is_versioned(gateway):
     h.post(PATH, BODY, HEADERS)
     response = h.post(PATH, BODY, HEADERS)
     ref = re.search(r"resolve ([a-f0-9-]+) ", response.text)[1]
-    resolve(h.home, ref)
+    with pytest.raises(ValueError):
+        resolve(h.home, ref)
+    resolve(h.home, ref, confirm_not_admitted=True)
     h.asb.add_user_message = send
     assert h.post(PATH, BODY, HEADERS).status_code == 200
     with pytest.raises(ValueError):
@@ -435,7 +443,9 @@ def test_messages_lost_start_ack(gateway, stream):
 
     def lost(t, text, **kwargs):
         turn = send(t, text, **kwargs)["turn"]["id"]
-        h.asb.listed_turns[t] = [dict(id=turn, status="TURN_STATUS_COMPLETED")]
+        h.asb.listed_turns[t] = [
+            dict(id=turn, status="TURN_STATUS_COMPLETED", clientUserMessageId=kwargs["client_user_message_id"])
+        ]
         raise AsbRpcError("lost", status_code=504)
 
     h.asb.add_user_message = lost

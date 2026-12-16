@@ -47,14 +47,28 @@ DEFAULT_WAIT_S = 30
 WAIT_CAP_LIMIT_S = 120
 DEFAULT_PAGE_CHARS = 6000
 SPAWN_TIMEOUT_DEFAULT_S = 240
+QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = (
-    f"Dot counts seconds from admission. Default {SPAWN_TIMEOUT_DEFAULT_S}, managed {MANAGED_TIMEOUT_DEFAULT_S}."
+TIMEOUT_DESCRIPTION = "Approximate seconds from model admission."
+TURN_CLOCK = (
+    "The Dot turn timeout starts at admission (turn creation). "
+    "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
 )
-TURN_CLOCK = "The Dot turn timeout starts at admission (turn creation)."
 STARTUP_RULE = "Acquisition and fork use a separate startup budget. First-turn input staging uses turn time."
+KEY_RULE = (
+    "You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name."
+)
+READINESS_RULE = (
+    "inputs_ready covers file staging only. It can be true before startup when you send no files. "
+    "Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true."
+)
+LAST_SUCCESSFUL_RULE = (
+    "last_successful=true selects each member's latest completed turn. "
+    "Completion alone does not validate files. Check artifact_validation for valid, invalid or no_files."
+)
+CANCELLED_BY_REQUEST = "cancelled_by_request"
 DRAFT_RECOVERY = "For a partial draft, call agent_result with save_to and allow_partial=true."
 ADMISSION_CHECK = (
     "For submission=unknown, check agent_list. Do not resend unconfirmed work. "
@@ -141,7 +155,7 @@ ERROR_CODES: dict[str, str] = {
     "The Dot reset time is unknown. Check quota.limits and honor retry_after when present. "
     "Retry later on Dot credits. "
     "agent_capabilities reset windows apply only to Codex credits.",
-    "inputs_not_ready": "Wait for inputs_ready=true in agent_list before running a command.",
+    "inputs_not_ready": "File staging has not finished. " + READINESS_RULE,
     # arguments and names
     "validation_error": "An argument or combination is invalid. Check the named fields and retry.",
     "edge_blocked": "Upstream edge challenge. Check egress, VPN and client version before retrying.",
@@ -161,9 +175,11 @@ ERROR_CODES: dict[str, str] = {
     "completion_mismatch": "The completion does not match this worker and turn. Check agent_wait.",
     "worker_closing": "The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close.",
     "unknown_id": "No worker or resource matches that name or ID. Check agent_list or the resource list.",
+    "not_submitted": "Recovery found no submission or a verified rejection. Follow next_call. "
+    "Reuse the original key only if request_key_reusable is true.",
     "not_owner": "Another session owns this worker. After the owner exits, call agent_adopt.",
-    "closed_generation": "This worker closed. The bridge reserves its keys for seven days. "
-    "Check key_expires_at. Call agent_spawn with a fresh request_key.",
+    "closed_generation": f"This worker closed. {KEY_RULE} Check key_expires_at. "
+    "Call agent_spawn with a fresh request_key.",
     "closed": "This MCP session is shutting down.",
     "busy": "The session has no free worker slots or a follow-up already occupies the queue. "
     "Call agent_wait before retrying.",
@@ -179,14 +195,15 @@ ERROR_CODES: dict[str, str] = {
     "file_type_mismatch": "The bytes do not match the file extension. "
     "Call agent_send to request the correct file in a base64 FILE block.",
     # cloud containers
-    "cloud_env_busy": "The account's one cloud container is in use (another managed worker is open, or one "
-    "closed moments ago). Close the other managed worker with agent_close and retry after retry_after_s seconds.",
+    "cloud_env_busy": "The account's cloud container is in use, reserved or cooling down. "
+    "Check agent_list and dot_bridge doctor. "
+    "Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.",
     "cloud_env_expired": "The worker's cloud container lease expired; it cannot be revived. Close this worker "
     "and spawn again.",
     "cloud_env_connecting": "The cloud environment is connecting. Retry in 5 seconds.",
     "cloud_env_config_error": "Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update`.",
     "environment_unverified": "The bridge could not verify the cloud environment's identity or receipt, so it did "
-    "not use it. Run `dot_bridge cloudenv verify`; `dot_bridge env gc` releases anything left.",
+    "not use it. Run `dot_bridge cloudenv verify`. Check pending items after `dot_bridge env gc`.",
     "environment_unsupported": "That environment is not available to workers. Use environment=managed or none.",
     "network_isolation_unsupported": "The offline config could not be verified. The worker did not start.",
     "input_upload_failed": "The input files could not be written into the container. Close and spawn again.",
@@ -203,16 +220,17 @@ ERROR_CODES: dict[str, str] = {
     "registry_unavailable": "The local worker registry could not be written. Retry shortly.",
     "registry_busy": "Another process holds the worker registry. Retry shortly.",
     "execution_deadline": "The worker reached its deadline. Call agent_result to check for a draft.",
-    "request_key_conflict": "This key identifies another request. Close reserves keys for seven days. "
+    "request_key_conflict": f"This key identifies another request. {KEY_RULE} "
     "Use a new request_key for new work with agent_spawn or agent_send.",
     "stream_lost": "The bridge could not verify the final answer. " + DRAFT_RECOVERY,
+    "queue_timeout": "The queue wait expired before admission. Check agent_list before retrying.",
     "turn_timeout": "Startup or execution timed out. Check submission and next_call before retrying. "
     + TURN_CLOCK
     + " "
     + DRAFT_RECOVERY,
     "context_window_too_small": f"That context_window leaves no room above the worker's preamble. Use at least "
     f"{DOTS_CONTEXT_WINDOW_MIN}.",
-    "cancelled": "The request was cancelled. Check delivery before starting another request.",
+    "cancelled": "The turn stopped before completion. Call agent_list to check for pending work.",
     # service
     "auth_error": "Authentication failed. Run `dot_bridge doctor` and sign in again.",
     "reauth_required": "The sign-in expired. Run `dot_bridge doctor` and sign in again.",
@@ -226,7 +244,8 @@ ERROR_CODES: dict[str, str] = {
     "asb_rpc_error": "The worker service returned an error. " + ADMISSION_CHECK,
     "timeout_error": "The server did not answer in time. " + ADMISSION_CHECK,
     "upstream_unavailable": "The service was unavailable. If remote_turn_created is true, check agent_result first. "
-    "Follow next_call. If retry_after_ms applies, wait that long before retrying.",
+    "Follow next_call. If retry_after_ms applies, wait that long before retrying. "
+    "For an unknown provider submission, wait reconcile_after seconds and check dot_bridge replay status.",
     "tool_not_advertised": "The worker called a tool it was not given; the call was refused.",
     # Dot room fallback (route dot_coordinator)
     "room_busy": "Another Dot room turn is running. Retry shortly.",
@@ -290,8 +309,9 @@ SPAWN_RULE = (
 
 def spawn_description() -> str:
     return (
-        f"Dot credits. Use {' and '.join(SOLO_INPUTS)} or {BATCH_INPUT}. "
-        "Default batch name is <first assignment>-batch. Lost reply? Reuse request_key."
+        f"Start workers. Dot credits by default. Use {' and '.join(SOLO_INPUTS)} or {BATCH_INPUT}. "
+        f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running workers total. "
+        "Batch name defaults to <first assignment>-batch. Lost reply? Reuse request_key."
     )
 
 
@@ -306,16 +326,16 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Follow up. Turns span the batch. Check request_key_reusable."
+SEND_DESCRIPTION = "Send follow-ups. Keep the batch turn. Check request_key_reusable."
 LIST_DESCRIPTION = "List workers."
 
 
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = f"false previews up to {WAIT_PREVIEW_CHARS} chars plus total_bytes (UTF-8)."
+WAIT_TEXT_DESCRIPTION = f"false shows {WAIT_PREVIEW_CHARS} chars max and total_bytes (UTF-8)."
 
 
 def wait_description() -> str:
-    return "Collect once. Poll pending. Check total_bytes (UTF-8)."
+    return "Collect per session. Poll pending. See total_bytes (UTF-8)."
 
 
 NO_FINAL_NEWLINE = "(no final newline)"
@@ -325,7 +345,7 @@ FILE_EXAMPLE = (
     "\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===\n"
     "```text path=a.txt\nhi\n```\n"
     "=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===\n"
-    '```base64 filename="c.bin"\nAA==\n```\n'
+    "```base64 file=c.bin\nAA==\n```\n"
     f"No final newline: === END FILE {NO_FINAL_NEWLINE} ==="
 )
 QUESTION_RULE = (
@@ -335,12 +355,10 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-RESULT_DESCRIPTION = "Read by batch turn. extract_files writes files with hashes and source_span." + FILE_EXAMPLE
-REMOTE_RESULT_DESCRIPTION = (
-    "Read a batch turn. For file_output_disabled, use extract_files for content and hashes." + FILE_EXAMPLE
-)
+RESULT_DESCRIPTION = "Read a batch turn. extract_files includes hashes." + FILE_EXAMPLE
+REMOTE_RESULT_DESCRIPTION = "Read a batch turn. For file_output_disabled, use extract_files for content." + FILE_EXAMPLE
 ADOPT_DESCRIPTION = "Take ownership after owner exit."
-CLOSE_DESCRIPTION = "Collect results first. Close drops queued sends."
+CLOSE_DESCRIPTION = "Close after collection. Queued sends stop."
 CAPABILITIES_DESCRIPTION = "Check credits, models, limits and roots."
 
 
@@ -365,7 +383,8 @@ def server_instructions(
         + codex
         + "Check agent_capabilities. "
         + files
-        + f"agent_spawn starts up to {MAX_RUNNING_WORKERS} workers. Track them with agent_list. "
+        + f"Use agent_spawn for up to {MAX_ASSIGNMENTS} assignments. "
+        f"Track up to {MAX_RUNNING_WORKERS} running workers with agent_list. "
         f"Poll agent_wait for up to {max_wait} s. Answer needs_input with agent_send. "
         f"Each agent_result page holds {page_chars} characters. "
         "Verify route, fallback and settings. Use agent_adopt after owner exit. Export before agent_close."
@@ -427,13 +446,16 @@ _BLOCK = re.compile(
 
 
 WINDOW_POLICY = (
-    "On Dot, omitting `context_window` selects the model maximum (`max`). "
-    'Use `context_window="default"` for the standard window (`standard`). '
-    "An integer requests that many tokens (`explicit`).\n\n"
-    "Read the requested policy in `window_policy`. Find the resolved token count in "
-    "`resolved_context_window`. If the catalog lacks the standard size, the receipt can show `unknown`. "
-    "If either field says `mixed`, check `windows` for each assignment's "
-    "`policy` and `resolved` count. Check `settings.confirmed` for the window the server actually applied."
+    "Dot `context_window` choices\n\n"
+    "| Policy | Requested | Effective |\n"
+    "| --- | --- | --- |\n"
+    "| `max` | omit `context_window` | Usually 95% of the maximum (`dots_default_context_window`) |\n"
+    '| `standard` | `"default"` | Usually 95% of the standard window |\n'
+    "| `explicit` | integer token count | Usually 95% of that count |\n\n"
+    "`window_policy` shows the requested policy. `resolved_context_window` gives the token count before adjustment. "
+    "A missing standard size gives `unknown`. "
+    "For `mixed`, check each assignment's `policy` and `resolved` in `windows`. "
+    "Check `settings.confirmed` for the effective window."
 )
 WINDOW_RULE = (
     "The bridge sets `context_window_mismatch` only when the confirmed window falls below 90% of the request. "
@@ -494,8 +516,8 @@ def _backends_block() -> str:
             "",
             "A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends "
             "and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. "
-            "Changed arguments return `request_key_conflict` with field names. Keys survive adoption. "
-            "Close reserves old keys for seven days. Choose a fresh key for each new generation.",
+            "Changed arguments return `request_key_conflict` with field names. Keys survive adoption.\n\n"
+            f"{KEY_RULE} Choose a fresh key for each new generation.",
             "",
             "Set `expect_input=true` on agent_spawn or an assignment to request a first-turn question. "
             "For managed work, spawn each question separately. Managed batches with multiple "
@@ -604,6 +626,8 @@ def _limits_block() -> str:
             f"| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to {SPAWN_TIMEOUT_MAX_S} s. Default "
             f"{SPAWN_TIMEOUT_DEFAULT_S}, or {MANAGED_TIMEOUT_DEFAULT_S} for a managed worker. A follow-up without "
             f"`timeout_s` inherits the spawn's. {TURN_CLOCK} Check `partial` after `turn_timeout`. |",
+            f"| Queue timeout | `queue_timeout_s` limits queue time to {QUEUE_TIMEOUT_DEFAULT_S} seconds by default. "
+            "Follow-ups inherit the spawn limit unless you override it. |",
             f"| Context window | Dot accepts {DOTS_CONTEXT_WINDOW_MIN} through the model maximum. "
             "A smaller window leaves too little room for the preamble and triggers `context_window_too_small`. |",
             f"| Managed tool output | {TOOL_OUTPUT_NOTE}. Read chunks under 4 KB. |",

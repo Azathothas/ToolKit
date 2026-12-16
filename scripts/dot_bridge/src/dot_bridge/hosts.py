@@ -203,26 +203,43 @@ def claude_desktop_cli(environ=None):
 
 def find_claude_cli(explicit=None):
     """Resolve a launchable Claude CLI from the option, PATH or Desktop."""
-
-    def executable(path):
-        if not path.is_file():
-            return False
-        if os.name == "nt":
-            return path.suffix.lower() in {".exe", ".com", ".cmd", ".bat"}
-        return os.access(path, os.X_OK)
-
     if explicit is not None:
-        path = Path(explicit).expanduser()
-        if not path.is_file():
-            raise ValidationError(f"--claude-cli {path} is not a file. Retry install-mcp with --claude-cli PATH.")
-        if not executable(path):
-            raise ValidationError(f"{path} is not executable. Retry install-mcp with --claude-cli PATH.")
-        return {"path": str(path.resolve()), "source": "option"}
-    for source, lookup in (("path", lambda: shutil.which("claude")), ("desktop", claude_desktop_cli)):
-        found = lookup()
-        if found and executable(Path(found)):
-            return {"path": str(Path(found).absolute()), "source": source}
-    return None
+        path, source = Path(explicit).expanduser().resolve(), "option"
+    elif found := shutil.which("claude"):
+        path, source = Path(found).absolute(), "path"
+    elif found := claude_desktop_cli():
+        path, source = Path(found).absolute(), "desktop"
+    else:
+        return None
+
+    retry = "Retry install-mcp with --claude-cli PATH."
+    if not path.is_file():
+        raise ValidationError(f"Claude CLI path {path} is not a file. {retry}")
+    if os.name == "nt":
+        executable = path.suffix.lower() in {".exe", ".com", ".cmd", ".bat"}
+    else:
+        executable = os.access(path, os.X_OK)
+    if not executable:
+        raise ValidationError(f"Claude CLI file {path} is not executable. {retry}")
+
+    # A permitted suffix or execute bit alone cannot tell us whether the OS can load the file.
+    try:
+        probe = subprocess.run(
+            [str(path), "--version"],
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValidationError(f"{path} --version timed out after {exc.timeout} seconds. {retry}") from exc
+    except OSError as exc:
+        reason = "invalid executable format" if getattr(exc, "winerror", None) == 193 else exc.strerror
+        raise ValidationError(f"The system cannot run {path} as the Claude CLI ({reason or exc}). {retry}") from exc
+    if probe.returncode:
+        raise ValidationError(f"{path} --version exited with status {probe.returncode}. {retry}")
+    return {"path": str(path), "source": source}
 
 
 def install_claude(

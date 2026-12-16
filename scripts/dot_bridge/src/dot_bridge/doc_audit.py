@@ -105,7 +105,11 @@ def python_references(text):
                 facts["environment"].append(value)
             if STATE.search(value) and len(value) < 150:
                 facts["state"].append(value)
-            if re.match(r"^/(v1/|mcp|backend-api/|healthz|readyz|tbo|wham/)", value) or "Service/" in value:
+            if (
+                re.match(r"^/(v1/|mcp|backend-api/|healthz|readyz|tbo|wham/|flora/)", value)
+                or "Service/" in value
+                or value.startswith("https://codex-cloud-environments.chatgpt.com/")
+            ):
                 facts["routes"].append(value)
             if re.search(r"\bos\.(?:environ|getenv)\b", value):
                 facts["environment"].append(value)
