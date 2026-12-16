@@ -13,7 +13,7 @@ from .doc_examples import bind_profiles, citations, examples
 from .doc_spec import HERE, ROOT, extract
 from .documentation import HINT, stamped
 from .recipes import GUIDES, OWNERS
-from .reference import CLIENTS, COMPUTE, FACT_EXEMPT, FEATURES, OUTBOUND, TOOL_GROUPS
+from .reference import CLIENTS, COMPUTE, FACT_EXEMPT, FEATURES, MUTATION_POLICY, OUTBOUND, TOOL_GROUPS, manual_prose
 from .wire import DEFAULT_WIRE, MAX_WIRE_BYTES
 
 SKILLS = ROOT / "skills"
@@ -24,10 +24,22 @@ REPAIR = "uv run --project scripts/dot_bridge --frozen --offline --no-sync pytho
 
 MIB = 1024 * 1024
 # A value from code inside hand-written README text: <!--fact:NAME-->VALUE<!--/fact-->. --write refreshes VALUE.
-FACT = re.compile(r"<!--fact:([a-z_.]+)-->(.*?)<!--/fact-->")
-# The same value in a skill guide template (recipes.GUIDES, delegation.md.in): {fact:NAME}.
-PLACEHOLDER = re.compile(r"\{fact:([a-z_.]+)\}")
-HAND_COUNT = re.compile(r"\b\d+\s+(?:`?[\w*-]+`?\s+){0,2}tools\b|\bserves\s+\d+")
+FACT = re.compile(r"<!--fact:([a-z_][a-z_0-9.]*)-->((?:(?!<!--/?fact).)*)<!--/fact-->")
+PLACEHOLDER = re.compile(r"\{fact:([a-z_][a-z_0-9.]*)\}")
+MARKER_START = r"(?i:<!--\s*/?fact\b|\{\s*fact\b)"
+COUNT = (
+    r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:-\w+)?)"
+)
+HAND_COUNT = re.compile(rf"\b{COUNT}\s+" r"(?:`?[\w*-]+`?\s+){0,2}tools\b" rf"|\bserves\s+{COUNT}\b", re.I)
+VERSION = re.compile(r"\bCodex(?: CLI)?\s+(?:(?:>=?|==|version|at least)\s*)?v?\d+\.\d+\.\d+\b", re.I)
+LIMIT = re.compile(
+    r"(?<!-)\b(?:limit|cap|maximum|minimum|capped)(?:\s+(?:is|at|of))?\s+\d+\b"
+    r"|\b(?:\d+ (?:characters|chars)|(?:first.line|preview|inline text|page size|context window|staging)"
+    r"[^.\n]{0,40}\b\d+\s*(?:KiB|MiB|bytes|tokens|seconds))\b",
+    re.I,
+)
 
 
 def words(names):
@@ -46,6 +58,7 @@ def facts(spec):
     from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_OUTPUT_CAP, MAX_TIMEOUT_MS
     from .errors import CLOUD_ENV_BUSY_RETRY_S
     from .input_staging import CONNECT_S, STEP_S, TOTAL_S
+    from .install_mcp import DEFAULT_MODEL_PROVIDER_NAME, DEFAULT_TOOL_TIMEOUT_SEC
     from .mcp_stdio import DESTRUCTIVE_GATED_TOOLS
     from .post_install import NEEDS_CONFIRMATION
     from .runtime_env import MIN_CODEX_CLI_VERSION
@@ -87,6 +100,13 @@ def facts(spec):
         "agents.context_window_min": a.DOTS_CONTEXT_WINDOW_MIN,
         "agents.fork_overhead_estimate": a.OVERHEAD["fork_input_tokens"],
         "agents.input_files": a.MAX_INPUT_FILES,
+        "agents.spawn_rule": a.SPAWN_RULE,
+        "agents.effort_rule": a.EFFORT_RULE,
+        "agents.turn_rule": a.TURN_RULE,
+        "agents.window_rule": a.WINDOW_RULE,
+        "agents.http_extract_mib": a.MAX_RESULT_FILE_BYTES // MIB,
+        "codex.host_timeout_s": DEFAULT_TOOL_TIMEOUT_SEC,
+        "agents.managed_first_turn_s": a.MANAGED_FIRST_TURN_S,
         "agents.managed_file_mib": a.MAX_INPUT_FILE_BYTES // MIB,
         "agents.managed_total_mib": a.MAX_INPUT_TOTAL_BYTES // MIB,
         "agents.inline_kib": a.MAX_INLINE_TOTAL_BYTES // 1024,
@@ -110,6 +130,11 @@ def facts(spec):
         "gateway.worker_spares_max": gateway.WORKER_SPARES_LIMITS[1],
         "wire.max_kib": MAX_WIRE_BYTES // 1024,
         "codex.minimum": MIN_CODEX_CLI_VERSION,
+        "provider.usage": (
+            f'The default provider display name is "{DEFAULT_MODEL_PROVIDER_NAME}". '
+            "Monthly estimates use the API list price for the same tokens. "
+            "This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance."
+        ),
         "post_install.needs_confirmation": NEEDS_CONFIRMATION,
     }
 
@@ -121,14 +146,30 @@ def fact_text(known, name):
     return words(value) if isinstance(value, list) else str(value)
 
 
-def render_facts(text, known):
+def _substitute(text, known, source, pattern):
+    """Reject partial, nested or unknown facts at their original location."""
+
+    def replace(match):
+        where = f"{source}:{text.count(chr(10), 0, match.start()) + 1}"
+        if not match[1]:
+            raise ValueError(f"{where}: malformed fact marker. Check its name and closing delimiter.")
+        try:
+            value = fact_text(known, match[1])
+        except ValueError as exc:
+            raise ValueError(f"{where}: {exc}") from exc
+        return value if pattern is PLACEHOLDER else f"<!--fact:{match[1]}-->{value}<!--/fact-->"
+
+    return re.sub(f"{pattern.pattern}|{MARKER_START}", replace, text)
+
+
+def render_facts(text, known, source="manual"):
     """Refresh every inline fact marker in a hand-written file."""
-    return FACT.sub(lambda m: f"<!--fact:{m.group(1)}-->{fact_text(known, m.group(1))}<!--/fact-->", text)
+    return _substitute(text, known, source, FACT)
 
 
-def fill_facts(text, known):
+def fill_facts(text, known, source="template"):
     """Substitute every {fact:NAME} placeholder of a template."""
-    return PLACEHOLDER.sub(lambda m: fact_text(known, m.group(1)), text)
+    return _substitute(text, known, source, PLACEHOLDER)
 
 
 def handwritten(files):
@@ -152,19 +193,54 @@ def handwritten(files):
             yield source, lineno, PLACEHOLDER.sub("", line)
 
 
-def schema_values(node, texts, numbers):
-    """Collect every description string and every numeric schema value of one tools/list entry."""
-    if isinstance(node, dict):
-        for key, item in node.items():
-            if key == "description" and isinstance(item, str):
-                texts.append(item)
-            elif isinstance(item, (int, float)) and not isinstance(item, bool):
-                numbers.add(int(item))
-            else:
-                schema_values(item, texts, numbers)
-    elif isinstance(node, list):
-        for item in node:
-            schema_values(item, texts, numbers)
+def description_numbers(tool, ad, known):
+    """Match numbers against the described field, including defaults absent from JSON Schema."""
+    special = {
+        ("agent_wait", "include_text"): {known["agents.wait_preview_chars"]},
+        ("agent_spawn", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
+        ("agent_send", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
+        ("env_exec", "output_bytes_cap"): {known["env.output_cap_bytes"]},
+        ("env_read", "output_bytes_cap"): {known["env.output_cap_bytes"]},
+    }
+
+    def bounds(node):
+        return {
+            node[k]
+            for k in ("minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "default")
+            if isinstance(node.get(k), (int, float))
+        }
+
+    def visit(node, field=""):
+        if isinstance(node, list):
+            for item in node:
+                yield from visit(item, field)
+        elif isinstance(node, dict):
+            description = node.get("description", "")
+            allowed = bounds(node) | special.get((tool, field), set())
+            if not field:
+                props = ad["inputSchema"].get("properties", {})
+                for key, prop in props.items():
+                    if re.search(rf"\b{re.escape(key)}\b", description) or (
+                        key == "timeout" and "wait" in description.lower()
+                    ):
+                        allowed.update(bounds(prop))
+            for m in re.finditer(r"(?<![\w.-])(\d+)(?!\w|[.-]\d)", description):
+                before = description[: m.start()]
+                if re.search(r"(?:HTTP|status|A) $", before) and 400 <= int(m[1]) <= 599:
+                    continue
+                # Plane and turn labels and the print(1) example are not limits.
+                if before.endswith(("Plane ", "turn ", "print(")):
+                    continue
+                if int(m[1]) not in allowed:
+                    yield f"tool {tool}.{field}: description number {m[1]} matches no field bound or default"
+            for key, child in node.items():
+                if key == "properties":
+                    for name, prop in child.items():
+                        yield from visit(prop, name)
+                else:
+                    yield from visit(child, field)
+
+    yield from visit(ad)
 
 
 def check_facts(spec, known, files):
@@ -178,36 +254,28 @@ def check_facts(spec, known, files):
         if not isinstance(value, list):
             counts[value] = counts.get(value, 0) + 1
     scanned = {
-        name: re.compile(rf"(?<![\w.-]){re.escape(str(value))}(?![\w.])")
+        name: re.compile(rf"(?<![\w.-]){re.escape(str(value))}(?!\w|\.\d)")
         for name, value in known.items()
-        if ((isinstance(value, str) and "." in value) or (isinstance(value, int) and value >= 100))
-        and counts[value] == 1
+        if (name == "codex.minimum" or (isinstance(value, int) and value >= 100)) and counts[value] == 1
     }
     problems = []
     for source, lineno, line in handwritten(files):
         where = f"{source}:{lineno}"
         if m := HAND_COUNT.search(line):
             problems.append(f"{where}: hand-written tool count {m.group(0)!r}")
+        if VERSION.search(line) and not any(n == "codex.minimum" and phrase in line for n, phrase in FACT_EXEMPT):
+            problems.append(f"{where}: hand-written value of codex.minimum. Use a fact marker.")
+        if LIMIT.search(line) and not any(phrase in line for n, phrase in FACT_EXEMPT if n == "limit"):
+            problems.append(f"{where}: hand-written limit. Use a fact marker.")
         for m in run.finditer(line):
             if m.group(0).count("`") >= 6:
                 problems.append(f"{where}: hand-written tool list {m.group(0)[:60]!r}")
         for name, pattern in scanned.items():
             if pattern.search(line) and not any(n == name and phrase in line for n, phrase in FACT_EXEMPT):
                 problems.append(f"{where}: hand-written value of {name}; use <!--fact:{name}--> or {{fact:{name}}}")
-    values = {v for v in known.values() if isinstance(v, int)} | {
-        v for v in vars(agent_spec).values() if isinstance(v, int) and not isinstance(v, bool)
-    }
     for tool in spec.tools.values():
         for ad in tool.variants:
-            texts, bounds = [], set(values)
-            schema_values(json.loads(ad), texts, bounds)
-            for text in texts:
-                for number in re.findall(r"(?<![\w.-])(\d{2,})(?![\w.])", text):
-                    # 400 to 599 reads as an HTTP status, not a limit.
-                    if int(number) not in bounds and not 400 <= int(number) <= 599:
-                        problems.append(
-                            f"tool {tool.name}: description number {number} matches no schema bound or fact"
-                        )
+            problems.extend(description_numbers(tool.name, json.loads(ad), known))
     if problems:
         raise ValueError("Hand-written facts drift from code:\n" + "\n".join(sorted(set(problems))))
 
@@ -305,7 +373,13 @@ def mcp_text(spec, owner=None):
         out.append(literal(first["description"]))
         out.append("`" + name + "(" + json.dumps(t.example, sort_keys=True) + ")`")
         fields = first["inputSchema"]
-        out.append("Required inputs are " + literal(", ".join(fields.get("required", ())) or "none") + ".")
+        if name == "agent_spawn":
+            out.append(agent_spec.SPAWN_RULE)
+            if not owner:
+                out.append(agent_spec.WINDOW_POLICY)
+                out.append("| Input | Limit |\n| --- | --- |\n" + "\n".join(agent_spec.input_limit_rows()))
+        else:
+            out.append("Required inputs are " + literal(", ".join(fields.get("required", ())) or "none") + ".")
         if owner:
             keys = sorted({k for ad in t.variants for k in json.loads(ad)["inputSchema"]["properties"]})
             out.append("Check availability for " + literal(", ".join(keys) or "no input fields") + ".")
@@ -387,6 +461,9 @@ def state_text(spec):
             table(["JSON-RPC", "Meaning"], sorted(registry.RPC_ERRORS.items())),
             "CLI success returns 0. A refused operation normally returns "
             "1. Argument errors return 2. Child processes can return their own status.",
+            "After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. "
+            "Exit 5 means the check failed or other issues remain. Check the report. "
+            "Run `dot_bridge env gc` for pending cleanup.",
         ]
     )
 
@@ -452,18 +529,20 @@ def skills(spec):
     for name, record in OWNERS.items():
         intro = record["description"]
         catalog.append(f"| [`{name}/`]({name}/SKILL.md) | {intro} |")
-        guide = GUIDES.get(name)
-        if not guide:
-            guide = agent_spec.render_skill((HERE / "delegation.md.in").read_text(encoding="utf8"))
+        if name in GUIDES:
+            guide = fill_facts(GUIDES[name], known, f"recipes.GUIDES[{name}]")
+        else:
+            path = HERE / "delegation.md.in"
+            guide = agent_spec.render_skill(fill_facts(path.read_text(encoding="utf8"), known, path))
         parts = [
             f"---\nname: {name}\ndescription: {json.dumps(intro)}\n---",
             "# " + name,
             INDEX,
             "Install from the ToolKit root with `uv tool install --python "
-            "3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`. "
-            f"It needs Codex CLI {known['codex.minimum']} or newer (`codex --version`); `dot_bridge post-install` "
-            "offers a verified private copy when the newest one found is older.",
-            fill_facts(guide.strip(), known),
+            "3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.",
+            setup_text(known),
+            known["provider.usage"],
+            guide.strip(),
         ]
         if name == "cg-profile":
             parts.append(profile_text(spec.profile))
@@ -493,7 +572,9 @@ def skills(spec):
     yield SKILLS / "AGENTS.md", HINT
     yield (
         SKILLS / "README.md",
-        (HERE / "catalog.md.in").read_text(encoding="utf8").replace("{skills}", "\n".join(catalog)),
+        fill_facts((HERE / "catalog.md.in").read_text(encoding="utf8"), known, "catalog.md.in").replace(
+            "{skills}", "\n".join(catalog)
+        ),
     )
 
 
@@ -533,28 +614,38 @@ def sections(source, blocks):
     return "\n".join(out) + "\n"
 
 
-def requirements_text(known):
+def setup_text(known):
     private = {
         v.purpose: k for k, v in registry.FILES.items() if v.purpose in ("Private Windows CLI", "Private Unix CLI")
     }
     if len(private) != 2:
         raise ValueError("registry.FILES must name the private Windows and Unix Codex CLI")
     low = known["codex.minimum"]
+    return (
+        f"dot_bridge needs Codex CLI {low} or newer. Check with `codex --version`. "
+        "Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.\n\n"
+        "- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated pin stops setup. "
+        "Update that binary or unset the pin. Run `dot_bridge post-install` again.\n"
+        "- Without a pin, setup reuses the newest compatible binary it finds.\n"
+        "- If no binary exists, setup downloads a private copy without asking.\n"
+        "- If all unpinned copies are old, setup asks before downloading. "
+        "Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.\n\n"
+        f"Setup downloads Codex CLI {low} from GitHub (`openai/codex`). It verifies the SHA-256 digest. "
+        f"Windows uses `{private['Private Windows CLI']}`. Unix uses `{private['Private Unix CLI']}` by default. "
+        "If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`."
+    )
+
+
+def requirements_text(known):
     return "\n\n".join(
         [
-            f"Requirements: [uv](https://docs.astral.sh/uv/), Git for a Git URL, and Codex CLI {low} or newer "
-            "(`MIN_CODEX_CLI_VERSION` in `runtime_env.py`). Check with `codex --version`. Any install source "
-            f"works if it reports {low} or newer. The official releases on GitHub (`openai/codex`) publish each "
-            "version first. Package managers, winget included, can lag behind, so check the version they install.",
-            "When the newest Codex CLI found is older, `post-install` asks to download the pinned official "
-            f"Codex CLI {low}. It checks the SHA-256 and saves the file as `{private['Private Windows CLI']}` on "
-            f"Windows or `{private['Private Unix CLI']}` elsewhere. `--yes` accepts. "
-            "Declining stops with `Upgrade declined.` and exit 1, and changes nothing. "
-            "`post-install --dry-run` shows this step and exits "
-            f"{known['post_install.needs_confirmation']} when the real run would ask.",
-            "The bridge runs the newest Codex CLI it finds, unless `DOT_BRIDGE_CODEX_BIN` names one. `dot_bridge "
-            "doctor` reports the path and version of that binary. When a newer Codex makes the private copy "
-            "unused, `post-install` says so and `post-install --yes` removes it.",
+            "Install [uv](https://docs.astral.sh/uv/). For a Git URL, install Git.",
+            setup_text(known),
+            f"`dot_bridge post-install --dry-run` exits {known['post_install.needs_confirmation']} "
+            "when setup would ask. "
+            "`dot_bridge doctor` reports the selected binary's path and version. "
+            "When a newer binary replaces the private copy, setup reports the unused copy. "
+            "Run `dot_bridge post-install --yes` to remove it.",
         ]
     )
 
@@ -574,11 +665,15 @@ def toolsets_text(known):
 def toolgroups_text(known):
     rows = ["| Group | Tools |", "| --- | --- |"]
     rows += [f"| {group} | {', '.join(f'`{n}`' for n in names)} |" for group, names in TOOL_GROUPS]
-    return "\n".join(rows) + (
-        "\n\nThe following tools require `--enable-destructive-tools` when exposed by the full tool set: "
-        + words(known["tools.destructive"])
-        + "."
+    rows.extend(
+        [
+            "",
+            MUTATION_POLICY,
+            "",
+            "On HTTP these tools require `--enable-destructive-tools`. " + words(known["tools.destructive"]) + ".",
+        ]
     )
+    return "\n".join(rows)
 
 
 def manuals(spec):
@@ -613,7 +708,8 @@ def compare(path, expected):
 def outputs(spec):
     known = facts(spec)
     for path, blocks in manuals(spec):
-        yield path, render_facts(sections(path.read_text(encoding="utf8"), blocks), known)
+        source = render_facts(path.read_text(encoding="utf8"), known, path)
+        yield path, sections(render_facts(manual_prose(source), known, path), blocks)
     yield from skills(spec)
 
 

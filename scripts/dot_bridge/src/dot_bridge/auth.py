@@ -42,6 +42,7 @@ from .runtime_env import (
     codex_cli_user_agent,
     make_httpx_client,
     note_clock_offset,
+    refresh_order,
     server_clock_offset,
     terminate_process_tree,
 )
@@ -600,7 +601,7 @@ class AuthManager:
     Expiry is judged on the server's clock (runtime_env.server_clock_offset), never on a
     local clock alone. The refresh ladder, every step reported in `last_refresh` and in
     `.dot_bridge/refresh-last.json`:
-    1. `codex app-server` account/read {refreshToken: true} with the first codex binary,
+    1. `codex app-server` account/read {refreshToken: true} with the explicit CLI or newest detected CLI,
        the reply parsed and the rotation of auth.json verified;
     2. when the token is already expired, a bounded wait for a running Codex Desktop to
        rotate auth.json itself;
@@ -937,21 +938,13 @@ class AuthManager:
         """Binaries for the app-server steps, explicit first. An empty `codex_bin` disables them."""
         if self.codex_bin is not None and not self.codex_bin:
             return [], "disabled"
-        found: list[CodexCandidate] = []
-        if self.codex_bin:
-            found.append(CodexCandidate(self.codex_bin, "explicit"))
         try:
-            discovered = codex_candidates()
+            found = codex_candidates(self.codex_bin)
         except OSError as exc:
-            discovered, error = [], str(exc)
-        else:
-            error = None
-        for candidate in discovered:
-            if not any(os.path.normcase(candidate.path) == os.path.normcase(f.path) for f in found):
-                found.append(candidate)
+            return [], str(exc)
         if not found:
-            return [], error or "none configured, none on PATH, no OpenAI.Codex package"
-        return found, None
+            return [], "none configured, none on PATH, no OpenAI.Codex package"
+        return refresh_order(found), None
 
     def _try_app_server(
         self, candidate: CodexCandidate, previous_access_token: str | None, attempts: list[dict[str, Any]]

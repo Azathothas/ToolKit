@@ -202,18 +202,27 @@ def claude_desktop_cli(environ=None):
 
 
 def find_claude_cli(explicit=None):
-    """{path, source} of the Claude Code CLI to run, or None. Order: --claude-cli, PATH, then the Claude desktop
-    app's bundled CLI. An explicit path that is not a file is an error, never a silent fallback."""
-    if explicit:
+    """Resolve a launchable Claude CLI from the option, PATH or Desktop."""
+
+    def executable(path):
+        if not path.is_file():
+            return False
+        if os.name == "nt":
+            return path.suffix.lower() in {".exe", ".com", ".cmd", ".bat"}
+        return os.access(path, os.X_OK)
+
+    if explicit is not None:
         path = Path(explicit).expanduser()
         if not path.is_file():
-            raise ValidationError(f"--claude-cli {path} is not a file.")
+            raise ValidationError(f"--claude-cli {path} is not a file. Retry install-mcp with --claude-cli PATH.")
+        if not executable(path):
+            raise ValidationError(f"{path} is not executable. Retry install-mcp with --claude-cli PATH.")
         return {"path": str(path.resolve()), "source": "option"}
-    found = shutil.which("claude")
-    if found:
-        return {"path": found, "source": "path"}
-    bundled = claude_desktop_cli()
-    return {"path": bundled, "source": "desktop"} if bundled else None
+    for source, lookup in (("path", lambda: shutil.which("claude")), ("desktop", claude_desktop_cli)):
+        found = lookup()
+        if found and executable(Path(found)):
+            return {"path": str(Path(found).absolute()), "source": source}
+    return None
 
 
 def install_claude(
@@ -235,19 +244,24 @@ def install_claude(
         "restart_required": True,
     }
 
-    def update():
-        doc = _config(path)
+    def read_servers(doc):
+        host = doc
         if scope == "local":
             projects = doc.get("projects", {})
             key = Path.cwd().as_posix()
             if not isinstance(projects, dict) or not isinstance(projects.get(key, {}), dict):
-                raise ValidationError("Invalid Claude project settings.")
+                raise ValidationError("Invalid Claude project settings. Check the project before retrying install-mcp.")
             host = projects.get(key, {})
-        else:
-            host = doc
         servers = host.get("mcpServers", {})
         if not isinstance(servers, dict):
-            raise ValidationError("Invalid mcpServers configuration.")
+            raise ValidationError(
+                "Invalid mcpServers configuration. Correct the Claude configuration before retrying install-mcp."
+            )
+        return servers
+
+    def update():
+        doc = _config(path)
+        servers = read_servers(doc)
         current = servers.get(MCP_SERVER_NAME)
         if current is not None:
             args = current.get("args") if isinstance(current, dict) else None
@@ -269,9 +283,14 @@ def install_claude(
                     "Local scope requires the Claude CLI. Put `claude` on PATH or pass --claude-cli PATH."
                 )
             if current and not uninstall:
+                repair = (
+                    f"dot_bridge --codex-home {_quote(home)} install-mcp --target claude-code "
+                    f"--scope local --uninstall --claude-cli {_quote(cli['path'])}"
+                )
+                if directory or bridge_env.get("CLAUDE_CONFIG_DIR"):
+                    repair += f" --claude-config-dir {_quote(path.parent)}"
                 raise ValidationError(
-                    f"A local {MCP_SERVER_NAME} entry already exists. Remove it with "
-                    f"`claude mcp remove --scope local {MCP_SERVER_NAME}`, then rerun."
+                    f"Local entry already exists. Run `{repair}` in this project. Repeat install-mcp."
                 )
         if dry_run or not out["changed"]:
             return out
@@ -316,13 +335,16 @@ def install_claude(
                 servers.pop(MCP_SERVER_NAME, None)
             newline = "\n" if not existed or raw.endswith(b"\n") else ""
             _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + newline)
+        applied = read_servers(_config(path))
+        if MCP_SERVER_NAME in applied if uninstall else applied.get(MCP_SERVER_NAME) != entry:
+            raise ValidationError(
+                "Claude entry verification failed. Check the project and config directory before retrying."
+            )
         if uninstall and scope != "local":
             _finish_uninstall(path, record, legacy_original)
             _record_path(path).unlink(missing_ok=True)
         if new_record is not None:
             _atomic_write_text(_record_path(path), json.dumps(new_record, indent=2) + "\n")
-        if scope != "local" and _config(path).get("mcpServers", {}).get(MCP_SERVER_NAME) != entry:
-            raise ValidationError("Claude entry verification failed. Check the backup and active config directory.")
         return out
 
     if dry_run:
@@ -364,8 +386,8 @@ def skill_repair(target, directory=None, home=None):
     if target == "codex":
         return f"dot_bridge --codex-home {_quote(home)} install-skill --target codex --force"
     command = "dot_bridge install-skill --target claude-code"
-    if directory is not None:
-        command += f" --claude-config-dir {_quote(directory)}"
+    folder = Path(directory).expanduser() if directory else Path.home() / ".claude"
+    command += f" --claude-config-dir {_quote(folder.absolute())}"
     return command + " --force"
 
 
@@ -465,7 +487,11 @@ def host_skill_advisories(home, running, environ=None):
         except OSError:
             continue
         seen.add(key)
-        stamp = skill_stamp([path])
+        try:
+            stamp = skill_stamp([path])
+        except (OSError, UnicodeError):
+            notes.append(f"Skill {path} remains unverified. Check that the file uses UTF-8. Run {command}.")
+            continue
         if stamp != running:
             notes.append(f"Skill {path} has tool spec {stamp or 'unknown'}; this server runs {running}. Run: {command}")
     return notes
@@ -525,8 +551,9 @@ def install_skill(home, target, directory, dry_run, *, uninstall=False, detach_l
     rows = refresh(root, target, preview=dry_run, remove=uninstall, detach=detach_link, force=force, strict=True)
     primary = rows["skills/dot-bridge/SKILL.md"]
     info = skill_status(dest)
+    label = "Planned skill action" if dry_run else "Completed skill action"
     notices = [
-        f"{key} left unchanged ({row['problem']}). The skill was handled; add the guidance block by hand if wanted."
+        f"{key} left unchanged ({row['problem']}). {label} is {primary['action']}."
         for key, row in rows.items()
         if row.get("problem") and "/" not in key
     ]

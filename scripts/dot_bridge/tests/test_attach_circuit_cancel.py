@@ -54,7 +54,12 @@ class FakeAsb(AsbClient):
         def handler(request):
             stream = HeldStream(fail_after)
             self.streams.append(stream)
-            return httpx.Response(200, stream=stream, headers={"content-type": "application/x-ndjson"})
+            return httpx.Response(
+                200,
+                stream=stream,
+                headers={"content-type": "application/x-ndjson"},
+                extensions={"cancel_read": stream.closed.set},
+            )
 
         self._client = httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -160,8 +165,8 @@ def test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit(tmp
     circuit.failures, circuit.until = 3, time.monotonic() - 0.01  # cooled down: the next stream probes
     driver = _driver(asb, max_reconnects=0)
     driver.start("long turn", model="m", effort=None)
-    # The probe settled when its headers arrived: closed at once, not after the probe window.
-    assert circuit.failures == 0 and circuit.until == 0
+    # Headers release admission, but the keepalive is not a valid event.
+    assert circuit.failures == 3 and circuit.until == 0
     drivers = [driver]
     if ending == "interrupt":
         began = time.monotonic()
@@ -174,8 +179,8 @@ def test_a_stream_probe_outliving_the_probe_window_never_reopens_the_circuit(tmp
         each.interrupt()
         each.wait(5)
         _join_readers(each)
-    # Our closes are not faults; a real reset after the stream was established is one fault, not a reopen.
-    assert circuit.failures == (1 if ending == "upstream_reset" else 0) and circuit.until == 0
+    assert circuit.failures == (4 if ending == "upstream_reset" else 3)
+    assert bool(circuit.until) == (ending == "upstream_reset")
 
 
 def test_our_own_deadline_is_not_an_upstream_fault():
@@ -258,7 +263,12 @@ def test_a_refused_follow_up_says_to_send_again():
     assert data["submission"] == "rejected" and data["remote_turn_created"] is False
     assert data["retry_safe"] is True and data["retryable"] is True
     assert data["retry_after_ms"] == 9000
-    assert data["next_call"] == {"tool": "agent_send", "arguments": {"name": "essay"}}
+    assert data["next_call"] == {
+        "tool": "agent_send",
+        "arguments": {"name": "essay"},
+        "template": True,
+        "required": ["message"],
+    }
     assert "agent_send" in data["suggested_action"] and "request_key" in data["suggested_action"]
     assert "agent_close" not in data["suggested_action"]
     text = agent_spec.error_text("upstream_unavailable")

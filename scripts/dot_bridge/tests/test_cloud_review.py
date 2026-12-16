@@ -414,7 +414,8 @@ def test_ambiguous_session_limit_never_replays(client, managed, monkeypatch, met
     assert page["retry_safe"] is False
     if method == "fork_thread":
         assert page["remote_thread_created"] is None and page["remote_archive"] == "unknown"
-        assert tool(client, "close", name="ci")["structuredContent"]["remote_archive"] == "unknown"
+        # The managed dispatch now has a durable intent. Close awaits its lookup.
+        assert tool(client, "close", name="ci")["structuredContent"]["remote_archive"] == "pending"
     else:
         assert page["remote_turn_created"] is None
 

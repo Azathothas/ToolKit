@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import replay
+from . import dot_limits, replay
 from .artifacts import FileScope
 from .asb import (
     ADMISSION_OUTCOMES,
@@ -1582,8 +1582,17 @@ class Exchange:
             self._buffer.extend(self.handle.events(timeout=0))
         if any(ev.type in ("text_delta", "reasoning_delta", "image_generation", "tool_call") for ev in self._buffer):
             return None
-        if self.handle.error_code == "dot_worker_limit":
-            return DotWorkerLimitError("Dot worker limit reached. Retry shortly.", retry_after=2)
+        if self.handle.error_code == dot_limits.DAILY:
+            return BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
+        if self.handle.error_code == dot_limits.WORKER:
+            cause = getattr(self.handle, "upstream_error", None)
+            refusal = DotWorkerLimitError(
+                dot_limits.refusal_text(dot_limits.retry_fields(cause)),
+                retry_after=getattr(cause, "retry_after", None) or 2,
+            )
+            if isinstance(cause, BaseException):
+                refusal.__cause__ = cause
+            return refusal
         cls = CLOUD_ENV_ERRORS.get(str(self.handle.error_code or ""))
         if cls is None:
             return None

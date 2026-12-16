@@ -36,7 +36,7 @@ _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:\.\d+)?)\b")
 _CACHE_LOCK = threading.Lock()
 _VERSION_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
 _REFRESHING: set[str] = set()
-_BINARY_VERSIONS: dict[tuple[str, int, int], str | None] = {}
+_BINARY_VERSIONS: dict[str, tuple[tuple[int, ...], str]] = {}
 _H2_AVAILABLE: bool | None = None
 
 # Standard Windows TimeZoneKeyName -> canonical IANA timezone mapping (CLDR subset covering major global zones).
@@ -147,12 +147,11 @@ def detect_codex_cli_version(*, codex_bin: str | None = None) -> str:
 
 
 def codex_cli_version_info() -> dict[str, Any]:
-    """{version, source: env|detected|default, path, binary_source, candidates}. Re-detected every
-    VERSION_TTL_SECONDS (stale value served while a background re-detect runs)."""
+    """Report the current selection. Only successful per-file probes are cached."""
     env_override = (bridge_env.get("DOT_BRIDGE_CODEX_CLI_VERSION") or "").strip()
     if env_override and _SEMVER_RE.fullmatch(env_override):
         return {"version": env_override, "source": "env", "path": None, "binary_source": None, "candidates": []}
-    return _ttl_cached("cli", _detect_cli_version_info)
+    return _detect_cli_version_info()
 
 
 def _detect_cli_version_info() -> dict[str, Any]:
@@ -163,8 +162,8 @@ def _detect_cli_version_info() -> dict[str, Any]:
         return {
             "version": DEFAULT_CODEX_CLI_VERSION,
             "source": "default",
-            "path": selection.path,
-            "binary_source": selection.source,
+            "path": None,
+            "binary_source": None,
             **common,
         }
     return {
@@ -180,25 +179,43 @@ def _version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
-def codex_binary_version(path: str) -> str | None:
-    """`<path> --version`, cached per (path, mtime, size): an update re-reads it."""
+def binary_stamp(path: str) -> tuple[int, ...] | None:
     try:
         stat = os.stat(path)
-    except OSError:
+    except FileNotFoundError:
         return None
-    key = (os.path.normcase(path), stat.st_mtime_ns, stat.st_size)
+    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
+
+
+def invalidate_codex_probes(paths) -> None:
+    """Require fresh evidence before a private CLI replacement or removal."""
     with _CACHE_LOCK:
-        if key in _BINARY_VERSIONS:
-            return _BINARY_VERSIONS[key]
-    version: str | None = None
+        for path in paths:
+            _BINARY_VERSIONS.pop(os.path.normcase(os.path.abspath(path)), None)
+
+
+def codex_binary_version(path: str) -> str | None:
+    """Cache successful Codex responses only while the same file remains in place."""
+    key = os.path.normcase(os.path.abspath(path))
     try:
+        stamp = binary_stamp(path)
+        if stamp is None:
+            return None
+        with _CACHE_LOCK:
+            cached = _BINARY_VERSIONS.get(key)
+            if cached and cached[0] == stamp:
+                return cached[1]
         res = run_subprocess_tree_safe([path, "--version"], timeout=5.0)
-        match = _SEMVER_RE.search((res.stdout or "") + " " + (res.stderr or ""))
-        version = match.group(1) if match else None
+        if res.returncode or stamp != binary_stamp(path):
+            return None
+        match = re.fullmatch(r"codex(?:-cli)?\s+(\d{1,9}(?:\.\d{1,9}){2,3})", (res.stdout or "").strip(), re.I)
+        if not match:
+            return None
     except (OSError, subprocess.SubprocessError):
-        version = None
+        return None
+    version = match.group(1)
     with _CACHE_LOCK:
-        _BINARY_VERSIONS[key] = version
+        _BINARY_VERSIONS[key] = (stamp, version)
     return version
 
 
@@ -213,7 +230,10 @@ def _ttl_cached(name: str, compute) -> dict[str, Any]:
             if now - stamp < VERSION_TTL_SECONDS or name in _REFRESHING:
                 return value
             _REFRESHING.add(name)
-            threading.Thread(target=_refresh_cached, args=(name, compute), daemon=True).start()
+            try:
+                threading.Thread(target=_refresh_cached, args=(name, compute), daemon=True).start()
+            except RuntimeError:
+                _REFRESHING.discard(name)
             return value
     value = compute()
     with _CACHE_LOCK:
@@ -312,17 +332,19 @@ def _detect_desktop_version_info(windows_apps_dir: Path | None) -> dict[str, Any
     return {"version": DEFAULT_CODEX_DESKTOP_VERSION, "source": "default"}
 
 
-def version_advisories() -> list[str]:
+def version_advisories(cli: dict[str, Any] | None = None, desktop: dict[str, Any] | None = None) -> list[str]:
     """Doctor/status lines for every version the bridge could not detect and is guessing."""
     out: list[str] = []
-    cli = codex_cli_version_info()
+    if cli is None:
+        cli = codex_cli_version_info()
     if cli["source"] == "default":
         out.append(
-            f"No codex binary answered --version; claiming the built-in CLI version {cli['version']}, which may be "
-            "stale and hide newer models. Install codex, set DOT_BRIDGE_CODEX_BIN, or DOT_BRIDGE_CODEX_CLI_VERSION."
+            f"No Codex CLI returned a valid version. The built-in CLI version {cli['version']} may hide newer models. "
+            "Check codex --version before running dot_bridge post-install."
         )
     out.extend(cli.get("notes") or ())
-    desktop = codex_desktop_version_info()
+    if desktop is None:
+        desktop = codex_desktop_version_info()
     if desktop["source"] == "default":
         out.append(
             f"No Codex Desktop package found; claiming the built-in Desktop version {desktop['version']}. "
@@ -341,7 +363,7 @@ def _same_path(a: Path, b: Path) -> bool:
 @dataclass(frozen=True)
 class CodexCandidate:
     path: str
-    source: str  # explicit | electron | package | path | bundle
+    source: str  # explicit | electron | private | package | path | bundle
 
 
 def private_codex() -> Path:
@@ -359,7 +381,7 @@ def codex_candidates(
     which=None,
     package_roots=None,
 ) -> list[CodexCandidate]:
-    """Every real `codex` binary, in THE lookup order every caller uses:
+    """Discover candidates in tie-break order. Selection ranks them by version.
 
     explicit (argument, DOT_BRIDGE_CODEX_BIN, DOT_RECORDER_CODEX) -> Desktop Electron
     resources -> private post-install CLI -> OpenAI.Codex MSIX packages -> PATH -> macOS app bundle.
@@ -383,9 +405,24 @@ def codex_candidates(
             return
         out.append(CodexCandidate(str(candidate), source))
 
-    for raw in (explicit, bridge_env.get("DOT_BRIDGE_CODEX_BIN"), bridge_env.get("DOT_RECORDER_CODEX")):
+    for name, raw in (
+        ("--codex-bin", explicit),
+        ("DOT_BRIDGE_CODEX_BIN", bridge_env.get("DOT_BRIDGE_CODEX_BIN")),
+        ("DOT_RECORDER_CODEX", bridge_env.get("DOT_RECORDER_CODEX")),
+    ):
         if raw and raw.strip():
-            _add(Path(raw.strip()).expanduser(), "explicit")
+            pin = Path(raw.strip()).expanduser()
+            if any(_same_path(pin, bad) for bad in avoid):
+                continue
+            _add(pin, "explicit")
+            if not out:
+                from .errors import AuthError
+
+                raise AuthError(
+                    f"{name} does not point to a usable Codex file. Correct {name} and retry.",
+                    code="refresh_unavailable",
+                )
+            break
     res_dir = (bridge_env.get("CODEX_ELECTRON_RESOURCES_PATH") or "").strip()
     if res_dir:
         for name in ("codex.exe", "codex"):
@@ -414,13 +451,6 @@ def codex_candidates(
 
 def compatible_codex(version: str | None) -> bool:
     return bool(version and _version_key(version) >= _version_key(MIN_CODEX_CLI_VERSION))
-
-
-def explicit_codex(path: str) -> bool:
-    return any(
-        value and _same_path(Path(path), Path(value.strip()).expanduser())
-        for value in (bridge_env.get("DOT_BRIDGE_CODEX_BIN"), bridge_env.get("DOT_RECORDER_CODEX"))
-    )
 
 
 @dataclass(frozen=True)
@@ -461,10 +491,21 @@ def resolve_codex(
 
     An explicit choice (argument, DOT_BRIDGE_CODEX_BIN, DOT_RECORDER_CODEX) always wins. Otherwise the newest
     version among the discovered binaries wins; equal versions keep the `codex_candidates` order. Without any
-    readable version the first candidate is kept for diagnostics and an upgrade prompt. A private post-install
-    copy that is not selected because it is older, or below MIN_CODEX_CLI_VERSION, is marked stale.
+    readable version, keep the first candidate for diagnostics. Setup refuses an unverified CLI.
     """
     found = codex_candidates(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
+    return _select_codex(found)
+
+
+def refresh_order(found: list[CodexCandidate]) -> list[CodexCandidate]:
+    """Try the selected CLI first, keeping the remaining fallback order."""
+    if len(found) < 2 or found[0].source == "explicit":
+        return found
+    selected = _select_codex(found).path
+    return sorted(found, key=lambda c: c.path != selected)
+
+
+def _select_codex(found: list[CodexCandidate]) -> CodexSelection:
     rows = []
     for c in found:
         version = codex_binary_version(c.path)
@@ -486,19 +527,19 @@ def resolve_codex(
     private_row = None
     if private is not None:
         selected = chosen is private
-        older = bool(
+        stale = bool(
             chosen
             and not selected
-            and chosen["version"]
-            and (not private["version"] or _version_key(private["version"]) < _version_key(chosen["version"]))
+            and chosen["compatible"]
+            and private["version"]
+            and _version_key(private["version"]) < _version_key(chosen["version"])
         )
-        stale = not selected and (older or not private["compatible"])
         private_row = {"path": private["path"], "version": private["version"], "selected": selected, "stale": stale}
-        if stale and chosen and chosen["compatible"]:
+        if stale and chosen:
             notes.append(
-                f"The private Codex CLI {private['path']} ({private['version'] or 'unknown version'}) is "
-                f"{'older than ' + chosen['path'] + ' (' + str(chosen['version']) + ')' if older else 'outdated'}, "
-                f"so the bridge runs {chosen['path']}. Run `dot_bridge post-install --yes` to remove the private copy."
+                f"The private Codex CLI {private['path']} ({private['version']}) is older than "
+                f"{chosen['path']} ({chosen['version']}). "
+                "Run dot_bridge post-install --yes to remove the private copy."
             )
     if chosen is not None and reason != "explicit" and chosen["version"] and not chosen["compatible"]:
         notes.append(
@@ -523,8 +564,9 @@ def find_codex_binary(
     avoid_paths: set[Path] | None = None,
     reject_batch_shims: bool = False,
 ) -> str | None:
-    """The path `resolve_codex` selects: an explicit choice, else the newest discovered CLI."""
-    return resolve_codex(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims).path
+    """Return a verified command. Setup keeps an unverified path only for diagnostics."""
+    selection = resolve_codex(explicit, avoid_paths=avoid_paths, reject_batch_shims=reject_batch_shims)
+    return selection.path if selection.version else None
 
 
 _PACKAGED_CODEX_RELATIVE = (
@@ -570,7 +612,7 @@ def locate_refresh_codex(
     which=None,
     package_roots=None,
 ) -> tuple[str, str]:
-    """(path, source) of the first codex binary for token refresh, in the `codex_candidates` order.
+    """(path, source) of the selected Codex binary for refresh.
 
     An explicit setting (argument, else DOT_BRIDGE_CODEX_BIN) that names no file is an
     error, never a silent fallback.
@@ -585,20 +627,10 @@ def locate_refresh_codex_all(
     which=None,
     package_roots=None,
 ) -> list[CodexCandidate]:
-    """Every refresh candidate, first one first. The auth ladder tries the rest in order."""
+    """Try the selected CLI first, then the other candidates in discovery order."""
     from .errors import AuthError
 
-    raw = explicit if explicit is not None else bridge_env.get("DOT_BRIDGE_CODEX_BIN")
-    if raw and raw.strip() and not Path(raw.strip()).expanduser().is_file():
-        raise AuthError(
-            "The configured codex binary is not a file. Fix --codex-bin or DOT_BRIDGE_CODEX_BIN.",
-            code="refresh_unavailable",
-        )
-    found = codex_candidates(explicit, which=which, package_roots=package_roots, reject_batch_shims=False)
-    if found and found[0].source != "explicit" and which is None and package_roots is None:
-        # Try the binary the bridge runs and reports first, then the rest in discovery order.
-        selected = resolve_codex(explicit).path
-        found.sort(key=lambda c: not (selected and _same_path(Path(c.path), Path(selected))))
+    found = refresh_order(codex_candidates(explicit, which=which, package_roots=package_roots))
     if not found:
         raise AuthError(
             "No codex binary for token refresh: none configured, none on PATH, no OpenAI.Codex package. "

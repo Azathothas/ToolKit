@@ -114,5 +114,5 @@ def test_setup_forwards_explicit_uv_paths_once(tmp_path, monkeypatch):
     assert install.update_codex_config(tmp_path, preserve_settings=True)["changed"]
     assert not install.update_codex_config(tmp_path, preserve_settings=True)["changed"]
     entry = tomllib.loads(config.read_text())["mcp_servers"]["dot_bridge"]
-    assert entry["env_vars"] == ["CODEX_HOME", "KEEP", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE"]
+    assert entry["env_vars"] == ["KEEP", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE"]
     assert "dummy" not in config.read_text()

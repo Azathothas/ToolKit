@@ -38,7 +38,7 @@ def test_mixed_batch(dispatcher, tmp_path, member_first):
     generation = call(d, "spawn", **args)["generation_id"]
     if member_first:
         assert wait_ready(d, ["ok"])[0]["status"] == "completed"
-    result = tool(d, "wait", names=["pair"], all=True, timeout=3)["structuredContent"]
+    result = tool(d, "wait", names=["pair"], all=True, timeout=d.team.max_wait)["structuredContent"]
     batch = result["ready"][0]
     if member_first:
         assert batch["name"] == "slow"
@@ -109,8 +109,10 @@ def test_pending_pins(dispatcher, tmp_path):
     try:
         call(d, "send", message="new")
         call(d, "send", message="queued")
-        assert call(d, "result", save_to="stale")["code"] == "newer_turn_pending"
-        assert call(d, "result", extract_files=True)["code"] == "newer_turn_pending"
+        for options in ({"save_to": "stale"}, {"extract_files": True}):
+            pending = call(d, "result", **options)
+            assert pending["pending_turns"] == [2, 3] and not pending["written"]
+            assert pending["next_call"]["tool"] == "agent_wait"
         assert not (tmp_path / "stale").exists() and not (tmp_path / "ok.txt").exists()
         for i, pin in enumerate(
             [dict(turn=1), dict(last_completed=True), dict(expected_completion_id=first["completion_id"])]

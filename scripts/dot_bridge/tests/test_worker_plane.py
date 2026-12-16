@@ -828,7 +828,7 @@ def test_agents_dots_runs_one_worker_per_assignment_in_parallel(tmp_path, worker
     a = client(tmp_path, "host", worker_bundle)
     tasks = [dict(name=n, prompt="task " + n, ephemeral=True) for n in ("alpha", "bravo")]
     assert not call(a, "spawn", name="team", prompt="common", backend="dots", assignments=tasks)["isError"]
-    text = call(a, "wait", timeout=2)["content"][0]["text"]
+    text = call(a, "wait", names=["team"], all=True, timeout=2)["content"][0]["text"]
     assert "=== alpha ===\nanswer to: task alpha" in text and "=== bravo ===\nanswer to: task bravo" in text
     threads = {x["thread"] for x in worker_bundle.asb.added}
     assert len(worker_bundle.asb.forks) == 2 and len(threads) == 2

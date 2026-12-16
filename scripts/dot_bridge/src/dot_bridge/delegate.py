@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
+from . import dot_limits
 from .analytics import AnalyticsLedger, ModelCapabilityResolver, _ensure_private_dir, estimate_tokens
 from .arguments import check_dot_tier, check_model
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient
@@ -100,6 +101,7 @@ PUBLIC_ERROR_TEXT: dict[str, str] = {
 }
 _SAFE_MESSAGE_ERRORS = ("validation_error", "delegation_error", "unknown_id")
 ROOM_RESULT_TEXT: dict[str, str] = {
+    dot_limits.DAILY: dot_limits.DAILY_MESSAGE,
     "room_turn_failed": "The Dot turn failed. Check the Dot room.",
     "room_turn_interrupted": "The Dot turn was interrupted before it finished.",
     "room_turn_ended": "The Dot turn ended with an unrecognised status.",
@@ -696,6 +698,9 @@ def run_room_turn(
                 raise
             result.request_id = request_id
             result.reconciled = reconciled
+            if result.server_notice == dot_limits.DAILY and result.status != "cancelled":
+                result.status, result.complete = "failed", False
+                result.error_code, result.error = dot_limits.DAILY, dot_limits.DAILY_MESSAGE
             if result.status in ("cancelled", "timeout") and not (journal and journal.replaying):
                 record_unresolved(message_id, result.turn_hash)
             return result
@@ -1422,7 +1427,7 @@ class DelegationManager:
             if rec.done_event.is_set():
                 return rec.status
             rec.message_id = result.message_id
-            rec.messages = result.messages
+            rec.messages = [] if result.error_code == dot_limits.DAILY else result.messages
             rec.usage = {**usage_est, "estimated": True}
             rec.complete = result.complete
             rec.completion = result.completion
@@ -1436,10 +1441,8 @@ class DelegationManager:
             elif final_status == "failed":
                 rec.error_code = result.error_code or "room_turn_failed"
                 rec.error = ROOM_RESULT_TEXT.get(rec.error_code, "The Dot turn did not complete.")
-        if result is not None and result.server_notice == "orbit_daily_limit":
-            from .dot_limits import remember
-
-            remember(getattr(self.ledger, "codex_home", None), result.server_notice, result.text)
+        if result is not None and result.server_notice == dot_limits.DAILY:
+            dot_limits.remember(getattr(self.ledger, "codex_home", None), result.server_notice, result.text)
         fields = dict(
             profile=self.profile_name,
             plane="room",

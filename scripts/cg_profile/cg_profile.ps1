@@ -223,7 +223,8 @@ $script:GatewayFallbacks = @('none', 'room')
 $script:GatewayStrategies = @('prewarm_orbit', 'fork', 'fork_full', 'direct_source', 'worker_tool_create')
 $script:GatewaySubagents = @('client', 'worker')
 $script:GatewayEnvironments = @('none', 'managed')
-$script:GatewayEfforts = @('low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent')
+$script:DelegateEfforts = @('low', 'medium', 'high', 'xhigh', 'max')
+$script:GatewayEfforts = $script:DelegateEfforts + @('ultra', 'persistent')
 $script:GatewayModelRx = '\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\z'
 
 # Variables Windows synthesizes per logon session; they are not in the registry
@@ -1116,8 +1117,8 @@ function Test-Config($Cfg) {
             }
         }
         foreach ($m in @(Test-EnvDict $p['env'] "$where.env")) { & $E $m $name }
-        if ($p.Contains('delegateEffort') -and ($p['delegateEffort'] -isnot [string] -or $script:GatewayEfforts -cnotcontains $p['delegateEffort'])) {
-            & $E "${where}.delegateEffort: must be one of $($script:GatewayEfforts -join ', ')" $name
+        if ($p.Contains('delegateEffort') -and ($p['delegateEffort'] -isnot [string] -or $script:DelegateEfforts -cnotcontains $p['delegateEffort'])) {
+            & $E "${where}.delegateEffort is invalid. Choose one of $($script:DelegateEfforts -join ', ')" $name
         }
         if ($p.Contains('setup') -and ($p['setup'] -isnot [string] -or $p['setup'] -cnotin 'auto', 'off')) {
             & $E "${where}.setup: must be 'auto' or 'off'" $name
@@ -2589,6 +2590,9 @@ function Invoke-ProfileSetup {
         if ($Automatic) { Write-Note 'Shared Codex home uses setup from the default profile.'; return }
         throw 'This profile shares the default Codex home. Use setup default.'
     }
+    if ($script:DelegateEfforts -cnotcontains $View.DelegateEffort) {
+        throw "Dot workers cannot use this delegateEffort. Choose one of $($script:DelegateEfforts -join ', ') before setup."
+    }
     $setupArgs = @('--codex-home', $View.EffectiveCodexDir, 'setup-profile', '--tool-set', 'agents', '--default-effort', $View.DelegateEffort)
     $configured = $null
     if ($View.Gateway) {
@@ -2643,7 +2647,7 @@ function Invoke-ProfileSetup {
     $result | Add-Member -NotePropertyName usagePassthrough -NotePropertyValue $relay
     if ($Json -and -not $Automatic) { $result | ConvertTo-Json -Depth 6; return }
     $action = if (-not $result.changed) { 'no change' } elseif ($result.dry_run) { 'would update' } else { 'updated' }
-    $mode = if ($View.Gateway) { $result.backend } else { "MCP only, provider unchanged ($($result.backend))" }
+    $mode = if ($View.Gateway) { $result.backend } else { "MCP only, backend unchanged ($($result.backend))" }
     $summary = "Setup '$($View.Name)' ($mode) $action"
     if ($result.changed) { $summary += " $($result.changes -join ', ')" }
     if (-not $Automatic -and $View.Gateway -and $result.backend -eq 'dots') {

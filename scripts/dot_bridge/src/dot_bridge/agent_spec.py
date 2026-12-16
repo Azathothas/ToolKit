@@ -15,6 +15,8 @@ Keep dependencies limited to package resource resolution.
 
 from __future__ import annotations
 
+import locale
+import platform
 import re
 import sys
 from pathlib import Path
@@ -77,7 +79,7 @@ MAX_RESULT_FILE_BYTES = 1024 * 1024
 # it, is unavailable. Docs and agent_capabilities show it with this source, never as a fixed cost.
 OVERHEAD = {
     "estimate": True,
-    "fork_input_tokens": 33842,
+    "fork_input_tokens": 33821,
     "measured": "one account, gpt-6.3-astra, effort low",
     "varies_with": "account and model (the Dot's own worker thread is most of it)",
     "fork_ours_tokens": 180,
@@ -92,8 +94,8 @@ OVERHEAD = {
 # under worker_unsupported_efforts instead of a model's efforts. Other routes report the difference in
 # settings_mismatch.
 WORKER_UNSUPPORTED_EFFORTS = {
-    "ultra": "a Dot worker runs it as xhigh (ultra is the client's automatic delegation mode)",
-    "persistent": "a Dot worker runs it with reasoning disabled",
+    level: f"the bridge refuses {level}. Choose a supported effort from agent_capabilities"
+    for level in ("ultra", "persistent")
 }
 
 # --- managed containers ---
@@ -117,41 +119,44 @@ ERROR_CODES: dict[str, str] = {
     "backend=dots (Dot credits). To allow Codex credits: " + CODEX_OPT_IN_HOW + ".",
     "out_of_credits": "Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).",
     "usage_limit_exceeded": "The Codex quota refused the turn. Use backend=dots or wait for the reset.",
+    "orbit_daily_limit": "Dot reached its daily limit. Check agent_capabilities before retrying.",
     "dot_worker_limit": "Dot refused this turn at a worker limit. "
-    "The Dot reset time is unknown. "
+    "The Dot reset time is unknown. Check quota.limits and honor retry_after when present. "
     "Retry later on Dot credits. "
     "agent_capabilities reset windows apply only to Codex credits.",
     "inputs_not_ready": "Wait for inputs_ready=true in agent_list before running a command.",
     # arguments and names
-    "validation_error": "An argument is invalid; the message names it and lists the valid values.",
+    "validation_error": "An argument or combination is invalid. Check the named fields and retry.",
     "edge_blocked": "Upstream edge challenge. Check egress, VPN and client version before retrying.",
     "forbidden": "Access denied. Check permissions and workspace sharing.",
     "account_restricted": "Check plan, subscription and regional eligibility.",
-    "unsupported_effort": "That effort is not offered; agent_capabilities lists the valid efforts per model.",
+    "unsupported_effort": "The model or worker cannot use that effort. Dot workers refuse ultra and persistent. "
+    "Check agent_capabilities for supported efforts.",
     "unsupported_service_tier": "Dot routes cannot confirm Fast. Omit service_tier or use default.",
-    "name_in_use": "That name is taken by a worker or an assignment. Pick another name, or agent_adopt it.",
-    "partial_failure": "Some assignments failed. Inspect failed_members and use allow_partial for partial exports.",
-    "batch_failed": "Every assignment failed, for different reasons. Inspect failed_members and follow next_call.",
-    "batch_aborted": "Not run: another assignment of the batch could not start, so the batch stopped before any "
-    "turn. Retry with agent_send.",
-    "newer_turn_pending": "Newer work is pending. Specify turn, expected_completion_id or last_completed=true.",
+    "name_in_use": "That name is taken. Pick another name for agent_spawn. "
+    "For recovery, call agent_adopt on the parent after its owner exits.",
+    "partial_failure": "Some assignments failed. Inspect failed_members. "
+    "For partial exports, call agent_result with allow_partial.",
+    "batch_failed": "Every assignment failed. Causes differ. Inspect failed_members. Follow next_call.",
+    "batch_aborted": "A sibling could not start. Check member_actions with agent_result on the batch.",
+    "newer_turn_pending": "Older servers refused exports while work was pending. Wait or pin a completed turn.",
     "generation_mismatch": "The worker generation changed. Check agent_list.",
     "completion_mismatch": "The completion does not match this worker and turn. Check agent_wait.",
-    "worker_closing": "Close was accepted. Collect outstanding results and repeat agent_close.",
-    "unknown_id": "No worker or resource has that name or id; the message names the argument. Check agent_list or "
-    "the matching list tool.",
-    "not_owner": "Another session owns this worker. Only the owner controls it; agent_adopt after it exits.",
+    "worker_closing": "The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close.",
+    "unknown_id": "No worker or resource matches that name or ID. Check agent_list or the resource list.",
+    "not_owner": "Another session owns this worker. After the owner exits, call agent_adopt.",
     "closed": "This MCP session is shutting down.",
     "busy": "Too many workers are running in this session, or a follow-up is already queued. Wait for a "
     "completion with agent_wait, then retry.",
-    "destructive_tool_disabled": "This server was started without destructive tools.",
+    "destructive_tool_disabled": "This server blocks mutations. Ask the operator to enable the required tools.",
     "input_file_refused": "Check the root, paths, media format and input limits.",
     "unsupported_media": "Use managed storage or a client tool for unsupported media.",
-    "invalid_media": "Check base64, MIME type and decoded file.",
-    "media_too_large": "Reduce file, pixel or duration totals.",
+    "invalid_media": "The media is invalid. Check the indicated field, base64 encoding and MIME type.",
+    "media_too_large": "The media exceeds a limit. Reduce file size, pixels or duration.",
     "file_output_disabled": "save_to and export_artifacts require serve --mcp-result-root DIR. "
     "Use extract_files for client-side files.",
-    "result_file_refused": "Check the path, existing files, FILE markers and extraction limits.",
+    "result_file_refused": "The bridge refused a file operation. Check paths, existing files, "
+    "strip_prefix, FILE markers and limits.",
     # cloud containers
     "cloud_env_busy": "The account's one cloud container is in use (another managed worker is open, or one "
     "closed moments ago). Close the other managed worker with agent_close and retry after retry_after_s seconds.",
@@ -166,23 +171,25 @@ ERROR_CODES: dict[str, str] = {
     "input_upload_failed": "The input files could not be written into the container. Close and spawn again.",
     # worker lifecycle
     "worker_unavailable": "No Dot worker could be forked. Tell the user; do not switch backend silently.",
-    "worker_lost": "The worker's thread is gone and its history cannot continue. Close and spawn again.",
+    "worker_lost": "The worker lost its thread, container or history. Close and spawn again.",
     "worker_released": "The worker was released while the turn started. Spawn again.",
     "worker_failed": "The worker failed without a typed reason. Check agent_list and retry once.",
     "thread_not_found": "The worker's remote thread is gone. Close this worker and spawn again.",
-    "cleanup_pending": "The archive was not confirmed. Repeat agent_close.",
-    "invalid_registry": "A local worker record is unreadable. It is kept for recovery; use another name.",
+    "cleanup_pending": "Cleanup or a close receipt remains unconfirmed. Follow retry_advice. Retry "
+    "agent_close or use env gc for standalone leases.",
+    "invalid_registry": "A local record or backup is invalid. Preserve the files and restore a "
+    "verified copy before retrying.",
     "registry_unavailable": "The local worker registry could not be written. Retry shortly.",
     "registry_busy": "Another process holds the worker registry. Retry shortly.",
     "execution_deadline": "The turn ran past the spawn timeout and was stopped. Raise timeout_s (at most "
     f"{SPAWN_TIMEOUT_MAX_S} s) or split the task.",
     "request_key_conflict": "Check the original request. Use a fresh key for a changed submission.",
     "stream_lost": "The worker's final answer could not be verified. If partial is true, use save_to for the draft.",
-    "turn_timeout": "The turn ran past its timeout and was stopped. Check partial for available text. Follow "
+    "turn_timeout": "The connection or turn reached its deadline. Check partial for available text. Follow "
     f"up, or pass a longer timeout_s (at most {SPAWN_TIMEOUT_MAX_S} s) to agent_send or agent_spawn.",
     "context_window_too_small": f"That context_window leaves no room above the worker's preamble. Use at least "
     f"{DOTS_CONTEXT_WINDOW_MIN}.",
-    "cancelled": "The turn was cancelled (interrupt or close).",
+    "cancelled": "The request was cancelled. Check delivery before starting another request.",
     # service
     "auth_error": "Authentication failed. Run `dot_bridge doctor` and sign in again.",
     "reauth_required": "The sign-in expired. Run `dot_bridge doctor` and sign in again.",
@@ -190,12 +197,14 @@ ERROR_CODES: dict[str, str] = {
     "it if it repeats.",
     "rpc_unavailable": "The server no longer offers a method the worker needs. The bridge may need an update.",
     "admission_refused": "The server refused to start the turn. Retry shortly.",
+    "invalid_response": "The reply was malformed or the inventory exceeded the page limit. "
+    "Repeat the read. Run `dot_bridge doctor` if the limit persists.",
     "backend_error": "The Dot backend returned an error. Retry once; run `dot_bridge doctor` if it repeats.",
     "asb_rpc_error": "The worker service returned an error (for example a model the server rejects). Retry "
     "once; run `dot_bridge doctor` if it repeats.",
     "timeout_error": "The server did not answer in time. Retry.",
-    "upstream_unavailable": "The service was briefly unavailable. Retry after retry_after_ms. For a worker, "
-    "follow next_call, and check agent_result first if remote_turn_created is true.",
+    "upstream_unavailable": "The service was unavailable. If remote_turn_created is true, check agent_result first. "
+    "Follow next_call. If retry_after_ms applies, wait that long before retrying.",
     "tool_not_advertised": "The worker called a tool it was not given; the call was refused.",
     # Dot room fallback (route dot_coordinator)
     "room_busy": "Another Dot room turn is running. Retry shortly.",
@@ -246,78 +255,103 @@ def error_text(code: str) -> str:
 # --- tool descriptions ---
 
 
-def spawn_description() -> str:
-    return "Start on Dot credits. Reuse request_key for retries. Collect with agent_wait. Batch name: <first>-batch."
-
-
-QUESTION_RULE = " Return your answer as ordinary text. The caller controls whether a follow-up is expected."
-
-SEND_DESCRIPTION = "Answer needs_input. steer guides, interrupt replaces. Retry with request_key."
-LIST_DESCRIPTION = (
-    "Roster and unread turns. compact=true omits previews. registry_incomplete: unreadable records skipped."
+SOLO_INPUTS = ("name", "prompt")
+BATCH_INPUT = "assignments"
+SPAWN_RULE = (
+    f"Supply `{SOLO_INPUTS[0]}` and `{SOLO_INPUTS[1]}` for one worker or `{BATCH_INPUT}` for a batch. "
+    "Each assignment needs its own name and prompt. A batch can include a shared prompt. "
+    "Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`."
 )
 
 
+def spawn_description() -> str:
+    return f"Start on Dot credits with {' and '.join(SOLO_INPUTS)} or {BATCH_INPUT}. Lost reply? Reuse request_key."
+
+
+def client_platform() -> str:
+    """Describe the bridge client's default Python subprocess environment, even for a Linux guest."""
+    system = platform.system()
+    sep, shell = ("\\", "cmd.exe") if system == "Windows" else ("/", "/bin/sh")
+    return (
+        f"Client OS {system}, path separator '{sep}', default encoding {locale.getpreferredencoding(False)}, "
+        f"subprocess shell {shell}. Set encoding explicitly for files and subprocesses."
+    )
+
+
+QUESTION_RULE = (
+    " Return your answer as ordinary text. The caller controls whether a follow-up is expected. "
+    "Return binary files as === FILE: path (base64) ===, base64 data and === END FILE === on separate lines. "
+    + client_platform()
+)
+
+TURN_RULE = "Turn numbers count across the batch."
+SEND_DESCRIPTION = "Answer needs_input. " + TURN_RULE + " Reuse request_key after proven rejection."
+LIST_DESCRIPTION = "List workers. mine filters by session."
+
+
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = f"false returns sizes and first line (max {WAIT_PREVIEW_CHARS} chars)."
+WAIT_TEXT_DESCRIPTION = f"false gives total_bytes (UTF-8) and up to {WAIT_PREVIEW_CHARS} first-line chars."
 
 
 def wait_description() -> str:
-    return "Collect once per completion_id. Check pending. Answer needs_input via agent_send. activity wakes on events."
+    return "Collect once. Poll pending. File size uses total_bytes (UTF-8 bytes)."
 
 
 NO_FINAL_NEWLINE = "(no final newline)"
 NO_FINAL_NEWLINE_NOTE = f"To end a file without a final newline, close it with === END FILE {NO_FINAL_NEWLINE} ===."
 # tools/list must stay under 8 KiB, so the tool descriptions carry the short form of the note.
 FILE_EXAMPLE = (
-    " Ask for plain blocks like:\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===\n"
+    " Request blocks like\n=== FILE: hello.py ===\nprint(1)\n=== END FILE ===\n"
     f"No final newline: === END FILE {NO_FINAL_NEWLINE} ==="
 )
 RESULT_DESCRIPTION = (
-    "save_to writes full text or a page with positive offset or limit. Pin turn during newer work. "
-    "extract_files writes closed blocks with hashes and spans." + FILE_EXAMPLE
+    "Read or save a page. " + TURN_RULE + " extract_files writes closed blocks with hashes." + FILE_EXAMPLE
 )
 REMOTE_RESULT_DESCRIPTION = (
-    "Page an answer. extract_files requires closed blocks, ignores the page limit and returns "
-    "path, content, source_span, sha256 and bytes "
-    "(1 MiB total) for client writes. "
-    "dest prefixes paths. save_to needs --mcp-result-root (file_output_disabled)." + FILE_EXAMPLE
+    "Read a page. " + TURN_RULE + " extract_files returns content and hashes. "
+    "save_to needs --mcp-result-root (file_output_disabled)." + FILE_EXAMPLE
 )
-ADOPT_DESCRIPTION = "Adopt after the owner exits."
-CLOSE_DESCRIPTION = "Stop and drop queued sends. Collect unread results and repeat. Check remote_archive and container."
-CAPABILITIES_DESCRIPTION = "Credits, models, efforts, limits, fork sources and managed slot."
+ADOPT_DESCRIPTION = "Take ownership of a worker after its owner exits."
+CLOSE_DESCRIPTION = "Close drops queued sends. Collect unread results before retrying."
+CAPABILITIES_DESCRIPTION = "Check credits, models, efforts, limits and file roots."
 
 
 # --- server instructions ---
 
 
 def server_instructions(
-    *, allow_codex_credits: bool, max_wait: int, page_chars: int, remote_files: bool = False
+    *, allow_codex_credits: bool, max_wait: int, page_chars: int, remote_files: bool = False, tool_set: str = "agents"
 ) -> str:
-    codex = (
-        "this server was started with --allow-codex-credits, so backend=codex is available when the user asks "
-        "for Codex credits. "
-        if allow_codex_credits
-        else "backend=codex is disabled without --allow-codex-credits. See agent_capabilities for opt-in. "
-    )
+    codex = "backend=codex requires --allow-codex-credits. "
+    if allow_codex_credits:
+        codex = "Use backend=codex only when the user requests Codex credits. "
+        if tool_set == "full":
+            codex = "This server was started with --allow-codex-credits. " + codex
     files = (
-        "Send files=[{path, content}] or {path,data_base64,mimeType}. Use extract_files for files to write locally. "
-        "Path inputs and save_to need serve --mcp-result-root DIR."
+        "Send inline files. Use extract_files to write locally. Paths and save_to require --mcp-result-root. "
         if remote_files
-        else "Check agent_capabilities for file roots before writing. "
-        "For managed checkpoints use outputs on spawn/send and export_artifacts on result."
+        else "Check file roots before writing. Export managed outputs before closing. "
     )
-    return (
-        INDEX + "\nDot credits are the default. " + codex + "Check route, fallback and confirmed settings. "
-        f"Run at most {MAX_RUNNING_WORKERS} workers. Repeat agent_wait (cap {max_wait} s) until done. "
-        f"Use agent_result beyond {page_chars} characters. Close workers with agent_close. " + files
+    guide = (
+        "Dot credits are the default. " + codex + "Check agent_capabilities for models, file limits and roots. "
+        f"Start up to {MAX_RUNNING_WORKERS} workers with agent_spawn. "
+        "Use agent_list to check progress and ownership. A registry_incomplete roster omits unreadable records. "
+        f"Poll agent_wait for up to {max_wait} seconds per call. "
+        "Use agent_send for follow-ups or needs_input. Use steer to guide work or interrupt to replace it. "
+        f"Read agent_result in pages of {page_chars} characters. {TURN_RULE} "
+        "Pin the turn when newer work starts. Verify route, fallback and confirmed settings. "
+        + files
+        + "After the owner exits, use agent_adopt. Close workers with agent_close."
     )
+    return INDEX + "\n" + guide if tool_set == "full" else guide
 
 
 # --- capabilities ---
 
 
 def limits(*, max_wait: int, page_chars: int, max_window: int = CONTEXT_WINDOW_FALLBACK) -> dict:
+    from .media import MAX_FILE_BYTES, MAX_TOTAL_BYTES
+
     return {
         "running_workers": MAX_RUNNING_WORKERS,
         "assignments_per_spawn": MAX_ASSIGNMENTS,
@@ -335,10 +369,18 @@ def limits(*, max_wait: int, page_chars: int, max_window: int = CONTEXT_WINDOW_F
         },
         "files": {
             "count": MAX_INPUT_FILES,
+            "input_file_bytes": MAX_INPUT_FILE_BYTES,
+            "input_total_bytes": MAX_INPUT_TOTAL_BYTES,
+            "delivery": (
+                "All files count toward the input limits after base64 decoding. "
+                "Direct workers share inline_total_bytes across path text, inline text and decoded text. "
+                "Media uses media_file_bytes and media_total_bytes. Managed files skip the direct text limit. "
+                "Use a unique destination for each file."
+            ),
             "managed_file_bytes": MAX_INPUT_FILE_BYTES,
             "managed_total_bytes": MAX_INPUT_TOTAL_BYTES,
-            "media_file_bytes": MAX_INPUT_FILE_BYTES,
-            "media_total_bytes": MAX_INPUT_TOTAL_BYTES,
+            "media_file_bytes": MAX_FILE_BYTES,
+            "media_total_bytes": MAX_TOTAL_BYTES,
             "artifact_response_bytes": MAX_INPUT_TOTAL_BYTES,
             "inline_total_bytes": MAX_INLINE_TOTAL_BYTES,
             "http_extract_total_bytes": MAX_RESULT_FILE_BYTES,
@@ -357,6 +399,28 @@ _BLOCK = re.compile(
 )
 
 
+WINDOW_POLICY = (
+    "On Dot, omitting `context_window` selects the model maximum (`max`). "
+    'Use `context_window="default"` for the standard window (`standard`). '
+    "An integer requests that many tokens (`explicit`).\n\n"
+    "Read the requested policy in `window_policy`. Find the resolved token count in "
+    "`resolved_context_window`. If the catalog lacks the standard size, the receipt can show `unknown`. "
+    "If either field says `mixed`, check `windows` for each assignment's "
+    "`policy` and `resolved` count. Check `settings.confirmed` for the window the server actually applied."
+)
+WINDOW_RULE = (
+    "The bridge sets `context_window_mismatch` only when the confirmed window falls below 90% of the request. "
+    "A window of exactly 90% passes. An unconfirmed window remains unknown."
+)
+EFFORT_RULE = (
+    f"The default model is `{DEFAULT_MODEL}`. Explicit effort overrides the server default. "
+    "The server checks `--default-effort` before the environment setting. "
+    "Otherwise Dot selects a catalog effort the worker supports. "
+    "Check `catalog_default_effort` in `agent_capabilities.models`. "
+    f"Without catalog data the fallback is `{FALLBACK_EFFORT}`."
+)
+
+
 def _backends_block() -> str:
     return "\n".join(
         [
@@ -369,22 +433,29 @@ def _backends_block() -> str:
             f"`{CODEX_OPT_IN}`. Refused with `out_of_credits` and `reset_at` when empty. Never a fallback. | "
             "Requested; `settings` has the same shape, `effort_evidence: requested` |",
             "",
-            "Both backends take the same arguments (`prompt`, `assignments`, `model`, `effort`, `context_window`, "
-            "`files`, `timeout_s`) and return the same result shape, `error_code` set and paging. Only `backend` "
-            "changes. `environment`, `allow_writes`, `network` and `tailnet` are `dots` only; `workspace` and "
-            "`service_tier` are `codex` only (a Dot worker accepts `service_tier=default`). A refusal names the "
-            "backend rule first. HTTP workspace reads are confined to `--allowed-file-root`.",
+            "Both backends share the same result shape, error codes and paging. "
+            "Only Dot supports `environment`, `allow_writes`, `network` and `tailnet`. "
+            "Dot accepts `workspace=off` without a root and `service_tier=default` or `auto`. "
+            "Use Codex for other tiers or workspace access.",
+            "",
+            "HTTP limits workspace reads to `--allowed-file-root`. "
             "Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.",
             "",
-            f"Defaults: model `{DEFAULT_MODEL}`; omitted `effort` uses server default, then catalog default, else "
-            f"`{FALLBACK_EFFORT}`. Each Dot worker defaults to its model's catalog maximum window "
-            f'({CONTEXT_WINDOW_FALLBACK} if unknown). Pass `context_window="default"` for the standard window.',
+            EFFORT_RULE,
             "",
-            "An unknown model or effort is refused at spawn with the valid values. Dot workers refuse `ultra` and "
-            "`persistent` with `unsupported_effort`: the server runs them as `xhigh` and `disabled` "
-            "(`agent_capabilities.worker_unsupported_efforts`). If the server confirms a different model, effort or "
-            "window, every receipt, wait page, result and list row carries `settings_mismatch`. For example: "
-            '`{"effort": {"requested": "high", "confirmed": "medium"}}`. A batch keys it by assignment name.',
+            WINDOW_POLICY,
+            "",
+            f"If the catalog lacks a maximum, Dot uses {CONTEXT_WINDOW_FALLBACK} tokens.",
+            "",
+            "Spawn rejects unknown models and efforts. Dot workers do not support `ultra` or `persistent`. "
+            "The bridge refuses both with `unsupported_effort`. "
+            "Check `agent_capabilities.worker_unsupported_efforts`. "
+            "A different confirmed model or effort triggers `settings_mismatch`.",
+            "",
+            WINDOW_RULE,
+            "Receipts, wait pages, results and roster entries show mismatches by assignment name.",
+            "",
+            SPAWN_RULE,
             "",
             "The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing "
             "`*` patterns to a catalog model, for example "
@@ -395,10 +466,12 @@ def _backends_block() -> str:
             "",
             "A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends "
             "and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. "
-            "Changes or unverifiable old keys return `request_key_conflict`. Keys survive adoption and expire "
-            "when close removes the worker. Reusing its name then starts a new `generation_id`.",
+            "Changed arguments return `request_key_conflict` with field names. Keys survive adoption. "
+            "Close reserves old keys for seven days. Choose a fresh key for each new generation.",
             "",
             "Set `expect_input=true` on agent_spawn or an assignment to request a first-turn question. "
+            "For managed work, spawn each question separately. Managed batches with multiple "
+            "assignments reject this option. "
             "Ordinary answers remain literal. "
             "Check `ready` for `status=needs_input` and `question`, including each assignment. "
             "Answer with `agent_send` to the named worker to keep its context.",
@@ -417,24 +490,42 @@ def _backends_block() -> str:
             "Early results appear by helper. A fully unread finished turn can arrive as one aggregate with "
             "`completion_id` on each assignment. All views share `turn_id`. Use `agent_result` for repeat reads.",
             "",
-            "Use `request_key` for retries. Unkeyed identical sends run twice. Pin `expected_generation_id` on "
+            "Reuse `request_key` to check a lost reply. "
+            "After a proven rejection, wait for the retry delay. "
+            "Repeat the identical send with the same key when `request_key_reusable=true`. "
+            "Use a fresh key when retrying one member of a broadcast. Supply `message` for an agent_send template.",
+            "",
+            "Unkeyed identical sends run twice. Pin `expected_generation_id` on "
             "send, result or close. Use `expected_completion_id` for one result. With newer work pending, "
-            "exports require `turn`, a completion ID or explicit `last_completed=true`. Check the saved turn.",
+            "exports require `turn`, a completion ID or explicit `last_completed=true`. A queued or "
+            "running export request writes no files. Call `agent_wait` and check the saved turn.",
             "",
-            "Use the spawn name for the aggregate (`all=true`). A `partial_failure` (some members failed) or a "
-            "batch `failed` (every member) lists `failed_members` with completion IDs, and `member_actions` "
-            "gives each member's next call. Use `allow_partial=true` to save drafts with successful answers "
-            "or extract only successful members. Set `expected_files` to the exact list of paths before adding `dest`. "
-            "A suspicious delimiter or manifest mismatch prevents all writes.",
+            "Use the spawn name for the aggregate (`all=true`). "
+            "`partial_failure` means some members failed. A failed batch means every member failed. "
+            "Check `failed_members` for completion IDs. Read `member_actions` for each member's next call.",
             "",
-            "Close blocks new sends and drops queued turns. Collect unread results with `agent_wait` and repeat "
-            "close, or explicitly set `discard_unread=true`. Repeat close in the same session for the cleanup receipt.",
+            "Use `allow_partial=true` to save drafts with successful answers or extract only successful members. "
+            "Set `expected_files` to the exact paths before adding `dest`. "
+            "A suspicious delimiter or manifest mismatch prevents all writes. "
+            "Combine `save_to` and `extract_files` to save both. "
+            "For binary, use `=== FILE: path (base64) ===`, base64 data and `=== END FILE ===` on separate lines. "
+            "Check `newer_pending` before using an unpinned read.",
+            "",
+            "If close reports `uncertain_members`, work remains active. Collect results with `agent_wait`. "
+            "Once closing starts, the bridge blocks new sends and drops queued turns. "
+            "Repeat `agent_close` in the same session for the cleanup receipt. "
+            "To discard unread results, set `discard_unread=true`.",
+            "",
+            "`unknown` means evidence is missing. `ambiguous` means the bridge cannot identify the fork safely. "
+            "With `fork_final=true`, review the warning before repeating work. Otherwise follow `retry_advice`.",
             "",
             "`save_to` writes the whole answer unless you supply a positive `offset` or a `limit`. "
-            "Use `next_offset` for continuation and check `capped_at`. Timeout text can be saved when "
-            "`partial: true`. Extraction requires complete blocks and preserves everything between marker lines, "
-            "including blank lines and fences. Each `source_span` names the source worker with zero-based "
-            "Unicode character offsets `start` (inclusive) and `end` (exclusive) in that worker's answer.",
+            "Check `capped_at`. Use `next_offset` for continuation. "
+            "If `partial: true`, you can save timeout text.",
+            "",
+            "Extraction preserves blank lines and fences between complete marker lines. "
+            "Each `source_span` names the worker and uses zero-based Unicode character offsets in that answer. "
+            "Offsets include `start` and exclude `end`.",
             "",
             "Over HTTP without `serve --mcp-result-root DIR`, `extract_files=true` returns `files` with "
             "`path`, `content`, `sha256` and `bytes` (1 MiB total). Write them locally after checking paths. "
@@ -449,7 +540,29 @@ def _backends_block() -> str:
     )
 
 
+def input_limit_rows() -> list[str]:
+    """The manual and the skill use the same per-kind limits as agent_capabilities."""
+    files = limits(max_wait=DEFAULT_WAIT_S, page_chars=DEFAULT_PAGE_CHARS)["files"]
+    mib = 1024 * 1024
+    text_kib = files["inline_total_bytes"] // 1024
+    return [
+        f"| Input files | Up to {files['count']} files per call. Use distinct destination paths. "
+        f"All types share {files['input_file_bytes'] // mib} MiB per file and "
+        f"{files['input_total_bytes'] // mib} MiB total. |",
+        f"| Path text | Direct workers count UTF-8 bytes from disk toward the shared {text_kib} KiB text limit. |",
+        f"| Inline text | Direct workers count `content` toward the same {text_kib} KiB UTF-8 total. |",
+        f"| Base64 | Count decoded bytes. Allow {files['input_file_bytes'] // mib} MiB per file and "
+        f"{files['input_total_bytes'] // mib} MiB total. Decoded direct text also counts toward {text_kib} KiB. |",
+        f"| Media | {files['media_file_bytes'] // mib} MiB each, {files['media_total_bytes'] // mib} MiB total. "
+        "Media skips the text limit. Pixel and duration limits also apply. |",
+        f"| Managed files | {files['managed_file_bytes'] // mib} MiB each, "
+        f"{files['managed_total_bytes'] // mib} MiB total. Managed workers skip the direct text limit. |",
+    ]
+
+
 def _limits_block() -> str:
+    from .install_mcp import DEFAULT_TOOL_TIMEOUT_SEC
+
     o = OVERHEAD
     return "\n".join(
         [
@@ -459,30 +572,27 @@ def _limits_block() -> str:
             "completed workers that are still open do not count. |",
             f"| Assignments | 1 to {MAX_ASSIGNMENTS} for each spawn |",
             f"| Wait | Effective cap is the smaller of {DEFAULT_WAIT_S} s and the configured limit "
-            f"(`--max-wait-seconds` accepts 1 to {WAIT_CAP_LIMIT_S}). Check `capped_at_s`. |",
+            f"(`--max-wait-seconds` accepts 1 to {WAIT_CAP_LIMIT_S}). Call `agent_wait` again for more time. |",
             f"| Result page | {DEFAULT_PAGE_CHARS} characters by default |",
             f"| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to {SPAWN_TIMEOUT_MAX_S} s. Default "
-            f"{SPAWN_TIMEOUT_DEFAULT_S}, or {MANAGED_TIMEOUT_DEFAULT_S} for a managed worker; a follow-up without "
+            f"{SPAWN_TIMEOUT_DEFAULT_S}, or {MANAGED_TIMEOUT_DEFAULT_S} for a managed worker. A follow-up without "
             "`timeout_s` inherits the spawn's. Timeouts report `turn_timeout`. Check `partial` for output. |",
-            f"| Context window | {DOTS_CONTEXT_WINDOW_MIN} to the model's maximum for `dots`, which leaves room for "
-            "the worker's preamble (see Overhead); smaller is refused with `context_window_too_small`. |",
-            f"| Managed tool output | Server-side: {TOOL_OUTPUT_NOTE}. The preamble tells the worker to read in "
-            "chunks under 4 KB and never claim unseen text. |",
-            f"| Input files | {MAX_INPUT_FILES} per call; managed: {MAX_INPUT_FILE_BYTES // (1024 * 1024)} MiB "
-            f"each, {MAX_INPUT_TOTAL_BYTES // (1024 * 1024)} MiB in all; images, documents and inline text up to "
-            f"{MAX_INLINE_TOTAL_BYTES // 1024} KiB in all |",
-            "| Overhead | An estimate. Most input tokens of a forked worker turn come from the Dot's own worker "
-            f"thread, so the cost varies with the {o['varies_with'].split(' (')[0]}. One measurement "
-            f"({o['measured']}) saw {o['fork_input_tokens']} on a first turn; the bridge adds about "
-            f"{o['fork_ours_tokens']}. A managed worker measured {o['managed_input_tokens']}. Read `usage` and "
-            "`context` in a `verbose=true` result of `agent_result` for your own figure. Batch small questions "
-            "into one prompt, and prefer follow-ups on one worker to many fresh workers. |",
+            f"| Context window | Dot accepts {DOTS_CONTEXT_WINDOW_MIN} through the model maximum. "
+            "A smaller window leaves too little room for the preamble and triggers `context_window_too_small`. |",
+            f"| Managed tool output | {TOOL_OUTPUT_NOTE}. Read chunks under 4 KB. |",
+            *input_limit_rows(),
+            "| Overhead | An estimate. Costs vary by account and model. "
+            f"The first turn used {o['fork_input_tokens']} input tokens ({o['measured']}). "
+            f"That includes about {o['fork_ours_tokens']} for the bridge. "
+            f"Managed workers used {o['managed_input_tokens']} input tokens. "
+            "Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |",
             "| Managed container | One fork per account and one draft per owned configuration. "
             "Account reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "
             f"{MANAGED_COOL_DOWN_S} s. Managed assignments queue in order. |",
-            "| Host timeout | Codex installs `tool_timeout_sec = 300`; Claude Code uses its own MCP tool timeout. "
-            "Every tool returns well inside both. |",
+            f"| Host timeout | Codex defaults to `tool_timeout_sec = {DEFAULT_TOOL_TIMEOUT_SEC}`. "
+            "Other hosts set their own limits. Poll asynchronous work with `agent_wait`. "
+            "Keep synchronous calls like `env_exec` inside the host timeout or raise it first. |",
         ]
     )
 

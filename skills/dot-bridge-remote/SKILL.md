@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=ea7c81c0b7a83c8d5dd79307fb7e23a254072b0fa43b8283a620179a89184900 -->
+<!-- bridge-sha256: PinnedSha256=e079dffca59e65ad3246d8eaaf9527cb0d7f52a6e80937c2d33330dd905faf59 -->
 
 # dot-bridge-remote
 
@@ -13,7 +13,18 @@ Read this index before choosing a tool. Check tools/list and agent_capabilities 
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
-Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`. It needs Codex CLI 0.177.4 or newer (`codex --version`); `dot_bridge post-install` offers a verified private copy when the newest one found is older.
+Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+
+dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.
+
+- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
+- Without a pin, setup reuses the newest compatible binary it finds.
+- If no binary exists, setup downloads a private copy without asking.
+- If all unpinned copies are old, setup asks before downloading. Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.
+
+Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
+
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance.
 
 ## Distribution and host wiring
 
@@ -137,7 +148,7 @@ dot_bridge install-mcp --dry-run
 | `--target` | `target Store arity 1, default 'codex', choices codex, claude-code, claude-desktop` | `target` |
 | `--claude-config-dir` | `claude_config_dir Store/Path arity 1, default None, local path` | `Claude Code folder (CLAUDE_CONFIG_DIR).` |
 | `--claude-desktop-dir` | `claude_desktop_dir Store/Path arity 1, default None, local path` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
-| `--scope` | `scope Store arity 1, default 'user', choices user, project, local` | `scope` |
+| `--scope` | `scope Store arity 1, default 'user', choices user, project, local` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
 | `--claude-cli` | `claude_cli Store/Path arity 1, default None, local path` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
 | `--tool-set` | `tool_set Store arity 1, default 'agents', choices agents, full` | `tool set` |
 | `--default-effort` | `default_effort Store arity 1, default None` | `Default reasoning effort for delegated workers.` |
@@ -174,7 +185,7 @@ dot_bridge install-provider --port 18426 --dry-run
 | Spelling | Binding and arity | Purpose |
 | --- | --- | --- |
 | `--provider-id` | `provider_id Store arity 1, default 'dot_bridge'` | `Custom model_providers table id.` |
-| `--provider-name` | `provider_name Store arity 1, default 'Dot Bridge (estimated USD)'` | `Display name in Codex UI.` |
+| `--provider-name` | `provider_name Store arity 1, default None` | `Display name in Codex. New providers default to Dot Bridge.` |
 | `--port` | `port Store/int arity 1, default 18426` | `Local gateway port (default 18426).` |
 | `--provider-base-url` | `provider_base_url Store arity 1, default None` | `Override provider base_url (default http://127.0.0.1:PORT/v1).` |
 | `--local-catalog` | `local_catalog StoreTrue arity 0, default None` | `Insist on the managed model_catalog_json (the default whenever the provider is the default).` |

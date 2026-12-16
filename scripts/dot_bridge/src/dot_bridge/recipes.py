@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 """Explicit ownership and offline argument fixtures. New surfaces require a recipe."""
 
+from .reference import MUTATION_POLICY
+
 OWNERS = {
     "dot-bridge": {
         "description": (
@@ -372,7 +374,8 @@ Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedica
 Expect route echo and billing none. Never register an executable fixture action.
 """
 
-GUIDES["dot-bridge-cloud"] += """
+GUIDES["dot-bridge-cloud"] += (
+    """
 ## Compute without model calls
 
 Use `dot_bridge env preflight --target pc` to check readiness without executing anything.
@@ -380,12 +383,16 @@ Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket 
 
 Substitute the returned worker for HANDLE. Verify running state before exec.
 For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
-Always finish with `dot_bridge env stop --worker HANDLE` and check for deletion.
+Finish with `dot_bridge env stop --worker HANDLE`. Check for deletion.
 
-Only the full destructive set exposes env_start and env_stop.
-Doctor and env gc retry pending cleanup and preserve running forks and drafts.
-Export named outputs before release and check the SHA-256 digest. Restore via files.
 """
+    + MUTATION_POLICY
+    + """
+
+Doctor and env gc retry pending cleanup and preserve running forks and drafts.
+Export named outputs before release. Check the SHA-256 digest. Restore via files.
+"""
+)
 
 GUIDES["dot-bridge-remote"] += """
 ## Claude Code as a Messages client

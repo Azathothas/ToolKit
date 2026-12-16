@@ -192,6 +192,7 @@ def current_deadline() -> float | None:
 # How long a call may queue behind an open circuit (Circuit._wait_open), apart from its request deadline:
 # a turn start bounds its admission to its connect window, and a stream runs in its own reader thread,
 # which carries no caller deadline and whose transport budget (minutes) must not shrink to this.
+_admission_cancel = ContextVar("admission_cancel", default=None)
 _admit: ContextVar[float | None] = ContextVar("circuit_admission", default=None)
 
 
@@ -200,13 +201,16 @@ def current_admission() -> float | None:
 
 
 @contextmanager
-def stream_admission(deadline: float | None):
+def stream_admission(deadline: float | None, *, cancel=None):
     """Bound how long calls in this context may queue behind an open circuit."""
-    marker = _admit.set(deadline)
+    outer = current_admission()
+    marker = _admit.set(min(outer, deadline) if outer is not None and deadline is not None else deadline or outer)
+    cancellation = _admission_cancel.set(cancel or _admission_cancel.get())
     try:
         yield
     finally:
         _admit.reset(marker)
+        _admission_cancel.reset(cancellation)
 
 
 class RetryBudget:
@@ -307,10 +311,10 @@ OPEN_S = 10.0
 _established: ContextVar = ContextVar("circuit_established", default=None)
 
 
-def stream_established() -> None:
-    """A stream got its response headers: that is the stream's observation of upstream (see Circuit.call)."""
+def stream_established(*, healthy=False) -> None:
+    """Release probe admission on headers. Credit the first valid event once."""
     if (settle := _established.get()) is not None:
-        settle()
+        settle(healthy)
 
 
 class Circuit:
@@ -334,7 +338,7 @@ class Circuit:
         if deadline is None or deadline - now <= left + 0.05:
             # A local refusal: nothing was sent. retry_after says when the circuit admits calls again.
             error = BridgeError(
-                f"The {kind} circuit is open after repeated upstream errors; nothing was sent. "
+                f"The {kind} circuit is open after repeated upstream errors. The bridge confirms nothing was sent. "
                 f"Retry in {math.ceil(left)} s.",
                 code="upstream_unavailable",
                 details={"circuit": kind, "local": True},
@@ -342,12 +346,17 @@ class Circuit:
             error.retry_after = math.ceil(left)
             raise error
         # Short slices keep a cancelled caller from parking here; its next RPC budget check raises.
-        self.changed.wait(min(left, 0.5))
+        self.changed.wait(min(left, 0.05))
 
     @contextmanager
     def call(self, home, kind):
         with self.lock:
-            while (left := self.until - time.monotonic()) > 0:
+            while True:
+                if any(signal is not None and signal.is_set() for signal in (_cancel.get(), _admission_cancel.get())):
+                    raise BridgeError("Request cancelled. Start a new request to continue.", code="cancelled")
+                left = self.until - time.monotonic()
+                if left <= 0:
+                    break
                 self._wait_open(left, kind)
             if self.until:
                 self.generation += 1
@@ -356,18 +365,21 @@ class Circuit:
             seq = self.fault_seq
             state = {"generation": self.generation}
 
-        def settle():
-            # A stream is healthy once its headers arrive; it may then stay open for minutes. Settle the
-            # probe now, so it neither holds the circuit half-open nor needs to end within the probe window.
+        def settle(healthy):
             with self.lock:
                 if self.generation != state["generation"]:
                     return
-                previous, self.failures, self.until = self.until, 0, 0
-                if previous:
+                if self.until:
+                    self.until = 0
                     self.generation += 1
-                    state["generation"] = self.generation  # a later real fault of this stream still counts
+                    state["generation"] = self.generation
                     self._persist(home, kind)
-                self.changed.notify_all()
+                    self.changed.notify_all()
+                state["headers"] = True
+                if healthy and not state.get("healthy"):
+                    if seq == self.fault_seq:
+                        self.failures = 0
+                    state["healthy"] = True
 
         local = fault = False
         marker = _established.set(settle)
@@ -400,6 +412,8 @@ class Circuit:
                         self.generation += 1
                         self.until = 0
                         self._persist(home, kind)
+                elif state.get("headers") and not fault:
+                    pass  # EOF is not a second observation of health.
                 elif self.generation == generation and not (fault and seq != self.fault_seq):
                     previous = self.until
                     if fault:

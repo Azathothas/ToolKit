@@ -11,8 +11,10 @@ from functools import cache
 from pathlib import Path
 from urllib.parse import unquote
 
+from . import agent_spec
 from .arguments import check
 from .doc_spec import HERE, PROFILE, ROOT, example_arguments, parse
+from .errors import ValidationError
 from .registry import FILES
 
 BRIDGE = HERE.parents[1]
@@ -63,6 +65,12 @@ def validate_call(call, spec):
         if args.get("mode") == "subagent" and not any("+credits" in s for s in modes):
             continue
         check(example_arguments(name, args), json.loads(ad)["inputSchema"])
+        if (
+            name == "agent_spawn"
+            and agent_spec.BATCH_INPUT not in args
+            and not args.keys() >= set(agent_spec.SOLO_INPUTS)
+        ):
+            raise ValidationError(agent_spec.SPAWN_RULE)
         validated = True
     if not validated:
         raise ValueError(f"No eligible transport for {name}")

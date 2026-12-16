@@ -214,7 +214,10 @@ def test_the_claude_cli_path_is_finished_the_same_way(tmp_path, monkeypatch):
     """When `claude mcp` writes the file, the installer still applies the recorded shape."""
     path = tmp_path / ".claude.json"
     path.write_bytes(b'{"a": 1}')
-    monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: "claude")
+    executable = tmp_path / "claude.exe"
+    executable.touch()
+    executable.chmod(0o755)
+    monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: str(executable))
 
     def fake_claude(command, **kwargs):
         doc = json.loads(path.read_text())

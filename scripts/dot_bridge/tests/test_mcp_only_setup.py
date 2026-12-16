@@ -14,14 +14,11 @@ def test_no_gateway_keeps_implicit_openai_during_setup(tmp_path, monkeypatch, ca
     home.mkdir()
     config = home / "config.toml"
     config.write_text('model = "my-model"\n')
-    cloud, previews = [], []
+    from types import SimpleNamespace
 
-    def account_setup(home, port, max_models, *, background, catalog_pending, preview=False):
-        # The dry run plans the same account step without starting it.
-        (previews if preview else cloud).append((port, catalog_pending))
-        return ""
-
-    monkeypatch.setattr(install_mcp, "_account_setup", account_setup)
+    cloud = []
+    monkeypatch.setattr("dot_bridge.auth.load_auth_file", lambda home: SimpleNamespace(account_id="fixture"))
+    monkeypatch.setattr("dot_bridge.gateway._spawn_child", lambda argv, *args: cloud.append(argv))
     args = ["--codex-home", str(home), "setup-profile", "--default-effort", "xhigh", "--json"]
     for flags in (["--dry-run"], [], []):
         assert main(args + flags) == 0
@@ -29,9 +26,10 @@ def test_no_gateway_keeps_implicit_openai_during_setup(tmp_path, monkeypatch, ca
         assert result["backend"] == "codex"
         assert result["changes"] == (["MCP", "skill", "AGENTS.md"] if len(cloud) < 2 else [])
         if flags:
+            assert not cloud and not result["catalog_pending"]
+            assert any("cloud prerequisites" in notice for notice in result["notices"])
             assert list(home.iterdir()) == [config]
-    assert cloud == [(None, False), (None, False)]
-    assert previews == [(None, False)]
+    assert len(cloud) == 2 and all("--background" in argv and "--port" not in argv for argv in cloud)
     cfg = tomllib.loads(config.read_text())
     mcp = cfg.pop("mcp_servers")["dot_bridge"]
     assert cfg == {"model": "my-model"}

@@ -87,7 +87,8 @@ def test_live_model_maxima_beat_cache_and_follow_each_assignment(tmp_path):
     try:
         assignments = [{"name": "large", "prompt": "a"}, {"name": "tiny", "model": "small", "prompt": "b"}]
         result = tool(d, "spawn", name="test", assignments=assignments)["structuredContent"]
-        assert result["context_window"] == 1200000
+        assert "context_window" not in result
+        assert result["helper_settings"]["large"]["context_window"] == 1200000
         assert result["helper_settings"]["tiny"]["context_window"] == 128000
         assert wait_ready(d, ["test"])[0]["status"] == "completed"
         for calls in (asb.forks, asb.added):

@@ -5,37 +5,129 @@ import json
 import re
 import statistics
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .agent_spec import ERROR_CODES
 from .errors import redact_text
 from .fileio import atomic_write_text
 
 DAILY = "orbit_daily_limit"
+DAILY_MESSAGE = ERROR_CODES[DAILY]
 WORKER = "dot_worker_limit"
+_CLOCK = re.compile(
+    r"\bTry again at (?:(?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M|(?:[01][0-9]|2[0-3]):[0-5][0-9])(?=[.!]?(?:\s*$))"
+)
+
+
+def daily_notice(*envelopes):
+    for item in envelopes:
+        metadata = item.get("message_metadata")
+        if item.get("server_notice") == DAILY or isinstance(metadata, dict) and metadata.get("server_notice") == DAILY:
+            return True
+    return False
 
 
 def retry_hint(structured, text):
-    if structured not in ("USAGE_LIMIT_EXCEEDED", "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"):
+    if structured not in (
+        WORKER,
+        "DOT_WORKER_LIMIT",
+        "USAGE_LIMIT_EXCEEDED",
+        "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED",
+    ):
         return None
-    match = re.search(r"\bTry again at \d{1,2}:\d{2} [AP]M\b", text)
+    if not isinstance(text, str) or text.count("Try again at ") != 1:
+        return None
+    match = _CLOCK.search(text)
     return match[0] if match else None
 
 
-def remember(home, code, text, *, structured=None):
+def _retry_at(hint, observed):
+    # Resolve the date once against the UTC observation, never against the reader's local clock.
+    clock, _, period = hint.removeprefix("Try again at ").partition(" ")
+    hour, minute = map(int, clock.split(":"))
+    if period:
+        hour = hour % 12 + (12 if period == "PM" else 0)
+    seen = datetime.fromtimestamp(observed, UTC)
+    target = seen.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return (target if target > seen else target + timedelta(days=1)).timestamp()
+
+
+def attach_retry(error, structured, message):
+    hint = retry_hint(structured, message)
+    if hint:
+        observed = time.time()
+        error.retry_hint = hint
+        error.retry_observed = observed
+        error.retry_after = _retry_at(hint, observed) - observed
+
+
+def _retry_fields(hint, observed, now):
+    target = _retry_at(hint, observed)
+    if target <= now:
+        return {}
+    return dict(
+        retry_after=_stamp(target),
+        retry_after_source="ListTurns",
+        observed_at=_stamp(observed),
+        age_s=max(0, int(now - observed)),
+    )
+
+
+def retry_fields(exc):
+    """Follow typed worker wrappers without ever inspecting exception text."""
+    for _ in range(8):
+        if exc is None:
+            break
+        if getattr(exc, "retry_hint", None) and hasattr(exc, "retry_observed"):
+            return _retry_fields(exc.retry_hint, exc.retry_observed, time.time())
+        exc = getattr(exc, "__cause__", None)
+    return {}
+
+
+def refresh_age(data):
+    """Recompute freshness when a client reads a saved refusal."""
+    if data.get("retry_after_source") == "ListTurns":
+        now = time.time()
+        data["age_s"] = max(0, int(now - datetime.fromisoformat(data["observed_at"]).timestamp()))
+        data["retry_after_ms"] = max(0, int((datetime.fromisoformat(data["retry_after"]).timestamp() - now) * 1000))
+    return data
+
+
+def refusal_text(data):
+    if data.get("retry_after"):
+        return f"Dot refused this worker. Check agent_capabilities before retrying at {data['retry_after']}."
+    return "Dot refused this worker. Check agent_capabilities before retrying."
+
+
+def remember_worker(home, error):
+    remember(
+        home,
+        WORKER,
+        getattr(error, "retry_hint", None) or "",
+        structured=WORKER,
+        observed=getattr(error, "retry_observed", None),
+    )
+
+
+def remember(home, code, text, *, structured=None, observed=None):
     """Only explicitly typed system notices and narrow clock hints may leave memory."""
     if not isinstance(home, Path) or not isinstance(text, str):
         return
     if code == WORKER:
-        value = retry_hint(structured, text)
-        if not value:
+        hint = retry_hint(structured, text)
+        if not hint and structured != WORKER:
             return
+        # Legacy strings could have come from Attach. Only tagged clocks establish provenance.
+        value = {"source": "ListTurns" if hint else "worker", "hint": hint}
     elif code == DAILY:
         value = redact_text(text)[:1024]
     else:
         return
     try:
-        atomic_write_text(home / ".dot_bridge" / f"{code}.json", json.dumps([time.time(), value]), private=True)
+        atomic_write_text(
+            home / ".dot_bridge" / f"{code}.json", json.dumps([observed or time.time(), value]), private=True
+        )
     except OSError:
         pass
 
@@ -64,10 +156,24 @@ def _plane(home, rows, plane, code, now):
                 recoveries.append((last, at))
             success = at
     hint = None
+    retry = {}
     try:
         at, value = json.loads((home / ".dot_bridge" / f"{code}.json").read_text(encoding="utf8"))
-        if first and first - 120 <= at <= last + 120 and isinstance(value, str):
-            hint = value
+        if type(at) in (int, float) and now - 86400 <= at <= now and at > success:
+            tagged = code == WORKER and isinstance(value, dict) and value.get("source") in ("ListTurns", "worker")
+            if tagged or (code == DAILY and isinstance(value, str)):
+                if at > last:
+                    if last <= success:
+                        first = at
+                    last = at
+                if code == DAILY:
+                    hint = value
+                elif value["source"] == "ListTurns" and last - at <= 120:
+                    hint = retry_hint(WORKER, value.get("hint"))
+                    if hint:
+                        retry = _retry_fields(hint, at, now)
+            elif first and first - 120 <= at <= last + 120 and isinstance(value, str):
+                hint = value
     except (ValueError, TypeError, OSError):
         pass
     observed = max(success, last)
@@ -80,7 +186,7 @@ def _plane(home, rows, plane, code, now):
         target = mids[-1] + statistics.median(intervals)
         if now < target <= now + 86400:
             estimate = _stamp(target)
-    return dict(
+    result = dict(
         state=state,
         limit_type=code if last else None,
         first_hit_at=_stamp(first),
@@ -97,15 +203,32 @@ def _plane(home, rows, plane, code, now):
         remaining=None,
         reset_at=None,
     )
+    return result | retry
 
 
-def snapshot(home, *, now=None, records=None):
+def quota(home):
+    """Expose only current refusals, without private notice text or reset estimates."""
+    now = time.time()
+    result = {"dot": "unknown", "reason": "Dot publishes no balance"}
+    planes, _ = _planes(home, now, since=_stamp(now - 86400))
+    for name, plane in planes.items():
+        if plane["state"] != "refused":
+            continue
+        item = {
+            key: plane[key]
+            for key in ("state", "limit_type", "source", "observed_at", "retry_after", "retry_after_source")
+            if key in plane
+        }
+        item["age_s"] = int(now - datetime.fromisoformat(item["observed_at"]).timestamp())
+        result.setdefault("limits", {})[name] = item
+    return result
+
+
+def _planes(home, now, *, since, scope=None, records=None):
     from .analytics import AnalyticsLedger
 
-    now = time.time() if now is None else now
-    scope = {}
     if records is None:
-        records = AnalyticsLedger(home).read_records(since="7d", scope=scope)
+        records = AnalyticsLedger(home).read_records(since=since, scope=scope)
     rows = []
     for row in records:
         if row.get("probe"):
@@ -118,6 +241,13 @@ def snapshot(home, *, now=None, records=None):
             continue
     rows.sort(key=lambda pair: pair[0])
     planes = {p: _plane(home, rows, p, c, now) for p, c in (("worker", WORKER), ("room", DAILY))}
+    return planes, rows
+
+
+def snapshot(home, *, now=None, records=None):
+    now = time.time() if now is None else now
+    scope = {}
+    planes, rows = _planes(home, now, since="7d", scope=scope, records=records)
     refused = [p for p in planes.values() if p["state"] == "refused"]
     states = {p["state"] for p in planes.values()}
     active = None

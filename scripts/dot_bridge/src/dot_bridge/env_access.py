@@ -675,7 +675,7 @@ def open_target(
 _HANDLE = re.compile(r"env-[0-9a-f]{32}")
 
 
-def _other_environments(backend, candidates):
+def _computer_inventory(backend):
     try:
         listed = backend.list_computers(include_cloud=True)
     except (AttributeError, TypeError, BridgeError, OSError, ValueError):
@@ -687,7 +687,11 @@ def _other_environments(backend, candidates):
         or any(listed.get(k) for k in ("has_more", "hasMore", "next_cursor", "nextCursor", "next", "error"))
     ):
         raise BridgeError("Cannot verify the account computer inventory.", code="environment_unverified")
-    return candidates - {_environment_id(row) for row in listed[keys[0]]}
+    return listed[keys[0]]
+
+
+def _other_environments(backend, candidates):
+    return candidates - {_environment_id(row) for row in _computer_inventory(backend)}
 
 
 def _check_attachment(lease, backend, asb):
@@ -814,7 +818,7 @@ class Environments:
 
     def _create(self, pool, row, save):
         from .cloud_worker_env import ConfigService, _field
-        from .worker_plane import ORBIT_ORIGINATORS, _thread_id_of
+        from .worker_plane import ORBIT_ORIGINATORS, _fork_identity
 
         if row["mode"] == "draft":
             service = ConfigService(self.asb)
@@ -843,16 +847,33 @@ class Environments:
                 raise BridgeError("No Orbit source. Try --draft.", code="worker_unavailable")
             envs, config = pool.resolve_environment_config()
             row["configuration"] = {k: config[k] for k in ("source", "fallback", "detail") if k in config}
-            row["create_intent"] = True
-            save()
-            result = self.asb.fork_thread(
-                source.thread_id, last_turn_id=source.first_turn_id, ephemeral=False, environments=envs
-            )
-            tid = _thread_id_of(result)
-            if not tid or tid == source.thread_id:
-                raise BridgeError("Unverified fork identity.", code="environment_unverified")
-            row["thread_id"] = tid
-            save()
+            from .asb import rejected_before_commit
+
+            with pool._source_gate(source.thread_id):
+                ref = pool._begin_fork(source.thread_id)
+                row.update(create_intent=True, fork_ref=ref, fork_source=source.thread_id, create_at=time.time())
+                try:
+                    save()
+                except BaseException:
+                    row["create_intent"] = False
+                    pool._finish_dispatch(ref)
+                    raise
+                try:
+                    result = self.asb.fork_thread(
+                        source.thread_id, last_turn_id=source.first_turn_id, ephemeral=False, environments=envs
+                    )
+                    tid = _fork_identity(result, source.thread_id)
+                    if not tid:
+                        raise BridgeError(
+                            "Unverified fork identity. Run dot_bridge env gc.", code="environment_unverified"
+                        )
+                except BaseException as exc:
+                    row["create_intent"] = not rejected_before_commit(exc)
+                    pool._finish_dispatch(ref, uncertain=row["create_intent"])
+                    raise
+                row["thread_id"] = tid
+                save()
+                pool._finish_dispatch(ref, made=tid)
         row["environment_id"] = _check_attachment(row, self.backend, self.asb)
         save()
 
@@ -996,21 +1017,23 @@ class Environments:
         """Stop a lease that an operation created, once it ends. A cleanup failure never replaces the
         operation's own error: it is attached to that error as details.cleanup, and the lease stays in
         cleanup_pending for env gc. Without an operation error the cleanup failure is raised."""
-        if worker not in self.records():
-            return None
         try:
+            if worker not in self.records():
+                return None
             return self._stop(worker, row) if run is None else run(self._stop, worker, row)
-        except BridgeError as exc:
+        except Exception as exc:
             if failure is None:
                 raise
+            detail = {
+                "worker": worker,
+                "state": "cleanup_pending",
+                "error_code": getattr(exc, "code", type(exc).__name__),
+            }
             if isinstance(failure, BridgeError):
-                failure.details = {
-                    **failure.details,
-                    "cleanup": {"worker": worker, "state": "cleanup_pending", "error_code": exc.code},
-                }
-            elif isinstance(failure, Exception):
-                # An untyped failure (a timeout) leaves the outcome unknown: the typed cleanup error says so.
-                raise exc from failure
+                failure.details = {**failure.details, "cleanup": detail}
+            else:
+                failure.add_note("Lease cleanup remains pending. Run `dot_bridge env gc`.")
+                failure.details = {**getattr(failure, "details", {}), "cleanup": detail}
             return None
 
     def _discard(self, worker, row):
@@ -1080,27 +1103,39 @@ class Environments:
         service._call("DISCARD_ONBOARDING", {**request, "expected_revision": revision})
 
     def _draft_never_created(self, row):
-        """True only when a draft lease has no receipt at all and its configuration, read now, holds no
-        draft: the create call never produced one. Any doubt (a draft present, a read failure) is False."""
-        if row["mode"] != "draft" or any(row.get(k) for k in ("draft_id", "environment_id")):
-            return False
-        if time.time() - float(row.get("create_at") or row["created"]) < DRAFT_SETTLE_S:
-            return False  # A create call that timed out may still be applied: wait until it cannot be.
-        config_id = row.get("environment_config_id")
-        if not isinstance(config_id, str) or not config_id:
-            return True  # The lease never got a configuration, so no create call was made.
+        """Require positive evidence of absence before releasing an uncertain draft slot."""
         from .cloud_worker_env import ConfigService, _field
 
-        try:
-            cfg = ConfigService(self.asb).read(config_id)
-        except (BridgeError, OSError):
+        if row["mode"] != "draft" or any(row.get(k) for k in ("draft_id", "thread_id", "environment_id")):
             return False
-        return isinstance(cfg, dict) and cfg.get("id") == config_id and not _field(cfg, "draft")
+        started = row.get("create_at", row["created"])
+        if type(started) not in (int, float) or not math.isfinite(started) or started <= 0:
+            return False
+        if time.time() - started < DRAFT_SETTLE_S:
+            return False
+        config_id = row.get("environment_config_id")
+        if not isinstance(config_id, str) or not config_id.strip():
+            return False
+        cfg = ConfigService(self.asb).read(config_id)
+        if cfg.get("id") != config_id or _field(cfg, "is_owner") is not True or _field(cfg, "draft") is not None:
+            # Owning the configuration does not prove we created its current draft.
+            return False
+        computers = _computer_inventory(self.backend)
+        seen = set()
+        for computer in computers:
+            identity = _environment_id(computer)
+            if identity in seen or computer.get("kind") not in ("user", "openai_cloud"):
+                return False
+            seen.add(identity)
+        return True
 
     def _stop(self, worker, row):
         from .errors import ThreadNotFoundError
 
         row["state"] = "cleanup_pending"
+        # Some older intent records lack both timestamps. Persist the first
+        # observation once so a later GC can honor the full grace period.
+        row.setdefault("created", time.time())
         try:
             self._store(worker, row)
             slot = self._reservation(row)
@@ -1110,11 +1145,17 @@ class Environments:
             provisioned = row.get("create_intent", True) or any(
                 row.get(k) for k in ("draft_id", "thread_id", "environment_id")
             )
-            if provisioned and not row.get("closed") and self._draft_never_created(row):
-                # CREATE_ONBOARDING returned no receipt and the configuration holds no draft: nothing was
-                # created, so there is nothing to discard or wait for (GitHub issue 54).
-                row["create_intent"] = provisioned = False
-                self._store(worker, row)
+            if provisioned and row["mode"] == "fork" and not row.get("thread_id") and row.get("fork_ref"):
+                from .worker_plane import WorkerPool
+
+                pool = WorkerPool(self.home, self.backend, self.asb, diagnostics_only=True, spares=0, fork_seed="off")
+                try:
+                    ref = row["fork_ref"]
+                    if pool.reconcile_forks([ref])[ref] == "not_needed":
+                        row["create_intent"] = provisioned = False
+                        self._store(worker, row)
+                finally:
+                    pool.close()
             held = slot.holder()
             if not held or held.get("session") != worker or held.get("worker") != worker:
                 if not provisioned:
@@ -1124,7 +1165,15 @@ class Environments:
                 raise BridgeError("Lease owner unverified.", code="cleanup_pending")
             if provisioned and not row.get("closed"):
                 if row["mode"] == "draft":
-                    self._discard(worker, row)
+                    if row.get("draft_id") or row.get("environment_id"):
+                        self._discard(worker, row)
+                    elif self._draft_never_created(row):
+                        row["create_intent"] = provisioned = False
+                    else:
+                        raise BridgeError(
+                            "The draft has no verified receipt. Retry dot_bridge env gc after the grace period.",
+                            code="cleanup_pending",
+                        )
                 else:
                     if not row.get("thread_id"):
                         raise BridgeError("Unknown fork receipt.", code="environment_unverified")

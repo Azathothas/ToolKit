@@ -103,7 +103,11 @@ def no_real_codex_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     real codex (it would refresh against auth.openai.com) nor wait for a Desktop rotation."""
     from dot_bridge import auth, runtime_env
 
-    monkeypatch.setattr(auth, "codex_candidates", lambda *args, **kwargs: [])
+    # Preserve synthetic explicit commands while blocking all automatic discovery.
+    def isolated_candidates(explicit=None):
+        return [runtime_env.CodexCandidate(explicit, "explicit")] if explicit else []
+
+    monkeypatch.setattr(auth, "codex_candidates", isolated_candidates)
     monkeypatch.setattr(auth, "DESKTOP_ROTATION_WAIT_SECONDS", 0.0)
     runtime_env.reset_clock_skew()
 

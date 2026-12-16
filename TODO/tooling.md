@@ -6865,6 +6865,16 @@ Both rubric rounds lost points on follow-ups and interrupts. The real-user trial
 recovery advice and cleanup failed under faults. `TOOL-88` fixes them. The task stays open until
 every track scores 9/10 or more on a release.
 
+## Rounds 6 and 7 and the user trial on 0.1.2
+
+| Track | Client | Score |
+| --- | --- | --- |
+| Round 6 rubric | Codex CLI, `gpt-6.3-astra` xhigh, polaris Dot | 8.9/10, no cap |
+| Round 7 rubric | Claude Code session, Opus 5.5 medium, ajam Dot | 9.7/10, no cap |
+| Real-user trial | The operator's Codex agent in the polaris app | 6/10 for unsupervised delegation |
+
+`TOOL-89` fixes the remaining findings.
+
 ## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
 
 **Source** GitHub issues 51 to 64 (the first external user, 2026-12-15) and blind rounds 3, 4 and 5.
@@ -6910,4 +6920,48 @@ uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m
 
 Require exit zero. Each issue has a regression test that fails on `dot-bridge-v0.1.1` and passes here.
 Repeat the three blind tracks on the release and record the scores in `TOOL-87`.
+
+## TOOL-89. Fix the 0.1.2 review and trial findings and GitHub issues 65 to 69
+
+**Source** two reviews of 0.1.2 (121 findings), blind rounds 6 and 7, the operator's real-user trial and GitHub issues 65 to 69, 2026-12-16.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+On 0.1.2 the blind rounds scored 9.7 and 8.9, and the real-user trial scored 6/10. The reviews found
+that several fixes for issues 51 to 63 still had reachable gaps. The reporter filed five more issues,
+including a Windows crash when a stream closed during a TLS read.
+
+## Premise
+
+The gaps came from the same classes as `TOOL-88`. They were paths that the first fix did not reach, plus
+semantics that differed between wait, result, list and replay. The crash came from closing a TLS
+stream on one thread while another thread read it.
+
+## Approach
+
+- Only the reader thread closes its HTTP and TLS resources.
+- Forks and leases settle on proven ownership.
+- Wait, result, list and replay share one rule for state, `isError` and next steps.
+- Unpinned reads mark newer pending work.
+- A missing managed output keeps the produced artifacts.
+- Setup resolves the Codex CLI once and forwards only the variables that exist.
+- The provider display name is "Dot Bridge".
+- Capabilities state the Dot quota and limit state.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q
+uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
+```
+
+Require exit zero. Each finding has a regression test that fails on `dot-bridge-v0.1.2`. Repeat the
+three blind tracks on the release and record the scores in `TOOL-87`.
 

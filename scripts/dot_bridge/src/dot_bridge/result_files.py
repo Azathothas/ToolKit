@@ -27,6 +27,7 @@ Extraction also reports half-open character spans in the original answer.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
@@ -129,7 +130,7 @@ def _parts(rel: str, base: str | None) -> list[str]:
     return (check_relative(base) if base not in (None, "", ".") else []) + check_relative(rel)
 
 
-def _validated_names(files: list[tuple[str, str]], base: str | None) -> list[str]:
+def _validated_names(files: list[tuple[str, str | bytes]], base: str | None) -> list[str]:
     if not files:
         raise ResultFileError(
             "No files found in the answer. Ask the worker to emit '=== FILE: relative/path ===' blocks."
@@ -156,16 +157,22 @@ def _metadata(name: str, data: bytes) -> dict[str, Any]:
     return {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def client_files(files: list[tuple[str, str]], base: str | None = None) -> list[dict[str, Any]]:
+def client_files(files: list[tuple[str, str | bytes]], base: str | None = None) -> list[dict[str, Any]]:
     """Return a complete, bounded set without consulting the server's filesystem."""
     names = _validated_names(files, base)
     remaining = MAX_RESULT_FILE_BYTES
     result = []
     for name, (_, content) in zip(names, files, strict=True):
-        if len(content) > remaining or len(data := content.encode("utf-8")) > remaining:
+        data = content if isinstance(content, bytes) else content.encode("utf-8")
+        if len(data) > remaining:
             raise ResultFileError("Extracted files exceed 1 MiB. Request one assignment or page the answer.")
         remaining -= len(data)
-        result.append({**_metadata(name, data), "content": content})
+        if isinstance(content, bytes):
+            result.append(
+                {**_metadata(name, data), "encoding": "base64", "content": base64.b64encode(data).decode("ascii")}
+            )
+        else:
+            result.append({**_metadata(name, data), "content": content})
     return result
 
 
@@ -455,14 +462,14 @@ class ResultWriter:
         return _metadata(name, data)
 
     def write_many(
-        self, files: list[tuple[str, str]], *, base: str | None = None, overwrite: bool = False
+        self, files: list[tuple[str, str | bytes]], *, base: str | None = None, overwrite: bool = False
     ) -> list[dict[str, Any]]:
         _validated_names(files, base)
         # Check every target on disk before starting the first write.
         for rel, _ in files:
             self.target(rel, base, overwrite=overwrite)
         try:
-            encoded = [(rel, body.encode("utf-8")) for rel, body in files]
+            encoded = [(rel, body if isinstance(body, bytes) else body.encode("utf-8")) for rel, body in files]
         except UnicodeEncodeError as exc:
             raise ResultFileError("A file body is invalid UTF-8.") from exc
         return [self.write(rel, data, base=base, overwrite=overwrite) for rel, data in encoded]
@@ -533,7 +540,7 @@ def _closes(line: str, fence: str) -> bool:
 @dataclass(frozen=True)
 class FileBlock:
     path: str
-    content: str
+    content: str | bytes
     start: int
     end: int
 
@@ -548,6 +555,7 @@ def file_blocks(text: str) -> list[FileBlock]:
         raise ResultFileError(f"The answer is over {MAX_PARSE_CHARS} characters. Request a smaller answer or page it.")
     blocks = []
     path = fence = None
+    binary = False
     no_eol = False
     start = pos = lineno = 0
     while pos < len(text):
@@ -565,6 +573,9 @@ def file_blocks(text: str) -> list[FileBlock]:
                 if path is not None:
                     raise ResultFileError(f"Missing END FILE for {path!r} before the next FILE marker.")
                 path = file_marker(line)
+                binary = bool(path and path.endswith(" (base64)"))
+                if binary:
+                    path = path.removesuffix(" (base64)")
                 if not path:
                     raise ResultFileError("A FILE marker needs a path.")
                 start = pos
@@ -601,7 +612,14 @@ def file_blocks(text: str) -> list[FileBlock]:
         if len(blocks) >= MAX_FILES:
             raise ResultFileError(f"At most {MAX_FILES} files per call.")
         stop = line_start - 1 if no_eol and text[start:line_start].endswith("\n") else line_start
-        blocks.append(FileBlock(path, text[start:stop], start, stop))
+        body = text[start:stop]
+        if binary:
+            try:
+                body = base64.b64decode(body.replace("\r", "").replace("\n", ""), validate=True)
+            except ValueError as exc:
+                raise ResultFileError(f"Invalid base64 for {path!r}. Request the complete encoded file again.") from exc
+            binary = False
+        blocks.append(FileBlock(path, body, start, stop))
         path = fence = None
         no_eol = False
     if fence:
@@ -611,7 +629,7 @@ def file_blocks(text: str) -> list[FileBlock]:
     return blocks
 
 
-def extract_files(text: str) -> list[tuple[str, str]]:
+def extract_files(text: str) -> list[tuple[str, str | bytes]]:
     """Return complete (path, content) pairs."""
     return [(block.path, block.content) for block in file_blocks(text)]
 
@@ -624,9 +642,12 @@ offset, chunk, path, cap = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(
 flags = os.O_RDONLY | os.O_NOFOLLOW
 parent = os.open('/workspace', flags | os.O_DIRECTORY)
 *folders, leaf = path.split('/')
-for name in folders:
-    parent = os.open(name, flags | os.O_DIRECTORY, dir_fd=parent)
-fd = os.open(leaf, flags | os.O_NONBLOCK, dir_fd=parent)
+try:
+    for name in folders:
+        parent = os.open(name, flags | os.O_DIRECTORY, dir_fd=parent)
+    fd = os.open(leaf, flags | os.O_NONBLOCK, dir_fd=parent)
+except FileNotFoundError:
+    sys.exit(44)
 st = os.fstat(fd)
 if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > cap:
     sys.exit(1)
@@ -639,7 +660,7 @@ print(hashlib.sha256(data).hexdigest(), base64.b64encode(data[offset:offset+chun
 """
 
 
-def capture_outputs(session, paths):
+def capture_outputs(session, paths, *, missing=None):
     from .cloud_env import EnvService
     from .media import MAX_FILE_BYTES, MAX_TOTAL_BYTES, decode_base64
 
@@ -667,6 +688,11 @@ def capture_outputs(session, paths):
                 cwd="/workspace",
                 output_bytes_cap=4 * ((chunk + 2) // 3) + 100,
             )
+            # Only ENOENT on the first read means the declared file is absent.
+            # Disappearance during a chunked transfer still fails verification.
+            if res["exit_code"] == 44 and expected is None and missing is not None:
+                missing.append(name)
+                break
             sha, sep, encoded = res["stdout"].rstrip("\r\n").partition(" ")
             if res["exit_code"] != 0 or not sep:
                 raise ResultFileError("Cannot safely capture managed output.")
@@ -680,8 +706,9 @@ def capture_outputs(session, paths):
                 break
             if len(part) < chunk or len(data) >= cap:
                 raise ResultFileError("Managed output digest or length mismatch.")
-        remaining -= len(data)
-        results.append((name, bytes(data)))
+        if expected is not None:
+            remaining -= len(data)
+            results.append((name, bytes(data)))
     if pool._managed_target(session) != target or session.binding() != binding:
         raise ResultFileError("Output target changed.")
     return results
@@ -767,11 +794,18 @@ class TurnArtifacts:
         if not generation:
             self.store.close()
 
-    def export(self, page, writer, base, overwrite):
+    def export(self, page, writer, base, overwrite, *, strip_prefix=None):
         files = []
         batch = bool(page.get("assignments"))
+        prefix = "/".join(check_relative(strip_prefix)) + "/" if strip_prefix is not None else None
+        matched = False
         for item in page.get("artifacts", []):
-            path = (item["assignment"] + "/" if batch else "") + item["path"]
+            path = "/".join(check_relative(item["path"]))
+            if prefix and path.startswith(prefix):
+                path = path.removeprefix(prefix)
+                matched = True
+            if batch:
+                path = item["assignment"] + "/" + path
             files.append((path, self.read(page, item)))
         if not files:
             raise ResultFileError(
@@ -779,7 +813,6 @@ class TurnArtifacts:
                 "(declare them with outputs=[paths] on an environment=managed worker) and generated images. "
                 "For '=== FILE: path ===' blocks in the answer, use extract_files=true."
             )
-        _validated_names(files, base)
-        for path, _ in files:
-            writer.target(path, base, overwrite=overwrite)
-        return [writer.write(path, data, base=base, overwrite=overwrite) for path, data in files]
+        if prefix and not matched:
+            raise ResultFileError("No artifact uses that folder. Call agent_result with a matching strip_prefix.")
+        return writer.write_many(files, base=base, overwrite=overwrite)

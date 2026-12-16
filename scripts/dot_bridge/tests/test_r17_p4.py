@@ -416,9 +416,9 @@ def test_m6_ambiguous_create_does_not_rotate(account, monkeypatch):
         return real(method, request, **kw)
 
     monkeypatch.setattr(a.asb, "unary", unary)
-    with pytest.raises(BridgeError) as exc:
+    with pytest.raises(TimeoutError) as exc:
         a.start(draft=True)
-    assert exc.value.code == "cleanup_pending" and len(attempted) == 1
+    assert exc.value.details["cleanup"]["state"] == "cleanup_pending" and len(attempted) == 1
     assert len(a.gc()["pending"]) == 1
     monkeypatch.setattr(a.asb, "unary", real)
     b.start(draft=True)

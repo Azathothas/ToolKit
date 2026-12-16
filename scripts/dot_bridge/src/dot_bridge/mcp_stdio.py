@@ -28,14 +28,13 @@ from typing import Any
 
 from . import __version__, agent_spec
 from . import env_access as _env_limits
-from .agents import INLINE_FILE, NAME, AgentTeam, wait_delivery
+from .agents import INLINE_FILE, NAME, AgentTeam, batch_name, wait_delivery
 from .agents import specs as agent_specs
 from .analytics import AnalyticsLedger, QuotaInspector, discover_unified_models, quota_fields, record_refusal
 from .arguments import TASK, WINDOW, check
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_context_window
 from .auth import AuthManager
 from .backend import DEFAULT_MAX_DOWNLOAD_BYTES, DotsBackendClient, dot_display_label
-from .capabilities import INDEX
 from .catalog import cached_models
 from .delegate import DEFAULT_DELEGATE_TIMEOUT, DelegationManager
 from .errors import (
@@ -45,6 +44,7 @@ from .errors import (
     WorkspaceOfflineError,
     classify_upstream,
     redact_text,
+    upstream_status,
 )
 from .exec_recorder import default_exec_log_dir
 from .exec_store import (
@@ -55,6 +55,7 @@ from .exec_store import (
 )
 from .profiles import ProfileContext
 from .redaction import protect_tool, tool_error
+from .registry import failure_for
 from .registry import process as bridge_env
 from .sessions import (
     DEFAULT_PROJECT_TIMEOUT,
@@ -96,17 +97,11 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
 DOT_WORKSPACE_OFFLINE = frozenset({"offline", "asleep", "sleeping", "stopped", "paused", "disconnected"})
 
 SERVER_INSTRUCTIONS = (
-    INDEX
-    + "\n"
-    + (
-        "Dot credits are the default: dot_delegate and dot_project_run use the Dot room (mode/plane room) unless "
-        "told otherwise. mode='subagent' and plane='subagent' spend Codex credits and are refused unless this "
-        "server was started with --allow-codex-credits; Codex credits are never a fallback. On such a server, for "
-        "parallel isolated work start dot_delegate(task='Check inputs', "
-        "mode='subagent', wait=false), then call dot_delegate_wait_any "
-        "with the IDs and a timeout, and read dot_delegate_status. Each one-shot worker has no follow-up. Use "
-        "dot_delegate_cancel to stop it."
-    )
+    "dot_delegate and dot_project_run use the Dot room and Dot credits by default. "
+    "Subagent mode spends Codex credits and requires --allow-codex-credits. "
+    "Codex credits are never a fallback. Each subagent handles one request. "
+    "Use dot_delegate with wait=false for background work. Poll dot_delegate_wait_any. "
+    "Read dot_delegate_status for details. Use dot_delegate_cancel to stop work."
 )
 
 DOT_PROP = {"type": "string", "description": "Dot display name or id. Defaults to the primary Dot."}
@@ -486,6 +481,7 @@ class McpDispatcher:
         if tool_set in ("agents", "full"):
             self._team_options = dict(
                 max_wait=max_wait_seconds,
+                tool_set=tool_set,
                 max_chars=max_result_chars,
                 allow_write=allow_workspace_write,
                 allow_codex_credits=allow_codex_credits,
@@ -700,6 +696,13 @@ class McpDispatcher:
                 primary = (scope, args["name"])
                 workers.add(primary)
             if params["name"] == "agent_spawn" and isinstance(args.get("assignments"), list):
+                if "name" not in args and args["assignments"] and isinstance(args["assignments"][0], dict):
+                    try:
+                        primary = (scope, batch_name(args))
+                    except ValidationError:
+                        pass  # Leave invalid arguments to normal schema validation.
+                    else:
+                        workers.add(primary)
                 for item in args["assignments"][: agent_spec.MAX_ASSIGNMENTS]:
                     if isinstance(item, dict) and isinstance(item.get("name"), str):
                         workers.add((scope, item["name"]))
@@ -862,6 +865,7 @@ class McpDispatcher:
             "instructions": SERVER_INSTRUCTIONS
             if not self.team
             else agent_spec.server_instructions(
+                tool_set=self.tool_set,
                 allow_codex_credits=self.allow_codex_credits,
                 max_wait=self.team.max_wait,
                 page_chars=self.team.max_chars,
@@ -910,20 +914,18 @@ class McpDispatcher:
         if not isinstance(arguments, dict):
             raise ValidationError("tools/call arguments must be a JSON object.")
 
-        if (name in DESTRUCTIVE_GATED_TOOLS) and not self.enable_destructive_tools:
+        if name in DESTRUCTIVE_GATED_TOOLS and not self.enable_destructive_tools:
+            recovery = (
+                "Restart `dot_bridge serve --mcp-tool-set full` with --enable-destructive-tools."
+                if http_client is not None
+                else "Restart `dot_bridge mcp --tool-set full` without --disable-destructive-tools."
+            )
+            message = f"This server has disabled {name}. {recovery}"
+            refusal = {"error": message, "code": "destructive_tool_disabled", "error_code": "destructive_tool_disabled"}
             return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Tool {name!r} is disabled on this server. Start with --enable-destructive-tools.",
-                    }
-                ],
-                "structuredContent": {
-                    "error": f"Tool {name!r} is disabled on this server.",
-                    "code": "destructive_tool_disabled",
-                    "error_code": "destructive_tool_disabled",
-                },
-                "isError": True,
+                "content": [{"type": "text", "text": message}],
+                "structuredContent": refusal,
+                "isError": _reports_failure(name, refusal),
             }
 
         if name == "dot_supervise":
@@ -979,6 +981,8 @@ class McpDispatcher:
                 if "timeout" in arguments and arguments["timeout"] != seconds:
                     raise ValidationError("Conflicting wait timeouts.")
                 arguments["timeout"] = seconds
+            if name == "agent_wait" and self.team:
+                self.team.check_wait_timeout(arguments.get("timeout"))
             if name == "agent_spawn" and "timeout" in arguments:
                 arguments = dict(arguments)
                 legacy = arguments.pop("timeout")
@@ -987,7 +991,11 @@ class McpDispatcher:
                 arguments["timeout_s"] = legacy
             if name.startswith("agent_"):
                 _check_agent_fields(name, arguments)
-            check(arguments, {"type": "object", "properties": spec.properties, "additionalProperties": False})
+            properties = spec.properties
+            if name == "agent_result":
+                # The result reader checks bounds against the selected turn and reports its length.
+                properties = {**properties, "offset": {"type": "integer"}, "limit": {"type": "integer"}}
+            check(arguments, {"type": "object", "properties": properties, "additionalProperties": False})
             if name == "dot_delegate" and arguments.get("mode", "room") == "subagent" and "dot" in arguments:
                 raise ValidationError("dot applies only to room mode.")
             if name == "dot_delegate" and arguments.get("mode", "room") == "room" and "ephemeral" in arguments:
@@ -1030,26 +1038,34 @@ class McpDispatcher:
                 if (setup.get("bootstrap") or {}).get("state") == "no_install_script":
                     setup["bootstrap"] = {"state": "skipped", "reason": "no_install_script"}
             content = _answer_content(name, structured)
-            if (
-                not arguments.get("offset")
-                and arguments.get("include_text", True)
-                and any(page.get("artifacts") for page in pages)
-            ):
+            if arguments.get("export_artifacts") is True and any(page.get("artifacts") for page in pages):
                 content.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
             return {"content": content, "structuredContent": structured, "isError": _reports_failure(name, structured)}
         except BridgeError as exc:
             # `error_code` mirrors `code` so refusals and failed turns share one field across backends.
-            if name.startswith("env_") and exc.code == "cloud_env_offline":
+            if (
+                name.startswith("env_")
+                and arguments.get("target") != "dot-workspace"
+                and exc.code == "cloud_env_offline"
+            ):
                 exc = BridgeError(agent_spec.error_text(exc.code), code="cloud_env_connecting")
                 exc.retry_after = 5
+            cleanup = exc.details.get("cleanup") if name.startswith("env_") else None
             if name.startswith(("dot_", "env_")):
-                # One status classifier (errors.classify_upstream): 404/400/409/422 are typed and permanent.
                 exc = classify_upstream(exc, arguments)
             err_payload = tool_error(name, exc)
             err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
+            if name.startswith("agent_"):
+                err_payload.update(
+                    {k: exc.details[k] for k in ("changed_fields", "total_chars", "total_bytes") if k in exc.details}
+                )
             if exc.code in ("partial_failure", "newer_turn_pending") or "failed_members" in exc.details:
                 keys = ("generation_id", "turn", "status", "failed_members", "failed_count", "partial", "pending_turns")
                 err_payload.update({k: exc.details[k] for k in keys if k in exc.details})
+            if isinstance(cleanup, dict) and cleanup.get("state") == "cleanup_pending":
+                err_payload.update(
+                    cleanup=cleanup, suggested_action="Lease cleanup remains pending. Run `dot_bridge env gc`."
+                )
             if name.startswith("env_") and exc.code == "cleanup_pending" and exc.details.get("worker"):
                 err_payload.update(worker=exc.details["worker"])
             if exc.code == "worker_lost":
@@ -1070,7 +1086,7 @@ class McpDispatcher:
             return {
                 "content": [{"type": "text", "text": text}],
                 "structuredContent": err_payload,
-                "isError": True,
+                "isError": _reports_failure(name, err_payload),
             }
 
     def _require_file_root(self, tool_name: str) -> Path:
@@ -1087,7 +1103,11 @@ class McpDispatcher:
         def agent_call(action, args, ctx):
             return self._agent_team(ctx, inspect_only=action == "capabilities").call(action, args, ctx)
 
-        named = agent_specs(ToolSpec, agent_call, allow_codex_credits=self.allow_codex_credits) if self.team else []
+        named = (
+            agent_specs(ToolSpec, agent_call, allow_codex_credits=self.allow_codex_credits, max_wait=self.team.max_wait)
+            if self.team
+            else []
+        )
         if self.tool_set == "agents":
             return {spec.name: spec for spec in named}
         ro = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
@@ -1868,8 +1888,8 @@ class McpDispatcher:
                     "action": {"type": "string", "enum": ["set_status", "remove"]},
                     "payload": {
                         "type": "object",
-                        "description": "Request body: the automation's id from dot_automations, and the new status "
-                        "for set_status. A 422 names the missing field.",
+                        "description": "For remove, pass id from dot_automations. For set_status, pass id and status. "
+                        "Check any field details in the error.",
                     },
                     "dot": DOT_PROP,
                     "profile": PROFILE_PROP,
@@ -1888,8 +1908,11 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_plugins",
-                "List plugins installed for the account; every Dot uses them.",
-                {"dot": DOT_PROP, "profile": PROFILE_PROP},
+                "List plugins installed for the account.",
+                {
+                    "dot": {"type": "string", "description": "Validate this Dot without filtering the list."},
+                    "profile": PROFILE_PROP,
+                },
                 (),
                 ro,
                 h_dot_plugins,
@@ -2279,33 +2302,37 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
         except BridgeError as exc:
             if exc.code == "environment_not_ready" and exc.details.get("status"):
                 return exc.details
-            if exc.code not in ("cloud_env_offline", "environment_not_ready"):
+            if args.get("target") == "dot-workspace" or exc.code not in ("cloud_env_offline", "environment_not_ready"):
                 raise
             return {**status, "status": "connecting", "phase": "starting", "retry_after_s": 5}
 
     def dot_workspace(handler):
-        """target=dot-workspace: a generic upstream failure is checked against the Dot's own environment
-        status first, so an offline workspace answers workspace_offline with the wake path (issue 56)."""
+        """Probe the Dot only for explicit offline or ambiguous service failures."""
 
         def run(args: dict[str, Any], ctx: Any) -> dict[str, Any]:
             try:
                 return handler(args, ctx)
             except BridgeError as exc:
-                if args.get("target") != "dot-workspace" or exc.code not in UPSTREAM_GENERIC_CODES:
+                if args.get("target") != "dot-workspace":
+                    raise
+                status_code = upstream_status(exc)
+                if exc.code != "cloud_env_offline" and (
+                    exc.code not in UPSTREAM_GENERIC_CODES
+                    or (status_code is not None and status_code < 500 and status_code != 408)
+                ):
                     raise
                 try:
                     state = dispatcher._get_clients(ctx.profile_ctx).backend.environment_status()
                 except BridgeError:
                     raise exc from None
-                status = str((state or {}).get("status") or "").strip().lower()
+                status = str(state.get("status") or "").strip().lower() if isinstance(state, dict) else ""
                 if status == "connecting":
                     busy = BridgeError(agent_spec.error_text("cloud_env_connecting"), code="cloud_env_connecting")
                     busy.retry_after = 5
                     raise busy from exc
                 if status in DOT_WORKSPACE_OFFLINE:
                     raise WorkspaceOfflineError(
-                        f"The Dot workspace is {status}. Wake it with dot_environment_action(action='wake'), wait "
-                        "until dot_environment_status shows it connected, then retry."
+                        f"The Dot workspace is {status}. {failure_for('workspace_offline').recovery}"
                     ) from exc
                 raise
 
@@ -2440,11 +2467,21 @@ _META_KEYS = (
     "confirmed",
     "duration_ms",
     "total_chars",
+    "total_bytes",
+    "eof",
     "completion_id",
     "partial",
     "capped_at",
     "next_offset",
+    "retry_after",
+    "retry_after_source",
+    "observed_at",
+    "age_s",
     "retry_after_s",
+    "retry_after_ms",
+    "newer_pending",
+    "pending_turns",
+    "suggested_action",
     "setup_warning",
     "note",
 )
@@ -2459,6 +2496,8 @@ def _meta_line(row: dict[str, Any]) -> str:
         if key == "next_offset" and row.get("total_chars") is None:
             continue
         parts.append(f"{key}={value if value is not None else 'none'}")
+    if row.get("next_call") and not row.get("suggested_action"):
+        parts.append("next_call=" + row["next_call"]["tool"])
     return " ".join(parts)
 
 
@@ -2489,32 +2528,42 @@ def _artifact_content(cache, pages):
 
 
 def delivers(result: dict[str, Any]) -> bool:
-    """Whether a tools/call result hands results to the client (so their delivery is committed): every
-    success, and a batch failure reported as an error result (it has no refusal `code`)."""
+    """Commit delivered pages even when all their turns failed. Refusals carry a code."""
     if not result.get("isError"):
         return True
-    structured = result.get("structuredContent")
-    return (
-        isinstance(structured, dict)
-        and "code" not in structured
-        and bool(structured.get("failed_members") or structured.get("ready"))
-    )
+    data = result.get("structuredContent")
+    return isinstance(data, dict) and "code" not in data and bool(data.get("ready") or data.get("status"))
 
 
 def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
-    """A batch result whose payload reports a failure (failed_members with a failed or partial_failure
-    status) is an error result, so the envelope's isError and the payload agree. agent_wait counts only
-    when every delivered page is such a failure and nothing is pending."""
-    if name == "agent_result":
-        pages: list[Any] = [structured]
-    elif name == "agent_wait" and not structured.get("pending"):
+    """A refusal has a code. A delivered failure may still contain an answer or an export."""
+    if structured.get("written") or structured.get("saved_artifacts"):
+        return False
+    if structured.get("code") and structured.get("error"):
+        return True
+    if name == "agent_wait" and not structured.get("pending"):
         pages = structured.get("ready") or []
+    elif (
+        name == "agent_result"
+        or (name in ("agent_spawn", "agent_send") and structured.get("replayed"))
+        or structured.get("error_code") == "orbit_daily_limit"
+    ):
+        pages = [structured]
     else:
         return False
-    return bool(pages) and all(
-        isinstance(p, dict) and p.get("failed_members") and p.get("status") in ("failed", "partial_failure")
-        for p in pages
-    )
+    for page in pages:
+        if page.get("status") not in ("failed", "partial_failure"):
+            return False
+        if page.get("partial") or page.get("artifacts") or page.get("written") or page.get("saved_artifacts"):
+            return False
+        # Batch pages mark real answers with partial. Headings and failure labels alone are not answers.
+        # Solo pages can echo a slice of the error in the text field.
+        text = page.get("text") or ""
+        error = page.get("error") or ""
+        echoed_error = page.get("total_chars", len(text)) == len(error) and text in error
+        if not page.get("failed_members") and text.strip() and not echoed_error:
+            return False
+    return bool(pages)
 
 
 def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str]]:
@@ -2552,7 +2601,7 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
             if part.get("question")
         ]
         if questions:
-            meta = "needs_input (answer with agent_send) " + " | ".join(questions) + "\n" + meta
+            meta = "needs_input " + " | ".join(questions) + "\n" + meta
     if name == "agent_wait" and structured.get("pending"):
         meta += " pending=" + ", ".join(f"{p['name']} turn {p['turn']}" for p in structured["pending"])
     return [{"type": "text", "text": text}, {"type": "text", "text": meta}]

@@ -59,7 +59,8 @@ def test_pinned_teams_and_scoped_control(tmp_path):
             assert rpc(d, pinned, scope, "agent_send", name="job", message="stop")["code"] == "not_owner"
             assert rpc(d, pinned, scope, "agent_close", name="job")["code"] == "not_owner"
         assert rpc(d, pinned, "alpha", "agent_wait", timeout=2)["ready"][0]["name"] == "job"
-        assert not rpc(d, pinned, "beta", "agent_wait", names=["job"], timeout=0)["ready"]
+        hidden = rpc(d, pinned, "beta", "agent_wait", names=["job"], timeout=0)
+        assert hidden["code"] == "unknown_id" and "ready" not in hidden
         assert rpc(d, pinned, "beta", "agent_result", name="job")["code"] == "not_owner"
         assert rpc(d, pinned, "alpha", "agent_close", name="job")["status"] == "closed"
     finally:

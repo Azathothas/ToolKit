@@ -31,7 +31,8 @@ def test_a01_scoped_custody(tmp_path, dots):
         assert remote(d, "alice", "wait", names=["a"], timeout=2)["ready"]
         d.team.lease.release()
         assert not remote(d, "bob", "list")["agents"]
-        assert not remote(d, "bob", "wait", names=["a"], timeout=0)["ready"]
+        hidden = remote(d, "bob", "wait", names=["a"], timeout=0)
+        assert hidden["code"] == "unknown_id" and "ready" not in hidden
         for name in ("local", "a"):
             for action, args in (
                 ("result", {}),
@@ -551,7 +552,7 @@ def test_a06_image_only_list_items(tmp_path, dots):
     from PIL import Image
     from test_w3_b import generation
 
-    d = server(tmp_path, dots)
+    d = server(tmp_path, dots, result_root=tmp_path)
     try:
         tool(d, "spawn", name="lost", prompt="private")
         wait_ready(d, ["lost"])
@@ -566,7 +567,10 @@ def test_a06_image_only_list_items(tmp_path, dots):
         result = tool(d, "result", name="lost")
         assert result["structuredContent"]["text"] == ""
         assert result["structuredContent"]["artifacts"][0]["bytes"] == len(stream.getvalue())
-        assert any(item["type"] == "image" for item in result["content"])
+        assert not any(item["type"] == "image" for item in result["content"])
+        exported = tool(d, "result", name="lost", export_artifacts=True)
+        assert not exported["isError"]
+        assert any(item["type"] == "image" for item in exported["content"])
     finally:
         d.close()
 

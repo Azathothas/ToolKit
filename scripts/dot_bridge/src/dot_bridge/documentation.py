@@ -94,17 +94,19 @@ def reconcile(
 
     def atomic(path, data, *, previous=...):
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-            staged = Path(tmp.name)
-            tmp.write(data)
+        staged = None
         try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                staged = Path(tmp.name)
+                tmp.write(data)
             if snapshot(staged) != data:
                 raise ValueError(f"Staging failed for {path}")
             if previous is not ... and (linked(path) or linked(path.parent) or snapshot(path) != previous):
                 raise ValueError(f"{path.name} changed while staging")
             staged.replace(path)
         finally:
-            staged.unlink(missing_ok=True)
+            if staged is not None:
+                staged.unlink(missing_ok=True)
 
     def plan(key, desired):
         path = home / key
@@ -156,6 +158,8 @@ def reconcile(
                 action = "uninstall"
         elif status != "current":
             action = "install" if status == "missing" else "replace"
+        if conflict == "unmanaged guidance":
+            action = "none"
         if shared and action != "none":
             if detach and links == [path.parent] and not hint:
                 action = "detach-link"
@@ -166,10 +170,8 @@ def reconcile(
             else:
                 conflict = "shared link. Use --detach-link for a skill folder or refresh its source with --force"
         if conflict:
-            # A hint file (AGENTS.md, CLAUDE.md) holding only the user's own guidance is left alone and reported
-            # in its row, so it never blocks a skill install. An edited managed block still refuses, as does
-            # any conflict on uninstall.
-            if strict and not inspect_only and not (hint and conflict == "unmanaged guidance" and not remove):
+            # User instructions without managed markers never belong to the installer.
+            if strict and not inspect_only and conflict != "unmanaged guidance":
                 raise ValueError(f"{key}: {conflict}")
             action = "none"
         newline = "\r\n" if "\r\n" in (current or text) else "\n"

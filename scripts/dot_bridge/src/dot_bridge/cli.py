@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import shutil
 import sys
 import tomllib
 from contextlib import ExitStack
@@ -60,14 +59,13 @@ from .install_mcp import (
     install_launchers,
     install_mcp_for_targets,
     install_provider_for_targets,
+    validate_worker_effort,
 )
 from .mcp_stdio import McpDispatcher, run_stdio_server
 from .profiles import ProfileContext, discover_profiles, resolve_profile
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
 from .runtime_env import (
-    detect_codex_cli_version,
-    detect_codex_desktop_version,
     find_codex_binary,
     is_http2_available,
     resolve_iana_timezone,
@@ -246,8 +244,8 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_act.add_argument("--dot")
     p_act.add_argument("--topic-id")
 
-    p_plug = _add("plugins", "List installed plugins for a Dot.")
-    p_plug.add_argument("--dot")
+    p_plug = _add("plugins", "List plugins installed for the account.")
+    p_plug.add_argument("--dot", help="Validate this Dot before listing account plugins. The list covers every Dot.")
 
     p_usage = _add("usage", "Token usage and cost by model, day, month, session, source, route or profile.")
     p_usage.formatter_class = argparse.RawDescriptionHelpFormatter
@@ -407,6 +405,9 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_watch.add_argument("--max-events", type=int)
 
     p_doc = _add("doctor", "Check auth, profile isolation, MCP config, and codex availability.")
+    p_doc.add_argument(
+        "--local-only", action="store_true", help="Report pending environments without running remote cleanup."
+    )
     p_doc.add_argument("--wire-test", action="store_true", help="Exercise installed clients on offline loopback echo.")
     p_doc.add_argument(
         "--probe-mcp", action="store_true", help="Probe the pinned bridge with initialize and tools/list."
@@ -485,7 +486,8 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_eexec.add_argument("argv", nargs=argparse.REMAINDER, help="-- COMMAND ARGS...")
     p_eread = envsub.add_parser("read", help="Read one file.", parents=[sub_globals, env_target, env_cap])
     p_eread.add_argument("path")
-    p_eread.add_argument("--out", help="Write the bytes to this local file instead of printing.")
+    p_eread.add_argument("--out", help="Download the whole file. Omit --output-bytes-cap in this mode.")
+    p_eread.add_argument("--force", action="store_true", help="Replace an existing --out file.")
     p_ewrite = envsub.add_parser(
         "write", help="Write one file (verified by sha256).", parents=[sub_globals, env_target]
     )
@@ -609,7 +611,12 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_imcp.add_argument(
         "--claude-desktop-dir", type=Path, help="Chat-tab folder opened by Desktop Edit Config (claude-desktop)."
     )
-    p_imcp.add_argument("--scope", choices=("user", "project", "local"), default="user")
+    p_imcp.add_argument(
+        "--scope",
+        choices=("user", "project", "local"),
+        default="user",
+        help="Local scope requires the Claude CLI. Use --claude-cli PATH if needed.",
+    )
     p_imcp.add_argument(
         "--claude-cli",
         type=Path,
@@ -639,7 +646,9 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
 
     p_iprov = _add("install-provider", "Wire [model_providers.dot_bridge] into Codex config.toml.")
     p_iprov.add_argument("--provider-id", default=DEFAULT_MODEL_PROVIDER_ID, help="Custom model_providers table id.")
-    p_iprov.add_argument("--provider-name", default=DEFAULT_MODEL_PROVIDER_NAME, help="Display name in Codex UI.")
+    p_iprov.add_argument(
+        "--provider-name", help=f"Display name in Codex. New providers default to {DEFAULT_MODEL_PROVIDER_NAME}."
+    )
     p_iprov.add_argument("--port", type=int, default=DEFAULT_BIND_PORT, help="Local gateway port (default 18426).")
     p_iprov.add_argument("--provider-base-url", help="Override provider base_url (default http://127.0.0.1:PORT/v1).")
     p_iprov.add_argument(
@@ -1158,6 +1167,11 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             "prefer stock `codex app-server` refresh."
         )
 
+    from .auth import load_refresh_report
+    from .runtime_env import clock_skew_report, codex_cli_version_info, codex_desktop_version_info, version_advisories
+
+    cli_info = codex_cli_version_info()
+    desktop_info = codex_desktop_version_info()
     checks: dict[str, Any] = {
         "version": __version__,
         "profile": {
@@ -1169,21 +1183,16 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         },
         "runtime": {
             "http2_available": is_http2_available(),
-            "codex_cli_version": detect_codex_cli_version(),
-            "codex_desktop_version": detect_codex_desktop_version(),
+            "codex_cli_version": cli_info["version"],
+            "codex_cli": cli_info,
+            "codex_desktop": desktop_info,
+            "server_clock": clock_skew_report(),
+            "codex_desktop_version": desktop_info["version"],
             "iana_timezone": resolve_iana_timezone(),
         },
         "discovered_profiles": [p.to_dict() for p in pctx.discovered],
-        "codex_binary": find_codex_binary() or shutil.which("codex"),
+        "codex_binary": find_codex_binary() if cli_info["source"] == "env" else cli_info["path"],
     }
-    from .auth import load_refresh_report
-    from .runtime_env import clock_skew_report, codex_cli_version_info, codex_desktop_version_info, version_advisories
-
-    # Which binary the claimed versions come from, every codex found, the server clock and the
-    # last refresh ladder outcome; a built-in version guess is an advisory, never silent.
-    checks["runtime"]["codex_cli"] = codex_cli_version_info()
-    checks["runtime"]["codex_desktop"] = codex_desktop_version_info()
-    checks["runtime"]["server_clock"] = clock_skew_report()
     from .dot_limits import snapshot as dot_snapshot
     from .errors import FORBIDDEN_MESSAGES
     from .upstream import circuits, last_edge_block
@@ -1194,7 +1203,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     if last_edge_block(pctx.codex_home):
         checks["upstream_last_failure"] = "edge_blocked"
         advisories.append(FORBIDDEN_MESSAGES["edge_blocked"])
-    advisories.extend(version_advisories())
+    advisories.extend(version_advisories(cli_info, desktop_info))
     from .agents import spec_hash
     from .hosts import host_skill_advisories
 
@@ -1248,10 +1257,19 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             if isinstance(entry, dict):
                 mcp_status["configured"] = True
                 mcp_status.update(inspect_server(entry, pctx.codex_home, probe=args.probe_mcp))
+                if mcp_status.get("effort_error"):
+                    issues.append(mcp_status["effort_error"])
                 if mcp_status["reachable"] is False:
                     issues.append(f"MCP launcher {mcp_status['command']!r} unavailable. Run dot_bridge install-mcp.")
                 mcp_status["has_codex_home_arg"] = "--codex-home" in (entry.get("args") or [])
                 mcp_status["has_env_vars_codex_home"] = "CODEX_HOME" in (entry.get("env_vars") or [])
+                if missing := mcp_status.get("missing_generated_env_vars"):
+                    from .post_install import _shell_path
+
+                    issues.append(
+                        f"The MCP launcher requests unset variables ({', '.join(missing)}). "
+                        f"Run dot_bridge --codex-home {_shell_path(pctx.codex_home)} post-install."
+                    )
                 mcp_status["tool_timeout_sec"] = entry.get("tool_timeout_sec")
             provider_status["default_provider"] = parsed.get("model_provider")
             prov_entry = (parsed.get("model_providers") or {}).get(DEFAULT_MODEL_PROVIDER_ID)
@@ -1385,7 +1403,18 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         advisories.append(f"Dot worker source cache is {discovery['state']}. Run doctor --live to check discovery.")
     from .env_access import doctor_cleanup
 
-    checks["environments"] = doctor_cleanup(pctx.codex_home, args)
+    if getattr(args, "local_only", False):
+        from .env_access import Environments
+
+        records = Environments(pctx.codex_home, None, None).records()
+        pending = [name for name, row in records.items() if row.get("state") != "running"]
+        checks["environments"] = {
+            "pending": sorted(pending),
+            "active": sorted(records.keys() - set(pending)),
+            "released": [],
+        }
+    else:
+        checks["environments"] = doctor_cleanup(pctx.codex_home, args)
     if checks["environments"].get("pending"):
         issues.append("Environment cleanup pending. Retry dot_bridge env gc.")
     checks["ok"] = len(issues) == 0
@@ -1399,9 +1428,18 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
 
     if args.env_verb in ("start", "stop", "gc", "preflight"):
         result = env_command(args, pctx.codex_home, backend, asb)
+        if result.get("pending"):
+            result["recovery"] = "Cleanup remains pending. Retry dot_bridge env gc and check pending."
         _emit(result, as_json=args.as_json)
         return int(bool(result.get("pending")) or result.get("ready") is False)
 
+    if args.env_verb == "read":
+        if args.out and args.output_bytes_cap is not None:
+            raise ValidationError(
+                "--out downloads the whole file. Omit --out for capped reads or omit --output-bytes-cap for downloads."
+            )
+        if args.force and not args.out:
+            raise ValidationError("--force requires a destination. Run dot_bridge env read with --out PATH.")
     access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
     verb = args.env_verb
     if verb == "status":
@@ -1426,7 +1464,7 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
             return int(code) if 0 <= int(code) <= 255 else 1
     elif verb == "read":
         if args.out:
-            res = access.pull(args.path, Path(args.out), force=True)
+            res = access.pull(args.path, Path(args.out), force=args.force)
         else:
             res = access.read(args.path, output_bytes_cap=args.output_bytes_cap)
             if not args.as_json and res.get("encoding") == "utf-8":
@@ -1511,7 +1549,12 @@ def main(argv: list[str] | None = None) -> int:
         _emit({"error": str(exc), "code": exc.code}, as_json=True)
         return 2
 
+    resources = vars(args)
     try:
+        if args.command in ("install-mcp", "setup-profile", "mcp") and args.default_effort is not None:
+            args.default_effort = validate_worker_effort(args.default_effort)
+        if args.command in ("analytics", "stats") and args.as_json and args.table:
+            raise ValidationError("--table conflicts with --json. Omit --table for JSON output.")
         if args.command == "serve":
             if args.hedge_first_output is not None and not 0 < args.hedge_first_output < math.inf:
                 raise ValidationError("--hedge-first-output requires positive finite seconds.")
@@ -1521,6 +1564,12 @@ def main(argv: list[str] | None = None) -> int:
                 return serve_echo(args)
             if args.echo_fixture:
                 raise ValidationError("--echo-fixture requires --force-plane echo.")
+        if (
+            args.command == "doctor"
+            and args.local_only
+            and (args.live or args.contract or args.probe_worker or args.probe_mcp or args.wire_test)
+        ):
+            raise ValidationError("Remote probes conflict with --local-only. Run dot_bridge doctor --local-only alone.")
         if args.command == "doctor" and args.wire_test:
             if args.live or args.contract or args.probe_worker or args.probe_mcp or args.docs_only:
                 raise ValidationError("Use --wire-test independently of other doctor modes.")
@@ -1965,6 +2014,13 @@ def main(argv: list[str] | None = None) -> int:
             for token_file in args.token_file:
                 principals_list.extend(load_token_file(token_file))
 
+            # Gateway chat accepts additional efforts. Only forward defaults that Dot workers can run.
+            from .dots_workers import worker_efforts
+
+            worker_default = _validate_effort(args.default_effort) if args.default_effort is not None else None
+            if worker_default and not worker_efforts([worker_default]):
+                worker_default = None
+
             # HTTP gateway disables file tools and destructive tools by default unless explicitly opted in.
             serve_file_root = Path(args.allowed_file_root) if args.allowed_file_root else None
             dispatcher = McpDispatcher(
@@ -1978,7 +2034,7 @@ def main(argv: list[str] | None = None) -> int:
                 allow_codex_credits=args.allow_codex_credits,
                 tool_set=args.mcp_tool_set,
                 result_root=Path(args.mcp_result_root) if args.mcp_result_root else None,
-                default_effort=args.default_effort,
+                default_effort=worker_default,
                 fork_seed=getattr(args, "fork_seed", None),
             )
             force_plane = "room" if args.dots_only else args.force_plane
@@ -1990,8 +2046,6 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValidationError("--worker-max must be at least 1.")
             if args.default_context_window is not None and args.default_context_window < 32000:
                 raise ValidationError("--default-context-window must be at least 32000.")
-            if args.default_effort is not None:
-                _validate_effort(args.default_effort)
             cfg = HttpGatewayConfig(
                 host=args.host,
                 port=args.port,
@@ -2058,6 +2112,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "cloudenv" and args.cloudenv_verb == "show" and (args.script or args.start_skill):
+            if args.as_json:
+                raise ValidationError("--script and --start-skill produce plain text. Omit --json for these options.")
             from .cloud_worker_env import build_spec
 
             spec = build_spec()
@@ -2168,6 +2224,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "send":
+                resources = {"dot": args.dot, "message_id": args.reply_to}
                 res = backend.send_message(
                     args.text,
                     dot_name=args.dot,
@@ -2181,7 +2238,9 @@ def main(argv: list[str] | None = None) -> int:
                 if args.wait > 0 and not args.after:
                     raise ValidationError("--wait requires --after MSG_ID.")
                 if args.after and args.wait > 0:
+                    resources = {"dot": args.dot}
                     dot_obj, room_id = backend.resolve_dot(args.dot)
+                    resources = {"message_id": args.after}
                     msgs = wait_for_dot_reply(
                         backend,
                         dot=dot_obj,
@@ -2194,6 +2253,10 @@ def main(argv: list[str] | None = None) -> int:
                         {"dot": dot_obj.get("display_name"), "room_id": room_id, "messages": msgs}, as_json=args.as_json
                     )
                 else:
+                    resources = {
+                        "dot": args.dot,
+                        "message_id": args.after or args.before or args.around or args.reply_root,
+                    }
                     page = backend.read_messages_page(
                         args.dot,
                         limit=args.limit,
@@ -2241,9 +2304,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "threads":
+                resources = {"dot": args.dot}
                 if args.start:
                     res = backend.start_dot_thread(dot_name=args.dot)
                 elif args.thread_id:
+                    resources = {"thread_id": args.thread_id}
                     res = backend.get_dot_by_thread(args.thread_id)
                 elif args.root_only:
                     res = backend.get_root_thread(dot_name=args.dot)
@@ -2258,6 +2323,7 @@ def main(argv: list[str] | None = None) -> int:
                         raise ValidationError("--environment-id is required with --action.")
                     res = backend.computer_action(args.environment_id, args.action, dot_name=args.dot)
                 else:
+                    resources = {"dot": args.dot}
                     res = backend.list_computers(dot_name=args.dot, include_cloud=args.include_cloud)
                 _emit(res, as_json=args.as_json)
                 return 0
@@ -2281,6 +2347,10 @@ def main(argv: list[str] | None = None) -> int:
                         payload = json.loads(args.payload_json or "{}")
                     except ValueError as exc:
                         raise ValidationError(f"Invalid --payload-json: {exc}") from exc
+                    resources = {
+                        "dot": args.dot,
+                        "automation_id": payload.get("automation_id") if isinstance(payload, dict) else None,
+                    }
                     res = backend.automation_action(args.action, payload, dot_name=args.dot)
                 else:
                     res = backend.list_automations(dot_name=args.dot)
@@ -2451,6 +2521,7 @@ def main(argv: list[str] | None = None) -> int:
                         return 0
                     if not args.delegation_id or args.task == "list":
                         raise ValidationError("Use delegate list or delegate status|wait|cancel ID.")
+                    resources = {"delegation_id": args.delegation_id}
                     res = mgr.status(args.delegation_id, wait=args.task == "wait", timeout=args.timeout)
                     if args.task == "cancel" and res["status"] in ("running", "queued"):
                         res = mgr.request_stop(args.delegation_id)
@@ -2511,12 +2582,22 @@ def main(argv: list[str] | None = None) -> int:
         from .errors import classify_upstream
 
         # The same status classifier as the MCP tools: a 404 names the id argument, a 4xx is not retryable.
-        exc = classify_upstream(exc, vars(args))
+        cleanup = exc.details.get("cleanup")
+        pending = exc.code == "cleanup_pending" or (
+            isinstance(cleanup, dict) and cleanup.get("state") == "cleanup_pending"
+        )
+        exc = classify_upstream(exc, resources)
+        payload = {"error": str(exc), "code": exc.code}
+        if pending:
+            payload["cleanup"] = {"state": "cleanup_pending", "next_call": "dot_bridge env gc"}
+            payload["error"] += (
+                " Environment cleanup remains pending (cleanup_pending). Run dot_bridge env gc and check pending."
+            )
         if args.as_json:
-            sys.stdout.write(json.dumps({"error": str(exc), "code": exc.code}, ensure_ascii=False) + "\n")
+            sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
             sys.stdout.flush()
         else:
-            sys.stderr.write(f"dot_bridge: {exc}\n")
+            sys.stderr.write(f"dot_bridge: {payload['error']}\n")
             sys.stderr.flush()
         return 1
     except Exception as exc:

@@ -289,7 +289,7 @@ def test_cancel_wait_and_reuse_id(transport, monkeypatch):
     result = submit(tool(1, "wait", timeout_s=0)).result(2)
     assert result["result"]["structuredContent"]["pending"][0]["name"] == "busy"
     capped = submit(tool(2, "wait", timeout_s=100, names=["unknown"])).result(2)
-    assert capped["result"]["structuredContent"]["capped_at_s"] == 30
+    assert capped["result"]["structuredContent"]["code"] == "validation_error"
 
 
 def test_stdio_atomic_lines_and_backpressure(tmp_path, monkeypatch):

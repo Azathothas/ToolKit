@@ -161,7 +161,7 @@ def test_capabilities_do_not_offer_worker_unsupported_efforts(tmp_path, dots):
 
 def test_workspace_on_a_dot_worker_names_the_backend_rule_first(tmp_path, dots):
     # The reporter's steps: workspace="read" alone asked for workspace_root first; with one it then said
-    # Dots workers cannot use workspace.
+    # Dot workers cannot use active workspace.
     a = client(tmp_path, "host", dots)
     first = call(a, "spawn", name="w1", prompt="Reply PONG", backend="dots", workspace="read")["structuredContent"]
     second = call(
@@ -169,9 +169,9 @@ def test_workspace_on_a_dot_worker_names_the_backend_rule_first(tmp_path, dots):
     )["structuredContent"]
     for out in (first, second):
         assert out["error_code"] == "validation_error"
-        assert out["error"].startswith("Dots workers cannot use workspace")
+        assert out["error"].startswith("Dot workers cannot use active workspace")
     alone = call(a, "spawn", name="w3", prompt="p", backend="dots", workspace_root=str(tmp_path))["structuredContent"]
-    assert alone["error"].startswith("Dots workers cannot use workspace")
+    assert alone["error"].startswith("Dot workers cannot use active workspace")
     a.close()
 
 
@@ -192,12 +192,12 @@ def test_managed_only_and_dots_only_fields_name_the_real_blocker(tmp_path, dots)
     out = call(
         a, "spawn", name="o", prompt="p", backend="dots", outputs=["x.txt"], tailnet=True, files=["missing.txt"]
     )["structuredContent"]
-    assert out["error"] == "outputs, tailnet require environment=managed."
+    assert out["error"] == "Set environment=managed to use outputs, tailnet in agent_spawn."
     # Codex worker: the environment fields need backend=dots, before the workspace_root rule.
     out = call(a, "spawn", name="c", prompt="p", backend="codex", workspace="read", environment="managed")[
         "structuredContent"
     ]
-    assert out["error"].startswith("environment require backend=dots")
+    assert out["error"].startswith("Set backend=dots to use environment")
     out = call(a, "spawn", name="c", prompt="p", backend="codex", outputs=["x.txt"])["structuredContent"]
-    assert out["error"].startswith("outputs require backend=dots")
+    assert out["error"].startswith("Set backend=dots to use outputs")
     a.close()

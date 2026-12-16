@@ -494,10 +494,8 @@ def prepare(pool, selection, stop, *, offline, deadline=None):
     try:
         with request_deadline(deadline, cancel=stop) if deadline is not None else nullcontext():
             _check_cancelled()
-            try:
-                result = pool.prepare_managed(offline=offline)
-            finally:
-                _check_cancelled()
+            result = pool.prepare_managed(offline=offline)
+            _check_cancelled()
             return result
     finally:
         _cleanup_context.reset(cleanup)
@@ -1057,7 +1055,13 @@ def ensure_config(
     except (CloudEnvBusyError, CloudEnvConfigError):
         raise
     except (Timeout, OSError, AsbRpcError, KeyError) as exc:
-        raise CloudEnvConfigError("Could not prepare the cloud worker config.") from exc
+        cause = getattr(exc, "code", type(exc).__name__)
+        cleanup = getattr(exc, "details", {}).get("cleanup")
+        action = "Run `dot_bridge env gc`." if cleanup else "Run `dot_bridge cloudenv verify`."
+        raise CloudEnvConfigError(
+            f"Cloud setup failed ({cause}). {action}",
+            details={"cause": cause, **({"cleanup": cleanup} if cleanup else {})},
+        ) from exc
 
 
 def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids):
@@ -1224,8 +1228,7 @@ def cloudenv_command(
         report.setdefault("checks", {})["snapshot_published"] = not report["publication_pending"]
         if report["publication_pending"]:
             report["action"] = (
-                "A snapshot publication did not finish. Run `dot_bridge cloudenv update` to finish it; managed "
-                "spawns are refused until it does."
+                "This snapshot is unfinished. Run `dot_bridge cloudenv update` before using this configuration."
             )
         report["ok"] = report["ok"] and not report["publication_pending"]
         if report["ok"]:

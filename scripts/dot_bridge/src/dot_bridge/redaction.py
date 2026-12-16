@@ -8,6 +8,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
+from . import dot_limits
 from .agent_spec import ERROR_CODES
 from .errors import (
     AsbRpcError,
@@ -19,6 +20,7 @@ from .errors import (
     _key_kind,
     redact_text,
     upstream_retryable,
+    upstream_status,
 )
 from .registry import failure_for
 
@@ -56,6 +58,8 @@ def tool_error(name: str, exc: BridgeError) -> dict[str, Any]:
     code = exc.code
     if code == "backend_error" and name == "dot_start_thread":
         message = "Thread creation failed or is unconfirmed. Check existing threads before retrying."
+    elif code == "cloud_env_offline" and name.startswith("env_"):
+        message = "The workspace service reports an offline Dot. Call dot_environment_status to check its state."
     elif isinstance(exc, (UpstreamClientError, WorkspaceOfflineError)):
         # classify_upstream wrote it: it names the argument and never quotes the response.
         message = str(exc)
@@ -73,9 +77,18 @@ def tool_error(name: str, exc: BridgeError) -> dict[str, Any]:
         # Local validation and lifecycle failures carry specific corrective instructions.
         message = str(exc)
     payload: dict[str, Any] = {"error": message, "code": code, "error_code": code}
-    status = getattr(exc, "status_code", None)
-    if type(status) is int and 100 <= status <= 599:
+    if code == dot_limits.DAILY:
+        payload.update(error=dot_limits.DAILY_MESSAGE, source="server_notice")
+    if code in (dot_limits.WORKER, "usage_limit_exceeded"):
+        payload.update(dot_limits.retry_fields(exc))
+        if payload.get("retry_after"):
+            payload["error"] = f"The worker reached its limit. Retry {name} at {payload['retry_after']}."
+    status = upstream_status(exc)
+    if status is not None:
         payload["status_code"] = status
+    transport = getattr(exc, "transport_status_code", getattr(exc, "status_code", None))
+    if type(transport) is int and 100 <= transport <= 599 and transport != status:
+        payload["transport_status_code"] = transport
     if isinstance(exc, (BackendError, AsbRpcError, WorkspaceOfflineError)):
         payload["retryable"] = upstream_retryable(exc)
     retry = getattr(exc, "retry_after", None)

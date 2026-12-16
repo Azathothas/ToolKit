@@ -128,8 +128,10 @@ def test_replays_and_generation(dispatcher, tmp_path):
     assert len(bundle.asb.added) == 2
     assert tool(d, "close", name="solo")["structuredContent"]["status"] == "closed"
     observed = tool(d, "wait", names=["solo", "typo"], timeout=0)["structuredContent"]
-    assert observed["unknown"] == ["typo"] and observed["closed"] == ["solo"]
-    fresh = tool(d, "spawn", **spawn)["structuredContent"]
+    assert observed["code"] == "unknown_id" and "typo" in observed["error"]
+    assert tool(d, "wait", names=["solo"], timeout=0)["structuredContent"]["closed"] == ["solo"]
+    assert tool(d, "spawn", **spawn)["structuredContent"]["code"] == "request_key_conflict"
+    fresh = tool(d, "spawn", **dict(spawn, request_key="new"))["structuredContent"]
     assert fresh["generation_id"] != first["generation_id"] and not fresh.get("replayed")
     wait_ready(d, ["solo"])
 
@@ -168,7 +170,8 @@ def test_early_delivery_shared_cursor(dispatcher, selector):
     finally:
         gate.set()
     later = tool(d, "wait", names=["batch"], timeout=2, all=True)["structuredContent"]["ready"]
-    assert [(row["name"], row["turn"]) for row in later] == [("slow", 1), ("batch", 2)]
+    assert [(row["name"], row["turn"]) for row in later] == [("slow", 1), ("slow", 2)]
+    assert later[1]["batch"] == "batch" and later[1]["completion_id"].endswith(":slow")
     assert early["turn_id"] == later[0]["turn_id"]
     assert early["completion_id"] != later[0]["completion_id"]
     assert not tool(d, "wait", timeout=0)["structuredContent"]["ready"]

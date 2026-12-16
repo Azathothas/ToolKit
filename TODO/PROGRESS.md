@@ -13,7 +13,7 @@ standing rules and the rulings in force, and history is in git, the entries and
 session started 2026-12-15T12:28:07Z (Windows probe)
 baseline        integrated bridge and profile references, all 25 checks passed
 head            working tree on main
-entries         total 334  open 21  blocked 0  done 313
+entries         total 335  open 21  blocked 0  done 314
 this session    Reconciled the round 17 review fixes for release dot-bridge-v0.1.0
 ```
 

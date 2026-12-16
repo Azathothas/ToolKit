@@ -40,11 +40,15 @@ ENVIRONMENT = {
     "CG_PROFILE_BRIDGE": Environment("distribution", "Pin the bridge launcher for the profile shim", False),
     "CG_PROFILE_PROBE_PIDS": Environment("PS", "Internal console probe", False),
     "CG_PROFILE_PROBE_SOURCE": Environment("PS", "Internal console probe", False),
-    "CLAUDE_CONFIG_DIR": Environment("hosts, usage_sources", "Config, skills and usage", False),
+    "CLAUDE_CONFIG_DIR": Environment("hosts, usage_sources", "Claude config, skills, repair commands and usage", False),
     "CLIENTNAME": Environment("PS", "Clean mode session copy as CLIENTNAME", False),
     "CODEX_ELECTRON_RESOURCES_PATH": Environment("runtime_env", "Codex resources discovery", False),
     "CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE": Environment("exec_wrapper", "Wrapper lifetime", False),
-    "CODEX_HOME": Environment("profiles, wire, cloud_env", "Profile resolution and home guard", False),
+    "CODEX_HOME": Environment(
+        "profiles, wire, cloud_env, post_install, install_mcp",
+        "Profile selection, login and checks of older MCP entries",
+        False,
+    ),
     "CODEX_THREAD_ID": Environment("exec_store", "Process discovery by tag", False),
     "CODEX_TOOL_CALL_ID": Environment("exec_store", "Process discovery by tag", False),
     "CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH": Environment("runtime_env", "Avoid selecting the wrapper as Codex", False),
@@ -117,7 +121,7 @@ ENVIRONMENT = {
     "DOT_BRIDGE_CYGPATH": Environment("msys_paths, dot_bridge", "MSYS helper path passed by launcher", False),
     "DOT_BRIDGE_DEFAULT_EFFORT": Environment(
         "agents, acceptance",
-        "Agent fallback before catalog when no explicit server effort. Acceptance also reads configured env",
+        "Worker default after --default-effort and before the catalog. Use a supported Dot worker effort.",
         False,
     ),
     "DOT_BRIDGE_ENV_SYNC_FAILED": Environment(
@@ -172,7 +176,7 @@ ENVIRONMENT = {
     "DOT_BRIDGE_WORKSPACE_ROOT": Environment(
         "cli, agents, mcp_stdio", "Project callbacks and conditional supervision", False
     ),
-    "DOT_RECORDER_CODEX": Environment("runtime_env", "Codex binary candidate", False),
+    "DOT_RECORDER_CODEX": Environment("runtime_env", "Codex CLI pin after DOT_BRIDGE_CODEX_BIN", False),
     "DOT_RECORDER_DIR": Environment("exec_recorder", "Legacy log directory", False),
     "DRIVERDATA": Environment("PS", "Clean mode session copy as DriverData", False),
     "DTN_ID_HELPER": Environment("tailnet_worker", "Helper recursion sentinel", False),
@@ -233,9 +237,9 @@ ENVIRONMENT = {
     "USERPROFILE": Environment(
         "dot_bridge.ps1, dot_bridge.cmd, PS", "Home resolution / Clean mode session copy as USERPROFILE", False
     ),
-    "UV_OFFLINE": Environment("install_mcp", "Forward if present", False),
+    "UV_OFFLINE": Environment("install_mcp", "Forward to Codex MCP when nonempty", False),
     "UV_PROJECT_ENVIRONMENT": Environment("dot_bridge", "Shared checkout UV environment", False),
-    "UV_PYTHON_INSTALL_DIR": Environment("install_mcp", "Forward if present", False),
+    "UV_PYTHON_INSTALL_DIR": Environment("install_mcp", "Forward to Codex MCP when nonempty", False),
     "VISUAL": Environment("PS", "Preferred editor", False),
     "WINDIR": Environment("gateway, PS", "Windows child fallback / Clean mode session copy as windir", False),
     "XDG_BIN_HOME": Environment("dot_bridge, dot_bridge.ps1, dot_bridge.cmd", "uv lookup", False),
@@ -352,7 +356,10 @@ FILES = {
         "D/replay/*", "Setup and client", "replay", "Private account-scoped worker turn receipts and locks"
     ),
     "D/dot_worker_limit.json": FileFamily(
-        "D/dot_worker_limit.json", "Setup and client", "dot_limits", "Structured worker retry hint"
+        "D/dot_worker_limit.json",
+        "Setup and client",
+        "dot_limits",
+        "Worker refusal with an optional retry time from ListTurns",
     ),
     "D/orbit_daily_limit.json": FileFamily(
         "D/orbit_daily_limit.json", "Setup and client", "dot_limits", "Private Dot daily notice"
@@ -588,6 +595,27 @@ FILES = {
     "D/agents/{name-sha256}.json": FileFamily(
         "D/agents/{name-sha256}.json", "Workers and cloud", "agents", "Agent record"
     ),
+    "D/agents/{name-sha256}.closed": FileFamily(
+        "D/agents/{name-sha256}.closed",
+        "Workers and cloud",
+        "agents",
+        "Legacy close receipt. Check ownership before using it when the current receipt is missing.",
+    ),
+    "D/agents/{custody-name-sha256}.closed": FileFamily(
+        "D/agents/{custody-name-sha256}.closed",
+        "Workers and cloud",
+        "agents",
+        "Hash of custody and name. Close receipts and retired key hashes last seven days.",
+    ),
+    "D/workers/fork-ledger.json": FileFamily(
+        "D/workers/fork-ledger.json",
+        "Workers and cloud",
+        "fork_ledger",
+        "Prune created thread IDs after six hours and settled attempts after seven days on the next update",
+    ),
+    "D/workers/fork-ledger.json.lock": FileFamily(
+        "D/workers/fork-ledger.json.lock", "Workers and cloud", "fork_ledger", "Persistent lock for fork ledger updates"
+    ),
     "D/agents/team.lock": FileFamily("D/agents/team.lock", "Workers and cloud", "agents", "Team serialization"),
     "D/agents/{session}.owner": FileFamily("D/agents/{session}.owner", "Workers and cloud", "agents", "Session lease"),
     "D/agents/export-{hash}.lock": FileFamily(
@@ -612,7 +640,10 @@ FILES = {
         "D/workers/registry.json", "Workers and cloud", "worker_plane", "Worker registry"
     ),
     "D/workers/registry.json.bak": FileFamily(
-        "D/workers/registry.json.bak", "Workers and cloud", "worker_plane", "Last good copy"
+        "D/workers/registry.json.bak",
+        "Workers and cloud",
+        "worker_plane",
+        "Last good copy. Check this if the primary is missing or damaged.",
     ),
     "D/workers/registry.corrupt-{stamp}.json": FileFamily(
         "D/workers/registry.corrupt-{stamp}.json", "Workers and cloud", "worker_plane", "Quarantine"
@@ -634,14 +665,17 @@ FILES = {
     "D/workers/fork-slot-{index}.lock": FileFamily(
         "D/workers/fork-slot-{index}.lock", "Workers and cloud", "worker_plane", "Fork capacity"
     ),
-    "D/workers/fork-{hash}.lock": FileFamily(
-        "D/workers/fork-{hash}.lock", "Workers and cloud", "worker_plane", "Per-source lock"
+    "~/.dot_bridge/compute/{account}/fork-{hash}.lock": FileFamily(
+        "~/.dot_bridge/compute/{account}/fork-{hash}.lock",
+        "Workers and cloud",
+        "worker_plane",
+        "Per-source lock shared across profiles on the account",
     ),
     "D/workers/{hash}.acquire.lock": FileFamily(
         "D/workers/{hash}.acquire.lock", "Workers and cloud", "worker_plane", "Binding acquisition"
     ),
     "D/workers/managed.lock": FileFamily(
-        "D/workers/managed.lock", "Workers and cloud", "worker_plane", "Managed allocation gate"
+        "D/workers/managed.lock", "Workers and cloud", "worker_plane", "Serialize managed allocation and cleanup"
     ),
     "~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]": FileFamily(
         "~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]",
@@ -858,6 +892,18 @@ FILES = {
     "%LOCALAPPDATA%/DotBridge/tools/codex.exe": FileFamily(
         "%LOCALAPPDATA%/DotBridge/tools/codex.exe", "Install", "runtime_env", "Private Windows CLI"
     ),
+    "%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock": FileFamily(
+        "%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock",
+        "Install",
+        "post_install",
+        "Serialize private Windows CLI replacement and removal",
+    ),
+    "{data-home}/dot-bridge/tools/codex.lock": FileFamily(
+        "{data-home}/dot-bridge/tools/codex.lock",
+        "Install",
+        "post_install",
+        "Lock the private Unix CLI for replacement or removal. Use XDG_DATA_HOME or ~/.local/share.",
+    ),
     "%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe": FileFamily(
         "%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe",
         "Setup and client",
@@ -906,7 +952,7 @@ FAILURES = {
         "diagnostic / outcome", "exec_proxy", "Check the session and recover pending results before reconnecting."
     ),
     "conflict": Failure(
-        "other", "errors", "The backend refused the request in the resource's current state (HTTP 409). Check it first."
+        "other", "errors", "The request conflicts with the current state. Check the resource's status."
     ),
     "conversation_conflict": Failure(
         "other", "provider_bridge", "Inspect the redacted cause and operation status before retrying."
@@ -1012,7 +1058,6 @@ FAILURES = {
     "invalid_request_error": Failure(
         "other", "http_server", "Correct the input or enable the required server feature."
     ),
-    "invalid_response": Failure("other", "asb", "Correct the input or enable the required server feature."),
     "invalid_tool_call": Failure("other", "room_protocol", "Check nonce, names, arguments, schema and batch size."),
     "length_required": Failure("other", "http_server", "Send a Content-Length for the complete JSON request."),
     "local_io": Failure("other", "env_access", "Inspect the redacted cause and operation status before retrying."),
@@ -1034,7 +1079,7 @@ FAILURES = {
     "not_found": Failure(
         "diagnostic / outcome",
         "worker_plane errors",
-        "The backend has no such resource or route (HTTP 404). The same call fails again; check the arguments.",
+        "The backend has no such resource or route. Run `dot_bridge doctor`.",
     ),
     "not_implemented": Failure(
         "diagnostic / outcome", "worker_plane", "Inspect the redacted cause and operation status before retrying."
@@ -1147,7 +1192,10 @@ FAILURES = {
     "wait_deadline": Failure("other", "async_cli", "Inspect the redacted cause and operation status before retrying."),
     "workspace_missing": Failure("other", "mcp_stdio", "Correct the input or enable the required server feature."),
     "workspace_offline": Failure(
-        "other", "mcp_stdio", "Wake the Dot workspace with dot_environment_action(action='wake'), then retry."
+        "other",
+        "mcp_stdio",
+        "Call dot_environment_action(action='wake'). Wait until dot_environment_status reports connected. "
+        "Retry the original call.",
     ),
 }
 RPC_ERRORS = {

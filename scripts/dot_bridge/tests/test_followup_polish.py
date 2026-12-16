@@ -196,13 +196,13 @@ def test_member_and_batch_phases_never_contradict(tmp_path, bundle):
 
     def split(out):
         agent = next((x for x in out["agents"] if x["name"] == "team"), {})
-        return agent.get("batch_phase", "").startswith("working (1 running, 1 done)")
+        return agent.get("batch_phase", "").startswith("working (1 running, 1 completed)")
 
     agent = _poll(a, split, names=("slow",))["agents"][0]
     assert agent["phase"] == "working" and set(agent["assignment_status"]) == {"slow"}
     roster = next(x for x in call(a, "list")["structuredContent"]["agents"] if x["name"] == "team")
     states = roster["assignment_status"]
-    assert roster["phase"] == "working (1 running, 1 done)"
+    assert roster["phase"] == "working (1 running, 1 completed)"
     assert states["quick"]["status"] == "completed" and states["slow"]["status"] == "running"
     assert "idle_s" in states["slow"] and "idle_s" not in states["quick"]
     time.sleep(0.3)

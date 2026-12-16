@@ -285,11 +285,9 @@ def test_source_read_has_one_retry_owner(workers, retry_after, expected):
 def test_cancel_after_source_lock_queue(workers):
     from concurrent.futures import CancelledError, ThreadPoolExecutor
 
-    from filelock import FileLock
     from test_round2_core import acquire
 
     from dot_bridge.asb import WorkerStartup
-    from dot_bridge.worker_plane import short_hash
 
     d, asb, _ = workers
     pool = pool_of(d)
@@ -305,7 +303,7 @@ def test_cancel_after_source_lock_queue(workers):
             return acquire(pool)
 
     with ThreadPoolExecutor(1) as executor:
-        with FileLock(str(pool.root / f"fork-{short_hash(source.thread_id, 32)}.lock")):
+        with pool._source_gate(source.thread_id):
             future = executor.submit(start)
             assert queued.wait(3)
             time.sleep(0.08)

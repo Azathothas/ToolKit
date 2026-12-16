@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -13,9 +14,11 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from .errors import ValidationError
+from filelock import FileLock, Timeout
+
+from .errors import AuthError, ValidationError
 from .install_mcp import config_lock, update_codex_config
-from .runtime_env import MIN_CODEX_CLI_VERSION, codex_binary_version, private_codex, resolve_codex
+from .runtime_env import MIN_CODEX_CLI_VERSION, binary_stamp, codex_binary_version, private_codex, resolve_codex
 
 CODEX = MIN_CODEX_CLI_VERSION
 INCOMPLETE_DETACH = 6
@@ -37,14 +40,22 @@ def _download() -> dict:
     system = {"Windows": "pc-windows-msvc", "Darwin": "apple-darwin", "Linux": "unknown-linux-musl"}
     triple = f"{arch}-{system.get(platform.system())}"
     if triple not in PINNED_SHA256:
-        raise ValidationError("Install the Codex CLI for this platform first.")
+        raise ValidationError(
+            "This platform has no pinned download. Install Codex CLI manually before running dot_bridge post-install."
+        )
     name = "codex-" + triple
     asset = name + (".exe" if os.name == "nt" else ".tar.gz")
     url = f"https://github.com/openai/codex/releases/download/rust-v{CODEX}/{asset}"
     return {"triple": triple, "name": name, "asset": asset, "url": url, "sha256": PINNED_SHA256[triple]}
 
 
-def _provision_codex(target: Path) -> None:
+class _CodexPlan(dict):
+    """Keep the file identities in memory, outside the public setup receipt."""
+
+    stamps: dict[str, tuple[int, ...] | None]
+
+
+def _provision_codex(target: Path, plan: _CodexPlan) -> None:
     spec = _download()
     asset, name = spec["asset"], spec["name"]
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -65,55 +76,66 @@ def _provision_codex(target: Path) -> None:
             binary.chmod(0o755)
         if codex_binary_version(str(binary)) != CODEX:
             raise ValidationError("Unexpected Codex CLI version.")
-        binary.replace(target)
+        _publish_private(plan, target, binary)
 
 
-def plan_codex(yes: bool) -> dict:
+def plan_codex(yes: bool) -> _CodexPlan:
     """What post-install does about the Codex CLI. The dry run shows it; the real run applies it.
 
     action: none (a compatible CLI is selected), install_private (download the pinned private CLI; `confirm`
     says the real run will ask first), remove_private (an older private copy is no longer used; only with
     --yes) or error (the real run stops with `error`).
     """
-    selection = resolve_codex()
-    out = {
-        "minimum": CODEX,
-        "selected": None,
-        "compatible": selection.compatible,
-        "candidates": [dict(c) for c in selection.candidates],
-        "private": selection.private,
-        "notes": list(selection.notes),
-        "action": "none",
-        "confirm": False,
-        "error": None,
-        "message": "",
-        "download": None,
-    }
-    if selection.path:
-        out["selected"] = {
-            "path": selection.path,
-            "version": selection.version,
-            "source": selection.source,
-            "reason": selection.reason,
-        }
+    out = _CodexPlan(
+        minimum=CODEX,
+        selected=None,
+        compatible=False,
+        candidates=[],
+        private=None,
+        notes=[],
+        action="none",
+        confirm=False,
+        error=None,
+        message="",
+        download=None,
+    )
+    try:
+        selection = resolve_codex()
+    except AuthError as exc:
+        out.update(action="error", error=str(exc), message=str(exc))
+        return out
+    shared = selection.to_dict()
+    selected = {key: shared.pop(key) for key in ("path", "version", "source", "reason")}
+    out.update(shared, selected=selected if selection.path else None)
     found = selection.path
-    if found and not selection.version:
-        out.update(action="error", error="Could not determine Codex CLI version.")
+    private = selection.private
+    if private and not private["version"] and not selection.compatible:
+        out.update(
+            action="error",
+            error="Cannot verify the private Codex CLI. Check --version before retrying post-install.",
+        )
+    elif found and not selection.version:
+        out.update(
+            action="error",
+            error="Could not determine Codex CLI version. Check codex --version before retrying post-install.",
+        )
     elif found and selection.compatible:
         out["message"] = f"Codex CLI: {found} {selection.version} ({selection.source}, compatible)."
-        private = selection.private
         if private and private["stale"]:
+            out["notes"] = []
             if yes:
                 out["action"] = "remove_private"
                 out["message"] += f" Remove the older private copy {private['path']}."
             else:
                 out["message"] += (
-                    f" The older private copy {private['path']} is not used. "
-                    "Run `dot_bridge post-install --yes` to remove it."
+                    f" Keep the older private copy {private['path']}. Run dot_bridge post-install --yes to remove it."
                 )
+        elif private and not private["version"]:
+            out["message"] += f" Keep the unverified private copy {private['path']}."
     elif found and selection.reason == "explicit":
         out.update(action="error", error=f"The explicit Codex CLI is outdated. Select version {CODEX} or newer.")
     else:
+        out["notes"] = []
         out["action"] = "install_private"
         out["confirm"] = bool(found) and not yes
         try:
@@ -121,8 +143,12 @@ def plan_codex(yes: bool) -> dict:
             spec = _download()
         except (KeyError, ValidationError) as exc:
             out.update(
-                action="error", error=str(exc) if isinstance(exc, ValidationError) else "LOCALAPPDATA is not set."
+                action="error",
+                error=str(exc)
+                if isinstance(exc, ValidationError)
+                else "LOCALAPPDATA is not set. Set it before running dot_bridge post-install.",
             )
+            out.update(message=out["error"], confirm=False)
             return out
         out["download"] = {
             "url": spec["url"],
@@ -139,12 +165,50 @@ def plan_codex(yes: bool) -> dict:
             )
         else:
             out["message"] = f"No Codex CLI found. Install the private Codex CLI {CODEX} to {target}."
+    if out["action"] in ("install_private", "remove_private"):
+        destination = (out["download"] or private)["path"]
+        out.stamps = {path: binary_stamp(path) for path in (found, destination) if path}
+        if Path(destination).is_symlink() or (
+            out.stamps[destination] is not None and not private and destination != found
+        ):
+            out.update(
+                action="error",
+                confirm=False,
+                error="Cannot verify the private CLI destination. Check the file before retrying post-install.",
+            )
     if out["error"]:
         out["message"] = out["error"]
     return out
 
 
-def _apply_codex(plan: dict, *, as_json: bool) -> Path:
+def _publish_private(plan: _CodexPlan, target: Path, binary: Path | None = None) -> None:
+    # All homes share this CLI. Check again after staging and immediately before publication.
+    try:
+        with FileLock(str(target) + ".lock", timeout=10):
+            from .runtime_env import invalidate_codex_probes
+
+            invalidate_codex_probes(plan.stamps)
+            _check_private_plan(plan)
+            if binary is None:
+                target.unlink()
+            else:
+                binary.replace(target)
+    except Timeout as exc:
+        raise ValidationError("Another installer holds the Codex lock. Retry dot_bridge post-install.") from exc
+
+
+def _check_private_plan(plan: _CodexPlan) -> None:
+    current = plan_codex(True)
+    if (
+        any(plan[key] != current[key] for key in ("action", "selected", "private"))
+        or (plan["download"] or {}).get("path") != (current["download"] or {}).get("path")
+        or plan.stamps != current.stamps
+        or any(binary_stamp(path) != stamp for path, stamp in plan.stamps.items())
+    ):
+        raise ValidationError("The Codex selection or file changed. Repeat dot_bridge post-install.")
+
+
+def _apply_codex(plan: _CodexPlan, *, as_json: bool) -> Path:
     if plan["action"] == "error":
         raise ValidationError(plan["error"])
     if plan["action"] == "install_private":
@@ -155,10 +219,13 @@ def _apply_codex(plan: dict, *, as_json: bool) -> Path:
             if sys.stdin.readline().strip().lower() not in {"yes", "y"}:
                 raise ValidationError("Upgrade declined.")
         target = Path(plan["download"]["path"])
-        _provision_codex(target)
+        _check_private_plan(plan)
+        _provision_codex(target, plan)
         return target
     if plan["action"] == "remove_private":
-        Path(plan["private"]["path"]).unlink(missing_ok=True)
+        target = Path(plan["private"]["path"])
+        _publish_private(plan, target)
+        plan["message"] = f"Codex CLI: {plan['selected']['path']}. Removed the older private copy {target}."
     return Path(plan["selected"]["path"])
 
 
@@ -179,11 +246,15 @@ def plan_post_install(home: Path, *, yes: bool, uninstall: bool) -> dict:
         "codex_cli": None if uninstall else plan_codex(yes),
         "mcp": {k: mcp[k] for k in ("config_path", "status", "changed", "switching", "action")},
         "documents": None,
-        "sign_in": None
-        if uninstall
-        else {"action": "check", "detail": "The real run runs local doctor after setup and reports sign-in."},
+        "sign_in": None if uninstall else {"action": "check", "detail": "After setup, doctor checks sign-in."},
     }
-    if uninstall:
+    if not uninstall and plan["codex_cli"]["error"]:
+        plan["mcp"].update(status="blocked", action="blocked", changed=False, switching=None)
+        plan["sign_in"] = {
+            "action": "blocked",
+            "detail": "Resolve the Codex error before running dot_bridge post-install.",
+        }
+    elif uninstall:
         plan["documents"] = _documents(refresh(home, preview=True, remove=True, strict=True))
     else:
         plan["documents"] = _documents(refresh(home, preview=True))
@@ -196,8 +267,8 @@ def _render(plan: dict) -> None:
     codex = plan.get("codex_cli")
     if codex:
         print(codex["message"])
-        for note in codex["notes"]:
-            print(note)
+        if codex["error"]:
+            return
     for key, row in (plan["documents"] or {}).items():
         print(key, row["problem"] or row["action"], row["path"])
     print("MCP detach" if plan["uninstall"] else "MCP setup", plan["mcp"]["status"])
@@ -224,7 +295,7 @@ def post_install(home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_js
                     update_codex_config(home, dry_run=True, bootstrap=True, uninstall=True)
                     plan["documents"] = _documents(refresh(home, remove=True, strict=True))
                     result = update_codex_config(home, bootstrap=True, uninstall=True)
-                    plan["mcp"]["status"] = result["status"]
+                    plan["mcp"] = {key: result[key] for key in plan["mcp"]}
         except (ValidationError, OSError) as exc:
             message = f"Incomplete detach. Keep the tool installed and resolve the conflict: {exc}"
             if as_json:
@@ -257,17 +328,22 @@ def post_install(home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_js
             _render(plan)
         return code
     plan["mode"] = "apply"
-    if plan["mcp"]["switching"] and not as_json:
-        print(plan["mcp"]["switching"])
     codex = _apply_codex(codex_plan, as_json=as_json)
     if not as_json:
-        print(f"Codex CLI: {codex}")
+        print(
+            codex_plan["message"]
+            if codex_plan["action"] != "install_private"
+            else f"Installed Codex CLI {CODEX} at {codex}."
+        )
     home.mkdir(parents=True, exist_ok=True)
     from .documentation import refresh
 
-    result = update_codex_config(home, bootstrap=True)
-    plan["mcp"]["status"] = result["status"]
-    plan["documents"] = _documents(refresh(home))
+    with config_lock(home):
+        result = update_codex_config(home, bootstrap=True)
+        plan["mcp"] = {key: result[key] for key in plan["mcp"]}
+        plan["documents"] = _documents(refresh(home))
+    if result["switching"] and not as_json:
+        print(result["switching"])
     plan["codex_cli"]["used"] = str(codex)
     if not as_json:
         for key, row in plan["documents"].items():
@@ -275,29 +351,78 @@ def post_install(home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_js
                 print(key, row["problem"])
         print("MCP setup", result["status"])
 
-    # Capture the local report. Never echo profile details or invoke a live diagnostic.
-    check = subprocess.run(
-        [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "doctor", "--json"],
-        capture_output=True,
-        timeout=90,
-    )
-    report = json.loads(check.stdout)
-    if "issues" not in report or check.returncode not in (0, 1):
-        raise ValidationError("Run dot_bridge doctor locally to inspect the failure.")
-    issues = report["issues"]
-    auth_error = report["auth"].get("error")
-    code = 10 if auth_error and issues == [auth_error] else 5 if issues else 0
-    plan["sign_in"] = {
-        "action": "sign_in" if auth_error else "none",
-        "detail": f'Sign in yourself through Codex or run "{codex}" login for this home, then rerun post-install.'
-        if auth_error
-        else "Local sign-in detected. Restart your MCP client after changes.",
-    }
-    plan["doctor"] = {"exit_code": check.returncode, "issues": len(issues)}
+    code = _check_sign_in(plan, home, codex)
     plan["exit_code"] = code
     if as_json:
         emit(plan)
     else:
-        print(f"dot_bridge doctor: exit {check.returncode}, {len(issues)} issue(s)")
         print(plan["sign_in"]["detail"])
+    return code
+
+
+def _shell_path(path: Path) -> str:
+    if os.name == "nt":
+        return "'" + str(path).replace("'", "''") + "'"
+    return shlex.quote(str(path))
+
+
+def _login_command(home: Path, codex: Path) -> str:
+    folder, binary = _shell_path(home), _shell_path(codex)
+    if os.name == "nt":
+        return (
+            f"& {{ $oldHome=$env:CODEX_HOME; try {{ $env:CODEX_HOME={folder}; & {binary} login }} "
+            "finally { $env:CODEX_HOME=$oldHome } }"
+        )
+    return f"CODEX_HOME={folder} {binary} login"
+
+
+def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
+    # Keep the applied receipt even if doctor fails. Never copy arbitrary subprocess output.
+    bridge = f"dot_bridge --codex-home {_shell_path(home)}"
+    status = None
+    try:
+        check = subprocess.run(
+            [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "doctor", "--local-only", "--json"],
+            capture_output=True,
+            timeout=90,
+        )
+        status = check.returncode
+        report = json.loads(check.stdout)
+        issues = report["issues"]
+        auth = report["auth"]
+        if (
+            not isinstance(issues, list)
+            or not all(isinstance(i, str) for i in issues)
+            or not isinstance(auth, dict)
+            or status != int(bool(issues))
+        ):
+            raise ValueError
+        error = auth.get("error")
+        expired = auth.get("claims", {}).get("expired")
+        if (error is not None and (not isinstance(error, str) or not error or error not in issues)) or (
+            not error and (not isinstance(expired, bool) or (expired and not issues))
+        ):
+            raise ValueError
+        pending = bool(report.get("environments", {}).get("pending"))
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        plan["doctor"] = {"exit_code": status, "issues": None}
+        plan["sign_in"] = {
+            "action": "failed",
+            "detail": f"Doctor could not complete the local check. Run `{bridge} doctor --local-only`.",
+        }
+        return 5
+    plan["doctor"] = {"exit_code": status, "issues": len(issues)}
+    if error or expired:
+        detail = f"Sign-in expired or unavailable. Run `{_login_command(home, codex)}`. Run `{bridge} post-install`."
+        action = "sign_in"
+        code = 10 if len(issues) == 1 and not pending else 5
+    elif issues or pending:
+        action, code = "failed", 5
+        detail = f"Doctor found setup issues. Run `{bridge} doctor --local-only`."
+    else:
+        action, code = "none", 0
+        detail = "Local sign-in detected. Restart your MCP client after changes."
+    if pending:
+        detail += f" Environment cleanup remains pending. Run `{bridge} env gc`. Check pending."
+    plan["sign_in"] = {"action": action, "detail": detail}
     return code

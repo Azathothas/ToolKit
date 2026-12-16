@@ -22,6 +22,8 @@ import json
 import logging
 import queue
 import re
+import socket
+import sys
 import threading
 import time
 import uuid
@@ -29,7 +31,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,7 +39,7 @@ from typing import Any
 import httpx
 from websockets.exceptions import WebSocketException
 
-from . import upstream, wire
+from . import dot_limits, upstream, wire
 from .agent_spec import CONTEXT_WINDOW_FALLBACK
 from .artifacts import FileScope
 from .auth import AccountPin, AuthManager
@@ -116,6 +118,7 @@ class WorkerStartup:
     cause: BaseException | None = None
     registry_key: str | None = None
     cleanup_binding: dict[str, Any] | None = None
+    uncertain_forks: list[str] = field(default_factory=list)
     queued_at: float | None = None
     peak_attempts: int = 1
 
@@ -129,7 +132,9 @@ class WorkerStartup:
 
     def finish_queue(self):
         if self.queued_at is not None:
-            self.timings["queue_ms"] = self.timings.get("queue_ms", 0) + int((time.monotonic() - self.queued_at) * 1000)
+            self.timings["fork_queue_ms"] = self.timings.get("fork_queue_ms", 0) + int(
+                (time.monotonic() - self.queued_at) * 1000
+            )
             self.queued_at = None
 
     def phase(self, stage: str, attempt: int = 1) -> None:
@@ -212,6 +217,8 @@ def submission_evidence(exc: BaseException) -> str:
         and isinstance(exc.__cause__, UsageLimitExceededError)
     ):
         exc = exc.__cause__
+    if isinstance(exc, BridgeError) and exc.code == "upstream_unavailable" and exc.details.get("local") is True:
+        return "rejected"
     connect_errors = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
     if isinstance(exc, connect_errors) or isinstance(exc.__cause__, connect_errors):
         return "rejected"
@@ -602,8 +609,13 @@ def _unwrap_asb_error(
     rpc_code: str | int | None = None
     codex_error_info: str | None = None
     message: str = ""
+    limit_message = None
     if parsed is not None:
         err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+        if dot_limits.daily_notice(parsed, err_obj):
+            daily = AsbRpcError(dot_limits.DAILY_MESSAGE, method=method, status_code=status_code)
+            daily.code = dot_limits.DAILY
+            return daily
         codex_error_info = _extract_codex_error_info(err_obj) or _extract_codex_error_info(parsed)
         rpc_code = err_obj.get("code") or parsed.get("code")
         msg = err_obj.get("message") or parsed.get("message") or err_obj.get("detail")
@@ -620,6 +632,7 @@ def _unwrap_asb_error(
                 except ValueError:
                     pass
             message = msg
+            limit_message = msg
         else:
             message = json.dumps(parsed)[:240]
     else:
@@ -663,8 +676,6 @@ def _unwrap_asb_error(
     }
     if status_code == 429 or verified:
         error_type = UsageLimitExceededError if verified else Throttled
-        from .dot_limits import retry_hint
-
         error = error_type(
             full_msg,
             method=method,
@@ -673,7 +684,8 @@ def _unwrap_asb_error(
             codex_error_info=codex_error_info,
             retry_after=retry_after,
         )
-        error.retry_hint = retry_hint(codex_error_info, message)
+        if method == RPC_METHODS["LIST_TURNS"]:
+            dot_limits.attach_retry(error, limit, limit_message)
         return error
     if _is_method_unavailable(status_code, rpc_code, clean_msg):
         return RpcUnavailableError(
@@ -945,20 +957,84 @@ class AsbTurnResult:
 
 
 class _StreamCloser:
-    """Ends one Attach stream from another thread: the response, then its dedicated connection."""
+    """Wake a dedicated reader. Only its thread closes HTTP and TLS handles."""
 
-    def __init__(self, resp: Any, client: httpx.Client | None) -> None:
-        self._resp = resp
-        self._client = client
+    def __init__(self, resp: Any, client: httpx.Client | None, cancel=None) -> None:
+        self._stop = stop = cancel if cancel is not None else threading.Event()
+        self._wake = resp.extensions.get("cancel_read")
         self.is_closed = False
+        stream = resp.extensions.get("network_stream")
+        if client is None or stream is None or self._wake is not None:
+            return
+        if sys.platform == "win32" and hasattr(stream, "read"):
+            # Winsock shutdown can leave CPython parked in select. Poll below
+            # HTTP framing, on this dedicated connection only. The controller
+            # retains only the event, never a socket, SSL object or response.
+            from httpcore import ReadTimeout
+
+            read = stream.read
+
+            def cancellable_read(max_bytes, timeout=None):
+                end = time.monotonic() + timeout if timeout is not None else float("inf")
+                while not stop.is_set():
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        raise ReadTimeout("Attach read timed out. Retry agent_wait.")
+                    try:
+                        return read(max_bytes, timeout=min(0.2, left))
+                    except ReadTimeout:
+                        if time.monotonic() >= end:
+                            raise
+                raise upstream.LocalCancel()
+
+            stream.read = cancellable_read
+            return
+
+        sock = stream.get_extra_info("socket")
+        if sock is not None:
+
+            def wake():
+                try:
+                    if isinstance(sock, socket.socket):
+                        # Bypass SSLSocket.shutdown, which drops TLS state.
+                        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                    else:
+                        sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            self._wake = wake
 
     def close(self) -> None:
+        if self.is_closed:
+            return
         self.is_closed = True
-        try:
-            self._resp.close()
-        finally:
-            if self._client is not None:
-                self._client.close()
+        self._stop.set()
+        if self._wake is not None:
+            self._wake()
+
+
+def archive_after_turn(client, thread_id):
+    """Cleanup has its own deadline, independent of cancelled startup and turn contexts."""
+
+    def cleanup():
+        with request_deadline(time.monotonic() + 10):
+            client.archive_thread(thread_id)
+
+    try:
+        Context().run(cleanup)
+    except Exception as exc:
+        _log.warning("Turn archive failed (%s). Check agent_list.", type(exc).__name__)
+
+
+def _wait_reader(ready, end, cancel=None):
+    while not ready.is_set():
+        if cancel is not None and cancel.is_set():
+            break
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        ready.wait(min(0.05, left))
 
 
 class AsbClient:
@@ -1130,8 +1206,8 @@ class AsbClient:
                     raise _unwrap_asb_error(full_method, resp.status_code, data, retry_after=retry_after)
                 code_val = data.get("code")
                 if (
-                    code_val not in (None, 0, "OK")
-                    and "message" in data
+                    code_val not in (None, 0, "0", "OK")
+                    and ("message" in data or "response" not in data)
                     and "thread" not in data
                     and "data" not in data
                 ):
@@ -1430,11 +1506,13 @@ class AsbClient:
         `on_response` receives a closer (`.close()`) so another thread can end the stream at once: the
         line loop sees `cancel_event` only between lines, and an idle stream sends none for minutes.
         With `on_response` the stream gets its own connection (when this client owns its HTTP client),
-        and the closer shuts that connection: closing one HTTP/2 stream on the shared connection leaves
+        and the reader closes it after cancellation. Sharing a connection across Attach and unary calls leaves
         its unread frames unacknowledged, which starves every unary call on that connection of flow
         control until the stream's read timeout (a live probe spent ~300 s, the read timeout, in the
         ArchiveThread after its turn when the stream shared the connection)."""
-        budget = RetryBudget(timeout, None)
+        if on_response and cancel_event is None:
+            cancel_event = threading.Event()
+        budget = RetryBudget(timeout, upstream.current_admission())
         full_method = RPC_METHODS["ATTACH"]
         payload = {"method": full_method, "request": {"threadId": thread_id}}
         refreshed = False
@@ -1471,7 +1549,7 @@ class AsbClient:
             raise
         except Exception:
             # A turn that finishes (completed, interrupted, cancelled, detached) sets cancel_event and then
-            # closes its response from another thread; the blocked read then fails with a transport error
+            # wakes its reader with shutdown. The blocked read may fail with a transport error
             # (httpx.ReadError on Windows). That is our close, never an upstream fault.
             if cancel_event is not None and cancel_event.is_set():
                 raise upstream.LocalCancel() from None
@@ -1522,11 +1600,16 @@ class AsbClient:
                     )
                 # Headers in: the stream reached upstream. This settles a half-open probe at once; a stream
                 # may then run for minutes, far past the probe window.
+                # httpcore consults these timeouts again on each subsequent body read.
+                # Only connection setup and response headers use the admission cutoff.
+                if upstream.current_admission() is not None:
+                    resp.request.extensions.setdefault("timeout", {})["read"] = budget.timeout
                 upstream.stream_established()
                 if on_response is not None:
-                    on_response(_StreamCloser(resp, own))
+                    on_response(_StreamCloser(resp, own, cancel_event))
                 if on_connected is not None:
                     on_connected()
+                healthy = False
                 for line in upstream.ndjson_lines(resp):
                     if cancel_event is not None and cancel_event.is_set():
                         raise upstream.LocalCancel()
@@ -1540,6 +1623,9 @@ class AsbClient:
                     if isinstance(event, dict):
                         if event.get("error"):
                             raise _unwrap_asb_error(full_method, resp.status_code, event)
+                        if not healthy:
+                            upstream.stream_established(healthy=True)
+                            healthy = True
                         yield event
                 return
 
@@ -1578,6 +1664,8 @@ class AsbClient:
             status_class = turn_status_class(turn.get("status"))
             dur = turn.get("durationMs")
             dur_int = int(dur) if isinstance(dur, (int, float)) else None
+            if dot_limits.daily_notice(turn):
+                return "failed", "", dur_int, {"server_notice": dot_limits.DAILY}
             if images is None and verify_history:
                 images = GeneratedImages(None)
             if images is not None and status_class in ("completed", "failed"):
@@ -1666,64 +1754,45 @@ class AsbClient:
 
         if cancel_event is not None and cancel_event.is_set():
             return cancelled(thread_id or "")
-        if thread_id:
-            # Persistent (ephemeral=False) threads support Resume; ephemeral=True follow-ups skip Resume.
-            if not ephemeral:
-                self.resume(thread_id)
-            active_thread_id = thread_id
-        else:
-            pre = self.prewarm(
-                model=effective_model,
-                dynamic_tools=dynamic_tools,
-                sandbox_mode=sandbox_mode,
-                approval_policy=approval_policy,
-                allow_danger_sandbox=allow_danger_sandbox,
-                service_tier=service_tier,
-                model_context_window=ctx_win,
-                instructions=instructions,
-                ephemeral=ephemeral,
-            )
-            active_thread_id = str(
-                (pre.get("thread", {}).get("id") if isinstance(pre.get("thread"), dict) else "")
-                or pre.get("threadId")
-                or pre.get("thread_id")
-                or ""
-            )
-            if not active_thread_id:
-                raise AsbRpcError("ThreadService/Prewarm did not return thread.id.", method=RPC_METHODS["PREWARM"])
-
-        if on_thread_ready is not None:
-            on_thread_ready(active_thread_id)
-
         event_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         attach_ready = threading.Event()
         attach_connected = threading.Event()
         attach_errors: list[BaseException] = []
         stream_cancel = threading.Event()
         reader_threads: list[threading.Thread] = []
+        responses = []
+        response_lock = threading.Lock()
+
+        def track(response):
+            with response_lock:
+                if not stream_cancel.is_set():
+                    responses.append(response)
+                    return
+            AsbTurnDriver._close_one(response)
 
         def _spawn_reader(
             ready_ev: threading.Event,
             connected_ev: threading.Event,
             cancel_ev: threading.Event,
             err_box: list[BaseException] | None = None,
-        ) -> threading.Thread:
+        ) -> float:
             def _on_conn() -> None:
                 connected_ev.set()
                 ready_ev.set()
 
             # As long as the caller waits for the connection (attach_ready below), the reader may queue
             # behind an open Attach circuit; its thread does not carry the caller's deadline.
-            admit_by = time.monotonic() + startup_timeout(min(15.0, max(1.0, timeout)))
+            admit_by = min(deadline, current_deadline() or deadline, time.monotonic() + startup_timeout(15.0))
 
             def _reader() -> None:
                 try:
-                    with upstream.stream_admission(admit_by):
+                    with upstream.stream_admission(admit_by, cancel=cancel_ev):
                         for ev in self.attach(
                             active_thread_id,
                             timeout=timeout,
                             cancel_event=cancel_ev,
                             on_connected=_on_conn,
+                            on_response=track,
                         ):
                             event_queue.put(("event", ev))
                     event_queue.put(("eof", None))
@@ -1734,11 +1803,10 @@ class AsbClient:
                     event_queue.put(("error", exc))
 
             t = threading.Thread(target=_reader, name=f"asb-attach-{active_thread_id[:12]}", daemon=True)
-            reader_threads.append(t)
             t.start()
-            return t
+            reader_threads.append(t)
+            return admit_by
 
-        _spawn_reader(attach_ready, attach_connected, stream_cancel, attach_errors)
         expected_turn_id: str | None = None
         pre_existing_turn_ids: set[str] = set()
         chunks: list[str] = []
@@ -1794,8 +1862,37 @@ class AsbClient:
         if startup:
             deadline = min(deadline, startup.deadline)
 
+        if thread_id:
+            # Persistent (ephemeral=False) threads support Resume; ephemeral=True follow-ups skip Resume.
+            if not ephemeral:
+                self.resume(thread_id)
+            active_thread_id = thread_id
+        else:
+            pre = self.prewarm(
+                model=effective_model,
+                dynamic_tools=dynamic_tools,
+                sandbox_mode=sandbox_mode,
+                approval_policy=approval_policy,
+                allow_danger_sandbox=allow_danger_sandbox,
+                service_tier=service_tier,
+                model_context_window=ctx_win,
+                instructions=instructions,
+                ephemeral=ephemeral,
+            )
+            active_thread_id = str(
+                (pre.get("thread", {}).get("id") if isinstance(pre.get("thread"), dict) else "")
+                or pre.get("threadId")
+                or pre.get("thread_id")
+                or ""
+            )
+            if not active_thread_id:
+                raise AsbRpcError("ThreadService/Prewarm did not return thread.id.", method=RPC_METHODS["PREWARM"])
+
         try:
-            attach_ready.wait(timeout=startup_timeout(min(15.0, max(1.0, timeout))))
+            if on_thread_ready is not None:
+                on_thread_ready(active_thread_id)
+            end = _spawn_reader(attach_ready, attach_connected, stream_cancel, attach_errors)
+            _wait_reader(attach_ready, end, cancel_event)
 
             if cancel_event is not None and cancel_event.is_set():
                 stream_cancel.set()
@@ -1913,8 +2010,8 @@ class AsbClient:
                         reattach_stream_accum = ""
                         next_ready = threading.Event()
                         next_conn = threading.Event()
-                        _spawn_reader(next_ready, next_conn, stream_cancel)
-                        next_ready.wait(timeout=min(10.0, remaining))
+                        end = _spawn_reader(next_ready, next_conn, stream_cancel)
+                        _wait_reader(next_ready, min(end, time.monotonic() + 10), cancel_event)
                         continue
                     if kind == "error":
                         raise payload
@@ -2087,15 +2184,19 @@ class AsbClient:
         except GenerationError:
             self._safe_interrupt(active_thread_id, expected_turn_id)
             raise
+        except BaseException as exc:
+            if startup and startup.turn_created is None and rejected_before_commit(exc):
+                startup.turn_created = False
+            raise
         finally:
             stream_cancel.set()
+            with response_lock:
+                for response in responses:
+                    AsbTurnDriver._close_one(response)
             for rt in reader_threads:
                 rt.join(timeout=2.0)
             if archive_after:
-                try:
-                    self.archive_thread(active_thread_id)
-                except Exception:
-                    pass
+                archive_after_turn(self, active_thread_id)
 
         if status == "incomplete":
             raise AsbRpcError(
@@ -2788,21 +2889,26 @@ class AsbTurnDriver:
         startup = worker_startup.get()
         budget_ends = [self.deadline, startup.deadline if startup else None, time.monotonic() + self.turn_timeout_s]
         budget_end = min(end for end in budget_ends if end is not None)
-        admission_end = min(budget_end, time.monotonic() + self.connect_timeout_s)
-        with request_deadline(budget_end), upstream.stream_admission(admission_end):
+        admission_end = min(budget_end, current_deadline() or budget_end, time.monotonic() + self.connect_timeout_s)
+        cancel = cancel_event or (startup.stop if startup else None)
+        with request_deadline(budget_end), upstream.stream_admission(admission_end, cancel=cancel):
             try:
                 if cancel_event is not None and cancel_event.is_set():
                     raise CancelledError
                 if self.deadline is not None and time.monotonic() >= self.deadline:
                     raise BridgeError("Worker turn deadline expired.", code="turn_timeout")
                 if resume:
-                    self.asb.resume(self.thread_id)
-                connect_timeout = startup_timeout(self.connect_timeout_s)
-                if self.deadline is not None:
-                    connect_timeout = min(connect_timeout, max(0, self.deadline - time.monotonic()))
-                # The reader may queue behind an open Attach circuit for as long as this start waits for it.
-                ready, connected, errors = self._spawn_reader(connect_timeout)
-                ready.wait(timeout=connect_timeout)
+                    with request_deadline(admission_end):
+                        self.asb.resume(self.thread_id)
+                left = admission_end - time.monotonic()
+                if left <= 0:
+                    raise BridgeError(
+                        "Resume exhausted the connection deadline. Retry agent_send.", code="turn_timeout"
+                    )
+                ready, connected, errors = self._spawn_reader(startup_timeout(left))
+                _wait_reader(ready, admission_end, cancel)
+                if cancel is not None and cancel.is_set():
+                    raise CancelledError
                 if errors:
                     raise errors[0]
                 if not connected.is_set():
@@ -2985,7 +3091,7 @@ class AsbTurnDriver:
         errors: list[BaseException] = []
         cancel = self._reader_cancel
         self._reader_started_at = self._clock()
-        attach_timeout = startup_timeout(self.attach_timeout_s)
+        attach_timeout = self.attach_timeout_s
         admit_s = self.connect_timeout_s if admit_s is None else admit_s
         ends = [time.monotonic() + admit_s, self.deadline, current_deadline(), upstream.current_admission()]
         admit_by = min(end for end in ends if end is not None)
@@ -2996,7 +3102,7 @@ class AsbTurnDriver:
 
         def reader() -> None:
             try:
-                with upstream.stream_admission(admit_by):
+                with upstream.stream_admission(admit_by, cancel=cancel):
                     for ev in self.asb.attach(
                         self.thread_id,
                         timeout=attach_timeout,
@@ -3269,7 +3375,9 @@ class AsbTurnDriver:
         self.meter.begin_replay()
         self._replay_accum = ""
         ready, _, _ = self._spawn_reader()
-        ready.wait(timeout=self.connect_timeout_s)
+        _wait_reader(
+            ready, min(self.deadline or float("inf"), time.monotonic() + self.connect_timeout_s), self._reader_cancel
+        )
 
     def _recover(self) -> bool:
         """Finish from ListTurns (text from ListItems) when the turn already ended. True when finished."""
@@ -3533,7 +3641,8 @@ class AsbTurnDriver:
             return
         update = item["configurationUpdate"]
         reasoning = update.get("reasoning") if isinstance(update.get("reasoning"), dict) else {}
-        data: dict[str, Any] = {"fields": sorted(update.keys())}
+        data = dict(self.signals.get("configurationUpdate") or {})
+        data["fields"] = sorted(set(data.get("fields", ())) | update.keys())
         if isinstance(reasoning.get("effort"), str):
             data["effort"] = reasoning["effort"]
         if isinstance(update.get("model"), str):
@@ -3557,6 +3666,9 @@ class AsbTurnDriver:
 
     def _on_turn_completed(self, body: dict[str, Any]) -> None:
         turn = body.get("turn") if isinstance(body.get("turn"), dict) else body
+        if dot_limits.daily_notice(body, turn):
+            self._finish(TURN_FAILED, code=dot_limits.DAILY, message=dot_limits.DAILY_MESSAGE)
+            return
         terminal_usage = body.get("usage") or turn.get("usage")
         if isinstance(terminal_usage, dict) and not self.meter.calls:
             self._on_usage(terminal_usage)

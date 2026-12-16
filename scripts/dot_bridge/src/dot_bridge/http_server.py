@@ -49,7 +49,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from . import analytics, anthropic, artifacts, desktop_proxy, hedge, pool, replay, room_protocol, wire
+from . import analytics, anthropic, artifacts, desktop_proxy, dot_limits, hedge, pool, replay, room_protocol, wire
 from .agents import wait_delivery
 from .analytics import discover_unified_models, estimate_tokens, quota_fields
 from .arguments import TASK, check, check_dot_tier
@@ -76,7 +76,9 @@ from .cloud_env import WORKER_ENVIRONMENT_MODES
 from .credits import billing_of, refuse_codex_fallback, require_codex_credits
 from .dot_limits import snapshot as dot_snapshot
 from .errors import (
+    AsbRpcError,
     AuthError,
+    BackendError,
     BridgeError,
     CodexCreditsDisabledError,
     ProfileIsolationError,
@@ -86,7 +88,9 @@ from .errors import (
     ValidationError,
     WorkspaceOfflineError,
     classify_upstream,
+    permanent_client_status,
     redact_text,
+    upstream_status,
 )
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import MediaError
@@ -170,9 +174,6 @@ def _client_version_from_user_agent(user_agent: str | None) -> str | None:
     return m.group(1) if m else None
 
 
-_TERMINAL_HTTP_STATUSES = frozenset({400, 401, 403, 404, 405, 411, 413, 422})
-
-
 def _accepts_sse(headers: Any) -> bool:
     for header in headers.get_all("Accept", []):
         for item in header.split(","):
@@ -202,6 +203,8 @@ class _GenerationTimeout(_GenerationFailed):
 
 def _room_text_or_raise(res: dict[str, Any]) -> str:
     """A room result's text, or the typed failure. `complete: false` is a failure, never an answer."""
+    if dot_limits.DAILY in (res.get("server_notice"), res.get("error_code")):
+        raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
     status = res.get("status")
     if status == "completed" and res.get("complete") is not False:
         return str(res.get("text") or "")
@@ -220,6 +223,7 @@ def _room_text_or_raise(res: dict[str, Any]) -> str:
 _CLIENT_ERROR_CODES = {"usage_limit_exceeded": "insufficient_quota"}
 # Turn failures of a worker's environment, by HTTP status (non-streaming responses).
 _ENVIRONMENT_FAILURE_STATUS = {
+    dot_limits.DAILY: 429,
     "dot_worker_limit": 503,
     "rate_limit_exceeded": 503,
     "upstream_unavailable": 503,
@@ -238,6 +242,23 @@ def _client_error_code(code: str | None, route: str) -> str:
     if route != "subagent" and code in ("usage_limit_exceeded", "insufficient_quota"):
         return "dot_worker_limit"
     return _CLIENT_ERROR_CODES.get(code or "", code or "worker_failed")
+
+
+def _limit_fields(cause, headers):
+    fields = dot_limits.retry_fields(cause)
+    if fields:
+        dot_limits.refresh_age(fields)
+        headers["Retry-After"] = str(max(1, math.ceil(fields.pop("retry_after_ms") / 1000)))
+    return fields
+
+
+def _worker_failure(ex, code, message, headers):
+    if code == dot_limits.DAILY:
+        return dot_limits.DAILY_MESSAGE, {"source": "server_notice"}
+    if code == dot_limits.WORKER:
+        fields = _limit_fields(getattr(ex.handle, "upstream_error", None), headers)
+        return dot_limits.refusal_text(fields), fields
+    return redact_text(message or "The worker turn failed."), {}
 
 
 def _failure_status(code: str) -> int:
@@ -287,7 +308,9 @@ def _status_for(exc: BaseException) -> int:
         return _ENVIRONMENT_FAILURE_STATUS[code]
     if isinstance(exc, WorkerUnavailable):
         return 503
-    exc_status = getattr(exc, "status_code", None)
+    exc_status = upstream_status(exc)
+    if isinstance(exc, (BackendError, AsbRpcError)) and exc_status is not None and 400 <= exc_status < 500:
+        return exc_status
     if exc_status == 504 or "timed out" in str(exc).lower():
         return 504
     return 502
@@ -1261,29 +1284,48 @@ def create_http_server(
             err_code: str | None = None,
             extra_headers: dict[str, str] | None = None,
             retryable: bool | None = None,
+            limit_fields: dict[str, Any] | None = None,
         ) -> None:
             hdrs = dict(extra_headers or {})
-            is_terminal = (not retryable) if retryable is not None else (status in _TERMINAL_HTTP_STATUSES)
+            is_terminal = (not retryable) if retryable is not None else permanent_client_status(status)
             if is_terminal and "X-Should-Retry" not in hdrs and "x-should-retry" not in hdrs:
                 hdrs["X-Should-Retry"] = "false"
             err_obj: dict[str, Any] = {
                 "message": redact_text(message),
                 "type": err_type,
                 "code": err_code or err_type,
+                **(limit_fields or {}),
             }
             if self._messages_path():
-                if status in (411, 415, 409):
-                    status = 400
-                elif status in (502, 504):
-                    status = 500
-                elif status == 503 and not isinstance(getattr(self, "_pool_error", None), pool.PoolError):
-                    status = 529
-                self._send_json(status, anthropic.error_response(status, err_obj["message"]), hdrs)
+                status = self._wire_status(status, getattr(self, "_pool_error", None))
+                body = anthropic.error_response(status, err_obj["message"])
+                body["error"].update(limit_fields or {})
+                self._send_json(status, body, hdrs)
                 return
             self._send_json(status, {"error": err_obj}, hdrs or None)
 
+        def _wire_status(self, status, exc):
+            if self._messages_path():
+                if status in (411, 415, 409):
+                    return 400
+                if status in (502, 504):
+                    return 500
+                if status == 503 and not isinstance(exc, pool.PoolError):
+                    return 529
+            return status
+
         def _send_bridge_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
+            self._send_classified_error(classify_upstream(exc), headers)
+
+        def _generation_error(self, exc, log, started, headers=None, *, on_refusal=None, **fields):
             exc = classify_upstream(exc)
+            if on_refusal is not None:
+                on_refusal(exc)
+            status = self._wire_status(_status_for(exc), exc)
+            self._log_generation(log, started, status=status, error_code=exc.code, **fields)
+            self._send_classified_error(exc, headers)
+
+        def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._pool_error = exc
             extra = dict(headers or {})
             retry_after = getattr(exc, "retry_after", None)
@@ -1293,15 +1335,6 @@ def create_http_server(
             if status == 499:
                 self._send_error(
                     499, str(exc), err_type="cancelled", err_code=exc.code, extra_headers=extra, retryable=False
-                )
-            elif status in (400, 413) or (status == 404 and isinstance(exc, ValidationError)):
-                self._send_error(
-                    status,
-                    str(exc),
-                    err_type="not_found_error" if status == 404 else "invalid_request_error",
-                    err_code=exc.code,
-                    extra_headers=extra,
-                    retryable=False,
                 )
             elif status == 401:
                 self._send_error(
@@ -1316,18 +1349,24 @@ def create_http_server(
                 self._send_error(
                     403, str(exc), err_type="permission_error", err_code=exc.code, extra_headers=extra, retryable=False
                 )
-            elif status in (409, 422):
+            elif permanent_client_status(status):
                 self._send_error(
                     status,
                     str(exc),
-                    err_type="invalid_request_error",
+                    err_type="not_found_error" if status == 404 else "invalid_request_error",
                     err_code=exc.code,
                     extra_headers=extra,
                     retryable=False,
                 )
-            elif status == 404:
+            elif status == 429 and exc.code == dot_limits.DAILY:
                 self._send_error(
-                    404, str(exc), err_type="not_found_error", err_code=exc.code, extra_headers=extra, retryable=False
+                    429,
+                    dot_limits.DAILY_MESSAGE,
+                    err_type="rate_limit_error",
+                    err_code=exc.code,
+                    extra_headers=extra,
+                    retryable=False,
+                    limit_fields={"source": "server_notice"},
                 )
             elif status == 429 and isinstance(exc, UsageLimitExceededError):
                 self._send_error(
@@ -1343,21 +1382,14 @@ def create_http_server(
                 self._send_error(
                     429, str(exc), err_type="rate_limit_error", err_code=exc.code, extra_headers=extra, retryable=True
                 )
-            elif status == 410:
-                self._send_error(
-                    410,
-                    str(exc),
-                    err_type="invalid_request_error",
-                    err_code=exc.code,
-                    extra_headers=extra,
-                    retryable=False,
-                )
             elif status == 503:
                 if exc.code in ("dot_worker_limit", "rate_limit_exceeded", "upstream_unavailable"):
                     extra.setdefault("Retry-After", "2")
+                fields = _limit_fields(exc, extra) if exc.code == dot_limits.WORKER else {}
                 self._send_error(
                     503,
-                    "Dot worker limit reached. Retry shortly." if exc.code == "dot_worker_limit" else str(exc),
+                    dot_limits.refusal_text(fields) if exc.code == dot_limits.WORKER else str(exc),
+                    limit_fields=fields,
                     err_type="server_overloaded",
                     err_code=exc.code,
                     extra_headers=extra or None,
@@ -1367,7 +1399,7 @@ def create_http_server(
                 self._send_error(
                     status,
                     str(exc),
-                    err_type="timeout_error" if status == 504 else "api_error",
+                    err_type="timeout_error" if status in (408, 504) else "api_error",
                     err_code=exc.code,
                     extra_headers=extra or None,
                     retryable=True,
@@ -2271,6 +2303,7 @@ def create_http_server(
                     }
                 )
             except BridgeError as exc:
+                exc = classify_upstream(exc)
                 state.emit_access_log(
                     {
                         "req_id": self._request_id(),
@@ -2281,7 +2314,7 @@ def create_http_server(
                         "error_code": exc.code,
                     }
                 )
-                self._send_bridge_error(exc)
+                self._send_classified_error(exc)
 
         def _handle_v1_codex_usage(self, principal: TokenPrincipal) -> None:
             """usage_url for own-token Codex clients: Dot quota in the shape Codex decodes."""
@@ -2609,8 +2642,7 @@ def create_http_server(
                 req.cloud_alias = req.cloud_alias or cloud
                 log["_home"] = pctx.codex_home
             except BridgeError as exc:
-                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
-                self._send_bridge_error(exc)
+                self._generation_error(exc, log, started)
                 return
             plane = self._plane_for(req)
             log.update(
@@ -2630,8 +2662,7 @@ def create_http_server(
                     # A header asking for Codex credits is honoured only on an opted-in gateway.
                     require_codex_credits(state.config.allow_codex_credits, f"The {plane} plane")
                 except CodexCreditsDisabledError as exc:
-                    self._log_generation(log, started, status=403, error_code=exc.code)
-                    self._send_bridge_error(exc)
+                    self._generation_error(exc, log, started)
                     return
             if title is not None:
                 log["title_fallback"] = "completed"
@@ -2649,15 +2680,13 @@ def create_http_server(
                 if (environment.own_tools or req.cloud_alias) and (project_id or plane == "room"):
                     raise ValidationError("Worker environments require a worker turn without project_id.")
             except BridgeError as exc:
-                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
-                self._send_bridge_error(exc)
+                self._generation_error(exc, log, started)
                 return
             if state.dot_pool:
                 try:
                     self._serve_pool(principal, req, log, started, environment.mode, body)
                 except BridgeError as exc:
-                    self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
-                    self._send_bridge_error(exc)
+                    self._generation_error(exc, log, started)
                 return
             try:
                 self.server.check_admission()
@@ -2691,8 +2720,7 @@ def create_http_server(
                         principal, body, req, plane, log, started, row_sets, aliases, pctx, bundle, account
                     )
             except BridgeError as exc:
-                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
-                self._send_bridge_error(exc)
+                self._generation_error(exc, log, started)
 
         def _serve_pool(self, principal, req, log, started, environment, body):
             router = state.dot_pool
@@ -2911,8 +2939,7 @@ def create_http_server(
                 if req.context_window is None:
                     req.context_window = worker_window(row)
             except BridgeError as exc:
-                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
-                self._send_bridge_error(exc)
+                self._generation_error(exc, log, started)
                 return
             fallback: dict[str, str] = {}
             response_id = ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
@@ -2995,17 +3022,13 @@ def create_http_server(
                     or req.has_attachments
                     or state.bridge.environment_for(req).own_tools
                 ):
-                    self._log_generation(log, started, status=_status_for(exc), error_code=exc.code, route=None)
-                    refused(exc)
-                    self._send_bridge_error(exc)
+                    self._generation_error(exc, log, started, route=None, on_refusal=refused)
                     return
                 try:
                     if billing_of(target) == "dot":
                         check_dot_tier(body.get("service_tier"))
                 except ValidationError as tier_error:
-                    refused(tier_error)
-                    self._log_generation(log, started, status=400, error_code=tier_error.code)
-                    self._send_bridge_error(tier_error)
+                    self._generation_error(tier_error, log, started, on_refusal=refused)
                     return
                 fallback = {"fallback_from": plane, "fallback_reason": exc.code}
                 log.update(fallback)
@@ -3018,14 +3041,10 @@ def create_http_server(
                     self.server.check_admission()
                     ex = state.bridge.open(pctx, bundle, req, principal_id=principal.principal_id, plane=target)
                 except BridgeError as exc2:
-                    self._log_generation(log, started, status=_status_for(exc2), error_code=exc2.code)
-                    refused(exc2)
-                    self._send_bridge_error(exc2)
+                    self._generation_error(exc2, log, started, on_refusal=refused)
                     return
             except BridgeError as exc:
-                refused(exc)
-                self._log_generation(log, started, status=_status_for(exc), error_code=exc.code)
-                self._send_bridge_error(exc)
+                self._generation_error(exc, log, started, on_refusal=refused)
                 return
             try:
                 self._deliver(
@@ -3056,6 +3075,7 @@ def create_http_server(
             self, ex, req, log, started, pctx, bundle, response_id, fallback, *, account, retry, attempt_id, turn=None
         ):
             status, client_gone, usage = 200, False, {}
+            failure = None
             extra = turn.headers if turn else {}
             reason = "failover" if turn and turn.attempt.failover else "primary"
             keyed = turn.attempt.keyed if turn else req.receipt is not None
@@ -3087,8 +3107,9 @@ def create_http_server(
                 if early is not None:
                     if req.receipt and early.code == "dot_worker_limit":
                         req.receipt.rejected()
-                    status = _status_for(early)
-                    self._send_bridge_error(early, extra)
+                    failure = classify_upstream(early)
+                    status = self._wire_status(_status_for(failure), failure)
+                    self._send_classified_error(failure, extra)
                     return
                 hdrs = {**ex.headers(), **extra}
                 hdrs["x-dot-bridge-usage"] = "pending"
@@ -3104,21 +3125,25 @@ def create_http_server(
             except OSError:
                 client_gone, status = True, 499
             except BridgeError as exc:
-                status = _status_for(exc)
+                failure = classify_upstream(exc)
+                status = self._wire_status(_status_for(failure), failure)
                 client_gone = True
                 if not self._stream_started:
-                    self._send_bridge_error(exc, extra)
+                    self._send_classified_error(failure, extra)
                 elif req.wire == "messages":
                     self._write_sse(json.dumps(anthropic.error_response(status, "Message failed.")), event="error")
                 else:
                     self._write_sse(
-                        json.dumps({"type": "error", "error": {"message": "Output failed.", "code": exc.code}}),
+                        json.dumps({"type": "error", "error": {"message": "Output failed.", "code": failure.code}}),
                         event="error",
                     )
             finally:
                 ex.close(client_gone=client_gone and (not req.receipt or status != 499))
                 if ex.final_status is None and ex.handle.status == "failed":
                     ex.final_status, ex.error_code = "failed", ex.handle.error_code
+                if failure is not None:
+                    ex.error_code = failure.code
+                    ex.final_status = ex.final_status or "failed"
                 self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
                 if turn:
                     turn.finish(
@@ -3223,15 +3248,12 @@ def create_http_server(
                         code = _client_error_code(out.code, ex.route)
                         if code in ("dot_worker_limit", "upstream_unavailable"):
                             hdrs.setdefault("Retry-After", "2")
-                        failed = (
-                            code,
-                            "Dot worker limit reached. Retry shortly."
-                            if code == "dot_worker_limit"
-                            else redact_text(out.message or "The worker turn failed."),
-                        )
+                        message, fields = _worker_failure(ex, code, out.message, hdrs)
+                        failed = (code, message)
                         if receipt and code == "dot_worker_limit" and not ex._output_seen:
                             receipt.rejected()
                         events, result = enc.failed(*failed, provider_usage(usage))
+                        result["error"].update(fields)
                 if writer is not None:
                     for kind, data in events:
                         writer.emit(kind, data)
@@ -3245,6 +3267,7 @@ def create_http_server(
                         err_type="api_error",
                         err_code=failed[0],
                         extra_headers=hdrs,
+                        limit_fields=fields,
                     )
                 else:
                     if receipt:
@@ -3260,6 +3283,9 @@ def create_http_server(
                 send(self._start_sse, hdrs)
             try:
                 for event in enc.events(ex.stream(state.keepalive_seconds())):
+                    if event["type"] == "error" and enc.error_code in (dot_limits.WORKER, dot_limits.DAILY):
+                        message, fields = _worker_failure(ex, enc.error_code, None, hdrs)
+                        event["error"].update(message=message, **fields)
                     if req.stream:
                         encoded = json.dumps(event)
                         if receipt:
@@ -3281,8 +3307,8 @@ def create_http_server(
             if not req.stream:
                 if enc.error:
                     status = {"rate_limit_error": 429, "overloaded_error": 529}.get(enc.error["error"]["type"], 500)
-                    if status in (429, 529):
-                        hdrs["Retry-After"] = "2"
+                    if status in (429, 529) and enc.error_code != dot_limits.DAILY:
+                        hdrs.setdefault("Retry-After", "2")
                     send(self._send_json, status, enc.error, hdrs)
                 else:
                     send(self._send_json, 200, enc.message, hdrs)
@@ -3321,12 +3347,8 @@ def create_http_server(
                         code = _client_error_code(out.code, ex.route)
                         if code in ("dot_worker_limit", "upstream_unavailable", "rate_limit_exceeded"):
                             hdrs.setdefault("Retry-After", "2")
-                        failed = (
-                            code,
-                            "Dot worker limit reached. Retry shortly."
-                            if code == "dot_worker_limit"
-                            else redact_text(out.message or "The worker turn failed."),
-                        )
+                        message, fields = _worker_failure(ex, code, out.message, hdrs)
+                        failed = (code, message)
                 if req.stream:
                     for chunk in chunks:
                         encoded = json.dumps(chunk)
@@ -3335,7 +3357,9 @@ def create_http_server(
                         send(self._write_sse, encoded)
             if req.stream:
                 if failed is not None:
-                    self._write_sse(json.dumps({"error": {"message": failed[1], "type": failed[0], "code": failed[0]}}))
+                    self._write_sse(
+                        json.dumps({"error": {"message": failed[1], "type": failed[0], "code": failed[0], **fields}})
+                    )
                 else:
                     if req.receipt and self._output_items is not None:
                         req.receipt.events.append((None, "[DONE]"))
@@ -3343,7 +3367,12 @@ def create_http_server(
                     send(self._write_sse, "[DONE]")
             elif failed is not None:
                 self._send_error(
-                    _failure_status(failed[0]), failed[1], err_type="api_error", err_code=failed[0], extra_headers=hdrs
+                    _failure_status(failed[0]),
+                    failed[1],
+                    err_type="api_error",
+                    err_code=failed[0],
+                    extra_headers=hdrs,
+                    limit_fields=fields,
                 )
             else:
                 if usage:
@@ -3406,6 +3435,8 @@ def create_http_server(
                 if failover := res.get("failover_used"):
                     source, _, reason = failover["from"].partition(":")
                     log.update(fallback_from=source, fallback_reason=reason)
+                if dot_limits.DAILY in (res.get("server_notice"), res.get("error_code")):
+                    raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
                 _require_completed(res.get("status"), res.get("error"))
                 return str(res.get("text") or ""), model, dict(res.get("usage") or {})
             res = bundle.delegates.delegate(
@@ -3492,8 +3523,7 @@ def create_http_server(
                     nonce = hmac.digest(principal.token_sha256.encode(), key.encode(), "sha256").hex()[:16]
                 turn = Turn.prepare(body, state.history, scope, req.meta, nonce=nonce)
             except ValidationError as exc:
-                self._log_generation(log, started, status=400, error_code=exc.code)
-                self._send_bridge_error(exc, hdrs)
+                self._generation_error(exc, log, started, hdrs)
                 return
             cancel_ev = threading.Event()
             done_ev = threading.Event()
@@ -3533,10 +3563,7 @@ def create_http_server(
             # Admission errors are HTTP failures. An accepted streamed turn
             # reports its terminal outcome in the stream on both wires.
             if project_error and not (req.stream and isinstance(project_error, _GenerationFailed)):
-                self._log_generation(
-                    log, started, status=_status_for(project_error), error_code=project_error.code, outcome="failed"
-                )
-                self._send_bridge_error(project_error, hdrs)
+                self._generation_error(project_error, log, started, hdrs, outcome="failed")
                 return
             if log.get("plane") == "room":
                 hdrs["x-dot-bridge-usage"] = "estimated"
@@ -3629,10 +3656,11 @@ def create_http_server(
                 cancel_ev.set()
                 status, error_code = 499, "client_disconnected"
             except BridgeError as exc:
+                exc = classify_upstream(exc)
                 error_code = exc.code
                 if writer is None:
-                    status = _status_for(exc)
-                    self._send_bridge_error(exc, hdrs)
+                    status = self._wire_status(_status_for(exc), exc)
+                    self._send_classified_error(exc, hdrs)
                     return
                 message = redact_text(str(exc))
                 try:

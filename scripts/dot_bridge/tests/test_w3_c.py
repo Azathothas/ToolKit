@@ -218,11 +218,13 @@ def test_capture_paging_export_and_restore(tmp_path, managed):
         assert [a["path"] for a in page["artifacts"]] == ["a.png", "check"]
         assert encoded(raw) not in json.dumps(page)
         result = tool(d, "result", name="one", limit=1)
-        assert base64.b64decode(result["content"][-2]["data"]) == raw
-        assert base64.b64decode(result["content"][-1]["resource"]["blob"]) == b"\0state"
+        assert all(c["type"] == "text" for c in result["content"])
         assert all(c["type"] == "text" for c in tool(d, "result", name="one", offset=1)["content"])
         export = dict(name="one", export_artifacts=True, dest="out")
-        assert not tool(d, "result", **export)["isError"]
+        result = tool(d, "result", **export)
+        assert not result["isError"]
+        assert base64.b64decode(result["content"][-2]["data"]) == raw
+        assert base64.b64decode(result["content"][-1]["resource"]["blob"]) == b"\0state"
         assert tool(d, "result", **export)["isError"]
         assert (tmp_path / "out/check").read_bytes() == b"\0state"
         assert (tmp_path / "out/a.png").read_bytes() == raw
@@ -249,8 +251,12 @@ def test_batch_captures_before_release(tmp_path, managed):
             outputs=["state"],
         )
         assert not receipt["isError"], receipt
-        # A one-second wait can legitimately return the first partial result.
-        page = tool(d, "wait", names=["batch"], timeout=20, all=True)["structuredContent"]["ready"][0]
+        wait_ready(d, ["batch"], all=True)
+        for _ in range(10):
+            page = tool(d, "result", name="batch")["structuredContent"]
+            if page["status"] == "completed":
+                break
+            tool(d, "wait", names=["batch"], timeout=1, all=True)
         assert page["status"] == "completed", page
         assert len(managed.asb.stopped) == 2
         assert len(page["artifacts"]) == 2
@@ -535,7 +541,9 @@ def test_generated_image_no_text_scoped_to_team(tmp_path):
         assert ready["status"] == "completed", ready
         assert ready["artifacts"][0]["sha256"] == hashlib.sha256(raw).hexdigest()
         assert "never-open-me" not in json.dumps(ready)
-        assert tool(first, "result", name="image")["content"][-1]["data"] == encoded(raw)
+        assert encoded(raw) not in json.dumps(tool(first, "result", name="image"))
+        exported = tool(first, "result", name="image", export_artifacts=True)
+        assert exported["content"][-1]["data"] == encoded(raw)
         remote = tool(other, "result", name="image")
         assert remote["structuredContent"]["artifacts"][0]["unavailable"]
         assert encoded(raw) not in json.dumps(remote)

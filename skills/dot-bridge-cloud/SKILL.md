@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=f2c8ba687239872107f696993a9de079ed86f87428064e814c9209fa4670d34d -->
+<!-- bridge-sha256: PinnedSha256=5eaf73d00db7b31710bd66e50416aa3b7fca628ffa623c688de09386cd136c35 -->
 
 # dot-bridge-cloud
 
@@ -13,7 +13,18 @@ Read this index before choosing a tool. Check tools/list and agent_capabilities 
 - dot-bridge-remote: Installation, Claude Code, HTTP MCP over SSH. Check remote transfers and mcp-probe.
 - cg-profile: Windows launch, setup, backend selection, shortcuts, validation, seed and restore.
 
-Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`. It needs Codex CLI 0.177.4 or newer (`codex --version`); `dot_bridge post-install` offers a verified private copy when the newest one found is older.
+Install from the ToolKit root with `uv tool install --python 3.13 ./scripts/dot_bridge`. Use `dot_bridge --help` or `cg_profile help`.
+
+dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Package managers such as winget can lag behind. `dot_bridge post-install` checks the available versions.
+
+- `DOT_BRIDGE_CODEX_BIN` or `DOT_RECORDER_CODEX` pins the binary. An outdated pin stops setup. Update that binary or unset the pin. Run `dot_bridge post-install` again.
+- Without a pin, setup reuses the newest compatible binary it finds.
+- If no binary exists, setup downloads a private copy without asking.
+- If all unpinned copies are old, setup asks before downloading. Use `--yes` to accept. Declining stops setup with `Upgrade declined.` and exit 1.
+
+Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
+
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance.
 
 ## Managed worker on the gateway host
 
@@ -62,11 +73,12 @@ Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket 
 
 Substitute the returned worker for HANDLE. Verify running state before exec.
 For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
-Always finish with `dot_bridge env stop --worker HANDLE` and check for deletion.
+Finish with `dot_bridge env stop --worker HANDLE`. Check for deletion.
 
-Only the full destructive set exposes env_start and env_stop.
+The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`.
+
 Doctor and env gc retry pending cleanup and preserve running forks and drafts.
-Export named outputs before release and check the SHA-256 digest. Restore via files.
+Export named outputs before release. Check the SHA-256 digest. Restore via files.
 
 ## Command reference
 
@@ -211,7 +223,8 @@ dot_bridge env read --worker NAME /workspace/in
 | `--target` | `target Store arity 1, default None, choices dot-workspace, pc` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
 | `--output-bytes-cap` | `output_bytes_cap Store/int arity 1, default None` | `Bytes of stdout/stderr or file data returned (default 65536).` |
 | `path` | `path Store arity 1, default None, required` | `path` |
-| `--out` | `out Store arity 1, default None, local path` | `Write the bytes to this local file instead of printing.` |
+| `--out` | `out Store arity 1, default None, local path` | `Download the whole file. Omit --output-bytes-cap in this mode.` |
+| `--force` | `force StoreTrue arity 0, default False` | `Replace an existing --out file.` |
 
 ### env write
 

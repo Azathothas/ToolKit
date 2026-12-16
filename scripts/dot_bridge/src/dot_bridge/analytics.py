@@ -443,6 +443,12 @@ def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
     if isinstance(exc, ValidationError):
         detail = safe_detail(code)
     data = dict(error_stage=stage, error_detail=detail, upstream=upstream, attempts=attempts)
+    if code == "orbit_daily_limit":
+        data["source"] = "server_notice"
+    elif code == "dot_worker_limit":
+        from .dot_limits import retry_fields
+
+        data.update(retry_fields(exc))
     retry = retry_after if retry_after is not None else getattr(exc, "retry_after", None)
     if isinstance(retry, (int, float)) and math.isfinite(retry) and retry >= 0:
         data["retry_after_ms"] = int(min(retry, 86400) * 1000)
@@ -473,7 +479,10 @@ def action_for(data):
         return "Check active workers and retry after capacity frees up."
     if data.get("retry_safe") and data.get("retryable"):
         if (data.get("next_call") or {}).get("tool") == "agent_send":
-            return "Repeat agent_send with the same message and a fresh request_key after the retry delay."
+            return (
+                "Repeat agent_send after the retry delay. "
+                "Reuse the same request_key only when request_key_reusable is true."
+            )
         return "Call agent_close, then repeat agent_spawn after the retry delay."
     if data.get("error_stage") in ("acquire", "fork", "verify"):
         return "Check fork sources with agent_capabilities and verify cleanup."
@@ -862,6 +871,8 @@ class AnalyticsLedger:
                 value = diagnostic
             if type(value) is int and value >= 0:
                 raw_entry[key] = value
+        if error_code == "orbit_daily_limit":
+            raw_entry["server_notice"] = server_notice = error_code
         if error_code == "dot_worker_limit" or server_notice == "orbit_daily_limit":
             raw_entry["error_detail"] = "dot_worker_limit" if error_code == "dot_worker_limit" else server_notice
         # Strict allowlist filter guarantees zero prompt/reply/PII leakage.

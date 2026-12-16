@@ -371,8 +371,7 @@ _SPECS: dict[str, _Spec] = {
             "dot_automation_action": "/tbo/{dot}/automations/{action}",
             "dot_activity_topics": "/tbo/{dot}/activity/topics",
             "dot_activity_items": "/tbo/{dot}/activity/topics/{topic}/items",
-            # Account-wide plugin service (the Codex CLI's own route; measured 2026-12-15). The per-Dot
-            # /tbo/{dot}/plugins/installed answered 404 on every account (GitHub issue 55).
+            # Account-wide plugin service (GitHub issue 55).
             "installed_plugins": "/ps/plugins/installed",
             "usage": "/wham/usage",
             "models": "/wham/models",

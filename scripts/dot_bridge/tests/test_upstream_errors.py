@@ -167,7 +167,7 @@ def test_the_classifier_types_permanent_client_errors(status, args, code, retrya
     out = errors_mod.classify_upstream(_backend_error(status), args)
     assert out.code == code and errors_mod.upstream_retryable(out) is retryable
     if code == "unknown_id":
-        assert "thread_id='nope'" in str(out) and "retrying will not help" in str(out)
+        assert "thread_id='nope'" in str(out) and "matching list tool" in str(out)
     # The same mapping for an ASB RPC error carrying a gRPC status name.
     rpc = AsbRpcError("rpc", rpc_code={404: "NOT_FOUND", 400: "INVALID_ARGUMENT"}.get(status, "UNAVAILABLE"))
     if status in (404, 400):
@@ -306,7 +306,7 @@ def _no_receipt(leases, monkeypatch, *, draft_on_config):
         if method.endswith("CreateOnboardingDraft"):
             return {}  # the create answered without a draft or environment id
         if method.endswith("ReadConfig"):
-            cfg = {"id": request["environment_config_id"]}
+            cfg = {"id": request["environment_config_id"], "is_owner": True}
             if draft_on_config:
                 cfg["draft"] = {"revision": 3}
             return {"config": cfg}
@@ -337,12 +337,16 @@ def test_a_draft_lease_without_a_receipt_keeps_its_error_and_is_released_once_se
     rows = leases.records()
     rows[worker]["create_at"] = rows[worker]["created"] = rows[worker]["created"] - env.DRAFT_SETTLE_S - 1
     leases._save(rows)
+    slot = leases._reservation(rows[worker])
+    assert slot.holder()
     out = leases.gc()
     if draft_on_config:
         # A draft exists that this lease cannot prove it owns: it stays for the operator.
         assert out["pending"] == [worker] and not leases.asb.discards
     else:
-        assert out["released"] == [worker] and not leases.records() and not leases.slot.holder()
+        assert out["released"] == [worker] and not leases.records() and not slot.holder()
+        slot.acquire(client="env", session=worker, worker=worker)
+        assert slot.release(session=worker, worker=worker, stopped=True, provisioned=False) == "released"
         assert not leases.asb.discards
 
 

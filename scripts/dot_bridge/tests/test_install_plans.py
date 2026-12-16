@@ -62,11 +62,12 @@ def codex_world(tmp_path, monkeypatch):
 
 
 def _run(argv, capsys, stdin=""):
+    previous = sys.stdin
     sys.stdin = io.StringIO(stdin)
     try:
         code = main(argv)
     finally:
-        sys.stdin = sys.__stdin__
+        sys.stdin = previous
     out = capsys.readouterr()
     return code, out.out, out.err
 
@@ -216,6 +217,14 @@ def project(tmp_path, monkeypatch):
 
     def fake_run(command, **kwargs):
         calls.append(command)
+        config = Path.home() / ".claude.json"
+        doc = json.loads(config.read_text()) if config.exists() else {}
+        servers = doc.setdefault("projects", {}).setdefault(folder.as_posix(), {}).setdefault("mcpServers", {})
+        if command[2] == "add-json":
+            servers[command[5]] = json.loads(command[6])
+        else:
+            servers.pop(command[5])
+        config.write_text(json.dumps(doc))
         return subprocess.CompletedProcess(command, 0, b"", b"")
 
     monkeypatch.setattr(hosts.subprocess, "run", fake_run)
@@ -238,6 +247,7 @@ def test_63_claude_cli_option_and_existing_entry(project, capsys, tmp_path):
     home, folder, calls = project
     stub = tmp_path / "claude.exe"
     stub.write_bytes(b"stub")
+    stub.chmod(0o755)
     base = ["--codex-home", str(home), "install-mcp", "--target", "claude-code", "--scope", "local"]
     code, out, _ = _run([*base, "--claude-cli", str(stub), "--dry-run", "--json"], capsys)
     row = json.loads(out)["results"][0]
@@ -254,7 +264,9 @@ def test_63_claude_cli_option_and_existing_entry(project, capsys, tmp_path):
     config.write_text(json.dumps({"projects": {folder.as_posix(): {"mcpServers": {"dot_bridge": entry}}}}))
     code, out, _ = _run([*base, "--claude-cli", str(stub), "--dry-run", "--json"], capsys)
     assert code == 1
-    assert "`claude mcp remove --scope local dot_bridge`" in json.loads(out)["error"]
+    assert "--scope local --uninstall --claude-cli" in json.loads(out)["error"]
+    code, out, _ = _run([*base, "--claude-cli", str(stub), "--uninstall", "--json"], capsys)
+    assert code == 0 and "dot_bridge" not in json.loads(config.read_text())["projects"][folder.as_posix()]["mcpServers"]
 
 
 @pytest.mark.skipif(not WINDOWS, reason="the desktop app's bundled CLI is a Windows path")
@@ -280,6 +292,7 @@ def test_64_document_rows_name_their_absolute_targets(project, capsys, tmp_path)
     home, folder, _ = project
     stub = tmp_path / "claude.exe"
     stub.write_bytes(b"stub")
+    stub.chmod(0o755)
     argv = ["--codex-home", str(home), "install-mcp", "--target", "claude-code", "--scope", "local"]
     code, out, _ = _run([*argv, "--claude-cli", str(stub), "--dry-run", "--json"], capsys)
     documents = json.loads(out)["results"][0]["documents"]
@@ -309,10 +322,10 @@ def test_64_document_rows_name_their_absolute_targets(project, capsys, tmp_path)
 # Commands that need a live account, a server, a remote host or a running process. Reviewed: each emits
 # through _emit or its own JSON writer when it runs. A new command must join one of the two lists.
 NOT_OFFLINE = {
-    "acceptance", "acp", "activity", "analytics", "automations", "cloudenv", "computers", "contract", "delegate",
+    "acceptance", "acp", "activity", "automations", "cloudenv", "computers", "contract", "delegate",
     "download", "elicitation", "env", "environment", "exec", "exec-recorder", "fleet", "gateway", "install-provider",
     "list", "logs", "mark-read", "mcp", "mcp-probe", "models", "plugins", "project", "quota", "react", "read",
-    "runtime", "send", "serve", "stats", "tailnet", "threads", "upload", "usage", "use", "watch", "watch-codex",
+    "runtime", "send", "serve", "tailnet", "threads", "upload", "usage", "use", "watch", "watch-codex",
     "workers",
 }  # fmt: skip
 
@@ -321,6 +334,8 @@ def _offline_cases(home: Path, tmp: Path):
     return {
         "version": ["version"],
         "profiles": ["profiles"],
+        "analytics": ["--codex-home", str(home), "analytics"],
+        "stats": ["--codex-home", str(home), "stats"],
         "post-install": ["--codex-home", str(home), "post-install", "--dry-run"],
         "install-mcp": ["--codex-home", str(home), "install-mcp", "--dry-run"],
         "install-skill": ["--codex-home", str(home), "install-skill", "--target", "codex", "--dry-run"],
@@ -333,7 +348,10 @@ def _offline_cases(home: Path, tmp: Path):
 
 def test_every_offline_json_command_prints_one_object(tmp_path, capsys, codex_world, monkeypatch):
     codex_world("path", MIN_CODEX_CLI_VERSION)
-    monkeypatch.setattr(install_mcp, "_account_setup", lambda *a, **kw: "")
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("dot_bridge.auth.load_auth_file", lambda home: SimpleNamespace(account_id="test"))
+    monkeypatch.setattr("dot_bridge.gateway._spawn_child", lambda *a, **kw: pytest.fail("unexpected background task"))
     home = tmp_path / "home"
     home.mkdir()
     cases = _offline_cases(home, tmp_path)

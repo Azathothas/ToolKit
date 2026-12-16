@@ -36,6 +36,8 @@ class LiveActivity:
     def __init__(self, changes):
         self.changes = changes
         self.events = deque(maxlen=64)
+        self.evicted = {}
+        self.evicted_count = {}
         self.prefix = {}
         self.seen = {}
         self.starts = {}
@@ -85,6 +87,11 @@ class LiveActivity:
             )
             if helper in self.tokens:
                 event["tokens"] = int(self.tokens[helper])
+            if len(self.events) == self.events.maxlen:
+                old = self.events[0]
+                name = old["name"]
+                self.evicted.setdefault(name, deque(maxlen=1024)).append(old["cursor"])
+                self.evicted_count[name] = self.evicted_count.get(name, 0) + 1
             self.events.append(event)
 
     def idle(self, helpers=None):
@@ -93,9 +100,31 @@ class LiveActivity:
         with self.changes.condition:
             return {h: int(now - t) for h, t in self.last.items() if helpers is None or h in helpers}
 
-    def read(self, cursor, helpers):
+    def read(self, cursor, helpers, *, include_gaps=False):
         with self.changes.condition:
-            return [
+            gaps = []
+            if include_gaps:
+                for name, history in self.evicted.items():
+                    if helpers and name not in helpers:
+                        continue
+                    start = cursor if cursor is not None else self.seen.get(name, 0)
+                    if start >= history[-1]:
+                        continue
+                    # Session sequence numbers also include other workers and registry changes.
+                    count = self.evicted_count[name] if start == 0 else sum(n > start for n in history)
+                    gap = dict(
+                        name=name,
+                        kind="gap",
+                        cursor=history[-1],
+                        dropped=count,
+                        from_cursor=start,
+                        message="Activity buffer filled. Call agent_result for the final answer.",
+                        elapsed_s=0,
+                    )
+                    if 0 < start < history[0] and self.evicted_count[name] > len(history):
+                        gap["lower_bound"] = True
+                    gaps.append(gap)
+            return gaps + [
                 e
                 for e in self.events
                 if (not helpers or e["name"] in helpers)

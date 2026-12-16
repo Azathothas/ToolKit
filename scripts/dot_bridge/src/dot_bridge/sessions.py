@@ -481,6 +481,8 @@ class ProjectSessionManager:
             out["failover_used"] = {"from": failover_from, "to": "room", "profile": self.profile_name}
         if telemetry_meta.get("server_notice"):
             out["server_notice"] = telemetry_meta["server_notice"]
+            if turn and turn.error_code == "orbit_daily_limit":
+                out["error"] = turn.error
         if telemetry_meta.get("is_throttled"):
             out["is_throttled"] = True
         return out

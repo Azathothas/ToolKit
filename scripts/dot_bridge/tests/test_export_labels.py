@@ -106,10 +106,9 @@ def test_a_first_pending_turn_recommends_agent_wait(dispatcher):
     bundle.asb.script = slow
     try:
         call(d, "spawn", prompt="go")
-        refused = call(d, "result", save_to="early")
-        assert refused["error_code"] == "newer_turn_pending"
-        assert "first turn" in refused["error"] and "agent_wait" in refused["error"], refused
-        assert "Specify turn" not in refused["error"]
+        pending = call(d, "result", save_to="early")
+        assert pending["status"] == "running" and pending["written"] == []
+        assert pending["next_call"]["tool"] == "agent_wait"
     finally:
         release.set()
     wait_ready(d, ["pair"])

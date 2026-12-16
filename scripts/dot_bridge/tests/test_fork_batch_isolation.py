@@ -101,16 +101,15 @@ def _pool(tmp_path, asb):
 # --- the pool: a lost Fork reply ---
 
 
-def test_lost_fork_reply_is_looked_up_archived_and_retried(tmp_path, settle_now):
+def test_lost_fork_with_no_ownership_proof_stops(tmp_path, settle_now):
     asb = LostReplyAsb()
     asb.commit_lost = 1
     pool = _pool(tmp_path, asb)
     try:
-        session = pool.acquire("k1", **ACQUIRE)
-        # The fork the lost reply made was found under the source gate and archived; the retry made the worker.
-        assert asb.lost_ids and asb.lost_ids[0] in asb.archived
-        assert session.thread_id not in asb.archived and len(asb.forks) == 2
-        assert _states(pool) == ["confirmed"]
+        with pytest.raises(Exception, match="Fork outcome unknown"):
+            pool.acquire("k1", **ACQUIRE)
+        assert asb.lost_ids and not asb.archived and len(asb.forks) == 1
+        assert _states(pool) == ["ambiguous"]
     finally:
         pool.close()
 
@@ -142,7 +141,7 @@ def test_unreadable_lookup_keeps_the_attempt_open_and_never_retries(tmp_path, se
         (ref,) = pool.forks.unsettled()
         assert pool.reconcile_forks([ref]) == {ref: "pending"}
         asb.asb_threads_error = None
-        assert pool.reconcile_forks([ref]) == {ref: "confirmed"} and asb.lost_ids[0] in asb.archived
+        assert pool.reconcile_forks([ref]) == {ref: "ambiguous"} and not asb.archived
     finally:
         pool.close()
 
@@ -257,7 +256,7 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     assert actions[failed["name"]]["action"] == "inspect"
     assert {actions[n]["action"] for n in done_members} == {"collect"}
     assert page["next_call"]["tool"] != "agent_close" or page["next_call"]["arguments"]["name"] != "team"
-    assert out["isError"] is True  # the payload reports a failure, so the envelope does too
+    assert out["isError"] is False  # other members returned usable answers
     assert len(asb.forks) == 4  # no blind second Fork for the uncertain one
 
     # The lookup is still impossible: close names the exact next call instead of an operator task.
@@ -273,8 +272,8 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     asb.asb_threads_error = None
     monkeypatch.setattr(worker_plane, "FORK_SETTLE_S", 0.0)
     final = call(a, "close", name="team")["structuredContent"]
-    assert final["status"] == "closed" and final["remote_archive"] == "confirmed", final
-    assert asb.lost_ids[0] in asb.archived
+    assert final["status"] == "closed" and final["remote_archive"] == "ambiguous", final
+    assert asb.lost_ids[0] not in asb.archived
     assert call(a, "list")["structuredContent"]["agents"] == []
     a.close()
 
@@ -289,7 +288,7 @@ def test_janitor_settles_an_uncertain_fork_without_a_client(tmp_path, settle_now
             pool.acquire("k1", **ACQUIRE)
         asb.asb_threads_error = None
         out = pool.janitor_pass()
-        assert list(out["uncertain_forks"].values()) == ["confirmed"]
+        assert list(out["uncertain_forks"].values()) == ["ambiguous"]
         assert pool.forks.unsettled() == []
     finally:
         pool.close()
@@ -358,7 +357,7 @@ def _attempt(pool):
     return pool.forks.open(SRC_A, now - 5, now - 4)
 
 
-def test_one_candidate_in_the_window_is_archived(tmp_path, settle_now):
+def test_one_candidate_in_the_window_needs_ownership_evidence(tmp_path, settle_now):
     asb = LostReplyAsb()
     pool = _pool(tmp_path, asb)
     try:
@@ -366,8 +365,8 @@ def test_one_candidate_in_the_window_is_archived(tmp_path, settle_now):
         lost = asb.fork_thread(SRC_A)["thread"]["id"]
         early = asb.fork_thread(SRC_A)["thread"]["id"]
         asb.meta[early]["createdAt"] = int(time.time() - 600)  # outside the attempt's own window
-        assert pool.reconcile_forks([ref]) == {ref: "confirmed"}
-        assert asb.archived == [lost]
+        assert pool.reconcile_forks([ref]) == {ref: "ambiguous"}
+        assert lost not in asb.archived
     finally:
         pool.close()
 
@@ -400,7 +399,9 @@ def _peer(tmp_path, registry=None, made=None):
         rows = {f"h{i}": {"thread_id": tid} for i, tid in enumerate(registry)}
         (root / "registry.json").write_text(json.dumps({"schema_version": 1, "workers": rows}), encoding="utf-8")
     if made is not None:
-        (root / "fork-ledger.json").write_text(json.dumps({"made": dict.fromkeys(made, 1.0)}), encoding="utf-8")
+        (root / "fork-ledger.json").write_text(
+            json.dumps({"schema_version": 1, "uncertain": {}, "made": dict.fromkeys(made, 1.0)}), encoding="utf-8"
+        )
     cfg = {"profiles": {"peer": {"codexHomeDir": str(home)}}}
     (tmp_path / "cg_profiles.json").write_text(json.dumps(cfg), encoding="utf-8")
     return root
@@ -444,7 +445,7 @@ def test_a_candidate_younger_than_the_peer_grace_waits(tmp_path, monkeypatch):
         # A peer's in-flight Fork reply may not be journaled yet: not archived, not final.
         assert pool.reconcile_forks([ref]) == {ref: "pending"} and asb.archived == []
         monkeypatch.setattr(worker_plane, "FORK_PEER_GRACE_S", 0.0)
-        assert pool.reconcile_forks([ref]) == {ref: "confirmed"} and asb.archived == [lost]
+        assert pool.reconcile_forks([ref]) == {ref: "ambiguous"} and lost not in asb.archived
     finally:
         pool.close()
 
@@ -530,10 +531,15 @@ def test_mixed_batch_stays_partial_failure_and_advises_each_member(tmp_path, bun
     actions = {m["name"]: m["action"] for m in page["member_actions"]}
     assert actions == {"ok1": "collect", "bad": "inspect", "asker": "answer"}
     # A question is live: never close the batch, answer it first.
-    assert page["next_call"] == {"tool": "agent_send", "arguments": {"name": "asker"}}
+    assert page["next_call"] == {
+        "tool": "agent_send",
+        "arguments": {"name": "asker"},
+        "template": True,
+        "required": ["message"],
+    }
     assert "agent_close" not in page["suggested_action"]
     assert page["retry_safe"] is False
-    assert result["isError"] is True
+    assert result["isError"] is False
     listed = call(a, "list")["structuredContent"]["agents"][0]
     assert listed["status"] == "partial_failure" and [m["name"] for m in listed["failed_members"]] == ["bad"]
     a.close()
@@ -560,7 +566,11 @@ def test_failed_start_member_is_retried_alone(tmp_path, bundle, monkeypatch):
     action = next(m for m in page["member_actions"] if m["name"] == failed["name"])
     # Nothing ran for it: retry that member alone, never close the batch.
     assert action["action"] == "retry"
-    assert page["next_call"] == action["next_call"] == {"tool": "agent_send", "arguments": {"name": failed["name"]}}
+    assert (
+        page["next_call"]
+        == action["next_call"]
+        == {"tool": "agent_send", "arguments": {"name": failed["name"]}, "template": True, "required": ["message"]}
+    )
     sent = call(a, "send", name=failed["name"], message="task again")
     assert not sent["isError"], sent
     again = _wait(a, names=(failed["name"],))["structuredContent"]["ready"][0]

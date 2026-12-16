@@ -188,7 +188,9 @@ def test_managed_batch_and_another_server_queue_in_order(tmp_path, managed, monk
         view = tool(first, "spawn", name="batch", environment="managed", assignments=assignments)["structuredContent"]
         assert view["assignment_status"]["b"]["queue_position"] == 2
         assert started.wait(3)
-        assert tool(first, "list")["structuredContent"]["agents"][0]["phase"] == "preparing cloud environment"
+        live = tool(first, "list")["structuredContent"]["agents"][0]
+        assert live["assignment_status"]["a"]["phase"] == "preparing cloud environment"
+        assert "1 queued" in live["phase"] and "1 running" in live["phase"]
         another = tool(second, "spawn", name="c", prompt="c", environment="managed")["structuredContent"]
         assert another["status"] == "queued" and another["queue_position"] == 2
         gate.set()

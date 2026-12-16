@@ -1,25 +1,16 @@
 # SPDX-License-Identifier: 0BSD
-"""Uncertain Fork RPCs and how the bridge settles them.
+"""Durable Fork dispatch windows and receipts.
 
-A Fork whose reply is lost (HTTP 5xx, a reset connection) may or may not have made a thread. Each such
-attempt is kept here with its source thread and its wall-clock window until a ListThreads lookup settles
-it. A fork is archived only when the evidence makes it ours: it is the ONLY unregistered fork of that exact
-source made inside the attempt's own window, no dot_bridge profile on this machine journals or registers
-it, and it is old enough that a peer's in-flight Fork reply would have been journaled. Forks this profile
-made are journaled the moment their reply arrives (still under the source's Fork gate). Two profiles can
-share one account, so a peer's live worker is never taken for the lost one: any doubt archives nothing.
-The triggers are ids, timestamps and RPC outcomes only.
-
-States: `open` (not settled yet), `confirmed` (the one fork was found and archived), `not_needed` (a
-complete lookup made after the settle delay found none), `ambiguous` (two or more candidates, or the
-evidence was incomplete: nothing archived, final) and `unknown` (an older attempt without a recorded
-source or window: nothing archived, final).
+A matching source and clock window can rule a fork out, but never prove ownership.
+Only the caller with the creation receipt can archive a thread. Reconciliation
+can establish absence or flag uncertainty without changing other threads.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -39,6 +30,17 @@ FINAL_STATES = ("confirmed", "not_needed", "ambiguous", "unknown")
 
 
 def epoch_of(value: Any) -> float | None:
+    try:
+        stamp = _epoch(value)
+        if stamp is not None and math.isfinite(stamp):
+            dt.datetime.fromtimestamp(stamp, dt.UTC)
+            return stamp
+    except (ValueError, OSError, OverflowError):
+        pass
+    return None
+
+
+def _epoch(value: Any) -> float | None:
     """Seconds since the epoch of a thread timestamp: integer seconds (also as a string), or ISO 8601."""
     if isinstance(value, bool):
         return None
@@ -58,28 +60,63 @@ def epoch_of(value: Any) -> float | None:
     return parsed.timestamp()
 
 
+def _valid(data):
+    def stamp(n):
+        return type(n) in (int, float) and epoch_of(n) is not None
+
+    def identity(t):
+        return isinstance(t, str) and t.strip() and t.strip() == t
+
+    if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+        return False
+    made, attempts = data.get("made"), data.get("uncertain")
+    if not isinstance(made, dict) or not isinstance(attempts, dict):
+        return False
+    for ref, item in attempts.items():
+        if not identity(ref) or not isinstance(item, dict) or not identity(item.get("source")):
+            return False
+        if not stamp(item.get("began")) or not stamp(item.get("ended")) or item["ended"] < item["began"]:
+            return False
+        state = item.get("state")
+        if state != "open" and (state not in FINAL_STATES or not stamp(item.get("settled_at"))):
+            return False
+        if not isinstance(item.get("archived"), list) or not all(map(identity, item["archived"])):
+            return False
+        if not stamp(item.get("checked_at", 0)) or type(item.get("checks", 0)) is not int:
+            return False
+        if "reservation" in item:
+            claim = item["reservation"]
+            if not isinstance(claim, dict) or not all(
+                identity(claim.get(k)) for k in ("worker", "compute_owner", "compute_account")
+            ):
+                return False
+    return all(identity(k) and stamp(v) for k, v in made.items())
+
+
 class ForkLedger:
     """`fork-ledger.json` in the worker state directory, shared by every process of the profile."""
 
-    def __init__(self, root: Path, clock: Callable[[], float]) -> None:
+    def __init__(self, root: Path, clock: Callable[[], float], *, lock_budget=None) -> None:
+        self.lock_budget = lock_budget
         self.path = root / LEDGER_FILE
-        self.lock = FileLock(str(root / (LEDGER_FILE + ".lock")))
+        self.lock = FileLock(str(root / (LEDGER_FILE + ".lock")), timeout=0.25)
         self.clock = clock
 
     def _load(self) -> dict[str, Any]:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-        made = data.get("made") if isinstance(data.get("made"), dict) else {}
-        attempts = data.get("uncertain") if isinstance(data.get("uncertain"), dict) else {}
-        return {"made": made, "uncertain": {k: v for k, v in attempts.items() if isinstance(v, dict)}}
+        except FileNotFoundError:
+            return {"made": {}, "uncertain": {}}
+        except (ValueError, RecursionError) as exc:
+            raise OSError("Unreadable fork journal. Restore the journal before retrying.") from exc
+        if not _valid(data):
+            raise OSError("Invalid fork journal. Restore the journal before retrying.")
+        return data
 
     @contextmanager
     def _edit(self) -> Iterator[dict[str, Any]]:
-        with self.lock:
+        timeout = self.lock_budget() if self.lock_budget else self.lock.timeout
+        with self.lock.acquire(timeout=timeout, poll_interval=0.01):
             data = self._load()
             yield data
             now = self.clock()
@@ -91,24 +128,27 @@ class ForkLedger:
                 for k, v in data["uncertain"].items()
                 if v.get("state") not in FINAL_STATES or now - float(v.get("settled_at") or 0) < SETTLED_RETENTION_S
             }
-            _atomic_write_json(self.path, {"schema_version": 1, **data})
+            data["schema_version"] = 1
+            if not _valid(data):
+                raise OSError("Invalid fork record. Check the fork journal before retrying.")
+            _atomic_write_json(self.path, data)
 
     def note_made(self, thread_id: str) -> None:
         with self._edit() as data:
             data["made"][thread_id] = self.clock()
 
     def made(self) -> set[str]:
-        with self.lock:
-            return set(self._load()["made"])
+        return set(self._load()["made"])
 
-    def open(self, source: str, began: float, ended: float, *, ref: str | None = None) -> str:
+    def open(self, source: str, began: float, ended: float, *, ref: str | None = None, reservation=None) -> str:
         """Record an attempt whose outcome is unknown. Opening an existing `ref` again keeps it as it is."""
         ref = ref or "fork-" + secrets.token_hex(8)
         with self._edit() as data:
             if ref not in data["uncertain"]:
                 if sum(v.get("state") == "open" for v in data["uncertain"].values()) >= MAX_OPEN:
-                    raise OSError("Too many unsettled fork attempts.")
+                    raise OSError("Too many unsettled fork attempts. Run agent_close before retrying.")
                 data["uncertain"][ref] = {
+                    **({"reservation": reservation} if reservation else {}),
                     "source": source,
                     "began": float(began),
                     "ended": float(ended),
@@ -117,28 +157,44 @@ class ForkLedger:
                 }
         return ref
 
+    def finish_dispatch(self, ref, *, uncertain=False, made=None):
+        """Replace a successful dispatch intent with the receipt in one write."""
+        with self._edit() as data:
+            item = data["uncertain"].get(ref)
+            if not item or item["state"] != "open":
+                return
+            if uncertain:
+                item["ended"] = max(item["began"], self.clock())
+            else:
+                del data["uncertain"][ref]
+                if made:
+                    data["made"][made] = self.clock()
+
     def entry(self, ref: str) -> dict[str, Any] | None:
-        with self.lock:
-            value = self._load()["uncertain"].get(ref)
+        # Atomic replacement gives readers a complete snapshot without waiting for writers.
+        value = self._load()["uncertain"].get(ref)
         return dict(value) if value else None
 
     def unsettled(self) -> list[str]:
-        with self.lock:
-            return [k for k, v in self._load()["uncertain"].items() if v.get("state") == "open"]
+        entries = self._load()["uncertain"]
+        return sorted(
+            (k for k, v in entries.items() if v["state"] == "open"),
+            key=lambda k: (entries[k].get("checked_at", 0), entries[k].get("checks", 0)),
+        )
 
     def archived(self) -> set[str]:
         """Every fork id a settled lookup archived: never a live worker of anyone's."""
-        with self.lock:
-            entries = self._load()["uncertain"].values()
-            return {tid for v in entries for tid in v.get("archived", ()) if isinstance(tid, str)}
+        entries = self._load()["uncertain"].values()
+        return {tid for v in entries for tid in v["archived"]}
 
     def record(self, ref: str, archived: list[str], *, state: str | None = None, reason: str | None = None) -> None:
         with self._edit() as data:
             value = data["uncertain"].get(ref)
-            if value is None:
+            if value is None or value["state"] in FINAL_STATES:
                 return
             value["archived"] = sorted({*value.get("archived", []), *archived})
             value["checked_at"] = self.clock()
+            value["checks"] = value.get("checks", 0) + 1
             if state:
                 value.update(state=state, settled_at=self.clock())
             if reason:
@@ -148,20 +204,15 @@ class ForkLedger:
 def peek_made(root: Path) -> set[str] | None:
     """The fork ids another profile's ledger journals, read without its lock (writes are atomic). Empty when
     it has no ledger; None when one exists but cannot be read."""
-    path = root / LEDGER_FILE
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return set()
-    except (OSError, ValueError):
+        return set(ForkLedger(root, lambda: 0)._load()["made"])
+    except OSError:
         return None
-    made = data.get("made") if isinstance(data, dict) else None
-    return {k for k in made if isinstance(k, str)} if isinstance(made, dict) else set()
 
 
 def combine(states: list[str]) -> str | None:
-    """One remote_archive value for several settled attempts: failed, then unknown or pending, then confirmed."""
-    for state in ("failed", "unknown", "pending", "ambiguous", "confirmed", "not_needed"):
+    """One remote_archive value for several settled attempts: failed, then pending or unknown, then confirmed."""
+    for state in ("failed", "pending", "unknown", "ambiguous", "confirmed", "not_needed"):
         if state in states:
             return state
     return None

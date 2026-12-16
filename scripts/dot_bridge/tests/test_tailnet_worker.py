@@ -544,7 +544,7 @@ def test_agent_spawn_joins_after_the_first_turn_and_close_leaves(tmp_path, patch
     a = client(tmp_path, "host", bundle)
     spawn = call(a, "spawn", name="cloudy", prompt="go", backend="dots", environment="managed", tailnet=True)
     assert not spawn["isError"], spawn
-    ready = call(a, "wait", timeout=5)["structuredContent"]["ready"][0]
+    ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
     assert ready["status"] == "completed" and ready["tailnet"]["status"] == "joined", ready
     assert api.minted and NODE_ID in api.devices
     rows = call(a, "list")["structuredContent"]

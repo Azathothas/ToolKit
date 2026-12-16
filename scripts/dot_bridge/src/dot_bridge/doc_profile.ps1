@@ -17,10 +17,17 @@ foreach ($name in $command.Parameters.Keys) {
 foreach ($stmt in $tree.EndBlock.Statements) {
     if ($stmt -isnot [AssignmentStatementAst]) { continue }
     $name = $stmt.Left.Extent.Text -replace '^\$script:', ''
+    if ($name -eq 'DelegateEfforts') { $data[$name] = $stmt.Right.Expression.SafeGetValue() }
     if ($name -match '^(CommandMap|CommandSpec|GatewayFlags|TopKeys|AppKeys|LaunchKeys|ProfileKeys|Gateway(Keys|Modes|Fallbacks|Strategies|Subagents|Environments|Efforts))$') {
         $expr = $stmt.Right.Expression
         if ($expr -is [ConvertExpressionAst]) { $expr = $expr.Child }
-        $data[$name] = $expr.SafeGetValue()
+        if ($name -eq 'GatewayEfforts' -and $expr -is [BinaryExpressionAst] -and
+            $expr.Operator -eq [TokenKind]::Plus -and $expr.Left.Extent.Text -eq '$script:DelegateEfforts' -and
+            $data.Contains('DelegateEfforts')) {
+            $data[$name] = @($data.DelegateEfforts) + $expr.Right.SafeGetValue()
+        } else {
+            $data[$name] = $expr.SafeGetValue()
+        }
     }
 }
 foreach ($node in $tree.FindAll({param($n) $n -is [SwitchStatementAst] -and $n.Condition.Extent.Text -eq '$verb'}, $true)) {

@@ -151,7 +151,7 @@ def test_effective_wait(tmp_path, wait):
         return
     server = McpDispatcher(ctx, max_wait_seconds=wait)
     assert server.team.max_wait == min(wait, 30)
-    assert docs.INDEX in agent_spec.server_instructions(allow_codex_credits=False, max_wait=wait, page_chars=6000)
+    assert docs.INDEX not in agent_spec.server_instructions(allow_codex_credits=False, max_wait=wait, page_chars=6000)
     server.close()
 
 

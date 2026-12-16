@@ -229,7 +229,7 @@ The sidecar replaces the extension. For example, `work.json` uses `work.d`.
 | `profiles.<name>.codexHomeDir` | custom `CODEX_HOME` directory (defaults to `<userDataDir>/.codex`) |
 | `profiles.<name>.shareCodexHome` | set `true` to opt into sharing `~/.codex` with the default profile |
 | `profiles.<name>.gateway` | the managed `dot_bridge` gateway, described under Loopback gateway |
-| `profiles.<name>.delegateEffort` | effort for MCP workers when the request omits it. Defaults to `xhigh` and accepts the same values as the gateway's `defaultEffort` |
+| `profiles.<name>.delegateEffort` | Dot workers default to `xhigh`. Choose `low`, `medium`, `high`, `xhigh` or `max`. |
 | `profiles.<name>.notes` | free text |
 
 ### Validation and atomic writes
@@ -327,7 +327,9 @@ Validation rejects unknown keys. Each gateway requires a port.
 - The managed provider calls the absolute launcher with `--codex-home HOME gateway token`. It reads the saved settings under a lock and verifies gateway health. It can start a stopped gateway or replace an unhealthy managed child. The only stdout is the bearer. Codex reads the new token after rotation. No `DOT_BRIDGE_HTTP_TOKEN` export is needed.
 - The owner-only token lives in `<home>/.dot_bridge/managed-token.txt`. Stop the gateway before `gateway start --rotate-token`. Update any client using a static bearer.
 - A healthy gateway with older code continues serving active requests. A pending update takes effect after five idle seconds with no requests in flight. Older versions without this support need a planned idle restart.
-- `status` prints `MODE (fallback F) port P` followed by `healthy`, `UNHEALTHY` or `stopped`. It appends `, Codex credits enabled` when the running gateway has the opt-in, and `, settings changed: restart to apply` when the profile's keys no longer match the running gateway. `status -Json` carries the same object.
+- `status` prints `MODE (fallback F) port P` and `healthy`, `UNHEALTHY` or `stopped`. `status -Json` returns the same object.
+  - An active opt-in adds `, Codex credits enabled`.
+  - Changed profile keys add `, settings changed: restart to apply`.
 - `doctor` fails when the provider is not wired, or the gateway is unhealthy while an instance runs. It warns when the settings changed. `validate` warns that `dots-only` is deprecated.
 - `stop NAME` stops the app, then the gateway. The gateway stop is skipped under `-WhatIf`. The gateway also stops when the app has already exited.
 - The gateway keeps its state, lease, token and request log (`gateway-access.jsonl`) under `.dot_bridge` in the profile's Codex home.
@@ -370,7 +372,7 @@ Clean `default` launches activate the discovered MSIX AppUserModelID through `IA
 **Detached process tree.** `Start-DetachedProcess` compiles a small P/Invoke helper using `CreateProcessW`:
 
 - **No console:** sets `ELECTRON_NO_ATTACH_CONSOLE=1` and creates the process without a terminal console. Closing the launching terminal neither prints Electron logs into the shell nor sends `CTRL_CLOSE_EVENT` to the desktop app.
-- **Orphaned parent:** `launch.via = "cmd"` runs a hidden `cmd.exe /d /v:off /s /c "start ..."` wrapper that exits immediately, breaking the parent-child link against `taskkill /T`. Arguments holding `%`, quotes, or newlines skip `cmd` and launch directly.
+- With `launch.via = "cmd"`, a hidden `cmd.exe /d /v:off /s /c "start ..."` wrapper exits immediately. This breaks the parent link for `taskkill /T`. Arguments containing percent signs, quotes or newlines bypass the wrapper.
 - **Job breakaway:** requests `CREATE_BREAKAWAY_FROM_JOB` and falls back cleanly (recording the restriction in `launch.log`) when an enclosing job forbids breakaway.
 
 **Post-launch read-back.** After starting a new instance, `Confirm-Isolation` verifies from the live system that:
@@ -396,7 +398,9 @@ In `doctor`, email mismatches and duplicate `chatgpt_account_id` bindings across
 - `cg_profile` cannot detach a ChatGPT/Codex process started outside the tool; `status` and `doctor` report it so you can restart it detached with `-Restart -Force`.
 - Job objects that forbid `BREAKAWAY_OK` prevent breaking out of the caller's job; `cg_profile` logs that fact in `launch.log`.
 - `clean` environment mode drops variables set only in the current shell session. Put intentional overrides in `env`.
-- Calling through `pwsh -File` or `cg_profile.cmd` delivers comma-separated lists as a single string; `-Alias`, `-RemoveAlias`, `-UnsetEnv`, `-Include`, `alias`, and `unalias` split on commas, while `-AppArgs` and `-ProfileArgs` preserve commas.
+- `pwsh -File` and `cg_profile.cmd` pass comma-separated lists as one string.
+  - `-Alias`, `-RemoveAlias`, `-UnsetEnv`, `-Include`, `alias` and `unalias` split on commas.
+  - `-AppArgs` and `-ProfileArgs` preserve commas.
 - `cg_profile.cmd` invokes the resolved `pwsh` path inside `setlocal DisableDelayedExpansion`; for untrusted programmatic arguments containing batch metacharacters, invoke `pwsh -NoProfile -File cg_profile.ps1` directly.
 - Console inspection spawns a brief child `pwsh` process per check to call `AttachConsole` and `GetConsoleProcessList` without detaching your own terminal.
 

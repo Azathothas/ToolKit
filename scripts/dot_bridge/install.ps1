@@ -49,7 +49,12 @@ if ($uv) {
 if ($DryRun) {
     if ($Uninstall) { Write-Output 'Would detach MCP and uninstall dot-bridge.' }
     else { Write-Output "Would install $Source with Python 3.13 and configure agents MCP." }
-    if (!$uv -or $old) { Write-Output "Would provision uv $pin (ask before upgrade)."; exit 0 }
+    if (!$uv -or $old) {
+        if ($Uninstall) { Write-Output 'Uninstall needs uv 0.12.0 or newer. Install uv before retrying.'; exit 2 }
+        Write-Output "Would provision uv $pin."
+        if ($old -and !$Yes) { Write-Output 'The upgrade requires confirmation.' }
+        exit 0
+    }
 } elseif (!$uv -or $old) {
     if ($Uninstall) { Write-Output 'Use uv >= 0.12.0 to uninstall.'; exit 2 }
     if ($old) { Confirm-BridgeAction "Outdated uv. Install private uv $pin?" }
@@ -125,11 +130,17 @@ if (Test-Path -LiteralPath "$toolDir/dot-bridge/uv-receipt.toml") {
         & $uv tool uninstall dot-bridge
         exit $LASTEXITCODE
     }
-    if ($DryRun) { Assert-BridgeTool; & $bridge post-install --dry-run; exit $LASTEXITCODE }
+    if ($DryRun) {
+        Assert-BridgeTool
+        Write-Output 'The setup preview uses the currently installed tool only.'
+        if ($Yes) { & $bridge post-install --dry-run --yes } else { & $bridge post-install --dry-run }
+        exit $LASTEXITCODE
+    }
     Confirm-BridgeAction "Replace the installed dot-bridge tool with ${Source}?"
     $flags += '--reinstall'
 } elseif ($Uninstall -or $DryRun) {
-    Write-Output 'No installed tool: no change'
+    if ($Uninstall) { Write-Output 'No installed tool to remove.' }
+    else { Write-Output 'Initial install planned. Setup preview requires an installed tool.' }
     exit 0
 }
 & $uv tool install --python 3.13 @flags $Source

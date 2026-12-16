@@ -402,7 +402,10 @@ def test_managed_missing_source_explains_acquisition(tmp_path, managed, monkeypa
         page = wait_ready(d, ["ice"])[0]
         assert page["error_code"] == "worker_unavailable"
         assert "fork_seed" in page["error"] and "managed fork is required" not in page["error"]
-        assert page["remote_turn_created"] is False and page["next_call"]["tool"] == "agent_close"
+        assert page["remote_turn_created"] is False
+        # A released managed worker needs a fresh spawn (H8).
+        assert page["next_call"]["tool"] == "agent_spawn"
+        assert page["next_call"]["required"] == ["name", "prompt"]
         assert not managed.asb.added
     finally:
         d.close()

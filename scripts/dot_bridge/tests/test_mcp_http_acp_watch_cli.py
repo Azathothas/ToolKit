@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import threading
 import time
@@ -538,7 +539,7 @@ def test_install_mcp_atomic_toml_and_launcher_shims(two_profiles_env: dict[str, 
     assert parsed["model"] == "gpt-5.3-codex"
     srv = parsed["mcp_servers"]["dot_bridge"]
     assert srv["command"] == "/opt/dot_bridge"
-    assert srv["env_vars"] == ["CODEX_HOME"]
+    assert srv["env_vars"] == [key for key in ("UV_PYTHON_INSTALL_DIR", "UV_OFFLINE") if os.environ.get(key)]
     assert "--codex-home" in srv["args"]
     assert str(two_profiles_env["alpha"].resolve()) in srv["args"]
     assert srv["tool_timeout_sec"] == 300

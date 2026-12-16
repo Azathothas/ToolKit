@@ -70,7 +70,12 @@ if [ "$dry" = yes ]; then
     echo "Preview only. uv ${version:-missing}."
     if [ "$remove" = yes ]; then echo "Would detach MCP and uninstall dot-bridge."
     else echo "Would install $source with Python 3.13 and configure agents MCP."; fi
-    if needs_uv; then echo "Would provision uv $pin (ask before upgrade)."; exit 0; fi
+    if needs_uv; then
+        [ "$remove" = no ] || fail "Uninstall needs uv 0.12.0 or newer. Install uv before retrying."
+        echo "Would provision uv $pin."
+        if [ -n "$version" ] && [ "$yes" != yes ]; then echo "The upgrade requires confirmation."; fi
+        exit 0
+    fi
 elif needs_uv; then
     [ "$remove" = no ] || fail "Use uv >= 0.12.0 to uninstall."
     if [ -n "$version" ]; then confirm "uv $version is outdated. Install private uv $pin?"; fi
@@ -126,11 +131,17 @@ if [ -f "$tools/dot-bridge/uv-receipt.toml" ]; then
         verify_tool
         exec "$uv" tool uninstall dot-bridge
     fi
-    if [ "$dry" = yes ]; then verify_tool; exec "$bridge" post-install --dry-run; fi
+    if [ "$dry" = yes ]; then
+        verify_tool
+        echo "The setup preview uses the currently installed tool only."
+        if [ "$yes" = yes ]; then exec "$bridge" post-install --dry-run --yes; fi
+        exec "$bridge" post-install --dry-run
+    fi
     confirm "Replace the installed dot-bridge tool with $source?"
     set -- --reinstall
 elif [ "$remove" = yes ] || [ "$dry" = yes ]; then
-    echo "No installed tool: no change"
+    if [ "$remove" = yes ]; then echo "No installed tool to remove."
+    else echo "Initial install planned. Setup preview requires an installed tool."; fi
     exit 0
 fi
 "$uv" tool install --python 3.13 "$@" "$source"

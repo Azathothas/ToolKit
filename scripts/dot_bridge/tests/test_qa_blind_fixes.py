@@ -401,7 +401,7 @@ def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
         "bravo": {"model": "gpt-6.2-sol", "effort": "medium", "context_window": 400000},
         "charlie": {"model": "gpt-6.3-astra", "effort": "low", "context_window": 872000},
     }
-    ready = call(a, "wait", timeout=3, all=True)["structuredContent"]["ready"][0]
+    ready = call(a, "wait", timeout=2, all=True)["structuredContent"]["ready"][0]
     req = ready["settings"]["requested"]
     assert req["charlie"] == {"model": "gpt-6.3-astra", "effort": "low", "context_window": 872000}
     by_thread = {x["thread"]: x for x in dots.asb.added}
@@ -685,7 +685,7 @@ def test_managed_workers_fork_onto_the_cloud_worker_config_with_its_start_skill(
     named = cloud_worker_env.Resolution("asenvcfg_mine", "/workspace", "default:named", name="dot-bridge cloud worker")
     a, asb, pool = _managed_team(tmp_path, monkeypatch, lambda asb, home: named)
     assert not call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")["isError"]
-    ready = call(a, "wait", timeout=3)["structuredContent"]["ready"][0]
+    ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
     assert asb.forks[0]["environments"] == [
         {"managed": {"environment_config_id": "asenvcfg_mine", "cwd": "/workspace"}}
     ]
@@ -703,7 +703,7 @@ def test_managed_workers_fork_onto_the_cloud_worker_config_with_its_start_skill(
     )
     # The safety net runs after the first turn only.
     call(a, "send", name="cloud", message="again")
-    assert "environment_setup" not in call(a, "wait", timeout=3)["structuredContent"]["ready"][0]
+    assert "environment_setup" not in call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
     assert len(boots) == 1
     call(a, "close", name="cloud")
     pool.close()
@@ -739,19 +739,13 @@ def test_missing_required_config_refuses_before_fork(tmp_path, monkeypatch):
         pool.close()
 
 
-def test_resolution_names_the_config_it_found():
-    class Asb:
-        def unary(self, method, req, timeout=None):
-            return {
-                "configs": {
-                    "values": [{"id": "asenvcfg_x", "name": "dot-bridge cloud worker", "latest_ready_version_id": "v"}]
-                }
-            }
+def test_resolution_names_the_config_it_found(tmp_path):
+    from test_cloud_worker_env import FakeAsb, ready_config
 
-    res = cloud_worker_env.resolve(Asb(), Path("."), environ={}, use_cache=False)
-    if res.source == "fallback:base":
-        pytest.skip(f"config listing shape differs: {res.detail}")
-    assert res.public()["name"] == "dot-bridge cloud worker" and res.public()["config"] != "asenvcfg_x"
+    cfg = ready_config(id="asenvcfg_x")
+    res = cloud_worker_env.resolve(FakeAsb([cfg]), tmp_path, environ={}, use_cache=False)
+    assert res.source == "default:named"
+    assert res.public()["name"] == "dot-bridge cloud worker" and res.public()["config"] != cfg["id"]
 
 
 # --- 11. tailbridge pin and fallback ---
@@ -900,7 +894,7 @@ def test_a_container_that_never_started_is_cloud_env_busy_not_success(tmp_path, 
     monkeypatch.setattr("dot_bridge.container_lock.ContainerLock.cooldown_left", lambda self: 0)
     monkeypatch.setattr(pool, "managed_slot_busy", lambda *args: None)
     call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")
-    ready = call(a, "wait", timeout=3)["structuredContent"]["ready"][0]
+    ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
     assert (
         ready["status"] == "failed" and ready["error_code"] == "cloud_env_busy" and 30 <= ready["retry_after_s"] <= 600
     )
@@ -926,7 +920,7 @@ def test_a_worker_that_quotes_the_error_after_real_container_work_is_not_misread
     ]
     try:
         call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")
-        ready = call(a, "wait", timeout=3)["structuredContent"]["ready"][0]
+        ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
         assert ready["status"] == "completed" and ready["text"] == quote
         assert len(asb.added) == 1 and not asb.archived
     finally:
@@ -939,7 +933,7 @@ def test_batch_assignments_are_addressable_on_their_own(tmp_path, dots):
     a = client(tmp_path, "host", dots)
     tasks = [dict(name=n, prompt="task " + n) for n in ("r2-a", "r2-b")]
     assert not call(a, "spawn", name="batch", prompt="common", backend="dots", assignments=tasks)["isError"]
-    page = call(a, "wait", timeout=3, all=True)["structuredContent"]["ready"][0]
+    page = call(a, "wait", timeout=2, all=True)["structuredContent"]["ready"][0]
     assert [(r["name"], r["chars"], r["status"]) for r in page["assignments"]] == [
         ("r2-a", 20, "completed"),
         ("r2-b", 20, "completed"),
@@ -951,8 +945,9 @@ def test_batch_assignments_are_addressable_on_their_own(tmp_path, dots):
     # A follow-up to one assignment runs on that worker only and keeps the others' references.
     before = len(dots.asb.added)
     assert not call(a, "send", name="r2-a", message="only you")["isError"]
-    follow = call(a, "wait", timeout=3)["structuredContent"]["ready"][0]
-    assert len(dots.asb.added) == before + 1 and follow["text"] == "=== r2-a ===\nanswer to: only you"
+    follow = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    assert len(dots.asb.added) == before + 1 and follow["text"] == "answer to: only you"
+    assert follow["name"] == "r2-a" and follow["batch"] == "batch" and follow["completion_id"].endswith(":r2-a")
     assert call(a, "result", name="r2-a")["structuredContent"]["text"] == "answer to: only you"
     assert call(a, "result", name="r2-b")["structuredContent"]["turn"] == 1
     assert call(a, "result", name="r2-b", turn=2)["isError"]
@@ -1003,10 +998,10 @@ def test_the_running_limit_counts_workers_not_spawns(tmp_path, dots):
     a.close()
 
 
-def test_a_long_wait_says_it_was_capped(tmp_path, dots):
+def test_a_long_wait_reports_the_cap(tmp_path, dots):
     a = client(tmp_path, "host", dots)  # max_wait_seconds=2
     out = call(a, "wait", timeout=240)["structuredContent"]
-    assert out["capped_at_s"] == 2
+    assert out["code"] == "validation_error" and "0 and 2" in out["error"]
     assert "capped_at_s" not in call(a, "wait", timeout=1)["structuredContent"]
     a.close()
 

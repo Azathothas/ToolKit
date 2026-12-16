@@ -88,14 +88,14 @@ def _relative(root: Path, raw: Any) -> list[str]:
         raise InputFileError(str(exc)) from exc
 
 
-def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any) -> list[InputFile]:
+def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any, *, field: str = "files") -> list[InputFile]:
     """Read and check every input file before anything is sent. All or nothing."""
     if paths is None:
         return []
     if not isinstance(paths, list) or not paths:
         raise InputFileError("files must be a non-empty list of paths or {path, content} objects.")
     if len(paths) > spec.MAX_INPUT_FILES:
-        raise InputFileError(f"At most {spec.MAX_INPUT_FILES} input files per call.")
+        raise InputFileError(f"{field} exceeds {spec.MAX_INPUT_FILES} items. Split the list across calls.")
     try:
         folders = root if isinstance(root, tuple) else ((root,) if root else ())
         roots = tuple(checked_root(Path(p).expanduser().absolute()) for p in folders)
@@ -103,9 +103,9 @@ def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any) -> list[InputF
     except (OSError, RuntimeError, ResultFileError) as exc:
         raise InputFileError("The input root is unavailable. Check root_index and the client's roots.") from exc
     out: list[InputFile] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     total = 0
-    for index, raw in enumerate(paths, 1):
+    for index, raw in enumerate(paths):
         mime = detail = kind = None
         if isinstance(raw, dict) and "content" not in raw:
             parts, data, mime, detail, kind = _embedded(raw, index)
@@ -134,16 +134,23 @@ def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any) -> list[InputF
             data = _read_local(base, parts, identities[base])
         name = "/".join(parts)
         key = name.casefold()
-        if parts[0].casefold() == READY_MARKER or key in seen:
-            raise InputFileError(f"{name!r} is reserved or listed twice.")
+        if parts[0].casefold() == READY_MARKER:
+            raise InputFileError(f"{field}[{index}] uses a reserved name. Retry with another path.")
+        if key in seen:
+            raise InputFileError(
+                f"{field}[{index}] and {field}[{seen[key]}] have a duplicate destination {name[:80]!r}. "
+                "Retry with distinct paths."
+            )
         if any(key.startswith(other + "/") or other.startswith(key + "/") for other in seen):
-            raise InputFileError("An input path names both a file and a folder.")
-        seen.add(key)
+            raise InputFileError(f"{field}[{index}] conflicts with a file or folder. Retry with distinct paths.")
+        seen[key] = index
         if len(data) > spec.MAX_INPUT_FILE_BYTES:
-            raise InputFileError(f"{name!r} exceeds the cap of {spec.MAX_INPUT_FILE_BYTES} bytes per file.")
+            raise InputFileError(
+                f"{field}[{index}] exceeds {spec.MAX_INPUT_FILE_BYTES} bytes per file. Retry with a smaller file."
+            )
         total += len(data)
         if total > spec.MAX_INPUT_TOTAL_BYTES:
-            raise InputFileError(f"The input files exceed {spec.MAX_INPUT_TOTAL_BYTES} bytes in all.")
+            raise InputFileError(f"The files exceed {spec.MAX_INPUT_TOTAL_BYTES} bytes. Split them across calls.")
         out.append(InputFile(name, data, mime, detail, kind))
     return out
 
@@ -178,7 +185,7 @@ def _read_local(base: Path, parts: list[str], identity: os.stat_result) -> bytes
 
 
 def _embedded(raw, index):
-    from .media import decode_base64
+    from .media import MediaError, decode_base64
 
     kind = raw.get("type")
     detail = raw.get("detail")
@@ -186,7 +193,7 @@ def _embedded(raw, index):
         if raw.keys() - {"path", "type", "data", "mimeType", "detail"} or not raw.get("mimeType"):
             raise InputFileError("Expected embedded data and mimeType.")
         source = raw
-        encoded = raw.get("data")
+        field = "data"
     elif kind == "resource":
         source = raw.get("resource")
         if (
@@ -195,10 +202,10 @@ def _embedded(raw, index):
             or source.keys() - {"uri", "blob", "mimeType"}
         ):
             raise InputFileError("Only embedded resource blobs are accepted.")
-        encoded = source.get("blob")
+        field = "blob"
     elif "type" not in raw and not raw.keys() - {"path", "data_base64", "mimeType", "detail"} and "path" in raw:
         source = raw
-        encoded = raw.get("data_base64")
+        field = "data_base64"
     else:
         raise InputFileError("Expected path and content or inline binary data.")
     mime = source.get("mimeType")
@@ -207,10 +214,20 @@ def _embedded(raw, index):
     if detail is not None and detail not in ("auto", "low", "high", "original"):
         raise InputFileError("Invalid image detail.")
     try:
-        parts = check_relative(raw.get("path", f"attachment-{index}"))
+        parts = check_relative(raw.get("path", f"attachment-{index + 1}"))
     except ResultFileError as exc:
         raise InputFileError(str(exc)) from exc
-    return parts, decode_base64(encoded), mime, detail, kind
+    try:
+        data = decode_base64(source.get(field))
+    except MediaError as exc:
+        location = f"files[{index}]." + ("resource." if kind == "resource" else "") + field
+        reason = (
+            "exceeds the decoded file limit. Retry with a smaller file."
+            if exc.code == "media_too_large"
+            else "requires canonical base64. Retry with padded base64 and no whitespace."
+        )
+        raise MediaError(f"{location} {reason}", code=exc.code, status_code=exc.status_code) from exc
+    return parts, data, mime, detail, kind
 
 
 class Transfers(list):
@@ -229,7 +246,8 @@ def prepare_inputs(files, managed, outputs=()):
         if not managed:
             raise InputFileError("outputs requires environment=managed.")
         # Same path, collision and marker policy as for staging.
-        outputs = [item.path for item in read_inputs(None, [{"path": p, "content": ""} for p in outputs])]
+        destinations = [{"path": p, "content": ""} for p in outputs]
+        outputs = [item.path for item in read_inputs(None, destinations, field="outputs")]
     budget = MediaBudget()
     total = 0
     ordered = []
@@ -274,7 +292,11 @@ def prepare_inputs(files, managed, outputs=()):
         delivery = True
         ordered.extend([text_part(f"Input file: {item.path}"), *parts])
     if total > spec.MAX_INLINE_TOTAL_BYTES:
-        raise InputFileError(f"The input files total {total} bytes; maximum {spec.MAX_INLINE_TOTAL_BYTES} inlined.")
+        raise InputFileError(
+            f"Direct text totals {total} UTF-8 bytes. "
+            f"Path and inline text share a limit of {spec.MAX_INLINE_TOTAL_BYTES} bytes. "
+            "Retry with less text or spawn a managed worker."
+        )
     return Transfers(files, outputs=outputs, parts=ordered if delivery else ())
 
 

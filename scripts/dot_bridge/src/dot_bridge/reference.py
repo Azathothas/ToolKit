@@ -1,6 +1,293 @@
 # SPDX-License-Identifier: 0BSD
 """Reviewed integration points outside argparse and MCP."""
 
+from . import wire
+
+MUTATION_POLICY = (
+    "The full set lists `env_start` and `env_stop` even when the server blocks mutations. "
+    "Full stdio allows mutations by default. "
+    "To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. "
+    "To restore access, restart stdio without that flag. HTTP blocks mutations by default. "
+    "To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`."
+)
+
+
+# The original manuals mix generated sections with hand-written prose. Upgrade just the old
+# passages on regeneration. Keep the new inline facts editable through the normal marker mechanism.
+def manual_prose(text):
+    replacements = (
+        (
+            "The installer passes through `UV_PYTHON_INSTALL_DIR` and `UV_OFFLINE` if set. It backs up",
+            "The installer backs up",
+        ),
+        (
+            "A Codex entry passes an explicit `--codex-home` and `CODEX_HOME` to the server. ",
+            "The Codex entry pins the absolute home with `--codex-home`. It no longer forwards `CODEX_HOME`. "
+            "Setup forwards `UV_OFFLINE` and `UV_PYTHON_INSTALL_DIR` only when they have values.\n\n",
+        ),
+        (
+            "Both backends take the same arguments and return the same result shape, `error_code` "
+            "set and paging; on `codex`,",
+            "Both backends share a result shape, error codes and paging. On `codex`,",
+        ),
+        (
+            "Only the owner controls a worker.",
+            "Close receipts and retired key hashes remain for seven days. Only the owner can control a worker.",
+        ),
+        (
+            "Check `inputs_ready` before direct `env_exec`. ",
+            "Before direct `env_exec`, check `inputs_ready`.\n\nCheck `missing_outputs` for absent files. "
+            "Export available files with `agent_result` and `export_artifacts=true`. "
+            "Use `strip_prefix` to remove a matching folder prefix. Batch exports keep assignment folders.\n\n",
+        ),
+        (
+            " A missing row gives no stop confirmation.",
+            "\n\nA missing row cannot confirm a stop. For `unknown` or `ambiguous`, inspect the fork warning. "
+            "If close reports `uncertain_members`, call `agent_wait` before closing again.",
+        ),
+        (
+            "The platform permits one managed cloud container per account. "
+            "MCP processes in one profile share `$CODEX_HOME/.dot_bridge/managed-container.json`.",
+            "Profiles on the same account share a fork reservation under "
+            "`~/.dot_bridge/compute/{account}/fork/managed-container.json`. Each owned draft "
+            "configuration has a separate slot.",
+        ),
+        (
+            "Dot limits show up as `server_notice` metadata and `is_throttled` room state. ",
+            "Check `server_notice` and `is_throttled` separately. A daily limit notice fails the room turn. "
+            "Check `error_code` and `error` for details.\n\n"
+            "The bridge reports recent refusals in `agent_capabilities.quota.limits`. "
+            "A ListTurns retry clock gives the next matching UTC time in `retry_after`. Dot publishes no balance.\n\n",
+        ),
+        (
+            "s) per call; a longer `timeout` returns `capped_at_s`.",
+            "s) per call. The server refuses longer waits. Call `agent_wait` again to keep waiting.",
+        ),
+        (
+            "At least 32000. Applied to requests that name none, and advertised.",
+            "At least <!--fact:agents.server_context_window_min--><!--/fact-->. The server advertises "
+            "this default and uses it when requests omit the window.",
+        ),
+        (
+            "The combined UTF-8 content limit is 1 MiB.",
+            "The combined UTF-8 content limit is <!--fact:agents.http_extract_mib--><!--/fact--> MiB.",
+        ),
+        (
+            "with 872,000 tokens as the fallback when missing",
+            "with <!--fact:agents.context_window_fallback--><!--/fact--> tokens as the fallback",
+        ),
+        (
+            "Look for `context_window_mismatch` if the server reports a different window.",
+            "<!--fact:agents.window_rule--><!--/fact-->",
+        ),
+        (
+            "Each turn re-asserts `model_context_window`, and `context_window_mismatch` reports a difference.",
+            "Each turn requests `model_context_window` again. <!--fact:agents.window_rule--><!--/fact-->",
+        ),
+        (
+            " Named workers use explicit effort, server setting, environment, catalog default, then `medium`. ",
+            "\n\n<!--fact:agents.effort_rule--><!--/fact-->\n\n",
+        ),
+        (
+            "Required. Matches `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`.",
+            "<!--fact:agents.spawn_rule--><!--/fact--> Names match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`.",
+        ),
+        (
+            "Required without `assignments`; with them, an optional shared preamble.",
+            "Solo workers need a prompt. Batches can use a shared preamble.",
+        ),
+        (
+            "Follow up on the same worker thread, or on one assignment of a batch.",
+            "Follow up with a worker or a single assignment. <!--fact:agents.turn_rule--><!--/fact-->",
+        ),
+        (
+            "for status, byte and character counts and a first line capped at",
+            "for a preview. Use `total_bytes` for UTF-8 file size. `total_chars` counts characters. "
+            "The first line shows up to",
+        ),
+        (
+            "Check the completed turn before you rely on its settings.",
+            "Verify settings after the turn finishes. Batch receipts show `turn_scope=batch`. "
+            "<!--fact:agents.turn_rule--><!--/fact-->",
+        ),
+        (
+            "The default tool timeout is 300 seconds.",
+            "The default tool timeout is <!--fact:codex.host_timeout_s--><!--/fact--> seconds. Poll "
+            "workers with `agent_wait`. Keep synchronous `env_exec` calls within the host timeout or "
+            "raise it first.",
+        ),
+    )
+    for old, new in replacements:
+        text = text.replace(old, new)
+
+    # The old errors note split a Markdown table. Anchor it after the final contiguous row.
+    note = "The agent tools' full code list, with the message each result shows, is `ERROR_CODES` "
+    rows = []
+    pending_note = False
+    for line in text.splitlines():
+        if line.startswith(note):
+            if rows and not rows[-1]:
+                rows.pop()
+            pending_note = True
+            continue
+        if pending_note and not line.startswith("|"):
+            rows.extend(
+                [
+                    "",
+                    "The skill's Errors table gives default guidance from `agent_spec.ERROR_CODES`. "
+                    "A result can include more specific instructions.",
+                ]
+            )
+            pending_note = False
+        for prefix, replacement in MANUAL_ROWS:
+            if line.startswith(prefix):
+                line = replacement
+                break
+        if line.startswith("| `model`, `effort` | Default "):
+            line = (
+                "| `model`, `effort` | <!--fact:agents.effort_rule--><!--/fact--> "
+                "Check `agent_capabilities` for valid choices. |"
+            )
+        if line.startswith("| `files` | Up to ") and "Connection has <!--fact:" in line:
+            line = line.split("A managed worker gets them")[0] + INPUT_ROWS
+        rows.append(line)
+    return "\n".join(rows) + "\n"
+
+
+INPUT_ROWS = (
+    "The same limits apply to `agent_send`. Use `data_base64` and `mimeType` for binary data. |\n"
+    "| File sizes | Allow <!--fact:agents.managed_file_mib--><!--/fact--> MiB per file and "
+    "<!--fact:agents.managed_total_mib--><!--/fact--> MiB total. The bridge counts decoded bytes. |\n"
+    "| Direct inputs | Path text and inline text share <!--fact:agents.inline_kib--><!--/fact--> KiB "
+    "in UTF-8. Media uses separate limits. The Dot room can retain text on fallback. |\n"
+    "| Managed inputs | A fork receives files at `/workspace/<path>` through EnvironmentService "
+    "WriteFile, even with `network=false`. On turn one it waits for `/workspace/.dot-bridge-inputs`. "
+    "Request outputs before release. |\n"
+    "| Staging connection | Check `staging` in the roster for progress. Connection takes up to "
+    "<!--fact:agents.staging_connect_s--><!--/fact--> seconds. |\n"
+    "| Staging step | Allow <!--fact:agents.staging_step_s--><!--/fact--> seconds for each directory "
+    "step, file and marker. |\n"
+    "| Staging total | The shorter of <!--fact:agents.staging_total_s--><!--/fact--> seconds and the "
+    "remaining turn budget applies. |"
+)
+
+
+MANUAL_ROWS = (
+    (
+        "| `request_key` | Spawn and send share keys until close.",
+        "| `request_key` | Spawn and send share keys. Repeat an identical request to check delivery. "
+        "A match returns `replayed: true`. Changes or retired keys cause `request_key_conflict`. "
+        "Close reserves keys for seven days. |\n"
+        "| `expect_input` | Request a first-turn question on a spawn or assignment. "
+        "Managed batches with multiple assignments reject this option. Spawn each question separately. |",
+    ),
+    (
+        "| `workspace`, `workspace_root`, `service_tier` | `codex` only.",
+        "| `workspace`, `workspace_root`, `service_tier` | Dot accepts `workspace=off` without a root "
+        "and `service_tier=default` or `auto`. Use Codex for workspace access or other tiers. |",
+    ),
+    (
+        "| `dot_worker_limit` | Retryable Dot worker refusal.",
+        "| `dot_worker_limit` | Dot refused a worker. Check `quota.limits` and honor `retry_after` when present. |\n"
+        "| `orbit_daily_limit` | Dot reported a daily limit. Check `agent_capabilities` before retrying. |",
+    ),
+    (
+        "| `registry_unavailable`, `invalid_registry` |",
+        "| `registry_unavailable` | The bridge could not write the registry. Check storage and retry. |\n"
+        "| `invalid_registry` | Preserve the damaged registry or backup. Restore a verified copy before retrying. |",
+    ),
+    (
+        "- Only a verified current provider-wide block can set `reached`.",
+        "- The bridge sets `reached` only for a verified provider-wide block. Dot publishes no such signal today. "
+        "Individual refusals leave Send enabled.\n- <!--fact:provider.usage--><!--/fact-->\n- "
+        "Unpriced models contribute zero. The advisory `dot` object excludes Codex WHAM usage. "
+        "Month end does not indicate a daily reset.",
+    ),
+    (
+        "| 1 | `codex app-server` `account/read` with `refreshToken`, using the first codex binary",
+        "| 1 | `codex app-server` `account/read` with `refreshToken` uses the pinned CLI or the newest detected CLI. |",
+    ),
+    (
+        "| `--scope` | Claude Code scope:",
+        "| `--scope` | Claude Code supports `user`, `project` and `local`. Local scope needs the Claude CLI. "
+        "Use `--claude-cli PATH` if needed. |",
+    ),
+    (
+        "| `profiles.<name>.delegateEffort` | effort for MCP workers",
+        "| `profiles.<name>.delegateEffort` | Dot workers default to `xhigh`. Choose `low`, `medium`, "
+        "`high`, `xhigh` or `max`. |",
+    ),
+    (
+        "| `agent_capabilities` | Backends and Codex-only",
+        "| `agent_capabilities` | Check backends, models, efforts, windows, limits and workspace "
+        "roots. Only Codex reports quota windows. Use `refresh=true` to update them. Inspect fork "
+        "sources, seed state, cloud readiness and `server_version`. After release, the managed slot "
+        "reports `state: cooldown` and `retry_after_s`. |",
+    ),
+    (
+        "| `network` | `managed` only. Omitted",
+        "| `network` | Managed workers use the platform proxy by default. With `false`, the server "
+        "creates the offline configuration on first use. It verifies isolation before starting the "
+        "turn. |",
+    ),
+    (
+        "| `input_file_refused`, `input_upload_failed` | `files=",
+        "| `input_file_refused` | A path, format or size violates the input rules. Check the file "
+        "roots and limits with `agent_capabilities`. |\n"
+        "| `input_upload_failed` | The upload failed. Check staging with `agent_list`. |",
+    ),
+    (
+        "| `not_owner`, `unknown_id`, `name_in_use` |",
+        "| `not_owner` | Another session owns this worker. After it exits, call `agent_adopt`. |\n"
+        "| `unknown_id` | No worker or resource matches. Check `agent_list` or the resource list. |\n"
+        "| `name_in_use` | A worker already uses that name. Choose another name for `agent_spawn`. |",
+    ),
+    (
+        "| `model_not_found`, `unsupported_effort` |",
+        "| `model_not_found` | The catalog lacks this model. Check `agent_capabilities`. |\n"
+        "| `unsupported_effort` | The model or worker cannot use that effort. Dot workers refuse "
+        "`ultra` and `persistent`. Check `agent_capabilities` for supported efforts. |",
+    ),
+    (
+        "Use `dot_bridge analytics --since 1h` or `dot_bridge logs review --since 1h` to see failures",
+        "Run `dot_bridge analytics --since 1h` or `dot_bridge logs review --since 1h`. Both show "
+        "failures by stage, the ten most common causes and suggested actions. JSON readers can use "
+        "`failures.by_stage` and `failures.top_causes`. Older records use stage `unknown`.",
+    ),
+    (
+        "The Codex-credit routes are",
+        "Codex routes require `--allow-codex-credits`. Without it the bridge returns "
+        "`codex_credits_disabled`. For `cg_profile`, use `allowCodexCredits: true`. Fallback accepts "
+        "only `none` or `room`.\n"
+        "- Server options include `serve --default-plane subagent` and `--force-plane subagent`.\n"
+        "- HTTP accepts `x-dot-bridge-plane: subagent`. Gateway mode accepts `subagent`.\n"
+        "- MCP accepts `agent_spawn backend=codex`.\n"
+        "- CLI routes include `delegate --mode subagent`, `project run alpha review --plane subagent "
+        "--allow-codex-credits` and `acp --mode subagent`.",
+    ),
+    (
+        "- `status` prints `MODE (fallback F) port P` followed",
+        "- `status` prints `MODE (fallback F) port P` and `healthy`, `UNHEALTHY` or `stopped`. "
+        "`status -Json` returns the same object.\n"
+        "  - An active opt-in adds `, Codex credits enabled`.\n"
+        "  - Changed profile keys add `, settings changed: restart to apply`.",
+    ),
+    (
+        "- **Orphaned parent:** `launch.via",
+        '- With `launch.via = "cmd"`, a hidden `cmd.exe /d /v:off /s /c "start ..."` wrapper exits '
+        "immediately. This breaks the parent link for `taskkill /T`. Arguments containing percent "
+        "signs, quotes or newlines bypass the wrapper.",
+    ),
+    (
+        "- Calling through `pwsh -File` or `cg_profile.cmd`",
+        "- `pwsh -File` and `cg_profile.cmd` pass comma-separated lists as one string.\n"
+        "  - `-Alias`, `-RemoveAlias`, `-UnsetEnv`, `-Include`, `alias` and `unalias` split on "
+        "commas.\n"
+        "  - `-AppArgs` and `-ProfileArgs` preserve commas.",
+    ),
+)
+
+
 OUTBOUND = [
     ("GET", "HTTPS *.oaiusercontent.com (signed room download, pinned, no credentials)", "backend.py media.py"),
     ("GET", "/tbo", "backend.py wire.py"),
@@ -43,7 +330,7 @@ OUTBOUND = [
     ("POST", "/tbo/{dot}/automations/{set_status,remove}", "backend.py"),
     ("GET", "/tbo/{dot}/activity/topics", "backend.py"),
     ("GET", "/tbo/{dot}/activity/topics/{topic}/items", "backend.py"),
-    ("GET", "/tbo/{dot}/plugins/installed", "backend.py"),
+    ("GET", wire.default_value("backend.paths")["installed_plugins"], "backend.py wire.py"),
     ("POST", "auth.openai.com/oauth/token", "auth.py"),
     ("POST", "codex-cloud-backend.chatgpt.com/grpc", "wire.py asb.py"),
     ("POST", "api.tailscale.com/api/v2/oauth/token", "tailnet_worker.py"),
@@ -469,7 +756,8 @@ Direct OAuth requires separate permission. Reauthentication stops maintenance un
 rotations.
 """
 
-COMPUTE = """## Standalone compute and checkpoints
+COMPUTE = (
+    """## Standalone compute and checkpoints
 
 Managed compute has a separate quota bucket from Dot model turns. Availability, price and lifetime are unknown.
 
@@ -483,7 +771,11 @@ For a background job in the guest use `setsid sh job.sh </dev/null >job.log 2>&1
 
 Always run `dot_bridge env stop --worker HANDLE` in cleanup and verify termination. Retry cleanup_pending.
 
-The full destructive MCP set offers env_start and env_stop. Dispatcher shutdown retires its handles.
+"""
+    + MUTATION_POLICY
+    + """
+
+Dispatcher shutdown retires its handles.
 
 CLI handles survive exit. The --draft option starts a threadless owned configuration without approval or snapshot.
 
@@ -501,6 +793,7 @@ Draft configurations are named dot-bridge vm-pool N. Provisioning reports tool a
 cmake, node and uv as booleans.
 
 Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.
+For managed questions, spawn workers separately. A managed batch with multiple assignments rejects expect_input.
 Ordinary text never triggers a control action. Workspace execution requires a dynamic tool call.
 
 Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
@@ -529,6 +822,7 @@ Restore via files on a fresh spawn. Session memory holds 256 items or 128 MiB fo
 Compact listings show lifecycle, activity and a five-second release_warning. Released workers reject sends with
 worker_lost.
 """
+)
 
 # The README "Full set groups" table. docs --check fails when a full-set tool is missing here or a name is unknown.
 TOOL_GROUPS = (
@@ -580,6 +874,15 @@ TOOL_GROUPS = (
 # Hand-written lines may repeat a fact's value only when the line states another fact with that value. Each
 # entry is (fact, phrase on the line). Keep the reason next to it.
 FACT_EXEMPT = (
+    ("codex.host_timeout_s", "proactive refresh window"),
+    ("codex.host_timeout_s", "catalog cache is keyed"),
+    ("codex.host_timeout_s", "characters of redacted upstream text"),
+    # These limits belong to other surfaces, outside the named-worker facts.
+    ("limit", "one item is cut at 60,000 characters"),
+    ("limit", "Page limits are capped at 32."),
+    ("limit", "Delegation has a depth limit of 1"),
+    ("limit", "300 characters of redacted upstream text"),
+    ("limit", "up to 128 characters | model for requests"),
     ("codex.minimum", "bundled Codex"),  # the Codex version a tested Desktop build bundles
     ("codex.minimum", "treats streamed"),  # observed behavior of one Codex release
     ("codex.minimum", "tested Codex"),  # the Codex release a gateway test used

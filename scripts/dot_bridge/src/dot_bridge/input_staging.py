@@ -60,6 +60,7 @@ def stage_write(write, env_id, path, data, timeout):
         if not data.startswith(b"FAILED"):
             data = f"# turn {turn}\n".encode() + data
         phase = "ready marker"
+        upload.staging.publishing.set()
     else:
         if turn > 1 and not upload.written:
             invalid = f"FAILED incomplete turn {turn}\n".encode()
@@ -92,6 +93,9 @@ class StagingPool:
         self.transfer = None
         self.turn_expired = False
         self.published = threading.Event()
+        self.finished = threading.Event()
+        self.publishing = threading.Event()
+        self.deadline = time.monotonic() + TOTAL_S
 
     def progress(self, *args, **kwargs):
         if kwargs.get("inputs_ready"):
@@ -138,7 +142,16 @@ class _StagingTurn:
         status = self.handle.status
         if status == "completed" and not self.checked and not self.staging.stop.is_set():
             self.checked = True
-            self.staging.published.wait(0.5)
+            # The worker can see the manifest before WriteFile returns. Give
+            # that transfer its original deadline, including the final receipt.
+            # A worker that finishes before staging has even reached the
+            # manifest cannot have consumed it. Keep the short grace there.
+            grace = time.monotonic() + 0.5
+            while not self.staging.stop.is_set() and not self.staging.finished.is_set():
+                if time.monotonic() >= grace and not self.staging.publishing.is_set():
+                    break
+                if time.monotonic() >= self.staging.deadline or self.staging.published.wait(0.05):
+                    break
         return status
 
 
@@ -217,7 +230,7 @@ class _UploadSession:
         self.cancel_upload = cancel_event
         budget = min(timeout_s, TOTAL_S)
         self.turn_deadline = start + timeout_s
-        self.deadline = start + budget
+        self.staging.deadline = self.deadline = start + budget
         self.step = ("container connection", start, CONNECT_S)
         self.count = len(files)
         result = Future()
@@ -263,5 +276,7 @@ class _UploadSession:
             self.staging.failure = self.staging.failure or f"failed during {self.step[0]}"
             raise
         finally:
+            if not self.ready:
+                self.staging.finished.set()
             self.cancel.set()
             thread.join(0.1)

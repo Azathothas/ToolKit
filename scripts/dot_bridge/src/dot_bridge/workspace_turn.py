@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import CancelledError
-from contextlib import suppress
 from contextvars import ContextVar
+
+from .asb import archive_after_turn
 
 # Keep trusted execution limits outside model-supplied tool arguments.
 _command_remaining = ContextVar("workspace_command_remaining", default=None)
@@ -116,5 +117,4 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
         return turn
     finally:
         if thread_id is not None and not retain:
-            with suppress(Exception):
-                client.archive_thread(thread_id)
+            archive_after_turn(client, thread_id)

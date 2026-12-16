@@ -32,7 +32,7 @@ import httpx
 
 from . import upstream, wire
 from .auth import AccountPin, AuthManager
-from .errors import AuthError, BackendError, UpstreamClientError, UsageLimitExceededError, ValidationError
+from .errors import AuthError, BackendError, BridgeError, UpstreamClientError, UsageLimitExceededError, ValidationError
 from .fileio import atomic_replace
 from .messages import normalize_message, visible_messages
 from .registry import process as bridge_env
@@ -134,6 +134,38 @@ def primary_dot_ref(primary: Any) -> tuple[str | None, str | None]:
         value = next((v for p in paths if isinstance(v := _dig(primary, p), str) and v.strip()), None)
         found.append(value.strip() if value else None)
     return found[0], found[1]
+
+
+_MAX_INVENTORY_PAGES = 1000
+
+
+def _inventory_rows(page: Any, field: str, key: str, tool: str) -> list[dict[str, Any]]:
+    rows = page.get(field) if isinstance(page, dict) else None
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get(key), str) or not row[key].strip() for row in rows
+    ):
+        raise BridgeError(f"The service returned an invalid {field} list. Call {tool} again.", code="invalid_response")
+    return rows
+
+
+def _inventory_cursor(pagination: Any, field: str, seen: set[str], tool: str) -> str | None:
+    """Accept an empty intermediate page. Never report a truncated inventory as complete."""
+    if not isinstance(pagination, dict):
+        raise BridgeError(f"The service returned invalid pagination. Call {tool} again.", code="invalid_response")
+    cursor = pagination.get(field)
+    if cursor in (None, "") and not pagination.get("has_more"):
+        return None
+    if not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+        raise BridgeError(
+            f"The service returned an invalid or repeated cursor. Call {tool} again.", code="invalid_response"
+        )
+    seen.add(cursor)
+    if len(seen) >= _MAX_INVENTORY_PAGES:
+        raise BridgeError(
+            f"{tool} cannot list more than {_MAX_INVENTORY_PAGES:,} pages. Run `dot_bridge doctor`.",
+            code="invalid_response",
+        )
+    return cursor
 
 
 def _plugin_row(plugin: dict[str, Any]) -> dict[str, Any]:
@@ -750,13 +782,10 @@ class DotsBackendClient:
                 BACKEND_PATHS["dots"],
                 params={"limit": 25, "include_room_preview": "false", "cursor": cursor},
             )
-            page_items = page.get("items") or []
-            if isinstance(page_items, list):
-                items.extend(d for d in page_items if isinstance(d, dict))
-            cursor = page.get("cursor")
-            if not cursor or cursor in seen_cursors:
+            items.extend(_inventory_rows(page, "items", "id", "dot_list"))
+            cursor = _inventory_cursor(page, "cursor", seen_cursors, "dot_list")
+            if cursor is None:
                 break
-            seen_cursors.add(cursor)
         active = [d for d in items if d.get("status") != "deleting"]
         self._cache.set("dots:list", active)
         return list(active)
@@ -1650,12 +1679,11 @@ class DotsBackendClient:
             res = self.request_json(
                 "GET", BACKEND_PATHS["installed_plugins"], params={"limit": max(1, min(limit, 100)), "pageToken": token}
             )
-            page = res.get("plugins") if isinstance(res, dict) else None
-            plugins.extend(_plugin_row(p) for p in page or () if isinstance(p, dict))
-            token = (res.get("pagination") or {}).get("next_page_token") if isinstance(res, dict) else None
-            if not page or not isinstance(token, str) or not token or token in seen or len(plugins) >= 1000:
+            page = _inventory_rows(res, "plugins", "name", "dot_plugins")
+            plugins.extend(_plugin_row(p) for p in page)
+            token = _inventory_cursor(res.get("pagination", {}), "next_page_token", seen, "dot_plugins")
+            if token is None:
                 break
-            seen.add(token)
         return {"scope": "account", "count": len(plugins), "plugins": plugins}
 
     def get_usage(self) -> dict[str, Any]:

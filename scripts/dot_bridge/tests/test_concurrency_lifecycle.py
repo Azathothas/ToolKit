@@ -271,7 +271,7 @@ def test_last_rate_slot_can_cancel_existing_wait(tmp_path, monkeypatch):
     monkeypatch.setattr(agents.AgentTeam, "_observe", observe)
     with http_client(dispatcher, limit=1, rate=2) as client, ThreadPoolExecutor(1) as pool:
         client.headers.update(initialize(client))
-        wait = pool.submit(client.post, "/mcp", json=request(1, "wait", timeout=5))
+        wait = pool.submit(client.post, "/mcp", json=request(1, "wait", timeout=dispatcher.team.max_wait))
         try:
             assert entered.wait(2)
             assert client.post("/mcp", json=cancel(2)).status_code == 429
