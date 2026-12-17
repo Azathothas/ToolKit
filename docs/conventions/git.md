@@ -205,7 +205,7 @@ rotated first and the rewrite does not un-publish it. See
   the next push of it is immediate. A deleted ref, and a commit or tree the
   remote already holds, need none.
 
-  `git-sync` commits and pushes in one call as before, and the push waits for
+  `git-sync` commits and pushes in one call, and the push waits for
   the jobs. To prove a commit ahead of its push:
 
   ```powershell
@@ -229,7 +229,7 @@ rotated first and the rewrite does not un-publish it. See
   second sets how many rows run at once.
 
   A pushed tree whose `repo mutate` takes no `--labels-file` runs each row
-  alone through `--only`, as the hook did before, and the job says so.
+  alone through `--only`, and the job says so.
 
   A `wsl-toolkit` whose `run` takes `--cache` keeps Go's build and module
   caches between pushes. ⚠ Release 7.0.2 has no `--cache`, so the hook names

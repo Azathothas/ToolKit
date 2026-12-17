@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 340  open 23  blocked 0  done 317
+total 341  open 24  blocked 0  done 317
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 113 | 118 |
+| P1 | 6 | 0 | 113 | 119 |
 | P2 | 11 | 0 | 153 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **317** | **340** |
+| **all** | **24** | **0** | **317** | **341** |
 
 ---
 
@@ -166,6 +166,7 @@ total 340  open 23  blocked 0  done 317
 | TOOL-92 | P1 | L | done | Integrate worker recovery, gateway, client and usage fixes for 0.1.6 | [`tooling.md`](tooling.md) |
 | TOOL-93 | P1 | L | done | Integrate assignment controls, file delivery and gateway recovery for 0.1.7 | [`tooling.md`](tooling.md) |
 | TOOL-94 | P2 | XL | open | Local Dot workers that run inside the bridge, reached by official MCP and ACP only, with a live viewer | [`tooling.md`](tooling.md) |
+| TOOL-95 | P1 | M | open | Attribute every gateway token to its credit pool | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

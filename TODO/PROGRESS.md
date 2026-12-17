@@ -10,8 +10,8 @@ Use [tooling.md](tooling.md) for acceptance commands and results. Paths start at
 ```text
 session started 2026-12-17T08:28:05Z
 baseline        dot-bridge-v0.1.7
-head            main at 36ce790 (release), then the documentation commit after it
-entries         total 340  open 23  blocked 0  done 317
+head            main at 36c964d (manuals, records and help text after the 36ce790 release)
+entries         total 341  open 24  blocked 0  done 317
 this session    Release record, issue verification list and approved local worker design
 ```
 
@@ -21,7 +21,7 @@ MEASURED 2026-12-17 UTC on the Windows operator PC unless dated separately.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Release | Published 08:26:49Z, tag at HEAD, eight bridge tags through 0.1.7 | `git describe --tags --exact-match`, `git log -3`, `git tag -l 'dot-bridge-v*'`, `gh release view dot-bridge-v0.1.7 -R Azathothas/ToolKit` |
+| Release | Published 08:26:49Z, tag at `36ce790`, main one documentation commit ahead (`36c964d`, text only: manuals, records, help and error texts), eight bridge tags through 0.1.7 | `git describe --tags --exact-match`, `git log -3`, `git tag -l 'dot-bridge-v*'`, `gh release view dot-bridge-v0.1.7 -R Azathothas/ToolKit` |
 | Notes | Published body matches the rendered notes | `.tmp/t57/release/v017/RELEASE_NOTES.md` and `RELEASE_NOTES.rendered.md` |
 | Bridge suite | 197 unique files, 5,448 passed, 26 skipped across successful shards. Group 0 rerun covers both failures in `final2.log` | `.tmp/t57/release/v017/suite/`, `g0-rerun.log`, `g1.log` and `g2.log`. See TOOL-93 |
 | Release gate | 25/25 passed | `.tmp/t57/release/v017/gate-final.log` |
@@ -41,7 +41,9 @@ MEASURED 2026-12-17 UTC on the Windows operator PC unless dated separately.
 **Operator prerequisite.** Install the published package on this PC, configure the approved Business
 pool, then update the cloud image of both homes. Follow `.tmp/t57/HANDOFF.md` sections 1 and 2 exactly:
 its rollout script stops every running `dot_bridge` process (MCP servers, the gateways on 18426 and
-18450) and both desktop profiles, installs the tag and runs setup for each home. Windows cannot replace
+18450) and both desktop profiles, installs the tag, runs `post-install` for the ajam home and
+`cg_profile install` for polaris, starts the ajam gateway and relaunches both desktop profiles. It
+continues after an error, so read its output. HANDOFF section 2 also gives the rollback to 0.1.6. Windows cannot replace
 a tool that is in use, so a plain `gateway stop` is not enough. The pool commands then run once on the
 idle ajam gateway (`.tmp/t57/fix29/M5-result.md`), followed by `cloudenv verify` and, where needed,
 `cloudenv update` for each home. Confirm the two consented members and their state. The gateway selection covers gateway traffic.
@@ -50,6 +52,10 @@ MCP selection is a separate 0.2.0 deliverable. Preserve all existing channels an
 ## The work order
 
 1. **Score published 0.1.7 first (`TOOL-87`).** The round awaits the next session by operator decision.
+   Before the scorers, prove the clean-container install of 0.1.7 (`TOOL-81`):
+   `sh .tmp/t57/release/verify-public-install.sh dot-bridge-v0.1.7` on the operator's new test host (its
+   address is in the local `.tmp/t57/INDEX.md`; as user `ubuntu` the container engine may need sudo).
+   Add each score as a 0.1.7 row to the score table in `TOOL-87`.
    Check the installed server, profile, credits, roots, route, fallback, model and effort. Keep the
    two blind rubric clients isolated. Collect each scorer's `LIVE-NOTES.md` and `REPORT.md`.
    - Codex CLI, `.tmp/t57/release/qa16/GUIDE.md`. Check the polaris test gateway on loopback 18450.
@@ -61,7 +67,7 @@ MCP selection is a separate 0.2.0 deliverable. Preserve all existing channels an
    - On this PC, `.tmp/t57/HANDOFF.md` section 3 has the exact steps the scorers need: restart
      `serve-polaris-fixers.ps1` on 18450 after the rollout, create the qa17 hook opt-out file, and run the
      additional CLI crash trial.
-   - Beside the scorers, one subagent finds why `dot_bridge usage` puts most tokens in the "Not recorded"
+   - Beside the scorers, one subagent (`TOOL-95`) finds why `dot_bridge usage` puts most tokens in the "Not recorded"
      credit pool (operator, 2026-12-17). The operator's usage was almost all Dot, yet the report showed
      about 850M for Dot and 3.9B or more not recorded. Read the report code and the ledger first, then fix
      with tests. Evidence: `.tmp/t57/fix30/U1-result.md` and `.tmp/t57/HANDOFF.md` section 3, step 5.
@@ -71,7 +77,8 @@ MCP selection is a separate 0.2.0 deliverable. Preserve all existing channels an
    `.tmp/t57/issues/v016/` and `v017/`. Reply with version, steps, observed result and regression guard.
    Close only confirmed fixes. Leave partial cases open with the exact remaining symptom.
    Record each posted reply under a new marker folder `.tmp/t57/verify17/post/`; `verify16/post/` holds
-   the markers of the 0.1.6 round and would hide the 0.1.7 replies.
+   the markers of the 0.1.6 round and would hide the 0.1.7 replies. Per issue N keep `N.md` (the reply
+   text), `N.url` (the posted comment), `N.verdict` (fixed, partial or open) and `N.done` (written last).
    Evidence paths below start at `.tmp/t57/`.
    - `fix26/L4-result.md`, 74 fork rank and timing, 78 visible pages, 81 member turn, 82 disk export,
      84 cost samples, 86 Messages validation logs, 87 optional client probe, 89 guidance opt-out,

@@ -6560,7 +6560,9 @@ A local wheel cannot prove that the public Git source contains all install resou
 ## Premise
 
 The public install passed for 0.1.0. The VPS became unreachable.
-No clean-container proof covers 0.1.2 through 0.1.5. A checkout or warm cache cannot supply it.
+No clean-container proof covers 0.1.2 through 0.1.7. A checkout or warm cache cannot supply it.
+On 2026-12-17 the earlier host did not answer on port 22. The operator named a new test host, recorded
+only in local ignored files on the operator PC.
 
 ## Approach
 
@@ -7565,3 +7567,44 @@ Disable only a failing new feature.
 ## Closing
 
 Open. The design is approved. Implementation, measured host budgets and L1 to L9 remain to prove.
+
+## TOOL-95. Attribute every gateway token to its credit pool
+
+**Source** The operator, 2026-12-17: "check why the usage says Not recorded".
+**Category** tooling, **Priority** P1, **Effort** M, **Status** open
+
+---
+
+## Problem
+
+`dot_bridge usage` puts a large share of tokens in the "Not recorded" credit pool. The operator's recent
+usage went almost entirely through Dot and barely touched the Codex quota, yet the report shows far less
+Dot than expected. MEASURED 2026-12-17 on the ajam profile: 0.1.6 showed Dot about 1.2B and Not recorded
+3.9B (49.5%). The 0.1.7 report code on a copy of the same data showed Dot 2.2B and Not recorded 2.5B
+(33.1%), of which 2.4B had "no matching bridge record". The operator's own reading was about 850M for
+Dot against 3.9B or more not recorded.
+
+## Premise
+
+Codex sessions that went through the gateway are recorded in their rollouts without a credit pool. The
+bridge's own ledger, which knows the route, starts on 2026-12-13 on this profile, so older gateway
+sessions cannot be matched. The matching rule may also miss sessions it should match. Both are
+assumptions until measured.
+
+## Approach
+
+Read-only first: compare the rollouts with the gateway access log and the ledger by time, model and
+counters, find which sessions stay unmatched and why, and find whether the ledger lost older rows.
+Then record the credit pool at the gateway for every session, so later reports need no inference.
+
+## Prove
+
+`dot_bridge usage --by day` on the operator's profile assigns every gateway session after the fix to a
+credit pool, and the unmatched remainder is named with its reason. A test with sanitized rollouts and
+ledger rows covers matched, unmatched and ambiguous sessions.
+
+---
+
+## Closing
+
+Open. Scheduled beside the scoring round of 0.1.7 in the work order.
