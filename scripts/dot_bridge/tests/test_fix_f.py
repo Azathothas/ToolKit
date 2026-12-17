@@ -145,7 +145,7 @@ def test_both_backends_share_the_call_shape_result_schema_and_paging(tmp_path, m
     assert view["effort"] == "mixed" and view["assignments"] == {"a1": "gpt-6.3-astra/high", "a2": "gpt-6.3-astra/low"}
     # A timed wait can deliver just a2. This check needs the complete two-member page.
     finish_batch(d, "team")
-    page = wait_ready(d, ["team"], all=True)[0]
+    page = wait_ready(d, ["team"], all=True, verbose=True)[0]
     # The same keys, text first, for both backends.
     assert list(page)[0] == "text"
     for key in ("name", "turn", "status", "backend", "error_code", "requested", "confirmed", "settings", "total_chars"):
@@ -351,8 +351,7 @@ def test_inputs_are_confined_to_the_root(tmp_path):
     (tmp_path / "secret.txt").write_text("x", encoding="utf-8")
     got = read_inputs(root, ["src/a.py"])
     assert got[0].path == "src/a.py" and got[0].data == b"print(1)\n"
-    with pytest.raises(ResultFileError):
-        read_inputs(root, [str(root / "src" / "a.py")])
+    assert read_inputs(root, [str(root / "src" / "a.py")]) == got
     for bad in ["../secret.txt", str(tmp_path / "secret.txt"), "src/../../secret.txt", ".git/config", "src", "nope.py"]:
         with pytest.raises(ResultFileError) as e:
             read_inputs(root, [bad])
@@ -409,7 +408,7 @@ def test_fork_workers_get_files_inlined_and_binary_is_refused(tmp_path, dots):
     refused = tool(d, "spawn", name="b", prompt="x", files=["blob.bin"])
     assert refused["isError"] and refused["structuredContent"]["code"] == "input_file_refused"
     assert not tool(d, "spawn", name="w", prompt="Fix it", files=["core.py"])["isError"]
-    page = wait_ready(d, ["w"])[0]
+    page = wait_ready(d, ["w"], verbose=True)[0]
     sent = dots.asb.added[0]["text"]
     assert "=== FILE: core.py ===\ndef f():\n    return 41\n=== END FILE ===" in sent
     assert page["inputs"] == {"count": 1, "bytes": len(b"def f():\n    return 41\n")}
@@ -431,7 +430,7 @@ def test_managed_workers_get_files_written_into_workspace(tmp_path, monkeypatch)
     d = server(tmp_path, bundle, result_root=root)
     spawn = tool(d, "spawn", name="m", prompt="go", environment="managed", allow_writes=True, files=["pkg/data.bin"])
     assert not spawn["isError"], spawn
-    page = wait_ready(d, ["m"])[0]
+    page = wait_ready(d, ["m"], verbose=True)[0]
     env = next(iter(asb.container_of.values()))
     assert asb.files[env]["/workspace/pkg/data.bin"] == b"\x00\x01binary"
     assert asb.files[env]["/workspace/.dot-bridge-inputs"].decode().endswith("  pkg/data.bin\n")
@@ -696,7 +695,7 @@ def test_network_false_forks_onto_the_offline_config_with_no_network(tmp_path, m
     asb.fork_thread = fork
     d = server(tmp_path, make_bundle(asb))
     assert not tool(d, "spawn", name="off", prompt="x", environment="managed", network=False)["isError"]
-    page = wait_ready(d, ["off"])[0]
+    page = wait_ready(d, ["off"], verbose=True)[0]
     assert forks[0] == [{"managed": {"environment_config_id": "asenvcfg_offlinefake", "cwd": "/workspace"}}]
     assert asb.added[0]["sandbox_policy"] == {"read_only": {"network_access": False}}
     assert "no network" in asb.added[0]["developer_instructions"]
@@ -755,7 +754,7 @@ def test_writable_managed_worker_sets_the_thread_sandbox(tmp_path, monkeypatch):
     answer_script(asb)
     d = server(tmp_path, make_bundle(asb))
     tool(d, "spawn", name="wr", prompt="x", environment="managed", allow_writes=True)
-    page = wait_ready(d, ["wr"])[0]
+    page = wait_ready(d, ["wr"], verbose=True)[0]
     assert {"thread": asb.updates[-1]["thread"], "sandbox": "SANDBOX_MODE_WORKSPACE_WRITE"} in asb.updates
     assert page["settings"]["confirmed"]["wr"]["environment_config"]["thread_sandbox"] == "workspace_write"
     tool(d, "close", name="wr")
@@ -779,7 +778,7 @@ def test_a_refused_thread_sandbox_is_recorded_not_fatal(tmp_path, monkeypatch):
     asb.update_config = update
     d = server(tmp_path, make_bundle(asb))
     tool(d, "spawn", name="wr", prompt="x", environment="managed", allow_writes=True)
-    page = wait_ready(d, ["wr"])[0]
+    page = wait_ready(d, ["wr"], verbose=True)[0]
     assert page["status"] == "completed"
     assert page["settings"]["confirmed"]["wr"]["environment_config"]["thread_sandbox"].startswith("refused:")
     tool(d, "close", name="wr")

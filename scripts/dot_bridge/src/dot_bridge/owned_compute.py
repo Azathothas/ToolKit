@@ -1,0 +1,360 @@
+# SPDX-License-Identifier: 0BSD
+"""Profile inventory. Only local snapshots and read-only service methods are used."""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import shlex
+import time
+from collections import Counter
+
+from .cloud_worker_env import ConfigService, _field, _pending_record, _snapshot_pending, is_ready, read_selection
+from .container_lock import ContainerLock, compute_root
+from .dots_workers import worker_key
+from .env_access import Environments
+from .errors import BridgeError
+from .fork_ledger import ForkLedger
+from .gateway import _saved_settings
+from .profiles import _pool_entries, validate_pool_name
+from .status import _local_record
+from .worker_plane import WorkerRegistry, _parse_registry, key_hash, managed_worker_block
+
+
+def _display_command(argv):
+    if os.name != "nt":
+        return dict(action=shlex.join(argv), action_shell="sh")
+    # Windows drive and share roots end in a backslash. A final dot names the same
+    # directory and keeps a quoted backslash from consuming the closing quote in native argv.
+    argv = [word + "." if word.endswith("\\") else word for word in argv]
+    plain = re.compile(r"[a-zA-Z0-9_./:-]+").fullmatch
+    powershell = " ".join(word if plain(word) else "'" + word.replace("'", "''") + "'" for word in argv)
+    if any(any(ch in word for ch in '%!"\r\n') for word in argv):
+        # cmd expands percent variables even inside double quotes. Keep these literals in PowerShell.
+        encoded = base64.b64encode(powershell.encode("utf-16-le")).decode("ascii")
+        cmd = "powershell.exe -NoProfile -EncodedCommand " + encoded
+    else:
+        cmd = " ".join(word if plain(word) else '"' + word + '"' for word in argv)
+    return dict(action=powershell, action_shell="powershell", action_cmd=cmd)
+
+
+def inventory(home, backend, asb, *, offline=False):
+    root = home / ".dot_bridge"
+    rows = []
+    errors = {}
+
+    def read(source, load, default):
+        try:
+            return load()
+        except (BridgeError, OSError, ValueError, KeyError, TypeError) as exc:
+            errors[source] = getattr(exc, "code", "unreadable")
+            return default
+
+    def entry(kind, name, state, command=None, **extra):
+        argv = ["dot_bridge", "--codex-home", str(home), *command] if command else None
+        row = dict(kind=kind, name=name, state=state, action=None, action_argv=argv, **extra)
+        rows.append(row)
+        return row
+
+    manager = Environments(home, backend, asb)
+    leases = read("leases", manager.records, {})
+    account = read("account_slot", lambda: compute_root(home, asb), None)
+    bindings = {}
+    agents = {}
+    unconfirmed_generations = set()
+    named_slots = {}
+    for path in sorted((root / "agents").glob("*.json")):
+        if not re.fullmatch(r"[a-f0-9]{64}", path.stem) or path.is_symlink():
+            continue
+        record = read("agent journal", lambda path=path: _local_record(path), {})
+        name = record.get("name")
+        generation = record.get("id")
+        if not isinstance(name, str) or hashlib.sha256(name.encode()).hexdigest() != path.stem or not generation:
+            continue
+        if record.get("status") == "closed":
+            continue
+        close = dict(tool="agent_close", arguments=dict(name=name, expected_generation_id=generation))
+        action = "agent_close(" + json.dumps(close["arguments"], separators=(",", ":")) + ")"
+        agent = entry(
+            "agent", name, record.get("status", "unverified"), source="MCP generation", reason="Profile agent journal."
+        )
+        agent.update(action=action, action_tool=close)
+        if record.get("slot_id") and record.get("slot_owner"):
+            named_slots[name, generation, record["slot_id"], record["slot_owner"]] = agent
+        for member in record.get("helpers", ()):
+            agents[key_hash(worker_key(record, member))] = agent
+
+    def registry_snapshot():
+        path = WorkerRegistry(root / "workers").path
+        try:
+            return _parse_registry(path.read_text(encoding="utf8"))
+        except FileNotFoundError:
+            backup = path.with_suffix(".json.bak")
+            return _parse_registry(backup.read_text(encoding="utf8")) if backup.exists() else {}
+
+    registry = read("workers", registry_snapshot, {})
+
+    prefixes = Counter(key[:12] for key in registry)
+    for key, worker in registry.items():
+        if not re.fullmatch("[a-f0-9]{64}", key) or not isinstance(worker, dict):
+            errors["workers"] = "invalid_registry"
+            continue
+        if worker.get("status") in ("closed", "archived") and worker.get("container") in (
+            None,
+            "stopped",
+            "not_provisioned",
+        ):
+            continue
+        handle = key[:12] if prefixes[key[:12]] == 1 else key
+        action = ["workers", "close", handle]
+        item = entry(
+            "worker",
+            handle,
+            worker.get("status") or "unverified",
+            action,
+            source="profile registry",
+            strategy=worker.get("strategy"),
+            route=worker.get("route"),
+        )
+        if item["state"] == "unverified":
+            item["reason"] = "Missing worker status."
+        if not offline and (thread := worker.get("thread_id")):
+            reply = read("worker " + handle, lambda: asb.read_thread(thread), {})
+            info = reply.get("thread") if isinstance(reply, dict) else None
+            if isinstance(info, dict) and info.get("id") == thread:
+                item["remote_state"] = "archived" if info.get("archived") else "present"
+            else:
+                errors.setdefault("worker " + handle, "thread_binding_unconfirmed")
+                if key in agents:
+                    unconfirmed_generations.add(agents[key]["action_tool"]["arguments"]["expected_generation_id"])
+                item.update(
+                    remote_state="unverified",
+                    complete=False,
+                    action_argv=None,
+                    reason="Thread lookup did not confirm this binding.",
+                )
+        if item["action_argv"] and (agent := agents.get(key)):
+            item.update(action=agent["action"], action_tool=agent["action_tool"], action_argv=None)
+        bindings[key] = item
+        if worker.get("strategy") in ("fork", "fork_full") or worker.get("origin") == "fork":
+            fork = entry(
+                "fork",
+                handle,
+                item["state"],
+                source="worker binding",
+                worker=handle,
+                **{k: item[k] for k in ("remote_state", "reason") if k in item},
+            )
+
+            fork.update({k: item[k] for k in ("action", "action_argv", "action_tool", "complete") if k in item})
+
+    journal = read("fork journal", ForkLedger(root / "workers", time.time)._load, {})
+    for ref, attempt in journal.get("uncertain", {}).items():
+        if attempt.get("state") not in ("open", "unknown", "ambiguous"):
+            continue
+        reservation = attempt.get("reservation") or {}
+        key = reservation.get("worker")
+        worker = registry.get(key, {})
+        bound = (
+            bindings.get(key)
+            if (
+                account
+                and reservation.get("compute_owner")
+                and reservation.get("compute_owner") == worker.get("compute_owner")
+                and reservation.get("compute_account") == worker.get("compute_account") == account.name
+                and not worker.get("compute_released")
+            )
+            else None
+        )
+        attempt_row = entry("fork_attempt", ref, attempt["state"], reason="Fork admission is unresolved.")
+        if bound:
+            attempt_row.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
+        else:
+            attempt_row["reason"] = "Ownership is unresolved. Run dot_bridge recovery status before cleanup."
+    for handle, lease in leases.items():
+        state = lease.get("state") or "unverified"
+        command = ["env", "stop", "--worker", handle]
+        if lease.get("owner"):
+            command += ["--recover"]
+        if state == "cleanup_pending":
+            command = ["env", "gc", "--recheck", handle]
+        elif state == "unverified_stopped":
+            command = ["env", "gc", "--forget", handle]
+        custody = {}
+        if lease.get("owner") and state == "running":
+            custody = dict(
+                action_tool=dict(tool="env_stop", arguments=dict(worker=handle)),
+                action_condition="CLI recovery requires owner exit. Use env_stop in the owning MCP session.",
+            )
+        item = entry("lease", handle, state, command, mode=lease["mode"], source="profile journal", **custody)
+        if state == "unverified":
+            item["reason"] = "Lease journal omitted state."
+        phase = lease.get("last_phase")
+        current = False
+        if not offline and lease.get("environment_id") and account and lease.get("account") == account.name:
+            status = read(
+                "lease " + handle, lambda lease=lease: manager.service.status(lease["environment_id"], timeout=10), {}
+            )
+            current = bool(status.get("phase"))
+            phase = status.get("phase") or phase
+        evidence = "live" if current else "last_known" if phase else "unverified"
+        why = (
+            {}
+            if current
+            else dict(reason="Offline snapshot." if offline else "No current matching environment observation.")
+        )
+        env = entry("environment", handle, phase or "unverified", command, source=evidence, **why, **custody)
+        entry(lease["mode"], handle, env["state"], command, source=evidence, **why, **custody)
+        bindings[handle] = env
+
+    def slot(scope, lock):
+        if lock is None:
+            entry("slot", scope, "unverified", reason="Cannot identify this profile's compute account.")
+            return
+        holder = read(scope + " reservation", lock.holder, None)
+        cooldown = read(scope + " cooldown", lock.cooldown_left, None)
+        if scope + " reservation" in errors or cooldown is None:
+            entry("slot", scope, "unverified", reason="Reservation or cooldown record could not be read.")
+        elif holder:
+            key = holder.get("worker")
+            session = holder.get("session")
+            owned = None
+            if scope == "profile":
+                owned = named_slots.get((key, holder.get("generation_id"), holder.get("slot_id"), session))
+            lease = leases.get(key, {})
+            worker = registry.get(key, {})
+            if key == session and lease and not lease.get("reservation_released"):
+                if (scope == "profile" and "account" not in lease) or (
+                    scope == "account" and lease.get("account") == account.name and lease.get("mode") == "fork"
+                ):
+                    owned = bindings.get(key)
+            elif (
+                scope == "account"
+                and session
+                and worker.get("compute_owner") == session
+                and worker.get("compute_account") == account.name
+                and not worker.get("compute_released")
+            ):
+                owned = bindings.get(key)
+                if (
+                    key in agents
+                    and holder.get("generation_id") != agents[key]["action_tool"]["arguments"]["expected_generation_id"]
+                ):
+                    owned = None
+            item = entry(
+                "slot",
+                scope,
+                holder.get("state") or "held",
+                source="reservation",
+                reason="Held by a profile binding." if owned else "No matching owner in this profile.",
+            )
+            if owned:
+                item.update(action=owned["action"], action_argv=owned["action_argv"], owner=owned["name"])
+                if owned.get("action_tool"):
+                    item["action_tool"] = owned["action_tool"]
+                item["owner_state"] = owned.get("remote_state", owned["state"])
+        elif scope == "account" and (worker := managed_worker_block(registry)):
+            keys = [k for k in registry if k.startswith(worker["holder"])]
+            bound = bindings.get(keys[0], {}) if len(keys) == 1 else {}
+            item = entry("slot", scope, worker["state"], source="managed worker registry", reason=worker["reason"])
+            item.update({k: bound[k] for k in ("action", "action_argv", "action_tool", "remote_state") if k in bound})
+        elif scope == "account" and (
+            lease_handle := next(
+                (
+                    h
+                    for h, lease in leases.items()
+                    if lease.get("mode") == "fork"
+                    and lease.get("account") == account.name
+                    and not lease.get("reservation_released")
+                ),
+                None,
+            )
+        ):
+            bound = bindings[lease_handle]
+            item = entry("slot", scope, "held", source="standalone fork lease", owner_state=bound["state"])
+            item.update(action=bound["action"], action_argv=bound["action_argv"])
+        elif failed := [k for k in ("workers", "leases") if k in errors]:
+            entry("slot", scope, "unverified", reason="Could not verify " + ", ".join(failed) + ".")
+        else:
+            entry("slot", scope, "cooldown" if cooldown else "free", source="reservation", retry_after_s=cooldown)
+
+    slot("profile", manager.legacy_slot)
+    slot("account", ContainerLock.compute(account) if account else None)
+    if account:
+        draft_configs = {
+            lease["environment_config_id"]
+            for lease in leases.values()
+            if lease.get("mode") == "draft"
+            and lease.get("account") == account.name
+            and isinstance(lease.get("environment_config_id"), str)
+            and not lease.get("reservation_released")
+        }
+        for config in sorted(draft_configs):
+            lock = ContainerLock.compute(account, config)
+            held = read("local draft reservation", lock.holder, None)
+            if held and manager._matches_draft(lock.dir, held, leases):
+                bound = bindings[held["worker"]]
+                item = entry(
+                    "slot",
+                    lock.dir.name[:14],
+                    held.get("state") or "held",
+                    source="profile draft reservation",
+                    owner_state=bound["state"],
+                )
+                item.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
+    pools = read("gateway_pools", lambda: _pool_entries(root / "dot-pools.json", creating=True), [])
+    settings = read("gateway selection", lambda: _saved_settings(home), {}) if pools else {}
+    for pool in pools:
+        name = pool.get("id") if isinstance(pool, dict) else None
+        if not isinstance(name, str) or not read(
+            "pool name", lambda name=name: validate_pool_name(name) or True, False
+        ):
+            continue
+        selected = name.casefold() == (settings.get("dot_pool") or "").casefold()
+        command = ["gateway", "configure", "--no-dot-pool"] if selected else ["pool", "remove", name]
+        entry(
+            "gateway_pool",
+            name,
+            "configured",
+            command if "gateway selection" not in errors else None,
+            selected=selected,
+            member_count=len(pool.get("members", [])),
+        )
+    if not offline:
+        selection = read("profile selection", lambda: read_selection(home), None)
+        pending = read("snapshot journal", lambda: _pending_record(_snapshot_pending(home)), {})
+        local_ids = {
+            lease.get("environment_config_id")
+            for lease in leases.values()
+            if account and lease.get("account") == account.name
+        }
+        local_ids.update((selection, pending.get("config")))
+        configs = read("configurations", lambda: ConfigService(asb).list(), [])
+        for cfg in configs:
+            if not cfg.get("id") or cfg["id"] not in local_ids or _field(cfg, "is_owner") is not True:
+                continue
+            name = cfg.get("name") or "(unnamed)"
+            selected = selection is not None and selection in (name, cfg.get("id"))
+            entry(
+                "configuration",
+                name,
+                "ready" if is_ready(cfg) else "present",
+                ["cloudenv", "select", "default"] if selected else None,
+                selected=selected,
+                action_effect="Clear selection" if selected else None,
+                reason="The CLI supports deselecting persistent configurations. It has no deletion command.",
+            )
+    for row in rows:
+        control = row.get("action_tool", {})
+        if control.get("arguments", {}).get("expected_generation_id") in unconfirmed_generations:
+            row.update(action=None, action_argv=None, complete=False, reason="Worker thread binding unconfirmed.")
+            row.pop("action_tool", None)
+        if argv := row["action_argv"]:
+            row.update(_display_command(argv))
+    return dict(
+        status="partial" if errors else "complete",
+        resources=rows,
+        errors=errors,
+        configurations_source="skipped_offline" if offline else "profile-linked service configurations",
+    )

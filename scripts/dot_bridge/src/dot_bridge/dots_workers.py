@@ -24,6 +24,7 @@ from .asb import (
     known_efforts,
     max_context_window,
     register_catalog_limits,
+    rejected_before_commit,
     retry_rpc,
 )
 from .errors import BridgeError, ValidationError
@@ -1106,6 +1107,10 @@ def run_dot_workers(
             activity(name, "status", "starting")
         if row["turn"] > 1 and not known.get(name) and not _can_replace(row, name):
             raise BridgeError("Missing worker history. Close and respawn.", code="worker_lost")
+        if (substitute := row.get("_substitute")) and (
+            settings := substitute(name, per[name]["model"], refusal_time=None)
+        ):
+            per[name] = settings
         return pool.acquire(
             worker_key(row, name),
             binding=known.get(name),
@@ -1309,6 +1314,12 @@ def run_dot_workers(
         except BridgeError as exc:
             startup.cause = exc
             outcomes[name] = {"status": "failed", "error_code": exc.code, "text": ""}
+            if (
+                exc.code == "model_unavailable"
+                and startup.turn_created is False
+                and (getattr(exc, "before_dispatch", False) or rejected_before_commit(exc))
+            ):
+                outcomes[name]["refused_before_execution"] = True
             return
         started = marks[name]["admitted"] = startup.admitted_at if startup.admitted_at is not None else time.monotonic()
         marks[name]["deadline"] = started + startup.staging_s + startup.turn_timeout_s
@@ -1458,7 +1469,7 @@ def run_dot_workers(
             or (None if handle.status == "completed" else "execution_deadline" if not stop.is_set() else "cancelled"),
             "remote_status": (getattr(handle, "signals", None) or {}).get("remote_status", handle.status),
             "text_complete": getattr(handle, "text_complete", handle.status == "completed"),
-            "text": handle.partial_text if handle.error_code == "stream_lost" else handle.text,
+            "text": handle.partial_text if handle.error_code in ("stream_lost", "model_unavailable") else handle.text,
         }
 
         if artifacts and handle.status == "completed" and not stop.is_set():
@@ -1514,7 +1525,30 @@ def run_dot_workers(
         started_at = _utc_now_iso()
         uploaders = []
         try:
-            drive(name, cancel_upload, uploaders)
+            substitute = row.get("_substitute")
+            refusal_time = None
+            for attempt in range(2):
+                alternative = substitute(name, per[name]["model"], refusal_time=refusal_time) if substitute else None
+                if attempt and not alternative:
+                    break
+                if alternative:
+                    per[name] = alternative
+                    sessions[name].requested.update(alternative)
+                    fresh.pop(name, None)
+                    startups[name].cause = None
+                    if attempt:
+                        startups[name].admitted_at = None
+                        startups[name].turn_created = False
+                        uploads.pop(name, None)
+                drive(name, cancel_upload, uploaders)
+                if not outcomes[name].get("refused_before_execution") or startups[name].stop.is_set() or attempt:
+                    break
+                refusal_time = _utc_now_iso()
+                cancel_upload.set()
+                for uploader in uploaders:
+                    uploader.join()
+                uploaders.clear()
+                cancel_upload = threading.Event()
         except Exception as exc:
             startups[name].cause = exc
             outcomes[name] = {"status": "failed", "error_code": getattr(exc, "code", "worker_failed"), "text": ""}
@@ -1692,6 +1726,7 @@ def run_dot_workers(
         cause = startups[helpers[0]].cause
         if first["error_code"] == "model_unavailable" and getattr(cause, "code", None) == "model_unavailable":
             cause.settings = settings
+            cause.partial = first["text"] or ""
             raise cause
         failure = BridgeError("Every Dot worker turn failed.", code=first["error_code"] or "worker_failed")
         failure.settings = settings

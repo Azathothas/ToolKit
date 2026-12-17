@@ -370,7 +370,7 @@ def reconcile(home, ref, *, base_url=None, asb_url=None, allow_direct_refresh=Fa
         if item.ref != ref:
             continue
         return _recheck(home, item)
-    return {"status": "stale", "ref": ref}
+    return {"status": "stale", "ref": ref, "next_command": "dot_bridge recovery status"}
 
 
 def _recheck(home, item):

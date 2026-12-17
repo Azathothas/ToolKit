@@ -68,7 +68,9 @@ Use unique worker names. Turn numbers count across the batch. Receipts mark this
 
 Without `environment` a Dot worker answers from its own reasoning and runs no tools. Give it all the text it needs, or pass `files`.
 
-**Files in:** `files=["src/core.py", "tests/test_core.py"]` on `agent_spawn` or `agent_send` sends files without pasting them into your context. Paths are relative to the server's result root (no `..`, no links). A managed worker finds them under `/workspace/<same path>` (binary is fine). Direct workers receive text, images, rendered PDFs and sampled silent videos in order.
+**Files in:** `files=["src/core.py", "tests/test_core.py"]` on `agent_spawn` or `agent_send` sends files without pasting them into your context. Use a relative path or an absolute path inside a configured result root. The bridge uses the root-relative spelling with forward slashes for receipts and `@input`. If a member received the same relative path from two roots, use the original absolute input path after `@input` to select the retained copy. Paths containing `..` or links are refused.
+
+A managed worker finds them under `/workspace/<same path>` (binary is fine). Direct workers receive text, images, rendered PDFs and sampled silent videos in order.
 Use managed storage for audio and opaque binaries. For small binaries, send base64 as text in a `content` field.
 
 For inline text, send `path` and `content`. For binary files, send `path` and `data_base64` with optional `mimeType` and `detail`.
@@ -96,7 +98,7 @@ Only the full tool set offers `env_exec`. Check `env_status` before using it. Ch
 
 ## Getting the answer
 
-Use `agent_wait(include_text=false)` for a short receipt with status and `total_bytes` in UTF-8.
+Use `agent_wait(include_text=false)` to preview status and UTF-8 `total_bytes`. This consumes the wait notification. Read or claim the answer with `agent_result`.
 Add `verbose=true` for `total_chars`, `first_line` (up to {fact:agents.wait_preview_chars} characters), route and delivery details.
 Use `agent_result` to page through text or read a long question.
 
@@ -136,7 +138,7 @@ Use base64 for binary files or literal FILE markers in documentation. Each `\n` 
 - Text block - `=== FILE: a.txt ===\nhi\n=== END FILE ===`
 - Text fence - ```` ```text path=a.txt\nhi\n``` ````
 - Binary block - `=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===`
-- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Attach that exact path on the selected worker turn.
+- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Use the exact path attached to this member. Earlier retained attachments work in either block form.
 - Binary fence - ```` ```base64 filename="b.bin"\nAA==\n``` ````
 - Text without a final newline - `=== FILE: a.txt ===\nhi\n=== END FILE (no final newline) ===`
 

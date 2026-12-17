@@ -547,7 +547,12 @@ def test_submission_argument_names(dispatcher, keyed):
     call(d, "spawn", **args)
     finish_batch(d, "job")
     saved = snapshot(d)["original_calls"]["1"]
-    assert saved == dict(tool="spawn", required=sorted(args), members={t["name"]: sorted(t) for t in tasks})
+    assert saved == dict(
+        tool="spawn",
+        required=sorted(args),
+        members={t["name"]: sorted(t) for t in tasks},
+        model_inputs={"left": {"effort": "high"}, "right": {}},
+    )
     send = dict(name="right", message="more", files=[], outputs=["hello.txt"], root_index=0)
     call(d, "send", **send)
     finish_batch(d, "job", 2)
@@ -577,7 +582,7 @@ def test_arguments_before_dispatch_and_in_queue(dispatcher, monkeypatch):
         pending = snapshot(d)
         assert pending["submissions"]["1"]["job"]["state"] == "prepared"
         assert pending["original_calls"] == {
-            "1": dict(tool="spawn", required=sorted(first)),
+            "1": dict(tool="spawn", required=sorted(first), model_inputs={"job": {}}),
             "2": dict(tool="send", required=sorted(second)),
         }
     finally:

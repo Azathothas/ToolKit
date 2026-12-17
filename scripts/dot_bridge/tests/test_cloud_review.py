@@ -678,7 +678,7 @@ def test_recovered_draft_can_only_be_saved_explicitly(client, managed, tmp_path,
         page = tool(client, "result", name="ci", verbose=True)["structuredContent"]
     else:
         spawn(client)
-        page = wait(client)
+        page = wait(client, verbose=True)
     assert page["error_code"] == "stream_lost" and page["partial"]
     confirmed = page["settings"]["confirmed"]["ci"]
     assert confirmed["remote_status"] == "completed" and confirmed["text_complete"] is False

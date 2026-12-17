@@ -693,7 +693,7 @@ def test_agent_spawn_managed_runs_in_container_and_close_reports_container(tmp_p
     a = client(tmp_path, "host", bundle)
     spawn = call(a, "spawn", name="cloudy", prompt="build it", backend="dots", environment="managed", allow_writes=True)
     assert not spawn["isError"], spawn
-    ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    ready = call(a, "wait", timeout=2, verbose=True)["structuredContent"]["ready"][0]
     assert ready["settings"]["environment"] == {"mode": "managed", "allow_writes": True, "network": True}
     assert asb.added[0]["sandbox_policy"] == {"workspace_write": {"network_access": True}}
     assert (

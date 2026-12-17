@@ -109,7 +109,13 @@ def test_remote_files_and_explicit_server_root(remote, tmp_path):
         notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta=answer),
         done(thread, turn),
     ]
-    listing = client.post("/mcp", json=rpc("tools/list")).json()["result"]["tools"]
+    request = dict(rpc("tools/list"), id="r" * 64)
+    reply = client.post("/mcp", json=request)
+    assert len(reply.content) < 8192 and reply.json()["id"] == request["id"]
+    listing = reply.json()["result"]["tools"]
+    request["params"]["_meta"] = {"progressToken": "listing"}
+    stream = client.post("/mcp", json=request, headers={"Accept": "text/event-stream"})
+    assert len(stream.content) < 8192 and sse_events(stream.text)[-1] == reply.json()
     description = next(t["description"] for t in listing if t["name"] == "agent_result")
     assert "file_output_disabled" in description and "content" in description
     call(client, "spawn", name="build", assignments=[{"name": "impl", "prompt": "emit files"}])

@@ -202,9 +202,13 @@ def _managed_summary(root):
     return dict(
         profile_slot=slot,
         leases=len(leases),
-        cleanup_pending=sum(r["state"] == "cleanup_pending" for r in leases.values()),
+        cleanup_pending=sum(
+            r["state"] in ("cleanup_pending", "unverified_stopped") and not r.get("reservation_released")
+            for r in leases.values()
+        ),
         active_forks=sum(r.get("origin") == "fork" and r["status"] == "active" for r in workers.values()),
         account_slot="unverified",
+        account_slot_reason="Run dot_bridge compute ls to check the account reservation.",
     )
 
 

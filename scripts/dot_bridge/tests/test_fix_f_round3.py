@@ -72,7 +72,8 @@ def test_turn_reports_requests_compactions_and_cumulative_usage(tmp_path, manage
     # Cumulative: every request's input, not only the last one.
     assert ctx["cumulative_input_tokens"] == 40000 + 90000 + 30000 + 35000
     assert "compacted x1" in page["confirmed"]
-    full = page["settings"]["confirmed"]["ctx"]["context"]
+    details = tool(d, "result", name="ctx", turn=1, verbose=True)["structuredContent"]
+    full = details["settings"]["confirmed"]["ctx"]["context"]
     assert full["peak_input_tokens"] == 90000 and full["first_input_tokens"] == 40000
     tool(d, "close", name="ctx")
     d.close()
@@ -292,7 +293,7 @@ def test_a_compaction_event_counts_without_an_input_drop(tmp_path, managed):
     scripted(managed.asb, [[(30000, True), (31000, False)]])
     d = server(tmp_path, managed)
     tool(d, "spawn", name="pre", prompt="x", environment="managed")
-    page = wait_ready(d, ["pre"])[0]
+    page = wait_ready(d, ["pre"], verbose=True)[0]
     full = page["settings"]["confirmed"]["pre"]["context"]
     assert full["compactions"] == 1 and full["compacted_before_first_request"] is True
     tool(d, "close", name="pre")

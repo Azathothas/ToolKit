@@ -1398,8 +1398,9 @@ def create_http_server(
             extra_headers: dict[str, str] | None = None,
             *,
             close: bool = False,
+            separators: tuple[str, str] | None = None,
         ) -> None:
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            body = json.dumps(payload, ensure_ascii=False, separators=separators).encode("utf-8")
             # send_response invokes log_request before the first socket write.
             self._sending_json = True
             self.send_response(status)
@@ -2396,9 +2397,11 @@ def create_http_server(
                 and _accepts_sse(self.headers)
             )
 
+            separators = (",", ":") if message.get("method") == "tools/list" else None
+
             def emit(event: dict[str, Any]) -> None:
                 # Escape Unicode line separators as well as newlines for SSE framing.
-                self._write_sse(json.dumps(event, ensure_ascii=True))
+                self._write_sse(json.dumps(event, ensure_ascii=True, separators=separators))
 
             try:
                 if self.server.closing.is_set():
@@ -2434,7 +2437,7 @@ def create_http_server(
                     if stream:
                         emit(reply)
                     else:
-                        self._send_json(200, reply, headers)
+                        self._send_json(200, reply, headers, separators=separators)
                     self.wfile.flush()
                     if "result" in reply and delivers(reply["result"]):
                         delivered()

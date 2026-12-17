@@ -8,13 +8,14 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import NamedTuple
 
 from filelock import FileLock, Timeout
 
 from .artifacts import MAX_FILES, MAX_STORE_BYTES, TTL_SECONDS
 from .errors import BridgeError
-from .input_files import InputFileError, check_spellings, member_files, read_inputs
+from .input_files import InputFileError, RestoredAttachment, check_spellings, member_files, read_inputs
 from .result_files import ResultFileError, blob_path, check_relative
 
 BUCKETS = ("input_text", "input_images", "input_binary")
@@ -37,30 +38,65 @@ def expiry(path):
         return 0
 
 
-def read(store, row, member, number, path, binary):
+def read(store, row, member, number, path, binary, *, source=False):
     if row.get("owner") != store.session:
         raise ResultFileError("Only the owning session can copy this attachment.")
-    key = str(number)
-    for bucket in BUCKETS:
-        item = row.get(bucket, {}).get(key, {}).get(member, {}).get(path)
-        if item is None:
-            continue
-        turn = next((t for t in row["turns"] if t["turn"] == number), {})
-        receipt = turn.get("submission_evidence", row.get("submissions", {}).get(key, {})).get(member, {})
-        if receipt.get("state") in ("prepared", "rejected"):
+    turns = {t["turn"]: t for t in row["turns"] if t["turn"] <= number}
+    retained = {int(key) for bucket in BUCKETS for key in row.get(bucket, {}) if key.isdecimal() and int(key) <= number}
+    reference = Path(path)
+    qualified = reference.is_absolute()
+    # Match qualified references lexically against the retained record. The client
+    # may already have deleted the original file or reordered its workspace roots.
+    absolute = reference.as_posix() if qualified else None
+    newest = None
+    roots = set()
+    matches = 0
+    legacy = False
+    different_root = False
+    for n in sorted(retained, reverse=True):
+        if n < row.get("attachment_owner_from", 0):
             break
-        if not (receipt.get("admitted_at") or receipt.get("state") == "admitted"):
-            raise ResultFileError("Input admission is uncertain. Attach the file again.")
-        if not binary and bucket != "input_text":
-            raise ResultFileError("Use a base64 block to copy this binary attachment.")
-        if expiry(store._blob(row["id"], number, item)) <= time.time():
-            break
-        data = store.read(dict(generation_id=row["id"], turn=number), item)
-        return data if binary else data.decode("utf-8")
-    raise ResultFileError(
-        "No saved attachment matches this path for this worker and turn. "
-        "Use the exact attached path after @input or attach the file again."
-    )
+        for name, item in _checkpoint(row, n, member).items():
+            root = Path(item["source_root"]) if item.get("source_root") else None
+            if absolute is not None:
+                if not absolute.endswith("/" + name) or (root is None and "source_root" in item):
+                    continue
+                if root is None or not reference.is_relative_to(root) or reference.relative_to(root).as_posix() != name:
+                    different_root = True
+                    continue
+            elif name != path:
+                continue
+            matches += 1
+            legacy |= "source_root" not in item
+            if root is not None:
+                roots.add(root)
+            if newest is None:
+                newest = (n, name, item)
+    ambiguous = len(roots) > 1 or (legacy and matches > 1 and store.has_multiple_roots())
+    if (not qualified and ambiguous) or (different_root and newest is None):
+        raise ResultFileError(
+            "The attachment key matches a different or ambiguous source root. "
+            "Use the original absolute input path or reattach the file.",
+            code="input_root_ambiguous",
+        )
+    if newest is None:
+        raise ResultFileError(
+            "No saved attachment matches this path for this worker and turn. "
+            "Use the exact retained path from this member or attach the file again."
+        )
+    n, path, item = newest
+    key = str(n)
+    receipt = turns.get(n, {}).get("submission_evidence", row.get("submissions", {}).get(key, {})).get(member, {})
+    if receipt.get("state") in ("prepared", "rejected"):
+        raise ResultFileError("The attachment was not admitted on its source turn. Attach the file again.")
+    if not (receipt.get("admitted_at") or receipt.get("state") == "admitted"):
+        raise ResultFileError("Input admission is uncertain. Attach the file again.")
+    if expiry(store._blob(row["id"], n, item)) <= time.time():
+        raise ResultFileError("The retained attachment expired. Attach the file again.")
+    data = store.read(dict(generation_id=row["id"], turn=n), item)
+    if not binary and path in row.get("input_text", {}).get(key, {}).get(member, {}):
+        data = data.decode("utf-8")
+    return (data, n) if source else data
 
 
 def _checkpoint(row, turn, member):
@@ -186,7 +222,7 @@ def verified_descriptors(row, turn, member, descriptors, supplied, *, shared_dig
 
 def retry_reference(store, row, member, number, descriptor):
     """Locate the exact input of a rejected member. Admission checks for answer extraction stay separate."""
-    if descriptor.get("legacy_verification"):
+    if descriptor.get("legacy_verification") or number < row.get("attachment_owner_from", 0):
         return None
     for bucket in BUCKETS:
         item = row.get(bucket, {}).get(str(number), {}).get(member, {}).get(descriptor["path"])
@@ -221,7 +257,7 @@ def restore_retry_files(store, row, member, number, descriptors):
             attachment = dict(data_base64=encoded, **media)
         if descriptor.get("detail"):
             attachment["detail"] = descriptor["detail"]
-        restored.append(dict(attachment, path=descriptor["path"]))
+        restored.append(RestoredAttachment(attachment, path=descriptor["path"], source_root=item.get("source_root")))
     return restored
 
 
@@ -265,7 +301,10 @@ def plan_prune(root, row, *, staged=(), release=None, discard=False):
             for member, files in list(recipients.items()):
                 for name, item in list(files.items()):
                     # A malformed legacy index must never authorize deletion of an output artifact.
-                    if set(item) - {"path", "bytes", "sha256", "durable", "attachment"} or item.get("path") != name:
+                    if (
+                        set(item) - {"path", "bytes", "sha256", "durable", "attachment", "source_root"}
+                        or item.get("path") != name
+                    ):
                         del files[name]
                         changed = True
                         continue
@@ -337,6 +376,7 @@ def save(store, row, targets, files, row_path):
         images = set(getattr(inputs, "images", ()))
         for source in inputs or ():
             item = dict(path=source.path, bytes=len(source.data), sha256=source.sha256, durable=True, attachment=True)
+            item["source_root"] = source.source_root
             blob = store._blob(row["id"], number, item)
             staged[blob] = (item, source.data)
             if source in images:

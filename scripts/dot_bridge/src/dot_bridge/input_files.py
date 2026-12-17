@@ -5,7 +5,8 @@ Path inputs are read locally. Inline objects carry their own content and never a
 
 Reads are confined to the server's result root (the MCP server's working directory or `mcp --result-root`):
 
-* each path uses exact case and forward slashes relative to the selected root;
+* local absolute paths inside a configured root become root-relative attachment keys;
+  keys use exact case and forward slashes;
   `..`, empty components, `.git`, reserved and Windows-invalid names are refused (result_files rules);
 * no component may be a symlink, junction or other reparse point, and the file must be a regular file;
 * at most MAX_INPUT_FILES files, MAX_INPUT_FILE_BYTES each and MAX_INPUT_TOTAL_BYTES in all.
@@ -42,6 +43,14 @@ class InputFileError(ResultFileError):
     code = "input_file_refused"
 
 
+class RestoredAttachment(dict):
+    """Embedded retry data with provenance from the local retention journal."""
+
+    def __init__(self, attachment, *, path, source_root):
+        super().__init__(attachment, path=path)
+        self.source_root = source_root
+
+
 @dataclass(frozen=True)
 class InputFile:
     path: str  # normalised relative path, "/" separated
@@ -49,6 +58,7 @@ class InputFile:
     mime: str | None = None
     detail: str | None = None
     kind: str | None = None
+    source_root: str | None = None
 
     @property
     def sha256(self) -> str:
@@ -118,7 +128,7 @@ def read_inputs(
     total = sum(len(item.data) for item in (*common, *previous))
     for index, raw in enumerate(paths):
         location = f"{field}[{index}]"
-        mime = detail = kind = None
+        mime = detail = kind = source_root = None
         supplied = raw.get("path") if isinstance(raw, dict) else raw
         if isinstance(supplied, str) and "\\" in supplied:
             alias = supplied.replace("\\", "/").casefold()
@@ -129,6 +139,8 @@ def read_inputs(
                 )
         if isinstance(raw, dict) and "content" not in raw:
             parts, data, mime, detail, kind = _embedded(raw, len(out), location)
+            if isinstance(raw, RestoredAttachment):
+                source_root = raw.source_root
         elif isinstance(raw, dict):
             if raw.keys() != {"path", "content"} or not isinstance(raw["content"], str):
                 raise InputFileError("Inline files need exactly path and UTF-8 text content.")
@@ -144,8 +156,20 @@ def read_inputs(
         else:
             if not roots:
                 raise InputFileError("Input paths are disabled on this server (no result root). Send {path, content}.")
+            base = roots[0]
+            if isinstance(raw, str) and (candidate := Path(raw)).is_absolute():
+                if ".." in candidate.parts:
+                    raise InputFileError("Parent traversal is refused in input paths.")
+                for folder in roots:
+                    if candidate.is_relative_to(folder):
+                        base = folder
+                        raw = candidate.relative_to(folder).as_posix()
+                        break
+                else:
+                    raise InputFileError("Absolute input is outside the configured result roots.")
             parts = _input_path(raw)
-            data = _read_local(roots[0], parts, identities[roots[0]])
+            data = _read_local(base, parts, identities[base])
+            source_root = str(base)
         name = "/".join(parts)
         key = name.casefold()
         if parts[0].casefold() == READY_MARKER:
@@ -165,7 +189,7 @@ def read_inputs(
         total += len(data)
         if total > spec.MAX_INPUT_TOTAL_BYTES:
             raise InputFileError(f"The files exceed {spec.MAX_INPUT_TOTAL_BYTES} bytes. Split them across calls.")
-        out.append(InputFile(name, data, mime, detail, kind))
+        out.append(InputFile(name, data, mime, detail, kind, source_root))
     if field != "outputs":
         check_spellings(item.path for item in out)
     return out

@@ -158,6 +158,7 @@ ERROR_CODES: dict[str, str] = {
     "backend=dots (Dot credits). To allow Codex credits: " + CODEX_OPT_IN_HOW + ".",
     "out_of_credits": "Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).",
     "usage_limit_exceeded": "The Codex quota refused the turn. Use backend=dots or wait for the reset.",
+    "recovering": "Observe recovery with the generation-pinned wait call, then check permitted actions.",
     "model_unavailable": "Dot refused this model for the account. Choose another model in agent_capabilities.",
     "orbit_daily_limit": "Dot reached its daily limit. Check agent_capabilities before retrying.",
     "dot_worker_limit": "Dot refused this turn at a worker limit. "
@@ -200,6 +201,7 @@ ERROR_CODES: dict[str, str] = {
     "media_too_large": "The media exceeds a limit. Reduce file size, pixels or duration.",
     "file_output_disabled": "save_to and export_artifacts require serve --mcp-result-root DIR. "
     "Use extract_files for client-side files.",
+    "input_root_ambiguous": "Use the original absolute input path to select the retained attachment.",
     "file_digest_mismatch": "Output missing or SHA-256 differs. Check expected_sha256 before repeating extraction.",
     "result_file_refused": "The bridge refused a file operation. Check paths, FILE markers and limits. "
     "Retry agent_result with corrected arguments.",
@@ -405,6 +407,21 @@ def wait_receipt(page, generation=None):
         "error_code",
     )
     receipt = {k: page[k] for k in keys if page.get(k) is not None}
+    settings = page.get("settings") or {}
+    if settings.get("default_substituted_from") or settings.get("substitutions"):
+        receipt["settings"] = {
+            k: v
+            for k, v in settings.items()
+            if k
+            in (
+                "default_substituted_from",
+                "default_substituted_to",
+                "refused_model",
+                "refused_at",
+                "reason",
+                "substitutions",
+            )
+        }
     if generation:
         receipt["generation_id"] = generation
     if mismatch := page.get("settings_mismatch"):
@@ -452,17 +469,17 @@ QUESTION_RULE = (
     " Answer questions in text. Return requested files as one complete block per relative path. "
     "Use === FILE: path === for text or === FILE: path (base64) === for binary. "
     "For an exact copy put @input followed by a space and the exact attached path alone in the body "
-    "from this assignment and turn. Use base64 for any file or a text block for text. "
+    "from this assignment, including retained earlier inputs. Either block copies the original bytes. "
     "Put each delimiter on its own line. "
     "Close each block with === END FILE ===. Encode literal FILE markers as base64. Follow these examples."
     + FILE_EXAMPLE
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read a batch or member turn. last_completed=finished, last_successful, all. ack=delivery. "
-RESULT_DESCRIPTION = _RESULT_OPTIONS + "save_scope=page_only. Check eof, hashes."
+_RESULT_OPTIONS = "Read batch/member turns. last_completed=finished, last_successful, all. ack=delivery. "
+RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof, hashes."
 REMOTE_RESULT_DESCRIPTION = (
-    _RESULT_OPTIONS + "file_output_disabled? extract_files returns content. save_scope=page_only. Check eof."
+    _RESULT_OPTIONS + "file_output_disabled? extract_files returns content. Save full_answer or page_only."
 )
 ADOPT_DESCRIPTION = "Take ownership of orphaned workers."
 CLOSE_DESCRIPTION = "Close worker and archive threads."

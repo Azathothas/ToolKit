@@ -510,3 +510,26 @@ def create_pool(base: ProfileContext, name: str, members: list[str], *, same_wor
             raise ValidationError("Pool name conflicts with an existing Dot pool member.")
         atomic_write_text(path, json.dumps(pools, indent=2) + "\n", private=True)
     return {"pool": name, "members": members, "consent": POOL_CONSENT}
+
+
+def remove_pool(base, name):
+    """Remove only the named local pool definition."""
+    from filelock import FileLock
+
+    from .fileio import atomic_write_text
+    from .gateway import _saved_settings
+
+    validate_pool_name(name)
+    root = base.codex_home / ".dot_bridge"
+    path = root / "dot-pools.json"
+    if not path.is_file():
+        raise ValidationError("Unknown gateway pool.")
+    with FileLock(str(root / "gateway.lock"), timeout=30):
+        if (_saved_settings(base.codex_home).get("dot_pool") or "").casefold() == name.casefold():
+            raise ValidationError("First run dot_bridge gateway configure --no-dot-pool.")
+        pools = _pool_entries(path)
+        kept = [p for p in pools if p["id"].casefold() != name.casefold()]
+        if len(kept) == len(pools):
+            raise ValidationError("Unknown gateway pool.")
+        atomic_write_text(path, json.dumps(kept, indent=2) + "\n", private=True)
+    return dict(pool=name, status="removed")

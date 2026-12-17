@@ -7736,3 +7736,60 @@ Bridge coverage 100%: 117 commands, 251 options, 25 profile verbs, 54 tools, 70 
 - MEASURED locally 2026-12-17, `doc_spec.listings()` with JSON serialization of the eight-tool agents result. All eight stdio configurations measured 8,171 bytes. The 16 HTTP configurations measured 8,117 to 8,189 bytes.
 - MEASURED locally 2026-12-17, the H2e regressions pass for incomplete legacy checkpoints, original shared digests and canonical attachment paths. See `.tmp/t57/fix33/INT19-result.md` for the wider run.
 - MEASURED locally 2026-12-17, 3,543 focused cases passed after reruns and 6 POSIX-only cases skipped. Two intermittent cases passed unchanged on rerun.
+
+## TOOL-98. Integrate the 0.1.9 scorer and CLI audit findings for 0.1.10: default-model retry, file copies, recovery metadata, environment cleanup, model and compute CLI
+
+**Source** The operator, QA20, QA21, Polaris round 11 and CLI audit round 1.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+An unattended assignment could lose its first turn to a refused default.
+A file copy could fail on a retained binary input. Recovery receipts could omit
+missing files, while model and compute discovery left ownership and cost unclear.
+
+## Premise
+
+MEASURED on the installed 0.1.9 build on 2026-12-17. QA20 recorded six
+default-model failures. Polaris round 11 read an orphaned result with an empty
+missing-file list. CLI audit round 1 recorded success on a double catalog
+failure from a signed-out home.
+
+## Approach
+
+Bind substitution to durable pre-admission evidence in `agents.py`.
+Retain input root and source turn in `retained_inputs.py`. Use the journal
+and reservation together when releasing a stopped environment. Render model
+and compute commands from the profile's discovery and ownership records.
+
+## Consumers
+
+The tagged CLI, Codex and Claude Code MCP clients, and generated profile guides
+consume these contracts. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest tests/test_fix34_h3f.py
+```
+
+Require exit zero and all six root-provenance cases to pass.
+
+## Closing
+
+**Closed 2026-12-17T20:45:20Z.** Assembled the 0.1.10 candidate for rescoring.
+
+- MEASURED locally on 2026-12-17 with the generated documentation check.
+
+```text
+Bridge coverage 100%: 121 commands, 254 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 171 inputs, 239 files, 223 codes, 970 examples
+```
+
+- MEASURED locally on 2026-12-17 with `doc_spec.listings()`. The eight-tool result measured 8,173 bytes for all eight stdio variants and 8,111 to 8,191 bytes for sixteen HTTP variants.
+- The focused integration manifest, shard results and release disposition are recorded in `.tmp/t57/fix34/INT110-result.md`.
+- MEASURED locally on 2026-12-17, the six test shards reached 5,280 unique passes after reruns, with seven POSIX skips. The latest review holds publication for the remaining CLI and inventory findings.

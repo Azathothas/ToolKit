@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=30ba1c77cf35ccdbfc161b0afa0e849c1842b6184f1535a4f77c11b0fe674fdc -->
+<!-- bridge-sha256: PinnedSha256=402e9c917a55838f1f8191d4064c34a123bf2ea7dd163b36929af2eddc0df171 -->
 
 # dot-bridge-cloud
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.9#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.10#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -387,6 +387,28 @@ dot_bridge computer status
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `Dot name. Defaults to the primary Dot.` |
 
+### compute
+
+`Inspect compute owned by this profile.`
+
+```sh
+dot_bridge compute ls --offline
+```
+
+### compute ls
+
+`List profile resources, reservations and their management commands.`
+
+```sh
+dot_bridge compute ls --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--offline` | `optional` | `Only inspect local records.` |
+
+This profile inventory reads local journals and checks live bindings. Use `--offline` for local evidence. Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
+
 ### env
 
 `Direct, agent-free access to a cloud environment: a managed worker's container (--worker) or the Dot's own workspace (--target dot-workspace). Every call is audited locally (env history).`
@@ -445,7 +467,9 @@ dot_bridge env gc
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--recheck HANDLE` | `optional` | `Recheck one pending lease and look again for its original onboarding thread.` |
+| `--forget HANDLE` | `at most one in group 1` | `Clear a locally recorded stopped lease after a status check.` |
+| `--dry-run` | `optional` | `Preview --forget without changing the lease.` |
+| `--recheck HANDLE` | `at most one in group 1` | `Recheck one pending lease and look again for its original onboarding thread.` |
 
 ### env status
 
@@ -596,7 +620,7 @@ dot_bridge workers list
 | `[KEY]` | `optional` | `close: the worker key, or a key-hash prefix from workers list.` |
 | `--model MODEL` | `optional, default gpt-6.2-sol` | `probe: requested model.` |
 | `--effort EFFORT` | `optional, default low` | `probe: requested reasoning effort.` |
-| `--context-window N` | `optional` | `probe: requested context window (at least 32000).` |
+| `--context-window N` | `optional` | `Room delegation uses the room-managed window. ASB overrides range from 32000 to 872000. Dot workers: 56000 to the model-specific maximum (models --workers).` |
 | `--older-than N` | `optional, default 86400.0` | `gc: idle seconds before archiving.` |
 | `--refresh` | `optional` | `list: rescan Dot threads instead of the cache.` |
 | `--show-ids` | `optional` | `Print raw thread ids and key hashes.` |
@@ -719,7 +743,7 @@ dot_bridge cloudenv --help
 
 ### cloudenv pool
 
-`Create owned configurations. They stay until you delete them. This version has no delete command.`
+`Persistent configurations cannot be deleted by this CLI. Use cloudenv select default to clear a selection. Use env stop for standalone compute.`
 
 ```sh
 dot_bridge cloudenv pool --help
@@ -727,7 +751,7 @@ dot_bridge cloudenv pool --help
 
 ### cloudenv pool add
 
-`Create owned configurations. They stay until you delete them. This version has no delete command.`
+`Persistent configurations cannot be deleted by this CLI. Use cloudenv select default to clear a selection. Use env stop for standalone compute.`
 
 ```sh
 dot_bridge cloudenv pool add 1

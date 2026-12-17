@@ -80,7 +80,7 @@ def _recent_catalog(row, now):
     return []
 
 
-def default_health(home, model, rows):
+def default_health(home, model, rows, *, on_refusal=False):
     from .asb import model_hidden
     from .catalog import base_rows
 
@@ -88,12 +88,15 @@ def default_health(home, model, rows):
     now = time.time()
     recent = _recent(row, now)
     observation = recent.get(model, {})
-    visible = {r["slug"] for r in base_rows(rows) if not model_hidden(r)} if rows else set(_recent_catalog(row, now))
+    catalog = [r["slug"] for r in base_rows(rows) if not model_hidden(r)] if rows else _recent_catalog(row, now)
+    visible = set(catalog)
     accepted = [m for m in recent if m in visible and m != model and "since" not in recent[m]]
     result = {
         "model_status": "refused" if "since" in observation else "verified" if observation else "unverified",
         "model_observed_at": datetime.fromtimestamp(observation["at"], UTC).isoformat() if observation else None,
     }
+    if on_refusal or "since" in observation:
+        result["catalog_alternatives"] = [m for m in catalog if m != model and "since" not in recent.get(m, {})]
     if accepted:
         result["accepted_alternative"] = max(accepted, key=lambda m: recent[m]["at"])
     return result
@@ -165,3 +168,47 @@ def refusal(home, key, model, cause):
         status_code=cause.status_code,
         codex_error_info=cause.codex_error_info,
     )
+
+
+def worker_catalog(home, rows):
+    """The worker policy and account observations behind model discovery."""
+    from . import agent_spec as spec_mod
+    from .asb import model_hidden
+    from .catalog import base_rows, supported_efforts
+    from .dots_workers import dot_window, worker_default, worker_efforts
+    from .model_aliases import project_aliases
+
+    health = default_health(home, spec_mod.DEFAULT_MODEL, rows)
+    refused = refused_models(home)
+    rows = base_rows(rows)
+    rows, patterns = project_aliases(home, [r for r in rows if not model_hidden(r)])
+    models = [
+        {
+            "model": r["slug"],
+            **refused.get(r.get("alias_of") or r["slug"], {}),
+            **({"alias_of": r["alias_of"]} if r.get("alias_of") else {}),
+            "efforts": worker_efforts(e.lower() for e in supported_efforts(r)),
+            "catalog_effort_hint": worker_default(r),
+            "max_context_window": (limit := dot_window(r.get("alias_of") or r["slug"], r)),
+            **({"context_window": min(r["context_window"], limit)} if type(r.get("context_window")) is int else {}),
+            "dots_default_context_window": limit,
+            "estimated_effective_at_max": limit * 95 // 100,
+        }
+        for r in rows
+        if isinstance(r, dict) and r.get("slug")
+    ]
+    return models, patterns, health, refused
+
+
+def observations(home):
+    now = time.time()
+    models = _recent(_row(home, dot_limits.scope(home)), now)
+    return {
+        name: dict(
+            status="refused" if "since" in value else "accepted",
+            observed_at=datetime.fromtimestamp(value["at"], UTC).isoformat(),
+            age_s=int(now - value["at"]),
+            expires_in_s=TTL_S - int(now - value["at"]),
+        )
+        for name, value in models.items()
+    }

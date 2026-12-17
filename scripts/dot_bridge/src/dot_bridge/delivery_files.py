@@ -11,7 +11,7 @@ def blocks(store, row, member, number, body):
     from .retained_inputs import read
 
     def attachment(path, binary):
-        return read(store, row, member, number, path, binary)
+        return read(store, row, member, number, path, binary, source=True)
 
     return file_blocks(body, attachment=attachment)
 

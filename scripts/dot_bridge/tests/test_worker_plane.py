@@ -806,11 +806,15 @@ def test_agents_dots_runs_forked_workers_with_follow_up_on_same_thread(tmp_path,
         context_window=872000,
     )
     assert not spawn["isError"]
-    result = call(a, "wait", timeout=2)
+    result = call(a, "wait", timeout=2, verbose=True)
     ready = result["structuredContent"]["ready"][0]
     assert result["content"][0]["text"] == "answer to: 2+2?"
     assert ready["settings"]["route"] == "dot_worker"
-    assert ready["settings"]["requested"] == {"model": "gpt-6.3-astra", "effort": "xhigh", "context_window": 872000}
+    assert ready["settings"]["raw"] == {
+        "model": "gpt-6.3-astra",
+        "effort": "xhigh",
+        "context_window": 872000,
+    }
     assert ready["settings"]["confirmed"]["solo"]["context_window"] == 828400
     assert asb.forks[0]["config"] == {"model_context_window": 872000, "model_auto_compact_token_limit": 654000}
     assert "ignore it" in asb.updates[0]["developer_instructions"]

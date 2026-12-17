@@ -26,7 +26,7 @@ from . import advice as decisions
 from . import agent_spec as spec_mod
 from . import delivery_files, delivery_ledger, dot_limits, rescue, retained_inputs
 from .activity import Changes, LiveActivity, Steering
-from .analytics import _ensure_private_dir, model_hidden
+from .analytics import _ensure_private_dir
 from .arguments import check_assignment_names, codex_settings
 from .catalog import ModelCatalog, cached_models
 from .credits import billing_of, require_codex_credits
@@ -44,7 +44,6 @@ from .dots_workers import (
     batch_text,
     catalog_default_effort,
     catalog_window,
-    dot_window,
     fork_doubts,
     helper_settings,
     managed_retry_allowed,
@@ -60,8 +59,6 @@ from .dots_workers import (
     turn_diagnostics,
     validate_dots,
     validate_environment,
-    worker_default,
-    worker_efforts,
     worker_key,
 )
 from .errors import CLOUD_ENV_BUSY_RETRY_S, BridgeError, ValidationError, redact_text
@@ -579,6 +576,8 @@ def _compact_one(c: dict) -> str:
         return "Recovered without model or effort confirmation." + (
             " Instructions unverified." if c.get("instructions") == "unverified" else ""
         )
+    if c.get("status") in ("cancelled", "interrupted") and not c.get("model"):
+        return "unconfirmed"
     model = c.get("model") or "unconfirmed"
     effort = c.get("effort") or ("unconfirmed" if c.get("recovered") else "?")
     if c.get("settings_mismatch") or c.get("context_window_mismatch") or c.get("rerouted_to"):
@@ -1200,7 +1199,9 @@ class AgentTeam:
             self._local_user = os.getlogin() if os.name == "nt" else os.geteuid()
         except OSError:
             self._local_user = self.session
-        self.artifacts = TurnArtifacts(self.session, home)
+        self.artifacts = TurnArtifacts(
+            self.session, home, has_multiple_roots=lambda: not self.http and len(self.client_roots or ()) > 1
+        )
         self._capturing = {}
         self._rescues = {}
         self._admission_leases = {}
@@ -1499,6 +1500,8 @@ class AgentTeam:
             self.lease.acquire(timeout=0)
         host, version = http_client or (self.host, self.version)
         transport, principal = self._custody()
+        if row.get("owner") and row["owner"] != self.session:
+            row["attachment_owner_from"] = row["turn"] + 1
         row.update(
             owner_transport=transport,
             owner_principal=principal,
@@ -1573,6 +1576,7 @@ class AgentTeam:
                     generation_id=row["id"],
                     turn=transfer["files_to_rescue"][0]["turn"],
                     phase="capture",
+                    permitted_actions=["observe"],
                     **transfer,
                 )
             return dict(
@@ -1583,17 +1587,22 @@ class AgentTeam:
                 phase="recovering",
                 available=False,
                 retry_after_s=2,
+                permitted_actions=["observe"],
                 **transfer,
             )
-        return dict(
-            name=row["name"],
-            generation_id=row["id"],
-            turn=row["turn"],
-            status="running",
-            phase="recovering",
-            available=False,
-            retry_after_s=2,
-        ) | self._guidance(row, discard=discard)
+        return (
+            dict(
+                name=row["name"],
+                generation_id=row["id"],
+                turn=row["turn"],
+                status="running",
+                phase="recovering",
+                available=False,
+                retry_after_s=2,
+            )
+            | self._guidance(row, discard=discard)
+            | (self._recovery_controls(row) if not discard and self._path(row["name"]) in self._rescues else {})
+        )
 
     @staticmethod
     def _transfer_advice(generation_id, progress):
@@ -1814,16 +1823,51 @@ class AgentTeam:
     def _guidance(self, row, member=None, *, discard=False, collected=()):
         return decisions.guidance(self._facts(row, member, discard=discard, collected=collected))
 
+    @staticmethod
+    def _substitution_receipt(row, number=None, member=None, member_turns=None):
+        helpers = [member] if member else row.get("helpers", ())
+        receipts = {}
+        for helper in helpers:
+            turn = (member_turns or {}).get(helper, number or row.get("turn"))
+            per = row.get("substitutions", {}).get(str(turn))
+            if per is None and turn == 1 and row.get("default_substitution"):
+                original = row.get("original_calls", {}).get("1", {})
+                if "model" not in original.get("members", {}).get(helper, ()):
+                    receipts[helper] = row["default_substitution"]
+            elif per and helper in per:
+                receipts[helper] = per[helper]
+        if not receipts:
+            return {}
+        first = next(iter(receipts.values()))
+        if len(receipts) == len(helpers) and all(value == first for value in receipts.values()):
+            return first
+        return {"substitutions": receipts}
+
     def _project(self, row, page, member=None, *, collected=(), generation_view=False):
         """Attach one generation decision and independent decisions to its displayed members."""
+        if provenance := self._substitution_receipt(row, page.get("turn"), member, page.get("member_turns")):
+            page["settings"] = {**(page.get("settings") or {}), **provenance}
         facts = self._facts(row, member, collected=collected)
         page.pop("first_read", None)
         page.update(self._delivery_state(row, member, items=facts["items"], collected=collected))
         facts["cancelled_turn"] = page.get("status") == "cancelled"
         displayed_member = member or (page.get("name") if page.get("name") in row.get("helpers", ()) else None)
+        if page.get("follow_up") == "superseded" and (replacement := page.get("superseded_by")):
+            decision = dict(
+                retryable=False,
+                retry_safe=False,
+                request_key_reusable=False,
+                next_call=dict(
+                    tool="agent_result",
+                    arguments=dict(name=page["name"], turn=replacement, expected_generation_id=row["id"]),
+                ),
+                suggested_action=f"Read the replacement result for turn {replacement}.",
+            )
+        else:
+            decision = decisions.guidance(facts)
         self._apply_rescue(
             page,
-            decisions.guidance(facts),
+            decision,
             number=None if generation_view else page.get("turn"),
             member=displayed_member,
         )
@@ -1860,6 +1904,8 @@ class AgentTeam:
             page["member_actions"] = actions
         else:
             page.pop("member_actions", None)
+        if row.get("recovering") and page.get("phase") == "recovering":
+            page.update(self._recovery_controls(row))
         return page
 
     def _capture_view(self, row, number=None, helper=None, *, assignments=None):
@@ -1916,7 +1962,7 @@ class AgentTeam:
                         else None
                     ),
                     files_status="collecting" if active else "complete" if paths and not missing else "incomplete",
-                    never_captured=never if turn or active else [],
+                    never_captured=never if turn or active or absent else [],
                     damaged_outputs=damaged,
                 )
                 if not turn and not active and not any(a.get("tries") for a in state.get("attempts", {}).values()):
@@ -2073,6 +2119,13 @@ class AgentTeam:
             page["suggested_action"] = page["error"] + (
                 " " + decision["suggested_action"] if decision.get("next_call") else ""
             )
+        elif (
+            page.get("outputs_incomplete")
+            and page.get("error")
+            and page.get("error") != "Declared FILE blocks missing."
+        ):
+            if page["error"] not in page.get("suggested_action", ""):
+                page["suggested_action"] = page["error"] + " " + page.get("suggested_action", "")
         elif page.get("superseded_by"):
             page["suggested_action"] = f"This turn was superseded by turn {page['superseded_by']}. " + (
                 decision.get("suggested_action", "") if decision.get("next_call") else "Inspect the replacement turn."
@@ -3625,19 +3678,38 @@ class AgentTeam:
             exc.details.update(self._guidance(row))
             raise
 
+    @staticmethod
+    def _recovery_controls(row):
+        return dict(
+            status="recovering",
+            permitted_actions=["observe"],
+            retryable=True,
+            retry_safe=False,
+            retry_after_s=2,
+            next_call=dict(
+                tool="agent_wait", arguments=dict(names=[row["name"]], expected_generation_id=row["id"], timeout=2)
+            ),
+            suggested_action="Observe this generation with agent_wait while recovery finishes.",
+        )
+
     def _check_send(self, row, args):
         self._check_generation(row, args)
+        key = args.get("request_key")
+        if row["owner"] == self.session and key and key in row["requests"]:
+            # The owner's replay reads the original submission, also while recovery runs and after its
+            # container has closed. The caller still checks the request fingerprint.
+            return
+        if (self._path(row["name"]) in self._rescues and self._adoption_pending(row)) or (
+            row["owner"] == self.session and row.get("recovering")
+        ):
+            controls = self._recovery_controls(row)
+            raise BridgeError(controls["suggested_action"], code="recovering", details=controls)
         if row["owner"] != self.session:
             if row.get("released") and row["status"] not in ACTIVE:
                 raise BridgeError(
                     "The managed container was released.", code="worker_lost", details=self._guidance(row)
                 )
             raise self._not_owner(row)
-        key = args.get("request_key")
-        if key and key in row["requests"]:
-            # A replay reads the original submission even if its container has since closed.
-            # The caller still checks the owner and request fingerprint.
-            return
         unavailable = set(row.get("released_names", ())) | set(row.get("closing_members", ()))
         if unavailable and args["name"] in {row["name"], *unavailable}:
             raise ValidationError("A member closed.", details=self._guidance(row))
@@ -4044,6 +4116,74 @@ class AgentTeam:
             self._persist(job, publish)
             return message_id
 
+        def substitute(helper, selected, refusal_time):
+            options = row.get("omitted_models", {}).get(helper)
+            if row.get("_kind") != "spawn" or options is None:
+                return None
+            from .model_health import default_health
+
+            home = self.root.parent.parent
+            catalog = self._catalog(bundle)
+            default = spec_mod.DEFAULT_MODEL
+            refused = selected if refusal_time else default
+            health = default_health(home, refused, catalog, on_refusal=bool(refusal_time))
+            receipt = None
+            if refusal_time or health["model_status"] == "refused":
+                choices = [health.get("accepted_alternative"), *health.get("catalog_alternatives", ())]
+            elif not refusal_time and selected != default:
+                choices = [default]
+            else:
+                return None
+            for model in dict.fromkeys(choices):
+                if not model:
+                    continue
+                try:
+                    _, effort, window, _ = validate_dots(dict(options, model=model), home, lambda: catalog)
+                except ValidationError:
+                    continue
+                if selected == model:
+                    return None
+                settings = dict(model=model, effort=effort, context_window=window)
+                if refusal_time or health["model_status"] == "refused":
+                    receipt = dict(
+                        default_substituted_from=default,
+                        default_substituted_to=model,
+                        reason="model_unavailable",
+                        refused_model=refused,
+                        refused_at=refusal_time or health["model_observed_at"],
+                    )
+                with self.lock:
+                    current = self._reload(self._path(name), row["id"])
+                    if refusal_time:
+                        evidence = current["submissions"][number_key][helper]
+                        if (
+                            evidence.get("state") not in ("prepared", "rejected")
+                            or "refused_attempt" in evidence
+                            or any(evidence.get(k) for k in ("admitted_at", "turn_id", "confirmed"))
+                        ):
+                            return None
+                    per_member = current.setdefault("substitutions", {}).setdefault(number_key, {})
+                    if receipt:
+                        per_member[helper] = receipt
+                    else:
+                        per_member.pop(helper, None)
+                    if refusal_time:
+                        evidence["refused_attempt"] = {
+                            k: evidence.pop(k)
+                            for k in ("admitted_at", "client_message_id", "turn_id", "confirmed")
+                            if k in evidence
+                        }
+                        evidence["state"] = "prepared"
+                    current.setdefault("helper_settings", {})[helper] = settings
+                    current.setdefault("windows", {}).update(
+                        _window_receipts(current, dict(options, name=helper), catalog)
+                    )
+                    self._save(current)
+                row.setdefault("helper_settings", {})[helper] = settings
+                return settings
+            return None
+
+        row["_substitute"] = substitute
         row["_checkpoint"] = checkpoint
 
         def remember(tid, helper=None):
@@ -4892,6 +5032,8 @@ class AgentTeam:
             first = next((x["turn"] for x in row["turns"] if x.get("settings")), None)
             full_settings = first == t["turn"] or (t.get("partial") and (first is None or t["turn"] < first))
         settings = t.get("settings")
+        if full_settings and settings and row.get("backend") == "dots" and settings.get("requested"):
+            settings = dict(settings, **self._request_evidence(row, t, settings["requested"]))
         summary = compact_settings(settings)
         if verbose and settings and settings.get("confirmed"):
             confirmed = {}
@@ -5041,6 +5183,60 @@ class AgentTeam:
                 modes.append("export_artifacts")
         page["delivery_modes"] = modes
         return self._project(row, page, t.get("assignment"))
+
+    @classmethod
+    def _request_evidence(cls, row, turn, requested):
+        members = [turn["assignment"]] if turn.get("assignment") else list(turn.get("parts") or row["helpers"])
+        result = {}
+        for member in members:
+            n = turn.get("member_turns", {}).get(member, turn["turn"])
+            origin = row.get("original_calls", {}).get(str(n), {})
+            spawn = n == 1 or origin.get("tool") == "spawn"
+            fields = ("model", "effort", "context_window")
+            supplied = set(origin.get("required", ())) | set(origin.get("members", {}).get(member, ()))
+            unknown = []
+            raw = {}
+            if spawn:
+                if "model_inputs" in origin:
+                    raw = origin["model_inputs"].get(member, {})
+                else:
+                    # Old receipts preserved field names and the window policy, but not every literal.
+                    unknown = [field for field in fields if field in supplied]
+                    if (
+                        "context_window" in unknown
+                        and row.get("windows", {}).get(member, {}).get("policy") == "standard"
+                    ):
+                        raw["context_window"] = "default"
+                        unknown.remove("context_window")
+            selected = requested.get(member)
+            if not isinstance(selected, dict):
+                selected = requested
+            reason = cls._substitution_receipt(row, n, member).get("reason")
+            if not reason:
+                if not spawn:
+                    reason = "inherited"
+                elif "model" in raw or "model" in unknown:
+                    reason = "explicit"
+                else:
+                    reason = "configured_default" if origin else "unknown"
+            window = selected.get("context_window")
+            if window is None:
+                window = row.get("windows", {}).get(member, {}).get("resolved")
+            result[member] = dict(
+                raw=dict(raw),
+                **({"raw_unavailable": unknown} if unknown else {}),
+                selected_model=selected.get("model"),
+                selected_effort=selected.get("effort"),
+                selection_reason=reason,
+                resolved_window=window,
+            )
+        if len(members) == 1:
+            return result[members[0]]
+        fields = {}
+        for member, evidence in result.items():
+            for key, value in evidence.items():
+                fields.setdefault(key, {})[member] = value
+        return fields
 
     @staticmethod
     def _requested_line(row, t):
@@ -6527,9 +6723,11 @@ class AgentTeam:
                     else "running",
                     "phase": row["phase"],
                     **self._capture_view(row, number, helper),
+                    **({"settings": subst} if (subst := self._substitution_receipt(row, number, helper)) else {}),
                     "retry_after_s": row.get("retry_after_s") or 2,
                     **self._guidance(row),
                     **_routing(row),
+                    **(self._recovery_controls(row) if row.get("recovering") else {}),
                 }
             if helper is not None:
                 t = self._helper_turn(row, helper, requested)
@@ -6736,6 +6934,10 @@ class AgentTeam:
             delivery_ledger.summarize(out, states)
         # A managed batch owns one workspace. Its read/export sequence must
         # continue through outstanding siblings before release or retry.
+        replacement = self._completed_replacement(row, t) if requested and t.get("follow_up") == "dropped" else None
+        if replacement:
+            out.update(follow_up="superseded", terminal_state="superseded", superseded_by=replacement)
+            out.pop("dropped_turns", None)
         shared_workspace = len(row["helpers"]) > 1 and (row.get("environment") or {}).get("mode") == "managed"
         self._project(row, out, None if shared_workspace else helper, collected=collected)
         if shared_workspace and helper and out.get("unsent_members"):
@@ -6766,7 +6968,7 @@ class AgentTeam:
                 next_call=dict(tool="agent_result", arguments=continuation),
                 suggested_action=f"Read turn {t['turn']} from offset {out['next_offset']}.",
             )
-        if requested and t["status"] in ("failed", "cancelled", "interrupted", "partial_failure"):
+        if requested and not replacement and t["status"] in ("failed", "cancelled", "interrupted", "partial_failure"):
             step = out.get("next_call")
             options = (step or {}).get("arguments", {})
             selected = helper or t.get("assignment") or name
@@ -6843,6 +7045,8 @@ class AgentTeam:
             for block in blocks:
                 parsed.append((block.path, block.content))
                 span = {"name": helper, "start": block.start, "end": block.end}
+                if block.source_turn is not None:
+                    span["source_turn"] = block.source_turn
                 if t.get("parts"):
                     span["turn"] = t.get("member_turns", {}).get(helper, t["turn"])
                 spans.append(span)
@@ -7214,6 +7418,8 @@ class AgentTeam:
             files = client_files(parsed, base=args.get("dest"))
             for item, span in zip(files, spans, strict=True):
                 item["source_span"] = span
+                if "source_turn" in span:
+                    item["source_turn"] = span["source_turn"]
             return {**page, "text_omitted": True, "files": files}
         if args.get("dest") not in (None, "."):
             parsed = [(f"{args['dest']}/{path}", body) for path, body in parsed]
@@ -7223,6 +7429,8 @@ class AgentTeam:
             written = writer.write_many(parsed, overwrite=args.get("overwrite") is True)
         for item, span in zip(written, spans, strict=True):
             item["source_span"] = span
+            if "source_turn" in span:
+                item["source_turn"] = span["source_turn"]
         return {**page, "text_omitted": True, "written": written}
 
     def version_info(self):
@@ -7594,6 +7802,16 @@ class AgentTeam:
                         out["agents"] = []
                         for row, view in zip(rows, roster, strict=True):
                             short = {k: view[k] for k in fields if k in view}
+                            if view.get("settings") and (row.get("substitutions") or row.get("default_substitution")):
+                                short["settings"] = view["settings"]
+                            if args.get("compact") and not target and short.get("status") == "completed":
+                                if (
+                                    short.get("first_read")
+                                    and (short.get("next_call") or {}).get("tool") == "agent_result"
+                                ):
+                                    short.pop("suggested_action", None)
+                                if short.get("window_policy") != "mixed":
+                                    short.pop("windows", None)
                             if row["status"] in ACTIVE and row.get("turn_started_s"):
                                 short["elapsed_s"] = max(0, int(time.time() - row["turn_started_s"]))
                             elif row.get("turns") and not view.get("member_turns"):
@@ -7718,6 +7936,10 @@ class AgentTeam:
                             waited=True,
                             full_settings=None if include_text else False,
                         )
+                        if not verbose and (settings := page.get("settings")):
+                            page["settings"] = {
+                                k: v for k, v in settings.items() if k not in ("confirmed", "requested", "environment")
+                            }
                         if h is not None:
                             page.update(name=h, batch=row["name"])
                             if failure := _failure_fields(t):
@@ -7771,6 +7993,7 @@ class AgentTeam:
                                 "status",
                                 "route",
                                 "fallback",
+                                "settings",
                                 "phase",
                                 "turn",
                                 "mine",
@@ -8477,30 +8700,9 @@ class AgentTeam:
             live = self._models.live_rows(home)
             rows, model_source = (live[0], "memory") if live else (cached_models(home), "local_cache")
         model_age = self._models.cache_age(home)
-        from .catalog import base_rows, supported_efforts
-        from .model_aliases import project_aliases
-        from .model_health import default_health, refused_models
+        from .model_health import worker_catalog
 
-        health = default_health(home, spec_mod.DEFAULT_MODEL, rows)
-        refused = refused_models(home)
-        rows = base_rows(rows)
-        hidden = {r["slug"] for r in rows if model_hidden(r)}
-        rows, patterns = project_aliases(home, [r for r in rows if r["slug"] not in hidden])
-        models = [
-            {
-                "model": r["slug"],
-                **refused.get(r.get("alias_of") or r["slug"], {}),
-                **({"alias_of": r["alias_of"]} if r.get("alias_of") else {}),
-                "efforts": worker_efforts(e.lower() for e in supported_efforts(r)),
-                "catalog_effort_hint": worker_default(r),
-                "max_context_window": (limit := dot_window(r.get("alias_of") or r["slug"], r)),
-                **({"context_window": min(r["context_window"], limit)} if type(r.get("context_window")) is int else {}),
-                "dots_default_context_window": limit,
-                "estimated_effective_at_max": limit * 95 // 100,
-            }
-            for r in rows
-            if isinstance(r, dict) and r.get("slug")
-        ]
+        models, patterns, health, refused = worker_catalog(home, rows)
         if self.default_effort:
             effort = {"value": self.default_effort, "source": self.effort_source}
         else:
@@ -8676,12 +8878,13 @@ class AgentTeam:
                     "After a lost reply check claimed_by and claimed_at."
                 ),
                 "delivery": (
-                    "One collection per session even with include_text=false. Check first, reread or redelivered. "
+                    "A text-free wait consumes this session's notification. If the turn has answer text, "
+                    "agent_result can still claim its first delivery. "
                     "unread and undelivered cover all outstanding answer pages, exports and terminal receipts."
                 ),
             },
             "return_formats": {
-                "image_copy": "Use the exact attached path alone, e.g. @input fixtures/p.png in a base64 block.",
+                "image_copy": "Use the exact attached path alone, e.g. @input fixtures/p.png in either FILE block.",
                 "text_copy": "Use @input fixtures/a.txt alone in a text or base64 block.",
                 "follow_up": "In one batch, agent_send to a then b returns turns 2 and 3. "
                 "Read agent_result(name='a',turn=2) and agent_result(name='b',turn=3). Both have member_turn=2.",
@@ -8986,6 +9189,16 @@ class AgentTeam:
         if action in ("spawn", "send"):
             # Save only the supplied field names, before defaults and file preparation.
             original_call = dict(tool=action, required=sorted(args))
+            raw_settings = {}
+            if action == "spawn":
+                for item in args.get("assignments") or [args]:
+                    raw_settings[item.get("name", args.get("name"))] = {
+                        k: item.get(k, args.get(k))
+                        for k in ("model", "effort", "context_window")
+                        if k in item or k in args
+                    }
+            if action == "spawn":
+                original_call["model_inputs"] = raw_settings
             if "require_fresh" in args:
                 original_call["require_fresh"] = args["require_fresh"]
             if action == "send" and args.get("interrupt"):
@@ -9197,7 +9410,15 @@ class AgentTeam:
                                 reason="model_unavailable",
                                 refused_at=health["model_observed_at"],
                             )
-                    model, effort, window, per_helper = validate_dots(settings_args, home, catalog)
+                    try:
+                        model, effort, window, per_helper = validate_dots(settings_args, home, catalog)
+                    except ValidationError:
+                        if not substitution:
+                            raise
+                        # An accepted alternative can have different effort and window bounds.
+                        # Preserve caller constraints and check compatible alternatives per member at dispatch.
+                        model, effort, window, per_helper = validate_dots(args, home, catalog)
+                        substitution = {}
                     if environment["mode"] == "managed" and not environment.get("offline"):
                         # A stale snapshot cannot be fixed by waiting for the slot. Verify outside
                         # the registry lock. First-use provisioning still runs at the queue head.
@@ -9531,7 +9752,14 @@ class AgentTeam:
                     context_window=window if backend == "dots" else window or "default",
                     service_tier=args.get("service_tier"),
                 )
+                if backend == "dots" and "model" not in args:
+                    row["omitted_models"] = {
+                        task["name"]: {k: task.get(k, args.get(k)) for k in ("effort", "context_window")}
+                        for task in args.get("assignments") or [args]
+                        if "model" not in task
+                    }
                 if substitution:
+                    row["substitutions"] = {"1": {h: substitution for h in row.get("omitted_models", {})}}
                     row["default_substitution"] = substitution
                 if per_helper:
                     row["helper_settings"] = per_helper

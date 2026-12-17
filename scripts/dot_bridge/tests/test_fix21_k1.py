@@ -116,7 +116,7 @@ def test_busy_loss_with_dropped_send(dispatcher, monkeypatch):
     assert before["submissions"]["1"]["team"]["thread_id"] == thread
     b.asb.listed_turns[thread] = [{"id": turn, "status": "TURN_STATUS_IN_PROGRESS"}]
     adopted = call(d, "adopt", name="team")
-    assert adopted["status"] == "running"
+    assert adopted["status"] == "recovering" and adopted["permitted_actions"] == ["observe"]
     assert adopted["dropped_turns"] == [2]
     page = call(d, "result", name="team")
     assert page["turn"] == 1 and page["dropped_turns"] == [2]
@@ -259,7 +259,7 @@ def test_busy_batch_keeps_finished_member_readable(dispatcher, monkeypatch):
         b.asb.listed_turns[req["thread"]] = [{"id": req["turn"], "status": "TURN_STATUS_IN_PROGRESS"}]
     assert call(d, "adopt", name="team")["status"] == "running"
     assert call(d, "result", name="left", turn=1)["text"] == "FAST"
-    assert call(d, "result", name="right", turn=1)["status"] == "running"
+    assert call(d, "result", name="right", turn=1)["status"] == "recovering"
     assert call(d, "result", name="right").get("error_code") is None
     for req in b.asb.added:
         b.asb.listed_turns[req["thread"]] = [terminal(req["turn"], "SLOW")]
@@ -501,7 +501,8 @@ def test_split_driver(dispatcher, tmp_path, outcome):
         assert roster(call(b, "result", name="team", **pin)) == expected
         assert roster(call(b, "result", name="team")) == expected
         assert call(b, "result", name="fast", **pin)["text"] == "FAST-673"
-        assert call(b, "result", name="slow", **pin)["status"] == expected[1][1]
+        member_status = "recovering" if outcome == "running" else expected[1][1]
+        assert call(b, "result", name="slow", **pin)["status"] == member_status
         inbox = call(b, "wait", names=["team"], timeout=0, include_text=False)
         if outcome == "running":
             assert inbox["pending"][0]["helpers"] == ["slow"]

@@ -359,6 +359,7 @@ def observations(row, store):
                 if manifest.get("outputs_incomplete"):
                     item.update(
                         text_missing=manifest["missing_outputs"],
+                        extraction_error=manifest.get("error"),
                         outputs=text_outputs,
                         repair_key=delivery_files.repair_key(row, h, number),
                         repaired=(h, number) in repairs,

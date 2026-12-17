@@ -1695,6 +1695,59 @@ def _drop_top_level_key(text: str, key: str) -> str:
     return _verified_splice("".join(lines), expected, text)
 
 
+@config_writer
+def set_profile_defaults(codex_home, *, model=None, effort=None, reset=None, dry_run=False):
+    """Change only the two Codex client defaults under the ordinary profile write lock."""
+    from .asb import known_efforts
+    from .model_health import valid_model
+
+    reset_keys = {
+        "model": {"model"},
+        "effort": {"model_reasoning_effort"},
+        "both": {"model", "model_reasoning_effort"},
+        None: set(),
+    }
+    if reset not in reset_keys:
+        raise ValidationError("Choose --reset model, effort or both.")
+    clearing = reset_keys[reset]
+    if ("model" in clearing and model is not None) or ("model_reasoning_effort" in clearing and effort is not None):
+        raise ValidationError("Choose one operation per field: set or reset.")
+    if model is not None and not valid_model(model):
+        raise ValidationError("Supply a model slug with --model.")
+    if effort is not None and effort not in known_efforts():
+        raise ValidationError("Choose --effort from " + ", ".join(sorted(known_efforts())))
+    path = registered_path(codex_home, "H/config.toml")
+    original, bom = _read_config_text(path) if path.exists() else ("", False)
+    try:
+        expected = tomllib.loads(original)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValidationError("Cannot read profile config.toml.") from exc
+    rendered = original
+    for key, value in (("model", model), ("model_reasoning_effort", effort)):
+        if (value is None and key not in clearing) or expected.get(key) == value:
+            continue
+        rendered = _drop_top_level_key(rendered, key)
+        if key in clearing:
+            expected.pop(key, None)
+        else:
+            expected[key] = value
+            rendered = f"{key} = {json.dumps(value)}\n" + rendered
+    rendered = _verified_splice(rendered, expected, original)
+    changed = rendered != original
+    maintenance = {}
+    if changed and not dry_run:
+        backup = _tracked_backup(codex_home, path)
+        _write_config_text(path, rendered, bom=bom)
+        maintenance = _post_commit_rotation(codex_home, backup)
+    return dict(
+        maintenance,
+        model=expected.get("model"),
+        effort=expected.get("model_reasoning_effort"),
+        changed=changed,
+        dry_run=dry_run,
+    )
+
+
 def catalog_rows_for_home(
     home: Path, expose_hidden: bool = False, *, max_models: bool | None = None
 ) -> list[dict[str, Any]]:

@@ -327,6 +327,24 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "models defaults":
+            out.append(
+                "Run `dot_bridge models defaults` to show Codex client overrides. "
+                "Set either field with `--model` or `--effort`. "
+                "Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.\n\n"
+                "Fleet sets its own model and effort at spawn. Sends inherit that selection. "
+                "MCP uses the worker default and server effort override. "
+                "Check `agent_capabilities` for the current selection. "
+                "The gateway uses request settings and its configured defaults."
+            )
+        if key == "compute ls":
+            out.append(
+                "This profile inventory reads local journals and checks live bindings. "
+                "Use `--offline` for local evidence. "
+                "Run each action in its indicated session. "
+                "On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. "
+                "Scripts can pass `action_argv` directly."
+            )
         if key == "tailnet join":
             out.append(
                 "Tailnet setup checks tag policy. Two registration refusals with HTTP 403 stop the join. "
@@ -436,7 +454,7 @@ def worker_help(name):
             "The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.\n\n"
             "Check `defaults.model_status` and `defaults.model_observed_at`. "
             "`defaults.accepted_alternative` identifies a recently accepted catalog model. "
-            "Named models stay pinned. Refusals expire after one hour. "
+            "An omitted model can retry once. Named models stay pinned. Refusals expire after one hour. "
             "A later acceptance clears the refusal immediately.\n\n"
             "Check `models_source` and `models_age_s` for cached catalog results. "
             "Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.\n\n"
@@ -582,7 +600,7 @@ def worker_help(name):
             "`failed` includes `outputs_incomplete`. Count `needs_input` separately. "
             "Ignore questions with `question_current=false`.\n\n"
             "Success with failure or cancellation gives `outcome=mixed`. "
-            "Each session collects each completion once through `agent_wait`, even with `include_text=false`.\n\n"
+            "A text-free wait consumes the notification. An answer stays available for its first claim.\n\n"
             "Another session can receive the same `completion_id`. "
             "Check each entry for `delivery=first`, `delivery=reread` in the first session or "
             "`delivery=redelivered` in another. A reread includes `legacy_delivery=redelivered`. "
@@ -673,8 +691,8 @@ def worker_help(name):
             "For `outputs_incomplete`, inspect `missing_outputs` and check for conflicting paths. "
             "Follow the proposed repair once. If files remain missing, review the answer.\n\n"
             "For an exact copy, put the attached path alone after `@input `. "
-            "A base64 block copies any attachment byte for byte. A text attachment also supports a text block.\n\n"
-            "Attach the exact path to that member on that turn. "
+            "Either FILE block copies the original bytes.\n\n"
+            "Use the same member and generation. The receipt names the source turn. "
             "Use forward slashes and match each component's spelling. "
             "Each generation holds up to 256 files and 128 MiB. "
             "New attachments can evict whole oldest turns. "
@@ -878,7 +896,13 @@ def state_text(spec):
             "1. Argument errors return 2. Child processes can return their own status.",
             "After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. "
             "Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. "
-            "Run `dot_bridge env gc` for pending cleanup.",
+            "Run `dot_bridge env gc` for pending cleanup.\n\n"
+            "The first stopped observation starts a 24-hour grace period. "
+            "A live phase resets it. Release requires a fresh stopped check.\n\n"
+            "Unresolved approvals or identity conflicts keep their reservation. "
+            "A released record shows `unverified_stopped`. "
+            "Preview local removal with `env gc --forget HANDLE --dry-run`. "
+            "Clearing requires a fresh stopped or deleted observation.",
         ]
     )
 

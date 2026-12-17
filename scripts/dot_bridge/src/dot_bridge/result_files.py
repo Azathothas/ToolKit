@@ -661,6 +661,7 @@ class FileBlock:
     content: str | bytes
     start: int
     end: int
+    source_turn: int | None = None
 
 
 # Only formats with a stable header. This checks the container, not its contents.
@@ -810,8 +811,11 @@ def file_blocks(text: str, *, input_image=None, attachment=None) -> list[FileBlo
             raise ResultFileError(f"At most {MAX_FILES} files per call.")
         stop = line_start - 1 if no_eol and text[start:line_start].endswith("\n") else line_start
         body = text[start:stop]
+        source_turn = None
         if attachment and (copy := re.fullmatch(r"@input ([^\r\n]+)(?:\r?\n)?", body)):
             body = attachment(copy[1], binary)
+            if isinstance(body, tuple):
+                body, source_turn = body
             binary = False
         elif binary and input_image and body.startswith("@input "):
             body = input_image(body[7:].rstrip("\r\n"))
@@ -825,7 +829,7 @@ def file_blocks(text: str, *, input_image=None, attachment=None) -> list[FileBlo
                 ) from exc
             binary = False
         _check_signature(path, body)
-        blocks.append(FileBlock(path, body, start, stop))
+        blocks.append(FileBlock(path, body, start, stop, source_turn))
         path = fence = None
         no_eol = False
     if path is not None:
@@ -992,13 +996,14 @@ def blob_path(root, generation, turn, item):
 class TurnArtifacts:
     """Private turn storage. Only published agent records survive session shutdown."""
 
-    def __init__(self, session, home):
+    def __init__(self, session, home, *, has_multiple_roots=lambda: False):
         from .artifacts import ArtifactStore
 
         self.lock = threading.Lock()
         self.store = ArtifactStore()
         self.session = session
         self.account = str(home)
+        self.has_multiple_roots = has_multiple_roots
         self.root = Path(home) / ".dot_bridge" / "agents"
         self.entries = {}
 

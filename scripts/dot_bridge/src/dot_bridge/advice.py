@@ -108,12 +108,15 @@ def decide(facts):
                 return None, "The repair still lacks declared files. Review the answer before requesting more work."
             args = dict(
                 name=item["name"],
-                message="Retry.",
+                message="Return the complete set of declared FILE blocks.",
                 outputs=list(item["outputs"]),
                 request_key=item["repair_key"],
                 **pin,
             )
-            return dict(tool="agent_send", arguments=args), "Request the complete set of FILE blocks once."
+            cause = item.get("extraction_error") or "Declared FILE blocks missing."
+            if cause != "Declared FILE blocks missing.":
+                args["message"] += " " + cause
+            return dict(tool="agent_send", arguments=args), cause
     if facts.get("cleanup_pending") and not facts.get("member"):
         return dict(tool="agent_close", arguments=target), "Repeat close to reconcile this generation."
     for item in items:  # 10

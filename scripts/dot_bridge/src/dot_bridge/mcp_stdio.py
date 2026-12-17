@@ -1127,8 +1127,12 @@ class McpDispatcher:
                     "retryable",
                     "request_key_reusable",
                     "retry_after_ms",
+                    "retry_after_s",
+                    "permitted_actions",
                 )
                 err_payload.update({k: exc.details[k] for k in guidance if k in exc.details})
+                if exc.code == "recovering":
+                    err_payload["status"] = "recovering"
                 if name == "agent_result" and "written" in exc.details:
                     for key in ("written", "result_root", "status", "member_turns"):
                         if key in exc.details:
@@ -2677,6 +2681,15 @@ def _meta_line(row: dict[str, Any]) -> str:
     parts = []
     if "acknowledged" in row:
         parts.extend(f"{k}={row[k]}" for k in ("acknowledged", "generation_id") if k in row)
+    settings = row.get("settings") or {}
+    if settings.get("default_substituted_from"):
+        parts.extend(
+            f"{k}={settings[k]}"
+            for k in ("default_substituted_from", "default_substituted_to", "reason", "refused_at")
+            if k in settings
+        )
+    elif settings.get("substitutions"):
+        parts.append("substitutions=" + _wire_json(settings["substitutions"]))
     for key in _META_KEYS:
         value = row.get(key)
         if value is None and key != "next_offset":
@@ -2866,6 +2879,16 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
             return [
                 {"type": "text", "text": "model_unavailable: " + structured["error"] + "\n" + _wire_json(structured)}
             ]
+        if name == "agent_result" and structured.get("owner_lost") and structured.get("never_captured"):
+            return [
+                {
+                    "type": "text",
+                    "text": "Never captured: "
+                    + ", ".join(structured["never_captured"])
+                    + "\n"
+                    + _wire_json(structured),
+                }
+            ]
         if name == "agent_result" and structured.get("outputs_incomplete"):
             first = "outputs_incomplete: " + ", ".join(structured.get("missing_outputs") or ["manifest unavailable"])
             return [{"type": "text", "text": first + "\n" + _wire_json(structured)}]
@@ -2898,6 +2921,8 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
         )
     warnings = []
     for row in rows:
+        if row.get("owner_lost") and row.get("never_captured"):
+            warnings.append("Never captured: " + ", ".join(row["never_captured"]))
         if row.get("error_code") == "model_unavailable":
             warnings.append("model_unavailable: " + str(row.get("error") or "Choose an accepted model."))
         if row.get("outputs_incomplete") or row.get("status") == "outputs_incomplete":

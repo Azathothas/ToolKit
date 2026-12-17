@@ -338,7 +338,7 @@ def test_m4_literal_output(tmp_path, monkeypatch):
             environment="managed",
             allow_writes=True,
         )
-        result = wait_ready(client, ["example"])[0]
+        result = wait_ready(client, ["example"], verbose=True)[0]
         assert result["status"] == "completed"
         assert not result["settings"]["confirmed"]["example"].get("write_access_lost")
     finally:
@@ -544,7 +544,7 @@ def test_m4_typed_staging_failure(tmp_path, monkeypatch):
             allow_writes=True,
             files=[{"path": "in", "content": "hello"}],
         )
-        result = wait_ready(client, ["example"])[0]
+        result = wait_ready(client, ["example"], verbose=True)[0]
         assert result["error_code"] == "input_upload_failed"
         assert result["settings"]["confirmed"]["example"]["write_access_lost"]
     finally:

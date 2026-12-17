@@ -141,7 +141,10 @@ def test_recovery_measurements_and_drop(dispatcher, monkeypatch):
     assert settings["effort"] == "low" and settings["effort_evidence"] == "unchanged_since_confirmed"
     assert call(d, "send", **SEND)["replayed"]
     old = call(d, "result", name="team", turn=2)
-    assert old["superseded_by"] == 3 and old["next_call"] is None and not old["retry_safe"]
+    assert old["superseded_by"] == 3 and not old["retry_safe"]
+    assert old["next_call"] == dict(
+        tool="agent_result", arguments=dict(name="team", turn=3, expected_generation_id=row["id"])
+    )
     assert call(d, "result", name="team", turn=old["superseded_by"])["status"] == "completed"
     orphan(d, snapshot(d))
     summary = call(d, "adopt", name="team")["recovery_summary"]

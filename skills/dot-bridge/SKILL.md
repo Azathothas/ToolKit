@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=bd22d2087c2b0843114862f473167f7ed855829737c2b378977fd9762a648801 -->
+<!-- bridge-sha256: PinnedSha256=722b3b43ab46d70ba68fdd429a3614f738b531d8886eaa1f4134030df9fdbf9a -->
 
 # dot-bridge
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.9#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.10#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -163,7 +163,9 @@ Use unique worker names. Turn numbers count across the batch. Receipts mark this
 
 Without `environment` a Dot worker answers from its own reasoning and runs no tools. Give it all the text it needs, or pass `files`.
 
-**Files in:** `files=["src/core.py", "tests/test_core.py"]` on `agent_spawn` or `agent_send` sends files without pasting them into your context. Paths are relative to the server's result root (no `..`, no links). A managed worker finds them under `/workspace/<same path>` (binary is fine). Direct workers receive text, images, rendered PDFs and sampled silent videos in order.
+**Files in:** `files=["src/core.py", "tests/test_core.py"]` on `agent_spawn` or `agent_send` sends files without pasting them into your context. Use a relative path or an absolute path inside a configured result root. The bridge uses the root-relative spelling with forward slashes for receipts and `@input`. If a member received the same relative path from two roots, use the original absolute input path after `@input` to select the retained copy. Paths containing `..` or links are refused.
+
+A managed worker finds them under `/workspace/<same path>` (binary is fine). Direct workers receive text, images, rendered PDFs and sampled silent videos in order.
 Use managed storage for audio and opaque binaries. For small binaries, send base64 as text in a `content` field.
 
 For inline text, send `path` and `content`. For binary files, send `path` and `data_base64` with optional `mimeType` and `detail`.
@@ -191,7 +193,7 @@ Only the full tool set offers `env_exec`. Check `env_status` before using it. Ch
 
 ## Getting the answer
 
-Use `agent_wait(include_text=false)` for a short receipt with status and `total_bytes` in UTF-8.
+Use `agent_wait(include_text=false)` to preview status and UTF-8 `total_bytes`. This consumes the wait notification. Read or claim the answer with `agent_result`.
 Add `verbose=true` for `total_chars`, `first_line` (up to 160 characters), route and delivery details.
 Use `agent_result` to page through text or read a long question.
 
@@ -231,7 +233,7 @@ Use base64 for binary files or literal FILE markers in documentation. Each `\n` 
 - Text block - `=== FILE: a.txt ===\nhi\n=== END FILE ===`
 - Text fence - ```` ```text path=a.txt\nhi\n``` ````
 - Binary block - `=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===`
-- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Attach that exact path on the selected worker turn.
+- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Use the exact path attached to this member. Earlier retained attachments work in either block form.
 - Binary fence - ```` ```base64 filename="b.bin"\nAA==\n``` ````
 - Text without a final newline - `=== FILE: a.txt ===\nhi\n=== END FILE (no final newline) ===`
 
@@ -393,6 +395,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `codex_credits_disabled` | backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example `dot_bridge mcp --tool-set agents --allow-codex-credits`), then restart the host. The install-mcp command does not accept this flag. |
 | `out_of_credits` | Codex credits are exhausted until reset_at. Use backend=dots (Dot credits). |
 | `usage_limit_exceeded` | The Codex quota refused the turn. Use backend=dots or wait for the reset. |
+| `recovering` | Observe recovery with the generation-pinned wait call, then check permitted actions. |
 | `model_unavailable` | Dot refused this model for the account. Choose another model in agent_capabilities. refused_since and age_s remain visible for one hour after the latest refusal. A successful turn on that model clears the observation. |
 | `orbit_daily_limit` | Dot reached its daily limit. Check agent_capabilities before retrying. |
 | `dot_worker_limit` | Check quota.limits.worker for reset_at and retry_after. Without a reset clock, wait for the probe delay. Use force=true to try once despite a recorded refusal. |
@@ -424,6 +427,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `invalid_media` | The media is invalid. Check the indicated field, base64 encoding and MIME type. |
 | `media_too_large` | The media exceeds a limit. Reduce file size, pixels or duration. |
 | `file_output_disabled` | save_to and export_artifacts require serve --mcp-result-root DIR. Use extract_files for client-side files. |
+| `input_root_ambiguous` | Use the original absolute input path to select the retained attachment. |
 | `file_digest_mismatch` | Output missing or SHA-256 differs. Check expected_sha256 before repeating extraction. |
 | `result_file_refused` | The bridge refused a file operation. Check paths, FILE markers and limits. Retry agent_result with corrected arguments. |
 | `file_type_mismatch` | The bytes do not match the file extension. Call agent_send to request the correct file in a base64 FILE block. |
@@ -482,7 +486,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `ff17c60c5ea4`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `41992f1da8f7`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -549,7 +553,7 @@ Check availability for `expected_generation_id, name`.
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
-Check `defaults.model_status` and `defaults.model_observed_at`. `defaults.accepted_alternative` identifies a recently accepted catalog model. Named models stay pinned. Refusals expire after one hour. A later acceptance clears the refusal immediately.
+Check `defaults.model_status` and `defaults.model_observed_at`. `defaults.accepted_alternative` identifies a recently accepted catalog model. An omitted model can retry once. Named models stay pinned. Refusals expire after one hour. A later acceptance clears the refusal immediately.
 
 Check `models_source` and `models_age_s` for cached catalog results. Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.
 
@@ -621,7 +625,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### agent_result
 
-Read a batch or member turn. last_completed=finished, last_successful, all. ack=delivery. save_scope=page_only. Check eof, hashes.
+Read batch/member turns. last_completed=finished, last_successful, all. ack=delivery. Save full_answer/page_only. Check eof, hashes.
 
     === FILE: hello.py ===
     print(1)
@@ -653,9 +657,9 @@ Check `observed_at`, `files` and `missing_outputs`. Files can change during the 
 
 Declare `outputs` on spawn or send. Text workers must return matching FILE blocks. For `outputs_incomplete`, inspect `missing_outputs` and check for conflicting paths. Follow the proposed repair once. If files remain missing, review the answer.
 
-For an exact copy, put the attached path alone after `@input `. A base64 block copies any attachment byte for byte. A text attachment also supports a text block.
+For an exact copy, put the attached path alone after `@input `. Either FILE block copies the original bytes.
 
-Attach the exact path to that member on that turn. Use forward slashes and match each component's spelling. Each generation holds up to 256 files and 128 MiB. New attachments can evict whole oldest turns. Retained inputs expire after one hour or at close.
+Use the same member and generation. The receipt names the source turn. Use forward slashes and match each component's spelling. Each generation holds up to 256 files and 128 MiB. New attachments can evict whole oldest turns. Retained inputs expire after one hour or at close.
 
 `unchanged_since_turn` identifies the turns with matching bytes for each path. Managed files also need matching modification times. Set `require_fresh=true` on spawn for every turn, on send for one. It also applies to extraction and export. Use `require_fresh=false` on a send when unchanged output is acceptable.
 
@@ -774,7 +778,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
-Success with failure or cancellation gives `outcome=mixed`. Each session collects each completion once through `agent_wait`, even with `include_text=false`.
+Success with failure or cancellation gives `outcome=mixed`. A text-free wait consumes the notification. An answer stays available for its first claim.
 
 Another session can receive the same `completion_id`. Check each entry for `delivery=first`, `delivery=reread` in the first session or `delivery=redelivered` in another. A reread includes `legacy_delivery=redelivered`. The wait summary shows `collected` for fresh results. Redelivery takes precedence over rereads.
 

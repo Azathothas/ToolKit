@@ -403,9 +403,19 @@ def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
         "bravo": {"model": "gpt-6.2-sol", "effort": "medium", "context_window": 272000},
         "charlie": {"model": "gpt-6.3-astra", "effort": "low", "context_window": 872000},
     }
-    ready = call(a, "wait", timeout=2, all=True)["structuredContent"]["ready"][0]
-    req = ready["settings"]["requested"]
-    assert req["charlie"] == {"model": "gpt-6.3-astra", "effort": "low", "context_window": 872000}
+    ready = call(a, "wait", timeout=2, all=True, verbose=True)["structuredContent"]["ready"][0]
+    settings = ready["settings"]
+    assert settings["requested"]["charlie"]["model"] == spawned["helper_settings"]["charlie"]["model"]
+    assert settings["raw"]["charlie"] == {}
+    assert (
+        settings["selected_model"]["charlie"],
+        settings["selected_effort"]["charlie"],
+        settings["resolved_window"]["charlie"],
+    ) == (
+        "gpt-6.3-astra",
+        "low",
+        872000,
+    )
     by_thread = {x["thread"]: x for x in dots.asb.added}
     sent = {x["text"].splitlines()[-1]: x for x in by_thread.values()}
     assert sent["a"]["effort"] == "high" and sent["a"]["model"] == "gpt-6.3-astra"
@@ -441,7 +451,7 @@ def test_full_settings_once_then_a_compact_line_with_timings(tmp_path, dots):
     answer_script(dots.asb, effort_update="high")
     a = client(tmp_path, "host", dots)
     call(a, "spawn", name="solo", prompt="one", backend="dots", effort="high")
-    first = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    first = call(a, "wait", timeout=2, verbose=True)["structuredContent"]["ready"][0]
     assert first["settings"]["confirmed"]["solo"]["effort_evidence"] == "configuration_update"
     assert first["confirmed"] == "gpt-6.3-astra/high ok window 828400"
     assert first["duration_ms"] >= 0 and first["completed_at"].endswith("Z")
@@ -687,7 +697,7 @@ def test_managed_workers_fork_onto_the_cloud_worker_config_with_its_start_skill(
     named = cloud_worker_env.Resolution("asenvcfg_mine", "/workspace", "default:named", name="dot-bridge cloud worker")
     a, asb, pool = _managed_team(tmp_path, monkeypatch, lambda asb, home: named)
     assert not call(a, "spawn", name="cloud", prompt="build", backend="dots", environment="managed")["isError"]
-    ready = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
+    ready = call(a, "wait", timeout=2, verbose=True)["structuredContent"]["ready"][0]
     assert asb.forks[0]["environments"] == [
         {"managed": {"environment_config_id": "asenvcfg_mine", "cwd": "/workspace"}}
     ]

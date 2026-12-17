@@ -344,6 +344,7 @@ def _offline_cases(home: Path, tmp: Path):
         "profiles": ["profiles"],
         "recovery": ["--codex-home", str(home), "recovery", "status"],
         "replay": ["--codex-home", str(home), "replay", "status"],
+        "compute": ["--codex-home", str(home), "compute", "ls", "--offline"],
         "analytics": ["--codex-home", str(home), "analytics"],
         "stats": ["--codex-home", str(home), "stats"],
         "post-install": ["--codex-home", str(home), "post-install", "--dry-run"],

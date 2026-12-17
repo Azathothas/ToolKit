@@ -10,8 +10,10 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
+import re
 import sys
 import tomllib
 from contextlib import ExitStack
@@ -114,9 +116,63 @@ CODEX_CREDITS_HELP = (
 
 def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     class ArgumentParser(argparse.ArgumentParser):
+        issue = None
+
+        def _issue(self, option, value, expected):
+            # Only short CLI labels and numeric literals belong in parser diagnostics.
+            raw = str(value)
+            shown = redact_text(raw) if re.fullmatch(r"[a-zA-Z0-9_+-]{1,40}", raw) else "[redacted]"
+            if re.search("secret|token|password|credential|api.key", option, re.I) or re.search(
+                r"(?:[a-f0-9]{12,}|^(?:sk-|env-|thread-|asenv|asb_|dot-|acct))", raw.lstrip("-"), re.I
+            ):
+                shown = "[redacted]"
+            self.issue = dict(argument=option, rejected_value=shown, expected=expected)
+
+        def _input_error(self, action, value, expected):
+            option = next(iter(action.option_strings), action.dest)
+            self._issue("action" if option == argparse.SUPPRESS else option, value, expected)
+
+        def _extra(self, token):
+            kind = "unknown option" if token.startswith("-") else "extra positional argument"
+            self._issue(kind, token, "see --help")
+
+        def _check_value(self, action, value):
+            try:
+                return super()._check_value(action, value)
+            except argparse.ArgumentError:
+                if isinstance(action, argparse._SubParsersAction):
+                    for token in self._tokens:
+                        if token in (value, "--"):
+                            break
+                        if (
+                            len(token) > 1
+                            and token.startswith("-")
+                            and not self._negative_number_matcher.match(token)
+                            and token.partition("=")[0] not in self._option_string_actions
+                            and not self._get_option_tuples(token)
+                        ):
+                            self._extra(token)
+                            raise
+                self._input_error(action, value, {"choices": list(action.choices)})
+                raise
+
+        def _get_value(self, action, arg_string):
+            try:
+                return super()._get_value(action, arg_string)
+            except argparse.ArgumentError:
+                expected = {"type": getattr(action.type, "__name__", "value")}
+                if self.prog == "dot_bridge workers" and action.dest == "context_window":
+                    expected.update(minimum=DOTS_CONTEXT_WINDOW_MIN, maximum="model-specific")
+                self._input_error(action, arg_string, expected)
+                raise
+
         def parse_known_args(self, args=None, namespace=None):
+            self.issue = None
+            self._tokens = list(sys.argv[1:] if args is None else args)
             parsed, extra = super().parse_known_args(args, namespace)
             if self is parser:
+                if extra:
+                    self._extra(extra[0])
                 if parsed.version:
                     if parsed.command is not None:
                         self.error("Use --version without a command.")
@@ -126,10 +182,73 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
             return parsed, extra
 
         def error(self, message):
+            issue = self.issue
+            if issue is None:
+                required = message.partition("the following arguments are required: ")[2]
+                matched = re.search(r"argument ([\w/-]+): (expected .+|not allowed with argument [\w/-]+)", message)
+                option = required or (matched[1] if matched else "arguments")
+                if required:
+                    actions = {s: a for a in self._actions for s in [a.dest, *a.option_strings]}
+                    missing = actions.get(option)
+                    expected = {"required": True, "type": getattr(getattr(missing, "type", None), "__name__", "string")}
+                    if missing and missing.choices:
+                        expected["choices"] = list(missing.choices)
+                else:
+                    expected = matched[2] if matched else "see --help"
+                issue = dict(argument=option, rejected_value=None, expected=expected)
+            expected = issue["expected"]
+            if isinstance(expected, dict) and "choices" in expected:
+                help_text = "choose one of " + ", ".join(expected["choices"])
+            elif isinstance(expected, dict):
+                help_text = ("requires " if expected.get("required") else "expected ") + expected.get("type", "value")
+                if "minimum" in expected:
+                    help_text += f" in range {expected['minimum']} to {expected['maximum']}"
+            else:
+                help_text = expected
+            text = f"{issue['argument']} {help_text}"
+            if issue["rejected_value"] is not None:
+                text += f". Rejected value {issue['rejected_value']!r}"
+            text += ". No work was admitted."
             if json_errors:
-                raise ValidationError("Invalid command arguments. Check --help.")
-            super().error(message)
+                raise ValidationError(text, details=dict(issue, pre_admission=True))
+            super().error(text)
 
+    class UseHelp(argparse._HelpAction):
+        def __call__(self, parser, namespace, values, option_string=None):
+            if not getattr(namespace, "backend", None):
+                return super().__call__(parser, namespace, values, option_string)
+            scoped = argparse.ArgumentParser(
+                prog=f"{parser.prog} {namespace.backend}",
+                parents=[sub_globals],
+                description="Manage profile model and effort with dot_bridge models defaults --help.",
+            )
+            common = {"dry_run", "keep_backups"}
+            options = {
+                "dots": {"signed_in", "port", "no_max_models"},
+                "claude": {
+                    "model",
+                    "haiku_model",
+                    "scope",
+                    "rollback",
+                    "status",
+                    "claude_aliases",
+                    "claude_config_dir",
+                },
+            }.get(namespace.backend, set())
+            for action in parser._actions:
+                if action.dest in common | options:
+                    scoped._add_action(copy.copy(action))
+            scoped.print_help()
+            parser.exit()
+
+    from .agent_spec import DOTS_CONTEXT_WINDOW_MIN
+    from .asb import MIN_MODEL_CONTEXT_WINDOW, max_context_window
+
+    window_help = (
+        "Room delegation uses the room-managed window. "
+        f"ASB overrides range from {MIN_MODEL_CONTEXT_WINDOW} to {max_context_window()}. "
+        f"Dot workers: {DOTS_CONTEXT_WINDOW_MIN} to the model-specific maximum (models --workers)."
+    )
     root_globals = _make_global_parent(suppress_defaults=False)
     sub_globals = _make_global_parent(suppress_defaults=True)
 
@@ -360,7 +479,35 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         report.add_argument("--breakdown", action="store_true", help="Attach redacted daily workspace token breakdown.")
         report.add_argument("--credits", action="store_true", help="Attach redacted /wham/rate-limit-reset-credits.")
 
+    compute = _add("compute", "Inspect compute owned by this profile.")
+    inventory_parser = compute.add_subparsers(dest="compute_action", required=True).add_parser(
+        "ls", parents=[sub_globals], help="List profile resources, reservations and their management commands."
+    )
+    inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
     p_models = _add("models", "List unified Codex Cloud models (ASB + /wham/models context windows).")
+    p_models.add_argument(
+        "--workers",
+        action="store_true",
+        help="Compare catalog limits, worker policy, account observations and pre-job costs.",
+    )
+    defaults = p_models.add_subparsers(dest="model_action").add_parser(
+        "defaults",
+        parents=[sub_globals],
+        help="Show, set or reset this profile's Codex client model and effort.",
+        description="With no options, show the profile defaults. Set either value or reset both. "
+        "Fleet uses its spawn flags and inherits on send. MCP uses its worker default and server effort. "
+        "Gateway requests use the gateway's configured default when they omit a model.",
+    )
+    defaults.add_argument("--model", help="Profile model slug.")
+    defaults.add_argument("--effort", help="Profile reasoning effort.")
+    defaults.add_argument(
+        "--reset",
+        nargs="?",
+        choices=("model", "effort", "both"),
+        const="both",
+        help="Remove one override or both (default).",
+    )
+    defaults.add_argument("--dry-run", action="store_true", help="Show the proposed defaults.")
     p_models.add_argument("--include-hidden", action="store_true", help="Include hidden models from /wham/models.")
 
     p_quota = _add("quota", "Show unified Plane 2 + Plane 1 quota and hidden Dot signals.")
@@ -460,7 +607,11 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_del = _add("delegate", "Delegate a task to the Dot room (Dot credits) or an aeon_child subagent (opt-in).")
     p_del.add_argument("task", help="Task text, list, or status/wait/cancel followed by a delegation ID.")
     p_del.add_argument("delegation_id", nargs="?")
-    p_del.add_argument("--no-wait", action="store_true", help="Submit a pinned, ephemeral MCP job.")
+    p_del.add_argument(
+        "--no-wait",
+        action="store_true",
+        help="Requires --mode subagent --allow-codex-credits. For Dot workers use agent_spawn.",
+    )
     p_del.add_argument("--name", help="Optional one-shot worker label.")
     p_del.add_argument("--queue-timeout", type=float, help="Maximum seconds to wait for a worker slot.")
     p_del.add_argument(
@@ -475,7 +626,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_del.add_argument("--effort", help="Reasoning effort override.")
     p_del.add_argument(
         "--context-window",
-        help="Context window override (at least 32000 or 'default' to opt out of dynamic max).",
+        help=window_help + " Use default for the standard window.",
     )
     p_del.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
     p_del.add_argument("--timeout", type=float, default=240.0)
@@ -611,7 +762,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_work.add_argument("key", nargs="?", help="close: the worker key, or a key-hash prefix from `workers list`.")
     p_work.add_argument("--model", default="gpt-6.2-sol", help="probe: requested model.")
     p_work.add_argument("--effort", default="low", help="probe: requested reasoning effort.")
-    p_work.add_argument("--context-window", type=int, help="probe: requested context window (at least 32000).")
+    p_work.add_argument("--context-window", type=int, help=window_help)
     p_work.add_argument("--older-than", type=float, default=86400.0, help="gc: idle seconds before archiving.")
     p_work.add_argument("--refresh", action="store_true", help="list: rescan Dot threads instead of the cache.")
     p_work.add_argument("--show-ids", action="store_true", help="Print raw thread ids and key hashes.")
@@ -680,7 +831,10 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.",
     )
     cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
-    pool_warning = "Create owned configurations. They stay until you delete them. This version has no delete command."
+    pool_warning = (
+        "Persistent configurations cannot be deleted by this CLI. "
+        "Use cloudenv select default to clear a selection. Use env stop for standalone compute."
+    )
     ce_pool = cesub.add_parser("pool", parents=[sub_globals], help=pool_warning, description=pool_warning)
     ce_add = ce_pool.add_subparsers(required=True).add_parser(
         "add", parents=[sub_globals], help=pool_warning, description=pool_warning
@@ -831,9 +985,15 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_iprov.add_argument("--uninstall", action="store_true")
     p_iprov.add_argument("--dry-run", action="store_true")
 
-    p_use = _add(
+    use_help = argparse.ArgumentParser(add_help=False)
+    use_help.add_argument(
+        "-h", "--help", action=UseHelp, default=argparse.SUPPRESS, help="show this help message and exit"
+    )
+    p_use = sub.add_parser(
         "use",
-        "Choose dots or codex for Codex. Restart the app to apply. Use status to check the provider. "
+        parents=[use_help, sub_globals],
+        add_help=False,
+        help="Choose dots or codex for Codex. Restart the app to apply. Use status to check the provider. "
         "Use claude for Claude Code on Dot credits. Claude displays Claude list prices. "
         "Run dot_bridge usage --source bridge --wire messages --by session for bridge estimates.",
     )
@@ -906,9 +1066,10 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     from .profiles import POOL_CONSENT
 
     pools = _add("pool", "Manage consented Dot gateway pools.")
-    create = pools.add_subparsers(dest="pool_action", required=True).add_parser(
-        "create", parents=[sub_globals], description=POOL_CONSENT, allow_abbrev=False
-    )
+    pool_actions = pools.add_subparsers(dest="pool_action", required=True)
+    remove = pool_actions.add_parser("remove", parents=[sub_globals], help="Remove a saved gateway pool.")
+    remove.add_argument("name")
+    create = pool_actions.add_parser("create", parents=[sub_globals], description=POOL_CONSENT, allow_abbrev=False)
     create.add_argument("name")
     create.add_argument("--members", required=True, help="Comma-separated cg_profile names or aliases.")
     create.add_argument("--same-workspace", action="store_true", help="Require distinct users of one workspace.")
@@ -1850,7 +2011,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(raw_args)
     except ValidationError as exc:
-        _emit({"error": str(exc), "code": exc.code}, as_json=True)
+        _emit({"error": str(exc), "code": exc.code, **exc.details}, as_json=True)
         return 2
 
     from .install_mcp import DEFAULT_KEEP_BACKUPS, keep_backups
@@ -1883,6 +2044,8 @@ def main(argv: list[str] | None = None) -> int:
                     asb_url=args.asb_url,
                     allow_direct_refresh=args.allow_direct_refresh,
                 )
+            if result.get("status") in ("stale", "still_fenced"):
+                result.setdefault("next_command", "dot_bridge recovery status")
             _emit(result, as_json=args.as_json)
             return int(
                 result.get("status") in ("blocked", "stale", "still_fenced")
@@ -2132,6 +2295,8 @@ def main(argv: list[str] | None = None) -> int:
                     args.claude_config_dir,
                     args.claude_aliases,
                 )
+                if args.model and args.backend == "dots":
+                    raise ValidationError("Run dot_bridge models defaults --model MODEL. Add --dry-run to preview.")
                 if any(claude_options) or args.scope != "user":
                     raise ValidationError("These options configure Claude Code. Run dot_bridge use claude --help.")
                 result = use_backend(
@@ -2173,8 +2338,26 @@ def main(argv: list[str] | None = None) -> int:
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
+        if args.command == "models" and args.model_action == "defaults":
+            from .install_mcp import set_profile_defaults
+
+            show = not args.reset and args.model is None and args.effort is None
+            result = set_profile_defaults(
+                pctx.codex_home,
+                model=args.model,
+                effort=args.effort,
+                reset=args.reset,
+                dry_run=args.dry_run or show,
+            )
+            result.update(operation="show" if show else "reset" if args.reset else "set", dry_run=args.dry_run)
+            _emit(result, as_json=args.as_json)
+            return 0
         if args.command == "pool":
-            from .profiles import create_pool
+            from .profiles import create_pool, remove_pool
+
+            if args.pool_action == "remove":
+                _emit(remove_pool(pctx, args.name), as_json=args.as_json)
+                return 0
 
             result = create_pool(
                 pctx,
@@ -2573,6 +2756,12 @@ def main(argv: list[str] | None = None) -> int:
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
+            if args.command == "compute":
+                from .owned_compute import inventory
+
+                report = inventory(pctx.codex_home, backend, asb, offline=args.offline)
+                _emit(report, as_json=args.as_json)
+                return int(report["status"] == "partial")
             if args.command == "contract":
                 from .contract import run_checks
 
@@ -2601,6 +2790,28 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "workers":
                 from .worker_plane import ORBIT_ORIGINATORS, WorkerPool, pool_options_from_env, workers_command
 
+                if args.workers_action == "probe" and args.context_window is not None:
+                    from .dots_workers import validate_dots
+
+                    raw = args.context_window
+                    try:
+                        args.model, args.effort, args.context_window, _ = validate_dots(
+                            dict(model=args.model, effort=args.effort, context_window=raw), pctx.codex_home
+                        )
+                    except ValidationError as exc:
+                        if "minimum" in exc.details:
+                            expected = {"type": "int", **{k: exc.details[k] for k in ("minimum", "maximum")}}
+                            raise ValidationError(
+                                f"--context-window rejected {raw}. {exc} No work was admitted.",
+                                code=exc.code,
+                                details=dict(
+                                    argument="--context-window",
+                                    rejected_value=raw,
+                                    expected=expected,
+                                    pre_admission=True,
+                                ),
+                            ) from exc
+                        raise
                 pool = WorkerPool(
                     pctx.codex_home,
                     backend,
@@ -2798,11 +3009,20 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "models":
-                _emit(
-                    discover_unified_models(backend, asb, include_hidden=args.include_hidden),
-                    as_json=args.as_json,
+                from .model_cli import login_command, render_models, worker_view
+
+                worker_rows = [] if args.workers else None
+                view = discover_unified_models(
+                    backend,
+                    asb,
+                    include_hidden=args.include_hidden,
+                    worker_rows=worker_rows,
+                    login_command=login_command(pctx.codex_home),
                 )
-                return 0
+                if args.workers:
+                    view = worker_view(pctx.codex_home, view, worker_rows)
+                _emit(view if args.as_json else render_models(view), as_json=args.as_json)
+                return int(view["status"] == "failed")
 
             if args.command == "quota":
                 ledger = AnalyticsLedger(pctx.codex_home)
@@ -2812,6 +3032,9 @@ def main(argv: list[str] | None = None) -> int:
                     include_breakdown=args.breakdown,
                     include_flags=args.flags,
                 )
+                from .model_cli import cost_evidence
+
+                snap["cost"] = cost_evidence(pctx.codex_home, balance=(snap.get("dot") or {}).get("remaining"))
                 _emit(snap, as_json=args.as_json)
                 return 0
 
@@ -3002,6 +3225,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         exc = classify_upstream(exc, resources)
         payload = {"error": str(exc), "code": exc.code}
+        if exc.details.get("pre_admission"):
+            payload.update(
+                {
+                    k: exc.details[k]
+                    for k in ("pre_admission", "argument", "rejected_value", "expected")
+                    if k in exc.details
+                }
+            )
         if exc.code == "cloud_env_busy" and args.command == "env" and args.env_verb == "start" and not args.draft:
             from .agent_spec import ENV_DRAFT_HINT
 

@@ -1650,6 +1650,8 @@ def discover_unified_models(
     asb: AsbClient,
     *,
     include_hidden: bool = False,
+    worker_rows: list | None = None,
+    login_command: str = "codex login",
 ) -> dict[str, Any]:
     """Fetch and merge Plane 2 ASB models and /wham/models with graceful fallback."""
     warnings = []
@@ -1675,12 +1677,25 @@ def discover_unified_models(
         sources[name] = {"ok": True, "count": len(rows)}
         return response
 
-    merged = merge_models(fetch("asb", asb.list_models), fetch("wham", backend.get_wham_models))
+    asb_result = fetch("asb", asb.list_models)
+    wham_result = fetch("wham", backend.get_wham_models)
+    if worker_rows is not None and wham_result:
+        worker_rows.extend(
+            r for r in wham_result.get("models", []) if isinstance(r, dict) and isinstance(r.get("slug"), str)
+        )
+    merged = merge_models(asb_result, wham_result)
     if not include_hidden:
         merged = [m for m in merged if not model_hidden(m)]
     out: dict[str, Any] = {"models": merged, "count": len(merged), "sources": sources}
+    successes = sum(source["ok"] for source in sources.values())
+    out["status"] = "complete" if successes == len(sources) else "partial" if successes else "failed"
     if warnings:
         out["warnings"] = warnings
+        if not successes:
+            codes = [source["code"] for source in sources.values()]
+            out["error_code"] = codes[0] if len(set(codes)) == 1 else "catalog_unavailable"
+        if any(source.get("code") == "auth_error" for source in sources.values()):
+            out["next_command"] = login_command
     return out
 
 

@@ -36,7 +36,7 @@ def refused_copy(d, tmp_path, turn, dest, name="one"):
     return result["structuredContent"]
 
 
-def test_pdf_is_scoped_to_exact_turn(dispatcher, tmp_path):
+def test_pdf_is_retained_for_same_member(dispatcher, tmp_path):
     d, bundle = dispatcher
     data = pdf_text() + b"%\xff\n"
     (tmp_path / "private.pdf").write_bytes(data)
@@ -46,8 +46,8 @@ def test_pdf_is_scoped_to_exact_turn(dispatcher, tmp_path):
     verified_copy(d, tmp_path, 1, "first", data)
     call(d, "send", name="one", message="copy again")
     finish_batch(d, "one", 2)
-    assert "extract_files" not in call(d, "result", name="one", turn=2)["delivery_modes"]
-    refused_copy(d, tmp_path, 2, "later")
+    assert "extract_files" in call(d, "result", name="one", turn=2)["delivery_modes"]
+    verified_copy(d, tmp_path, 2, "later", data)
     verified_copy(d, tmp_path, 1, "history", data)
 
 
@@ -79,7 +79,7 @@ def test_caps_evict_whole_oldest_turn(dispatcher, tmp_path, monkeypatch, limit):
 
 @pytest.mark.parametrize(
     "path",
-    ["absolute", "C:/Data/File.txt", "C:File.txt", "../File.txt", "Data\\File.txt", "data/File.txt", "Data/file.txt"],
+    ["C:/Data/File.txt", "C:File.txt", "../File.txt", "Data\\File.txt", "data/File.txt", "Data/file.txt"],
 )
 def test_local_admission_requires_exact_spelling(dispatcher, tmp_path, path):
     d, _ = dispatcher
@@ -87,7 +87,7 @@ def test_local_admission_requires_exact_spelling(dispatcher, tmp_path, path):
     folder.mkdir()
     file = folder / "File.txt"
     file.write_bytes(b"abc")
-    result = tool(d, "spawn", name="one", prompt="copy", files=[str(file) if path == "absolute" else path])
+    result = tool(d, "spawn", name="one", prompt="copy", files=[path])
     assert result["isError"] and result["structuredContent"]["error_code"] == "input_file_refused"
     assert not d.team._path("one").exists() and not list(d.team.root.glob("*.blob"))
 

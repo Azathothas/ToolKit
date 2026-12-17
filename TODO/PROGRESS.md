@@ -9,36 +9,36 @@ Use [tooling.md](tooling.md) for acceptance commands and results. Paths start at
 
 ```text
 session started 2026-12-17 UTC
-baseline        dot-bridge-v0.1.8 (published), 0.1.9 assembled on main
-head            5b0086b plus uncommitted patch
-entries         total 343  open 23  blocked 0  done 320
-this session    TOOL-97 scorer findings and release integration
+baseline        dot-bridge-v0.1.9 (released), 0.1.10 assembled on main
+head            f478094 plus uncommitted patch
+entries         total 344  open 23  blocked 0  done 321
+this session    TOOL-98 scorer and CLI audit integration
 ```
 
 ## Baseline
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Released baseline | 0.1.8 at 5b0086b | Local tag and main checkout |
-| Installed 0.1.8 scoring | MEASURED 2026-12-17, Codex CLI 6/10, Claude Code Opus 8.7/10, operator desktop 6/10 | QA18, QA19 and Polaris round 10 scorer reports |
-| 0.1.9 checkout | MEASURED locally 2026-12-17, docs coverage 100%, eight agent tools, maximum 8,171 bytes stdio and 8,189 bytes HTTP | TOOL-97 and `.tmp/t57/fix33/INT19-result.md` |
-| Focused integration | MEASURED locally 2026-12-17, 136 files, 3,543 passed after reruns and 6 POSIX-only skips | INT19 shard and rerun logs |
+| Released baseline | 0.1.9 at f478094 | Local tag and main checkout |
+| 0.1.9 scorers | Codex CLI 8.6/10, Claude Code Opus 8.4/10, operator desktop 8/10 | QA20, QA21 and Polaris round 11 scorecards |
+| 0.1.9 CLI audit | 7.0/10 | CLI round 1 scorecard |
+| 0.1.10 checkout | MEASURED locally 2026-12-17, docs coverage 100%, agents listing maximum 8,173 bytes stdio and 8,191 bytes HTTP | TOOL-98 and INT110 results |
 
 ## This session
 
-TOOL-97 integrates delivery and close, account-specific model observations,
-retained attachment copies, recovery and member-specific batch advice. The
-release recipe is under `.tmp/t57/release/v019/`.
+TOOL-98 integrates default-model retry, exact attachment copies, recovery
+receipts, environment cleanup and CLI discovery. The release recipe is under
+`.tmp/t57/release/v0110/`. The integration report is `.tmp/t57/fix34/INT110-result.md`.
 
 ## In progress
 
-The orchestrator owns publication and rollout. MEASURED 2026-12-17, the GitHub lookup of issue #142 returned `open`.
+The H3e/f review holds publication. The keyed-replay regression passes. The orchestrator owns disposition of five CLI and inventory findings, publication and rollout.
 
 ## The work order
 
-1. **Rescore installed 0.1.9 (`TOOL-87`).** Verify the tagged install, then run Codex CLI, Claude Code Opus and the operator desktop independently. Recheck the three 0.1.8 scorers' findings and record each score. Target at least 9/10 from each.
-2. **Prepare 0.1.10.** Address the CLI audit findings for models and compute, the one-command machine design, the remaining R1 rows, the update command and per-profile gateway autostart.
-3. **Continue the 0.2.0 slices on `dot-bridge-020` (`TOOL-94`).** Follow the approved design, backlog rule 0 and section H. Prove independent route loss and L1 to L9. Preserve every relay, command channel and checkpoint path.
+1. **Rescore installed 0.1.10 (`TOOL-87`).** Verify the tagged install. Repeat the Codex CLI, Claude Code Opus and operator desktop runs independently, then run a second model and compute CLI audit. Record all four scores and any remaining findings. The scorer target is at least 9/10 each.
+2. **Prepare 0.1.11.** Integrate the `dot_bridge machine` command from `machine-cmd`, the remaining open R1 rows, the update command and gateway autostart.
+3. **Continue the 0.2.0 slices on `dot-bridge-020` (`TOOL-94`).** Follow backlog rule 0 and section H. Prove independent route loss and L1 to L9. Preserve every relay, command channel and checkpoint path.
 
 ## Open questions for the operator
 

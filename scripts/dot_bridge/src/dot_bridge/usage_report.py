@@ -1972,6 +1972,10 @@ def run_usage(
             }
         if args.server:
             body["server_daily"] = redact_mapping(redact_server_payload(server.daily))
+        if args.credits:
+            from .model_cli import cost_evidence
+
+            body["cost"] = cost_evidence(pctx.codex_home)
         if server.errors:
             body["errors"] = server.errors
             body["status"] = "partial"
@@ -2048,8 +2052,13 @@ def run_usage(
     data["scope"] = ", ".join(collected.sources)
     if server.errors:
         data["source_gaps"].extend(server.missing)
+    if args.credits:
+        from .model_cli import cost_evidence
+
+        cost = cost_evidence(pctx.codex_home, estimate=total.cost_or_none)
     if args.as_json:
         doc: dict[str, Any] = {
+            **({"cost": cost} if args.credits else {}),
             "schema_version": USAGE_SCHEMA_VERSION,
             "kind": "dot_bridge.usage",
             "status": "partial" if partial else "complete",
@@ -2156,6 +2165,8 @@ def run_usage(
         parts = [display.render(data, title, selected_by, view, args.limit if by == "session" else None, show_notes)]
     if show_notes and quota:
         parts.append(render_quota(quota, style, tz=tz, now=now))
+    if args.credits:
+        parts.append("Dot balance unverified. Dot quote unpriced. Historical estimates use usage price tables.")
     if args.server:
         if server.daily:
             parts.append(render_server_daily(redact_server_payload(server.daily), style))

@@ -1080,6 +1080,7 @@ ORPHAN_GRACE_S = 60
 RECHECK_S = 30
 RECOVERY_BUDGET_S = 10
 FENCE_AFTER_S = 3600
+STOPPED_RETENTION_S = 24 * 3600  # Local reservation policy after a stopped observation.
 DRAFT_SETTLE_S = 180.0
 ONBOARDING_DELETE_WAIT_S = 75.0
 
@@ -1101,10 +1102,39 @@ def _recovery_ref(scope, key, record):
     return "managed-" + _sha(json.dumps([scope, key, record], sort_keys=True), 32)
 
 
+def _stopped_since(row):
+    if row.get("last_phase") == "stopped":
+        from .fork_ledger import epoch_of
+
+        return row.get("stopped_since") or epoch_of(row.get("observed_at"))
+
+
+def _record_phase(row, phase):
+    if phase == "stopped":
+        row["stopped_since"] = _stopped_since(row) or time.time()
+    else:
+        row.pop("stopped_since", None)
+        row.pop("release_pending", None)
+    row.update(last_phase=phase, observed_at=_now_iso())
+
+
 def cleanup_report(row, worker=None):
     phase = row.get("last_phase") or "unknown"
+    if row.get("reservation_released"):
+        return dict(
+            state="unverified_stopped",
+            phase=phase,
+            observation="last_known",
+            age_s=_age(_stopped_since(row)),
+            recovery="Local reservation released. The stop record is retained.",
+            next_call=f"dot_bridge env gc --forget {worker} --dry-run" if worker else None,
+        )
     reason = row.get("cleanup_reason", "termination_unverified")
-    if row.get("account_changed"):
+    if row.get("release_pending"):
+        reason = "release_pending"
+        action = "Local reservation release is pending. Recheck this lease."
+        next_call = f"dot_bridge env gc --recheck {worker}" if worker else None
+    elif row.get("account_changed"):
         reason = "account_changed"
         action = "Restore the original account in this profile. Then run dot_bridge env gc."
         next_call = None
@@ -1137,7 +1167,7 @@ def cleanup_report(row, worker=None):
     return {
         "state": "cleanup_pending",
         "phase": phase,
-        "age_s": _age(row.get("cleanup_since", row.get("created"))),
+        "age_s": _age(_stopped_since(row) or row.get("cleanup_since", row.get("created"))),
         "recheck_interval_s": RECHECK_S,
         "reason": reason,
         "observation": "stale" if row.get("observation_failed") else "last_known",
@@ -1185,6 +1215,10 @@ class Environments:
                 _HANDLE.fullmatch(k) and isinstance(v, dict) and v.get("mode") in ("fork", "draft")
                 for k, v in rows.items()
             ):
+                # Older releases persisted the final state before releasing the slot.
+                for row in rows.values():
+                    if row.get("state") == "unverified_stopped" and not row.get("reservation_released"):
+                        row.update(state="cleanup_pending", release_pending=True)
                 return rows
         except FileNotFoundError:
             return {}
@@ -1384,12 +1418,8 @@ class Environments:
             status = self.service.status(row["environment_id"], timeout=10)
             if not status.get("phase") or not slot.owns(worker):
                 return
-            row.update(
-                legacy_predecessor=True,
-                last_phase=status["phase"],
-                observed_at=_now_iso(),
-                cleanup_reason="legacy_closed",
-            )
+            _record_phase(row, status["phase"])
+            row.update(legacy_predecessor=True, cleanup_reason="legacy_closed")
             self._store(worker, row)
 
     def retiring(self, held, config_id, root):
@@ -1418,7 +1448,7 @@ class Environments:
         if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
             raise CloudEnvBusyError("Managed fork slot busy.", retry_after=busy["retry_after_s"])
         with self.lock:
-            rows = self.records()
+            rows = {w: r for w, r in self.records().items() if not r.get("reservation_released")}
             legacy = self.legacy_slot.holder()
             if any("account" not in r for r in rows.values()) or (
                 legacy and (row["mode"] == "fork" or str(legacy.get("session", "")).startswith("env-"))
@@ -1573,6 +1603,8 @@ class Environments:
         # Short-lived CLI launches may have no running gateway. Check a
         # predecessor of this mode outside the draft and registry locks.
         for handle, previous in self.records().items():
+            if previous.get("reservation_released"):
+                continue
             if previous["mode"] != row["mode"] or previous.get("account") != root.name:
                 continue
             if previous.get("state") == "running" and not previous.get("guarded"):
@@ -1812,7 +1844,7 @@ class Environments:
         """Observe a pending target without constructing an executable Target."""
         if not isinstance(worker, str) or not _HANDLE.fullmatch(worker):
             return None
-        if self.records().get(worker, {}).get("state") != "cleanup_pending":
+        if self.records().get(worker, {}).get("state") not in ("cleanup_pending", "unverified_stopped"):
             return None
         try:
             with self._operation(worker):
@@ -1822,10 +1854,14 @@ class Environments:
 
     def _pending_observation(self, worker, owner):
         row = self.records().get(worker)
-        if not row or row.get("state") != "cleanup_pending":
+        if not row or row.get("state") not in ("cleanup_pending", "unverified_stopped"):
             return None
         if owner is not None and row.get("owner") != _sha(owner, 64):
             raise BridgeError("No lease in this session. Use the original session.", code="unknown_id")
+        if row.get("reservation_released"):
+            return dict(status="unverified_stopped", **cleanup_report(row, worker))
+        if row.get("release_pending"):
+            return dict(status="cleanup_pending", **cleanup_report(row, worker))
         if not self._reservation(row).owns(worker):
             raise BridgeError("Lease ownership changed. Run dot_bridge env gc.", code="environment_unverified")
         try:
@@ -1852,7 +1888,7 @@ class Environments:
             status = self.service.status(row["environment_id"], timeout=_remaining(10))
             if not status.get("phase"):
                 raise BridgeError("Cannot verify cleanup phase.", code="cleanup_pending")
-            row.update(last_phase=status["phase"], observed_at=_now_iso())
+            _record_phase(row, status["phase"])
             row.pop("observation_failed", None)
             return status
         except (BridgeError, OSError):
@@ -2012,6 +2048,10 @@ class Environments:
     def _stop(self, worker, row, *, recheck=False):
         from .errors import ThreadNotFoundError
 
+        if row.get("reservation_released"):
+            return cleanup_report(row, worker)
+        if row.get("release_pending"):
+            return self._resume_release(worker, row)
         row["state"] = "cleanup_pending"
         row.setdefault("cleanup_since", time.time())
         # Some older intent records lack both timestamps. Persist the first
@@ -2069,6 +2109,8 @@ class Environments:
                 if not row.get("environment_id"):
                     raise BridgeError("No termination receipt. Run dot_bridge env gc.", code="cleanup_pending")
                 status = self._observe_cleanup(worker, row)
+                if self._stopped_expired(row):
+                    return self._settle_stopped(worker, row)
                 if row["last_phase"] != "deleted" and not row.get("onboarding_thread"):
                     if recheck:
                         row.pop("thread_checked", None)
@@ -2228,6 +2270,11 @@ class Environments:
             row = self.records().get(worker)
             if not row or row != expected:
                 return False
+            if row.get("reservation_released"):
+                return False
+            if row.get("release_pending"):
+                self._resume_release(worker, row)
+                return True
             running = row.get("state") == "running"
             if not force and not running:
                 due = row.get("next_check")
@@ -2264,6 +2311,9 @@ class Environments:
                     status = self._observe_cleanup(worker, row, expected=expected)
                     if row.get("approval") and not (row.get("published") or row.get("approval_failed")):
                         return False
+                    if self._stopped_expired(row):
+                        self._settle_stopped(worker, row)
+                        return True
                     age = _age(row.get("cleanup_since", row.get("created")))
                     if age is not None and age < FENCE_AFTER_S and not row.get("archive_sent"):
                         if status["phase"] != "deleted" and not row.get("onboarding_thread") and row.get("closed"):
@@ -2297,7 +2347,8 @@ class Environments:
         from .cloud_worker_env import _pending_record, _snapshot_pending
 
         for worker, row in self.records().items():
-            yield "lease", worker, row
+            if not row.get("reservation_released"):
+                yield "lease", worker, row
         for scope, slot in (("profile", self.legacy_slot), ("account", self.slot)):
             held = slot.holder()
             if (
@@ -2319,7 +2370,7 @@ class Environments:
         out = []
         for scope, key, record in self._recovery_targets():
             ref = _recovery_ref(scope, key, record)
-            since = record.get("cleanup_since", record.get("created", record.get("since")))
+            since = _stopped_since(record) or record.get("cleanup_since", record.get("created", record.get("since")))
             if scope == "snapshot" and since is None:
                 from .cloud_worker_env import _snapshot_pending
 
@@ -2372,6 +2423,14 @@ class Environments:
                 continue
             try:
                 if self._recheck(scope, key, record, force=True):
+                    if scope == "lease" and (row := self.records().get(key, {})).get("reservation_released"):
+                        return dict(
+                            released=[],
+                            pending=[],
+                            active=[],
+                            status="unverified_stopped",
+                            cleanup=cleanup_report(row, key),
+                        )
                     return dict(released=[ref], pending=[], active=[], status="reconciled")
                 result["reason"] = "proof_pending"
             except (BridgeError, OSError, Timeout, ValueError) as exc:
@@ -2379,7 +2438,138 @@ class Environments:
             break
         return result
 
-    def gc(self, *, automatic=False, recheck=None):
+    @staticmethod
+    def _stopped_expired(row):
+        return (
+            row.get("last_phase") == "stopped"
+            and not row.get("identity_conflict")
+            and not row.get("approval_conflict")
+            and not (row.get("approval") and not (row.get("published") or row.get("approval_failed")))
+            and (_age(_stopped_since(row)) or 0) >= STOPPED_RETENTION_S
+        )
+
+    def _resume_release(self, worker, row):
+        slot = self._reservation(row)
+        if slot.owns(worker):
+            self._observe_cleanup(worker, row)
+            if row["last_phase"] != "deleted" and not self._stopped_expired(row):
+                raise BridgeError("Awaiting stopped observation and grace period.", code="cleanup_pending")
+        return self._settle_stopped(worker, row)
+
+    def _settle_stopped(self, worker, row):
+        if row.get("reservation_released"):
+            return cleanup_report(row, worker)
+        slot = self._reservation(row)
+        if slot.owns(worker):
+            row.update(state="cleanup_pending", release_pending=True)
+            self._store(worker, row)
+            if slot.release(session=worker, worker=worker, stopped=True) != "released":
+                raise BridgeError("Local reservation release is pending.", code="cleanup_pending")
+        elif not row.get("release_pending") or not slot.released(worker, worker):
+            raise ValidationError("The reservation changed. Recheck the current owner.")
+        row.pop("release_pending", None)
+        row.update(state="unverified_stopped", reservation_released=True)
+        self._store(worker, row)
+        slot.settled(worker)
+        return cleanup_report(row, worker)
+
+    def _forget(self, worker, dry_run):
+        with self._operation(worker):
+            row = self.records().get(worker, {})
+            if row.get("state") not in ("unverified_stopped", "cleanup_pending") or not row.get("environment_id"):
+                raise ValidationError("Choose a stopped cleanup record.")
+            self._reservation(row)
+            if (
+                row.get("identity_conflict")
+                or row.get("approval_conflict")
+                or (row.get("approval") and not (row.get("published") or row.get("approval_failed")))
+            ):
+                raise ValidationError("Resolve the original approval and lease identity first.")
+            status = (
+                self.service.status(row["environment_id"], timeout=10)
+                if dry_run
+                else self._observe_cleanup(worker, row)
+            )
+            if status.get("phase") not in ("stopped", "deleted"):
+                raise ValidationError("A current stopped or deleted observation is required.")
+            if not dry_run:
+                self._settle_stopped(worker, row)
+                self._store(worker, None)
+            return dict(status="would_forget" if dry_run else "forgotten", worker=worker, phase=status["phase"])
+
+    @staticmethod
+    def _matches_draft(folder, entry, rows):
+        worker = entry.get("worker")
+        row = rows.get(worker, {})
+        return (
+            worker
+            and worker == entry.get("session")
+            and row.get("mode") == "draft"
+            and row.get("account") == folder.parent.name
+            and row.get("environment_config_id")
+            and ContainerLock.compute(folder.parent, row["environment_config_id"]).dir == folder
+            and not row.get("reservation_released")
+        )
+
+    def _draft_owner(self, folder, held):
+        from .profiles import discover_profiles
+
+        unknown = dict(state="owner_unverified", recovery="Check this draft in its original profile.")
+        try:
+            homes = {p.codex_home: p.name for p in discover_profiles()}
+            homes.setdefault(self.home, None)
+            journals = [
+                (home, profile, Environments(home, self.backend, self.asb).records()) for home, profile in homes.items()
+            ]
+        except (BridgeError, OSError):
+            return unknown, None
+        entries = [*held.get("retiring", []), held]
+        matches = []
+        for entry in entries:
+            owners = []
+            for home, profile, rows in journals:
+                if self._matches_draft(folder, entry, rows):
+                    worker = entry["worker"]
+                    owners.append((home, profile, worker, rows[worker]))
+            if len(owners) != 1:
+                return unknown, None
+            matches.extend(owners)
+        pending = [m for m in matches if m[3].get("state") == "cleanup_pending"]
+        selected = [m for m in pending if m[2] != held.get("worker")] or pending or matches
+        if len(selected) != 1:
+            return unknown, None
+        home, profile, worker, row = selected[0]
+        state = row.get("state", "unknown")
+        report = cleanup_report(row, worker) if pending else dict(state=state, recovery=f"Draft is {state}.")
+        if profile:
+            report.update(owner_profile=profile, recovery=report["recovery"] + f" Owning profile: {profile}.")
+        prefix = f'dot_bridge --profile "{profile}"' if profile else "dot_bridge"
+        report["next_call"] = f"{prefix} env gc --recheck {worker}" if pending else None
+        return report, (worker, row) if pending and home == self.home else None
+
+    def _draft_entry(self, folder, held):
+        return self._draft_owner(folder, held)[0]
+
+    def gc(self, *, automatic=False, recheck=None, forget=None, dry_run=False):
+        if forget is not None:
+            return self._forget(forget, dry_run)
+        if dry_run:
+            raise ValidationError("--dry-run requires --forget.")
+        alias_slot = None
+        if isinstance(recheck, str) and re.fullmatch("draft-[a-f0-9]{8}", recheck):
+            root = compute_root(self.home, self.asb)
+            folders = [p for p in root.glob(recheck + "*") if re.fullmatch("draft-[a-f0-9]{64}", p.name)]
+            entry = dict(state="owner_unverified", recovery="Draft reservation changed or is ambiguous. List it again.")
+            target = None
+            if len(folders) == 1 and not folders[0].is_symlink():
+                alias_slot = ContainerLock(folders[0], durable=True)
+                if held := alias_slot.holder():
+                    entry, target = self._draft_owner(folders[0], held)
+            if target is None:
+                return dict(
+                    status=entry["state"], pending=[recheck], cleanup={recheck: entry}, recovery=entry["recovery"]
+                )
+            recheck, alias_row = target
         if isinstance(recheck, str) and re.fullmatch("managed-[a-f0-9]{32}", recheck):
             return self._recheck_ref(recheck)
         released, pending, active = [], [], []
@@ -2391,10 +2581,14 @@ class Environments:
             if "managed_slot" not in result:
                 raise
             return result
+        if alias_slot and rows.get(recheck) != alias_row:
+            return dict(status="owner_unverified", recovery="Draft reservation changed. List it again.")
         if recheck is not None and (
-            not isinstance(recheck, str) or rows.get(recheck, {}).get("state") != "cleanup_pending"
+            not isinstance(recheck, str)
+            or rows.get(recheck, {}).get("state") not in ("cleanup_pending", "unverified_stopped")
         ):
             raise ValidationError("Choose a pending lease from dot_bridge env gc.")
+        stopped = {}
         for worker in [recheck] if recheck is not None else rows:
             if automatic and rows[worker].get("state") == "running" and rows[worker].get("guarded"):
                 try:
@@ -2408,6 +2602,8 @@ class Environments:
             try:
                 with self._operation(worker):
                     row = self.records().get(worker)
+                    if alias_slot and (row != alias_row or alias_slot.holder() != held):
+                        return dict(status="owner_unverified", recovery="Draft reservation changed. List it again.")
                     if not row:
                         continue
                     if row.get("state") == "running":
@@ -2415,6 +2611,7 @@ class Environments:
                         continue
                     if (
                         automatic
+                        and row.get("state") == "cleanup_pending"
                         and row.get("cleanup_reason")
                         in ("approved", "legacy_closed", "non_editable", "deleting", "deletion_unconfirmed")
                         and type(row.get("next_check")) in (float, int)
@@ -2423,11 +2620,16 @@ class Environments:
                     ):
                         pending.append(worker)
                         continue
-                    self._stop(worker, row, recheck=recheck is not None)
-                    released.append(worker)
+                    receipt = self._stop(worker, row, recheck=recheck is not None)
+                    if receipt.get("state") == "unverified_stopped":
+                        stopped[worker] = receipt
+                    else:
+                        released.append(worker)
             except (Timeout, BridgeError, OSError):
                 pending.append(worker)
         result = {"released": released, "pending": pending, "active": sorted(active)}
+        if stopped:
+            result["unverified_stopped"] = stopped
         if pending:
             current = self.records()
             result["status"] = "cleanup_pending"
@@ -2444,14 +2646,12 @@ class Environments:
                 if not re.fullmatch("draft-[a-f0-9]{64}", folder.name):
                     continue
                 held = ContainerLock(folder, durable=True).holder()
-                if held and any(entry.get("worker") not in known for entry in (held, *held.get("retiring", []))):
+                if held and any(not self._matches_draft(folder, e, known) for e in (held, *held.get("retiring", []))):
                     result["status"] = "cleanup_pending"
                     result["pending"].append(folder.name[:14])
-                    result.setdefault(
-                        "recovery",
-                        "A draft has no receipt in this profile. Run dot_bridge env gc in the owning profile. "
-                        "If unavailable, ask cloud support to verify termination.",
-                    )
+                    entry = self._draft_entry(folder, held)
+                    result.setdefault("cleanup", {})[folder.name[:14]] = entry
+                    result.setdefault("recovery", entry["recovery"])
         return result
 
     def _check_fork(self, result, *, inspect_only=False):
@@ -2548,6 +2748,8 @@ class ManagedRecovery:
                 if capacity <= 0:
                     break
                 self.cursor += 1
+                if row.get("state") == "unverified_stopped" and row.get("reservation_released"):
+                    continue
                 if row.get("approval") and not (row.get("published") or row.get("approval_failed")):
                     continue
                 if ("lease", worker) not in self.tasks:
@@ -2644,6 +2846,8 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
 
     def result(code=None, delay=0):
         out = {"target": kind, "ready": code is None}
+        if worker and code in ("unknown_id", "environment_not_found", "cloud_env_expired"):
+            out["next_command"] = "dot_bridge compute ls"
         if code:
             out["error_code"] = code
         if isinstance(delay, (int, float)) and math.isfinite(delay) and delay > 0:
@@ -2733,7 +2937,12 @@ def add_env_commands(envsub, sub_globals):
     stop.add_argument("--worker", required=True, help="Handle returned by env start.")
     stop.add_argument("--recover", action="store_true", help="Stop a verified orphan after its MCP owner exits.")
     gc = envsub.add_parser("gc", parents=[sub_globals], help="Retry unfinished cleanup, preserving running leases.")
-    gc.add_argument(
+    action = gc.add_mutually_exclusive_group()
+    action.add_argument(
+        "--forget", metavar="HANDLE", help="Clear a locally recorded stopped lease after a status check."
+    )
+    gc.add_argument("--dry-run", action="store_true", help="Preview --forget without changing the lease.")
+    action.add_argument(
         "--recheck",
         metavar="HANDLE",
         help="Recheck one pending lease and look again for its original onboarding thread.",
@@ -2749,5 +2958,9 @@ def env_command(args, home, backend, asb):
     if args.env_verb == "stop":
         return env.stop(args.worker, recover=getattr(args, "recover", False))
     if args.env_verb == "gc":
-        return env.gc(recheck=getattr(args, "recheck", None))
+        return env.gc(
+            recheck=getattr(args, "recheck", None),
+            forget=getattr(args, "forget", None),
+            dry_run=getattr(args, "dry_run", False),
+        )
     raise ValidationError("Unknown lifecycle command.")

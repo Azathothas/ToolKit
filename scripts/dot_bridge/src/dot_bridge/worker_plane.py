@@ -89,6 +89,7 @@ from .errors import (
     AuthError,
     BridgeError,
     CloudEnvBusyError,
+    ModelUnavailableError,
     RegistryUnavailableError,
     RpcUnavailableError,
     ThreadNotFoundError,
@@ -1419,6 +1420,12 @@ class WorkerSession:
                     details=exc.details,
                 ) from exc
             raise
+        except ModelUnavailableError:
+            from . import model_health
+
+            if self.route != ROUTE_CODEX_PREWARM:
+                model_health.observe(self.pool.home, driver.limit_scope, model, accepted=False)
+            raise
         except ThreadNotFoundError:
             self.pool._record(self, status="lost")
             raise
@@ -1539,7 +1546,7 @@ class WorkerSession:
             context["context_reset"] = reset
             confirmed["context"] = context
             self.last_context = context
-        mismatch = settings_mismatch(self.requested, confirmed)
+        mismatch = settings_mismatch(self.requested, dict(confirmed, status=driver.status))
         if mismatch:
             confirmed["settings_mismatch"] = mismatch
             if "context_window" in mismatch:
@@ -1558,6 +1565,8 @@ def settings_mismatch(requested: dict, confirmed: dict) -> dict[str, dict[str, A
     when the server applied less than 90% of the request (it normally applies 95%). Every receipt, wait,
     result and list view, and the mid-turn settings_warning, read this one comparison."""
     out: dict[str, dict[str, Any]] = {}
+    if not confirmed.get("model") and confirmed.get("status") in ("cancelled", "interrupted"):
+        return out
     for key in ("model", "effort"):
         asked, got = requested.get(key), confirmed.get(key)
         if isinstance(asked, str) and isinstance(got, str) and got and asked.strip().lower() != got.strip().lower():
@@ -1879,7 +1888,10 @@ def _reconcile_profile_stop(leases, held, inspect_only, *, gate=None):
             if slot.holder() != held or account.holder():
                 return None
             view["blocked_check"] = "registry"
-            if any("account" not in r or r["mode"] == "fork" for r in leases.records().values()):
+            if any(
+                ("account" not in r or r["mode"] == "fork") and r.get("state") != "unverified_stopped"
+                for r in leases.records().values()
+            ):
                 return None
             try:
                 rows = _parse_registry(registry.path.read_text(encoding="utf-8"))
@@ -2100,9 +2112,7 @@ def recheck_account_reservation(home, backend, asb, expected):
         pool.close()
 
 
-def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry=None, gate=None):
-    from .env_access import Environments
-
+def managed_worker_block(rows, khash=None):
     for h, row in rows.items():
         if h == khash or (row.get("environment") or {}).get("mode") != "managed":
             continue
@@ -2115,8 +2125,19 @@ def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry
                 "reason": "live_managed_worker" if live else "container_stopping",
                 "retry_after_s": int(CLOUD_ENV_BUSY_RETRY_S),
             }
+    return None
+
+
+def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry=None, gate=None):
+    from .env_access import Environments
+
+    if worker := managed_worker_block(rows, khash):
+        return worker
     leases = Environments(home, backend, asb)
-    if any("account" not in r or r["mode"] == "fork" for r in leases.records().values()):
+    if any(
+        ("account" not in r or r["mode"] == "fork") and r.get("state") != "unverified_stopped"
+        for r in leases.records().values()
+    ):
         return {"state": "held", "reason": "standalone", "retry_after_s": 120}
     slot = ContainerLock.compute(compute_root(home, asb))
     detail = reconcile_managed_fork(home, backend, asb, registry=registry, gate=gate)

@@ -41,7 +41,9 @@ def test_result_switches_and_budget():
         for word in ("last_completed", "finished", "last_successful", "member", "all", "batch", "ack", "delivery"):
             assert word in description, mode
         if "save_to" in result["inputSchema"]["properties"]:
-            assert "save_scope=page_only" in description and "eof" in description
+            assert "full_answer" in description and "page_only" in description
+            if "file_output_disabled" not in description:
+                assert "eof" in description
         caps = next(t for t in tools if t["name"] == "agent_capabilities")
         assert "refresh=true" in caps["description"]
 
@@ -263,8 +265,10 @@ def test_dropped_send_after_owner_exit(dispatcher, monkeypatch, guides):
     assert wait_ready(client, ["team"])[0]["status"] == "completed"
     old = tool(client, "result", name="team", turn=2)["structuredContent"]
     assert old["superseded_by"] == 3 and not old["retryable"]
-    assert old["next_call"] is None and not old["retry_safe"]
-    assert tool(client, "result", name="team", turn=old["superseded_by"])["structuredContent"]["status"] == "completed"
+    assert not old["retry_safe"] and old["next_call"] == dict(
+        tool="agent_result", arguments=dict(name="team", turn=3, expected_generation_id=old["generation_id"])
+    )
+    assert follow(client, old)["status"] == "completed"
     assert "Never replay unknown or superseded work" in guides[1]
 
 

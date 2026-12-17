@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=4c83fc8199bbbf00390b8d5f47af5fc52c0a5e119f6c4b465b818e2a3bc19099 -->
+<!-- bridge-sha256: PinnedSha256=5aa6708d449baf291d17044dadeb89ac45d9557777714af17b7a705da76f24f1 -->
 
 # dot-bridge-operator
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.9#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.10#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -947,12 +947,32 @@ dot_bridge stats
 `List unified Codex Cloud models (ASB + /wham/models context windows).`
 
 ```sh
-dot_bridge models
+dot_bridge models --workers
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--workers` | `optional` | `Compare catalog limits, worker policy, account observations and pre-job costs.` |
 | `--include-hidden` | `optional` | `Include hidden models from /wham/models.` |
+
+### models defaults
+
+`Show, set or reset this profile's Codex client model and effort.`
+
+```sh
+dot_bridge models defaults --model gpt-6.2-sol --effort low --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--model MODEL` | `optional` | `Profile model slug.` |
+| `--effort EFFORT` | `optional` | `Profile reasoning effort.` |
+| `--reset [{model,effort,both}]` | `optional` | `Remove one override or both (default).` |
+| `--dry-run` | `optional` | `Show the proposed defaults.` |
+
+Run `dot_bridge models defaults` to show Codex client overrides. Set either field with `--model` or `--effort`. Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.
+
+Fleet sets its own model and effort at spawn. Sends inherit that selection. MCP uses the worker default and server effort override. Check `agent_capabilities` for the current selection. The gateway uses request settings and its configured defaults.
 
 ### quota
 
@@ -1098,7 +1118,7 @@ dot_bridge delegate review
 | --- | --- | --- |
 | `TASK` | `required` | `Task text, list, or status/wait/cancel followed by a delegation ID.` |
 | `[DELEGATION_ID]` | `optional` | `delegation id` |
-| `--no-wait` | `optional` | `Submit a pinned, ephemeral MCP job.` |
+| `--no-wait` | `optional` | `Requires --mode subagent --allow-codex-credits. For Dot workers use agent_spawn.` |
 | `--name NAME` | `optional` | `Optional one-shot worker label.` |
 | `--queue-timeout N` | `optional` | `Maximum seconds to wait for a worker slot.` |
 | `--mode {room,subagent}` | `optional, default room` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
@@ -1106,7 +1126,7 @@ dot_bridge delegate review
 | `--dot DOT` | `optional` | `dot` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `Reasoning effort override.` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Room delegation uses the room-managed window. ASB overrides range from 32000 to 872000. Dot workers: 56000 to the model-specific maximum (models --workers). Use default for the standard window.` |
 | `--service-tier SERVICE_TIER` | `optional` | `Optional service tier (e.g. fast).` |
 | `--timeout N` | `optional, default 240.0` | `timeout` |
 | `--sandbox-mode SANDBOX_MODE` | `optional, default SANDBOX_MODE_READ_ONLY` | `sandbox mode` |
@@ -1236,6 +1256,18 @@ dot_bridge gateway status --owner-only
 ```sh
 dot_bridge pool --help
 ```
+
+### pool remove
+
+`Remove a saved gateway pool.`
+
+```sh
+dot_bridge pool remove team
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `name` |
 
 ### pool create
 
@@ -2636,6 +2668,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `incomplete_body` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `inherited_history` | `worker_plane` | `Discard the fork. Check the seed source and its inherited turns.` |
 | `input_file_refused` | `agent_spec` | `Check the root, paths, media format and input limits.` |
+| `input_root_ambiguous` | `agent_spec` | `Use the original absolute input path to select the retained attachment.` |
 | `input_upload_failed` | `agent_spec` | `Check the upload phase and next_call. Retry a rejected follow-up only when the receipt permits it. Never resend an admitted turn.` |
 | `inputs_not_ready` | `agent_spec` | `File staging has not finished. inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.` |
 | `instructions_not_delivered` | `agent_spec` | `The bridge could not encode developer instructions. Check the message wire map.` |
@@ -2696,6 +2729,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Follow next_call. Check agent_list for queue position.` |
 | `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
+| `recovering` | `agent_spec` | `Observe recovery with the generation-pinned wait call, then check permitted actions.` |
 | `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
 | `refresh_busy` | `auth` | `Check pending work and retry only after the indicated delay.` |
 | `refresh_failed` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2786,3 +2820,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 CLI success returns 0. A refused operation normally returns 1. Argument errors return 2. Child processes can return their own status.
 
 After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. Run `dot_bridge env gc` for pending cleanup.
+
+The first stopped observation starts a 24-hour grace period. A live phase resets it. Release requires a fresh stopped check.
+
+Unresolved approvals or identity conflicts keep their reservation. A released record shows `unverified_stopped`. Preview local removal with `env gc --forget HANDLE --dry-run`. Clearing requires a fresh stopped or deleted observation.
