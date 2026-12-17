@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=61d8f339260f0d0377b759ab867afd83ac942b11b734eda78edacc42590ce7ad -->
+<!-- bridge-sha256: PinnedSha256=bd22d2087c2b0843114862f473167f7ed855829737c2b378977fd9762a648801 -->
 
 # dot-bridge
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.8#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.9#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -29,6 +29,8 @@ Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the 
 The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Client setup
+
+Use default guidance from the catalog to select an effort the worker supports.
 
 Check tools/list on the client. Use only the advertised arguments. The gateway operator controls server flags.
 
@@ -54,7 +56,7 @@ Both backends share the same result shape, error codes and paging. Only Dot supp
 
 HTTP limits workspace reads to `--allowed-file-root`. Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.
 
-The default model is `gpt-6.3-astra`. Explicit effort overrides the server's default guidance. The server checks `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then a `catalog_effort_hint` the worker supports. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Without a usable hint, workers use `medium` or the first supported effort in a limited catalog.
+Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, omitted models can use the latest accepted alternative. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.
 
 Dot `context_window` choices
 
@@ -97,7 +99,7 @@ Use the spawn name for the aggregate (`all=true`). `partial_failure` means some 
 
 Use `allow_partial=true` to save any failed or partial draft, even for a single worker. For strict extraction or managed export, set `expected_files` to the exact paths before adding `dest`. An incomplete block or manifest mismatch prevents all writes even with `allow_partial=true`. Use `expected_sha256` with `extract_files` to check bytes by output path.
 
-Use `@input fixtures/a.txt` as the entire text block body to copy that exact attached path. For a completed answer, combine `save_to` and `extract_files` to save both. Check `newer_pending` before using an unpinned read.
+Use `@input fixtures/a.txt` alone inside a FILE block. Base64 blocks copy any attachment's original bytes. For a completed answer, combine `save_to` and `extract_files` to save both. Check `newer_pending` before using an unpinned read.
 
 If close reports `uncertain_members`, work remains active. Collect results with `agent_wait`. Once closing starts, the bridge blocks new sends and drops queued turns. Repeat `agent_close` in the same session for the cleanup receipt. To discard unread results, set `discard_unread=true`.
 
@@ -229,7 +231,7 @@ Use base64 for binary files or literal FILE markers in documentation. Each `\n` 
 - Text block - `=== FILE: a.txt ===\nhi\n=== END FILE ===`
 - Text fence - ```` ```text path=a.txt\nhi\n``` ````
 - Binary block - `=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===`
-- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Use the exact input path for that worker.
+- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Attach that exact path on the selected worker turn.
 - Binary fence - ```` ```base64 filename="b.bin"\nAA==\n``` ````
 - Text without a final newline - `=== FILE: a.txt ===\nhi\n=== END FILE (no final newline) ===`
 
@@ -242,12 +244,13 @@ Give each FILE block a distinct path. Conflicts can give `manifest_checked=false
 For an existing destination, choose another `dest` or explicitly permit replacement.
 
 During `phase=capture`, check `capture.files_done`, `files_total`, `bytes`, `last_remote_observation` and `workspace_reachable`.
-After owner exit, adopt the batch. Check `agent_list` during recovery. Follow the latest `next_call`.
+After owner exit, adopt the batch. Check `agent_list` during recovery. When reading one member, follow its pinned `next_call` for collection progress. `background_transfer` describes other work.
 
 The bridge uses one decision table for compact and detailed replies. After a failed start, follow `next_call` to wait for running work or inspect an uncertain submission once. Never resend uncertain work. Retry only when `retry_safe=true` and `retryable=true`.
 
 Skip old questions marked `question_current=false`. Answer open questions and read outstanding replies first. Keep the proposed `outputs` when answering a question.
-For a retry template, fill `required` from the original call. Stop if the outcome remains uncertain.
+
+For a retry template, fill `required` from the original call. Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
 
 Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
 Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.
@@ -447,7 +450,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `request_key_conflict` | This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with agent_spawn or agent_send. |
 | `stream_lost` | The bridge could not verify the final answer. For a partial draft, call agent_result with save_to and allow_partial=true. |
 | `queue_timeout` | The queue wait expired before admission. Follow next_call. Check agent_list for queue position. |
-| `turn_timeout` | Startup or execution timed out. Check submission and next_call before retrying. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true. |
+| `turn_timeout` | Startup or execution timed out. Check submission evidence before retrying. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true. |
 | `context_window_too_large` | The context_window exceeds the model limit. Call agent_capabilities with refresh=true for model bounds. |
 | `context_window_too_small` | That context_window leaves no room above the worker's preamble. Use at least 56000. |
 | `cancelled` | The turn stopped before completion. Call agent_list to check for pending work. |
@@ -479,7 +482,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `dcd04662cae4`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `ff17c60c5ea4`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -544,9 +547,13 @@ Check availability for `expected_generation_id, name`.
 
 `Check models, limits and roots. refresh=true probes.`
 
-The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks. Check `models_source` and `models_age_s` for cached catalog results. Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.
+The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
-For large catalogs, `model_names` lists every choice and `models` shows the default. Call `agent_capabilities(refresh=true)` for model settings, examples, overhead and cloud details. This waits for quota, fork and cloud probes. The model catalog can refresh in the background.
+Check `defaults.model_status` and `defaults.model_observed_at`. `defaults.accepted_alternative` identifies a recently accepted catalog model. Named models stay pinned. Refusals expire after one hour. A later acceptance clears the refusal immediately.
+
+Check `models_source` and `models_age_s` for cached catalog results. Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.
+
+Cached and refreshed replies list every catalog entry in `models`. Call `agent_capabilities(refresh=true)` for model settings, examples, overhead and cloud details. This waits for quota, fork and cloud probes. The model catalog can refresh in the background.
 
 If cloud data is missing, `capability_cache.cloud_config_last_known` can show prior checks and ages. Partial lists preserve prior checks. The detailed reply puts history at the top level. Use only current `cloud_config_state` and `managed_slot.free` for managed forks.
 
@@ -646,7 +653,9 @@ Check `observed_at`, `files` and `missing_outputs`. Files can change during the 
 
 Declare `outputs` on spawn or send. Text workers must return matching FILE blocks. For `outputs_incomplete`, inspect `missing_outputs` and check for conflicting paths. Follow the proposed repair once. If files remain missing, review the answer.
 
-For an exact copy, put the attached path alone after `@input `. Text needs a text block and images a base64 block. For example, use `@input fixtures/photo.png`.
+For an exact copy, put the attached path alone after `@input `. A base64 block copies any attachment byte for byte. A text attachment also supports a text block.
+
+Attach the exact path to that member on that turn. Use forward slashes and match each component's spelling. Each generation holds up to 256 files and 128 MiB. New attachments can evict whole oldest turns. Retained inputs expire after one hour or at close.
 
 `unchanged_since_turn` identifies the turns with matching bytes for each path. Managed files also need matching modification times. Set `require_fresh=true` on spawn for every turn, on send for one. It also applies to extraction and export. Use `require_fresh=false` on a send when unchanged output is acceptable.
 
@@ -662,13 +671,15 @@ Use `allow_partial=true` to export available files. A failed export leaves the c
 
 For a partial export, retain the proposed `dest` and `unpublished_only=true` when present. Pin one assignment and turn. The bridge skips matching exports by path and hash. Verify local copies before close. For a collision, choose a fresh destination.
 
+For older receipts, `verified_existing` confirms the bytes at the requested path. The original destination is unknown.
+
 An ordinary read leaves delivery unchanged. Set `ack=true` to collect the result. Verify the output before claiming it. To claim it across sessions, also set `expected_completion_id` to its `completion_id`. Only the first claimant gets `claimed=true`. Check `claimed_by` and `claimed_at` for the winner.
 
 With `claimed=false`, skip the external action. A lost reply leaves the claim in place. Even with `acknowledged=true`, act only on `claimed=true`.
 
 An interrupted export can report paths in `written`. Check every hash before using those files.
 
-A batch claim covers all members together. A prior member claim blocks the batch claim. Other members remain available.
+A batch claim covers all members together. A prior member claim blocks the batch claim. See `blocking_member` and `claimed_by`. Other members remain available.
 
 Keep external actions idempotent by `completion_id`.
 
@@ -676,7 +687,9 @@ Pin the generation, member and turn for historical reads. `later_turns` lists ne
 
 With a positive `offset` or a `limit`, `save_to` writes a page only. Check `save_scope: page_only` and `capped_at`. If `eof=false`, use `next_offset` as `offset` on a new path. `eof=true` confirms the end even when you skipped the beginning. For `save_scope: full_answer`, omit both `offset` and `limit`. To save a nonempty page, choose an offset from zero through `total_chars - 1`. To save a failed or partial draft, set `allow_partial=true` with `save_to`.
 
-`extract_files` scans the whole answer, even when `save_to` writes one page. Check `extract_scope` for `full_answer`. Use base64 for binary files or literal FILE markers. Each `source_span` gives the worker and character offsets. Include the start and exclude the end.
+An acknowledged save credits the written answer range. Check `unread_turn_count` and resume `first_read` if present.
+
+Check `delivery_modes` for supported result options. `extract_files` scans the whole answer, even when `save_to` writes one page. Check `extract_scope` for `full_answer`. Use base64 for binary files or literal FILE markers. Each `source_span` gives the worker and character offsets. Include the start and exclude the end.
 
 Put each delimiter on its own line. For a fence, put the language first. Use one `path=`, `file=` or `filename=` label. Quote paths that contain spaces. Use the same fence character to close. Match or exceed the opening length.
 
@@ -729,7 +742,13 @@ Dot workers accept `context_window` from 56000 to the model maximum. For `contex
 
 Acquisition and fork use a separate startup budget. First-turn input staging has its own budget.
 
-Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. Choose 1 to 1800 seconds for `timeout_s` and `queue_timeout_s`. The default queue limit is 300 seconds. Follow-ups inherit the spawn limit unless you override it. If the wait exceeds that limit, the bridge returns `queue_timeout`. Follow `next_call` and check `request_key_reusable` before retrying.
+Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. Choose 1 to 1800 seconds for `timeout_s` and `queue_timeout_s`. The default queue limit is 300 seconds. Follow-ups inherit the spawn limit unless you override it. If the wait exceeds that limit, the bridge returns `queue_timeout`.
+
+Use `unsent_members` to retry rejected assignments. Follow `next_call` and check `request_key_reusable` before retrying.
+
+A member retry uses its retained attachments. Resupply expired files with the original paths and bytes. Check the SHA-256 values in `attachments` on the retry template.
+
+A new spawn key preserves an omitted model. Keep the same model selection when replaying that key.
 
 Top-level `files` go to each worker. Add `assignments[].files` for one member. Check the combined paths in `assignment_files`. Use unique paths within each member. The call shares the file count and byte limits. Private inputs exclude shared room fallback.
 
@@ -761,7 +780,9 @@ Another session can receive the same `completion_id`. Check each entry for `deli
 
 Pending or interrupted receipts can show `delivery=redelivered` in the same session. `delivery_pending=true` means the bridge still awaits delivery confirmation.
 
-`first_delivered_at` records the first collection time in UTC. `first_delivered_by` gives the session label. Legacy receipts can show a null time and an unknown label. Confirm an interruption and its recovered answer separately. Both share one claim. The roster shows `unread=true` and `undelivered=true` until a session confirms each result. If a name fails validation, check `valid_names` before retrying.
+`first_delivered_at` records the first collection time in UTC. `first_delivered_by` gives the session label. Legacy receipts can show a null time and an unknown label. Confirm an interruption and its recovered answer separately. Both share one claim.
+
+Check `undelivered` and `unread_turn_count` across all turns. Resume `first_read` with `ack=true`. If a name fails validation, check `valid_names` before retrying.
 
 Use `include_text=false` for short receipts with status and UTF-8 `total_bytes`. Add `verbose=true` for `total_chars`, `first_line`, delivery details and `timing_scope`. Follow the member's `next_call` to read long questions or repair files.
 

@@ -114,7 +114,8 @@ def test_roots_list_replaces_workspace_and_rejects_delayed_reply(tmp_path):
             }
         )
         assert d.team.client_roots == (old, new)
-        assert not tool(d, "spawn", name="in", prompt="test", files=[str(new / "input.txt")])["isError"]
+        assert tool(d, "spawn", name="in", prompt="test", files=[str(new / "input.txt")])["isError"]
+        assert not tool(d, "spawn", name="in", prompt="test", files=["input.txt"], root_index=1)["isError"]
         wait_ready(d, ["in"])
         assert not tool(d, "result", name="in", save_to="answer.txt", root_index=1)["isError"]
         assert (new / "answer.txt").is_file() and not (old / "answer.txt").exists()

@@ -174,7 +174,7 @@ def test_claim_batch_and_member_share_records(dispatcher):
     d = start(dispatcher, batch=True)
     _finished(d)
     page = wait_ready(d, ["team"], all=True, include_text=False, verbose=True)[0]
-    assert all(p["delivery"] == "first" for p in page["assignments"])
+    assert all(p["delivery"] == "preview" for p in page["assignments"])
     args = dict(name="team", ack=True, expected_completion_id=page["completion_id"])
     assert call(d, "result", **args)["claimed"]
     for part in page["assignments"]:
@@ -207,10 +207,12 @@ def test_legacy_owner_receipt(dispatcher):
         row = d.team._load(d.team._path("team"))
         row["owner_delivered"] = {"1": ["team"]}
         d.team._save(row)
-    assert not call(d, "list", compact=True)["agents"][0]["undelivered"]
+    # The legacy receipt confirms collection but has no acknowledged text range.
+    assert call(d, "list", compact=True)["agents"][0]["undelivered"]
     page = wait_ready(d, ["team"])[0]
     assert page["delivery"] == "redelivered"
     assert page["first_delivered_at"] is None and page["first_delivered_by"] == "unknown"
+    assert not call(d, "list", compact=True)["agents"][0]["undelivered"]
 
 
 def test_claim_fails_closed(dispatcher, monkeypatch):

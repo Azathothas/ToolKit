@@ -132,7 +132,7 @@ def test_mixed_wait_outcomes():
 def test_window_table(dispatcher, guides):
     cap = tool(dispatcher[0], "capabilities")["structuredContent"]
     policy = cap["defaults"]["context_window"]
-    assert [policy[key] for key in ("omit", "default", "integer")] == ["max", "standard", "explicit"]
+    assert [policy[key] for key in ("omit", "explicit_default", "integer")] == ["max", "standard", "explicit"]
     for text in guides:
         table = text.replace("`", "").split("| Policy | Requested | Effective |", 1)[1].split("\n\n")[0]
         assert "| max |" in table and "omit" in table

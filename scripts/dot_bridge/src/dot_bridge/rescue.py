@@ -3,8 +3,8 @@
 
 import hashlib
 
-from . import delivery_files
-from .dots_workers import admission_action
+from . import delivery_files, retained_inputs
+from .dots_workers import admission_action, batch_text
 
 
 def answer(turn, member):
@@ -69,12 +69,33 @@ def record(row, reads, inspected=(), *, acknowledge=True):
             receipt["spans"] = spans[:127] + spans[127:][-1:]
 
 
+def _saved_ranges(turn, span):
+    """Translate the written slice of a labelled batch into member answer offsets."""
+    failed = {item["name"]: item["error_code"] for item in turn.get("failed_members", ())}
+    ranges = {}
+    pos = 0
+    for member, body in turn["parts"].items():
+        section = batch_text({member: body}, failed)
+        if not turn["text"].startswith(section, pos):
+            # Older or recovered drafts can use another layout. Never guess a member offset.
+            return {}
+        end = pos + len(section)
+        start = end - len(body)
+        lo, hi = max(start, span["start"]), min(end, span["end"])
+        if hi > lo:
+            ranges[member] = (lo - start, hi - start)
+        pos = end + 2  # batch_text joins sections with two newlines.
+    return ranges
+
+
 def file_reads(turn, deliveries, page, args):
-    """Credit only answers covered by a successful full save or complete extraction."""
+    """Credit the written source range of a save, or the answer covered by extraction."""
     files = page.get("written") or page.get("files")
     if not files or not page.get("text_omitted"):
         return []
-    saved = page.get("save_scope") and page["eof"] and not args.get("offset")
+    saved = files[-1]["source_span"] if page.get("save_scope") else None
+    full_save = saved and page["eof"] and saved["start"] == 0
+    ranges = _saved_ranges(turn, saved) if saved and not full_save and turn.get("parts") else {}
     extracted = set()
     if page.get("extract_scope") and not args.get("unpublished_only"):
         # A combined save appends the raw answer after the extracted blocks.
@@ -84,8 +105,17 @@ def file_reads(turn, deliveries, page, args):
     for source, targets, _ in deliveries:
         for member in targets:
             body = answer(source, member)
-            if body and (member in extracted or (saved and body == answer(turn, member))):
-                reads.append((source["turn"], member, len(body), hashlib.sha256(body.encode()).hexdigest()))
+            if not body:
+                continue
+            if member in extracted or (full_save and body == answer(turn, member)):
+                start, end = 0, len(body)
+            elif member in ranges and body == answer(turn, member):
+                start, end = ranges[member]
+            elif saved and not turn.get("parts") and body == turn["text"]:
+                start, end = saved["start"], saved["end"]
+            else:
+                continue
+            reads.append((source["turn"], member, end, hashlib.sha256(body.encode()).hexdigest(), start))
     return reads
 
 
@@ -230,7 +260,44 @@ def observations(row, store):
             if unsent and not cancelled and receipt.get("state") not in ("admitted", "dispatching"):
                 if latest.get(h, number) <= number and (h, number) not in repairs:
                     retry = item["unsent"] = retry_fields(row, t, h)
-                    if retry["tool"] == "agent_spawn" and not retry["reusable"] and not row.get("held_workspace"):
+                    if (
+                        retry["tool"] == "agent_spawn"
+                        and retry["repeated"]
+                        and len(row["helpers"]) > 1
+                        and rejected(t, h)
+                        and not row.get("held_workspace")
+                    ):
+                        original = row.get("retry_inputs", {})
+                        own = [task for task in original.get("assignments", []) if task["name"] == h]
+                        budget = max(
+                            300, min(1800, 2 * (receipt.get("queue_timeout_s") or row.get("queue_timeout_s") or 300))
+                        )
+                        args = dict(original) if own else {}
+                        required = list(retry["required"]) if not own else []
+                        if own:
+                            task = dict(own[0])
+                            args["assignments"] = [task]
+                            attachments = {}
+                            for group, values in (("files", args), ("assignments[].files", task)):
+                                if descriptors := values.get("files"):
+                                    del values["files"]
+                                    attachments[group] = descriptors
+                                    if any(
+                                        not retained_inputs.retry_reference(store, row, h, number, d)
+                                        for d in descriptors
+                                    ):
+                                        required.append(group)
+                            if attachments:
+                                retry["attachments"] = attachments
+                        args.update(
+                            name=row["name"],
+                            expected_generation_id=row["id"],
+                            queue_timeout_s=budget,
+                            request_key=retry_key(row, h, number, "member"),
+                        )
+                        retry.update(arguments=args, member=h, repeated=False, required=required)
+                        item["rejection_proof"] = dict(turn=number, submission="rejected", remote_turn_created=False)
+                    elif retry["tool"] == "agent_spawn" and not retry["reusable"] and not row.get("held_workspace"):
                         batch_key = batch_key or retry["arguments"]["request_key"]
                         retry["arguments"]["request_key"] = batch_key
                 yield item

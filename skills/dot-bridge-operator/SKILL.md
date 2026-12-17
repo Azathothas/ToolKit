@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=5e66603f86df8bd6c72b79c1f217cfc682d212a1f9e4474d3ab5f445c4da70a7 -->
+<!-- bridge-sha256: PinnedSha256=4c83fc8199bbbf00390b8d5f47af5fc52c0a5e119f6c4b465b818e2a3bc19099 -->
 
 # dot-bridge-operator
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.8#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.9#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -40,6 +40,7 @@ Compare health, settings and backend. A matching port alone cannot prove ownersh
 `dot_bridge gateway stop --if-idle 60` requires a full minute of inactivity. A refusal exits 1.
 
 Use `dot_bridge recovery status --json` to inspect local blockers and managed reservations for this profile.
+Use a refusal's `clear_ref` to clear that observation.
 Run `dot_bridge recovery reconcile REF` with the exact reference from that list.
 For managed references this runs the same verified recheck as `dot_bridge env gc --recheck REF`.
 A stale reference or inconclusive check leaves the reservation in place. Never resend an uncertain post.
@@ -2328,6 +2329,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/agents/export-{hash}.lock` | `Workers and cloud` | `agents` | `Export serialization` |
 | `D/agents/team.lock` | `Workers and cloud` | `agents` | `Team serialization` |
 | `D/agents/{custody-name-sha256}.closed` | `Workers and cloud` | `agents` | `Hash of custody and name. Close receipts and retired key hashes last seven days.` |
+| `D/agents/{generation-hash}-input-{attachment-hash}.blob` | `Workers and cloud` | `retained_inputs` | `Private attachment bytes until close, oldest-turn eviction or one-hour expiry` |
 | `D/agents/{generation-hash}-{artifact-hash}.blob` | `Workers and cloud` | `agents` | `Private verified turn bytes until worker close` |
 | `D/agents/{name-sha256}.closed` | `Workers and cloud` | `agents` | `Legacy close receipt. Check ownership before using it when the current receipt is missing.` |
 | `D/agents/{name-sha256}.json` | `Workers and cloud` | `agents` | `Worker, delivery receipts and claims until close` |
@@ -2743,7 +2745,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `turn_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_finished` | `asb provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_stalled` | `asb` | `Three checks could not confirm the turn. Check the original result before retrying the same request.` |
-| `turn_timeout` | `agent_spec` | `Startup or execution timed out. Check submission and next_call before retrying. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
+| `turn_timeout` | `agent_spec` | `Startup or execution timed out. Check submission evidence before retrying. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `unconfirmed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected` | `contract` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected_error` | `cli` | `Inspect the redacted cause and operation status before retrying.` |

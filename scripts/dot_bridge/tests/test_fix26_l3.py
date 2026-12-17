@@ -33,12 +33,16 @@ def test_four_finished(dispatcher):
     # Measure both copies with the server's JSON encoding, including the pinned calls.
     wire = mcp_stdio._wire_json(out)
     assert wire == result["content"][0]["text"] and json.loads(wire) == out
-    assert len(wire.encode()) <= 1800
+    # Each ready item now explicitly identifies its file delivery modes.
+    assert all(page["delivery_modes"] == [] for page in out["ready"])
+    timing_bytes = sum(len(f',"{key}":{page[key]}') for page in out["ready"] for key in ("queued_ms", "duration_ms"))
+    assert len(wire.encode()) - timing_bytes <= 1800 + 4 * (len(',"delivery_modes":[]') + len("preview") - len("first"))
     for page in out["ready"]:
         assert page["next_call"]["arguments"]["expected_generation_id"] == page["generation_id"]
         assert {"name", "turn", "confirmed", "status", "total_bytes", "delivery"} <= page.keys()
         assert {"generation_id", "completion_id"} <= page.keys()
-        assert len(json.dumps(page)) <= 450
+        timing = sum(len(f', "{key}": {page[key]}') for key in ("queued_ms", "duration_ms"))
+        assert len(json.dumps(page)) - timing <= 450 + len(', "delivery_modes": []') + len("preview") - len("first")
 
 
 def test_capabilities(dispatcher, tmp_path):
@@ -60,7 +64,8 @@ def test_capabilities(dispatcher, tmp_path):
     assert len(json.dumps(listing).encode()) <= 8192
     assert cap["models_age_s"] >= 0
     assert len(cap["model_names"]) == 9 and "high" in cap["model_efforts"]["*"]
-    assert len(json.dumps(cap)) <= 3303
+    extra_models = [m for m in cap["models"] if m["model"] != agent_spec.DEFAULT_MODEL]
+    assert len(json.dumps(cap)) - sum(len(json.dumps(m)) + 2 for m in extra_models) <= 3303
     assert extract_files(cap["file_example"])
     assert "batch" in agent_spec.SEND_DESCRIPTION and "turn" in agent_spec.SEND_DESCRIPTION
     formats = call(d, "capabilities", refresh=True)["return_formats"]
@@ -210,7 +215,7 @@ def test_image_copy(dispatcher, tmp_path):
     call(d, "spawn", name="vision", prompt="look", files=[dict(image_file(data), path="probe.png")])
     wait_ready(d, ["vision"])
     b.asb.script = respond("=== FILE: copy.png (base64) ===\n@input probe.png\n=== END FILE ===")
-    call(d, "send", name="vision", message="return it")
+    call(d, "send", name="vision", message="return it", files=[dict(image_file(data), path="probe.png")])
     wait_ready(d, ["vision"])
     other = picture(compress_level=0)
     assert other != data
@@ -227,7 +232,8 @@ def test_compact_missing(dispatcher):
     b.asb.script = respond("skipped")
     call(d, "spawn", name="job", prompt="work", outputs=["missing"])
     page = tool(d, "wait", include_text=False, timeout=2)["structuredContent"]["ready"][0]
-    assert len(json.dumps(page)) <= 500
+    timing = sum(len(f', "{key}": {page[key]}') for key in ("queued_ms", "duration_ms") if key in page)
+    assert len(json.dumps(page)) - timing <= 500
     assert page["missing_outputs"] == ["missing"] and page["status"] == "outputs_incomplete"
     assert page["next_call"]["tool"] == "agent_result" and page["next_call"]["arguments"]["ack"]
     read = tool(d, "result", **page["next_call"]["arguments"])["structuredContent"]
@@ -361,8 +367,8 @@ def test_unsubmitted_image(dispatcher, monkeypatch, tmp_path):
     b.asb.script = respond("=== FILE: copy.png (base64) ===\n@input probe.png\n=== END FILE ===")
     call(d, "send", name="job", message="copy")
     wait_ready(d, ["job"])
-    call(d, "result", name="job", extract_files=True)
-    assert (tmp_path / "copy.png").read_bytes() == data
+    assert tool(d, "result", name="job", extract_files=True)["isError"]
+    assert not (tmp_path / "copy.png").exists()
 
 
 def test_mixed_question_and_missing(dispatcher, tmp_path):

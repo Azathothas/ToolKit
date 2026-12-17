@@ -5,7 +5,7 @@ Path inputs are read locally. Inline objects carry their own content and never a
 
 Reads are confined to the server's result root (the MCP server's working directory or `mcp --result-root`):
 
-* each path is relative to the root (an absolute path is accepted only when it resolves inside the root);
+* each path uses exact case and forward slashes relative to the selected root;
   `..`, empty components, `.git`, reserved and Windows-invalid names are refused (result_files rules);
 * no component may be a symlink, junction or other reparse point, and the file must be a regular file;
 * at most MAX_INPUT_FILES files, MAX_INPUT_FILE_BYTES each and MAX_INPUT_TOTAL_BYTES in all.
@@ -72,23 +72,28 @@ class InputFile:
         }
 
 
-def _relative(root: Path, raw: Any) -> list[str]:
-    if not isinstance(raw, str) or not raw.strip():
-        raise InputFileError("Each input file must be a non-empty path.")
-    candidate = Path(raw)
-    if candidate.is_absolute():
-        # An absolute path is accepted only inside the root (lexically: links are checked below).
-        try:
-            rel = os.path.relpath(os.path.normpath(str(candidate)), str(root))
-        except ValueError as exc:  # another drive on Windows
-            raise InputFileError(f"{raw[:80]!r} is outside the result root.") from exc
-        if rel == os.curdir or rel.startswith(os.pardir):
-            raise InputFileError(f"{raw[:80]!r} is outside the result root.")
-        raw = rel
+def _input_path(raw):
     try:
-        return check_relative(raw)
+        parts = check_relative(raw)
     except ResultFileError as exc:
         raise InputFileError(str(exc)) from exc
+    if raw != "/".join(parts):
+        raise InputFileError("Use forward slashes and the exact relative attachment path.")
+    return parts
+
+
+def check_spellings(names, previous=()):
+    """A shared directory or file name has one spelling in a recipient's input namespace."""
+
+    def prefixes(name):
+        parts = name.split("/")
+        return ("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+
+    known = {prefix.casefold(): prefix for name in previous for prefix in prefixes(name)}
+    for name in names:
+        for prefix in prefixes(name):
+            if known.setdefault(prefix.casefold(), prefix) != prefix:
+                raise InputFileError("Attachment path capitalization differs. Use the exact admitted spelling.")
 
 
 def read_inputs(
@@ -114,13 +119,21 @@ def read_inputs(
     for index, raw in enumerate(paths):
         location = f"{field}[{index}]"
         mime = detail = kind = None
+        supplied = raw.get("path") if isinstance(raw, dict) else raw
+        if isinstance(supplied, str) and "\\" in supplied:
+            alias = supplied.replace("\\", "/").casefold()
+            if alias in seen:
+                origin, path = seen[alias]
+                raise InputFileError(
+                    f"{location} and {origin} have a duplicate destination {path!r}. Use distinct paths."
+                )
         if isinstance(raw, dict) and "content" not in raw:
             parts, data, mime, detail, kind = _embedded(raw, len(out), location)
         elif isinstance(raw, dict):
             if raw.keys() != {"path", "content"} or not isinstance(raw["content"], str):
                 raise InputFileError("Inline files need exactly path and UTF-8 text content.")
             try:
-                parts = check_relative(raw["path"])
+                parts = check_relative(raw["path"]) if field == "outputs" else _input_path(raw["path"])
                 data = raw["content"].encode("utf-8")
             except ResultFileError as exc:
                 raise InputFileError(str(exc)) from exc
@@ -131,14 +144,8 @@ def read_inputs(
         else:
             if not roots:
                 raise InputFileError("Input paths are disabled on this server (no result root). Send {path, content}.")
-            base = roots[0]
-            if isinstance(raw, str) and Path(raw).is_absolute():
-                candidate = Path(raw)
-                if ".." in candidate.parts:
-                    raise InputFileError("Parent traversal is refused. Use a path relative to the result root.")
-                base = next((folder for folder in roots if candidate.is_relative_to(folder)), base)
-            parts = _relative(base, raw)
-            data = _read_local(base, parts, identities[base])
+            parts = _input_path(raw)
+            data = _read_local(roots[0], parts, identities[roots[0]])
         name = "/".join(parts)
         key = name.casefold()
         if parts[0].casefold() == READY_MARKER:
@@ -159,6 +166,8 @@ def read_inputs(
         if total > spec.MAX_INPUT_TOTAL_BYTES:
             raise InputFileError(f"The files exceed {spec.MAX_INPUT_TOTAL_BYTES} bytes. Split them across calls.")
         out.append(InputFile(name, data, mime, detail, kind))
+    if field != "outputs":
+        check_spellings(item.path for item in out)
     return out
 
 
@@ -167,6 +176,12 @@ def _read_local(base: Path, parts: list[str], identity: os.stat_result) -> bytes
     leaf = parts[-1]
     try:
         with pinned_parent(base, parts[:-1], identity) as parent:
+            directory = base
+            for part in parts:
+                with os.scandir(directory) as entries:
+                    if not any(entry.name == part for entry in entries):
+                        raise InputFileError(f"{name!r} does not match an exact path under the result root.")
+                directory = directory / part
             node = parent.path / leaf
             expected = node.lstat()
             if _is_link(expected):
@@ -220,10 +235,7 @@ def _embedded(raw, index, location):
         raise InputFileError("Invalid MIME type.")
     if detail is not None and detail not in ("auto", "low", "high", "original"):
         raise InputFileError("Invalid image detail.")
-    try:
-        parts = check_relative(raw.get("path", f"attachment-{index + 1}"))
-    except ResultFileError as exc:
-        raise InputFileError(str(exc)) from exc
+    parts = _input_path(raw.get("path", f"attachment-{index + 1}"))
     try:
         # An empty file has a canonical empty encoding. Keep media validation strict.
         value = source.get(field)

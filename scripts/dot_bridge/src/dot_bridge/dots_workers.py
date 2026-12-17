@@ -529,7 +529,7 @@ def worker_key(row: dict, helper: str) -> str:
 
 
 def _helper_prompts(row: dict, prompt: str, assignments: list | None) -> dict[str, str]:
-    names = row["helpers"]
+    names = row.get("turn_helpers") or row["helpers"]
     if not assignments:
         return {name: prompt for name in names}
     by_name = {a["name"]: a["prompt"] for a in assignments}
@@ -1528,7 +1528,9 @@ def run_dot_workers(
             for uploader in uploaders:
                 cancel_upload.set()
                 uploader.join()
-                if not uploads.get(name) or uploads[name].get("error_code"):
+                if outcomes.get(name, {}).get("error_code") != "model_unavailable" and (
+                    not uploads.get(name) or uploads[name].get("error_code")
+                ):
                     outcomes[name] = {
                         "status": "failed",
                         "error_code": uploads.get(name, {}).get("error_code") or "input_upload_failed",
@@ -1609,6 +1611,7 @@ def run_dot_workers(
     for name in sessions:
         if name in diagnostics and marks[name].get("end"):
             split = latency(marks[name], turn_start, finished)
+            confirmations[name]["queued_ms"] = split["admission_queue_ms"] + split["fork_queue_ms"]
             diagnostics[name].update(
                 latency=split,
                 fork_queue_ms=split["fork_queue_ms"],

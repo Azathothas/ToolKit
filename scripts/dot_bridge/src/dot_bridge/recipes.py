@@ -268,6 +268,7 @@ Compare health, settings and backend. A matching port alone cannot prove ownersh
 `dot_bridge gateway stop --if-idle 60` requires a full minute of inactivity. A refusal exits 1.
 
 Use `dot_bridge recovery status --json` to inspect local blockers and managed reservations for this profile.
+Use a refusal's `clear_ref` to clear that observation.
 Run `dot_bridge recovery reconcile REF` with the exact reference from that list.
 For managed references this runs the same verified recheck as `dot_bridge env gc --recheck REF`.
 A stale reference or inconclusive check leaves the reservation in place. Never resend an uncertain post.

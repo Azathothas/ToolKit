@@ -1,5 +1,7 @@
 ## Client setup
 
+Use default guidance from the catalog to select an effort the worker supports.
+
 Check tools/list on the client. Use only the advertised arguments. The gateway operator controls server flags.
 
 ## Get the tool
@@ -134,7 +136,7 @@ Use base64 for binary files or literal FILE markers in documentation. Each `\n` 
 - Text block - `=== FILE: a.txt ===\nhi\n=== END FILE ===`
 - Text fence - ```` ```text path=a.txt\nhi\n``` ````
 - Binary block - `=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===`
-- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Use the exact input path for that worker.
+- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Attach that exact path on the selected worker turn.
 - Binary fence - ```` ```base64 filename="b.bin"\nAA==\n``` ````
 - Text without a final newline - `=== FILE: a.txt ===\nhi\n=== END FILE (no final newline) ===`
 
@@ -147,12 +149,13 @@ Give each FILE block a distinct path. Conflicts can give `manifest_checked=false
 For an existing destination, choose another `dest` or explicitly permit replacement.
 
 During `phase=capture`, check `capture.files_done`, `files_total`, `bytes`, `last_remote_observation` and `workspace_reachable`.
-After owner exit, adopt the batch. Check `agent_list` during recovery. Follow the latest `next_call`.
+After owner exit, adopt the batch. Check `agent_list` during recovery. When reading one member, follow its pinned `next_call` for collection progress. `background_transfer` describes other work.
 
 The bridge uses one decision table for compact and detailed replies. After a failed start, follow `next_call` to wait for running work or inspect an uncertain submission once. Never resend uncertain work. Retry only when `retry_safe=true` and `retryable=true`.
 
 Skip old questions marked `question_current=false`. Answer open questions and read outstanding replies first. Keep the proposed `outputs` when answering a question.
-For a retry template, fill `required` from the original call. Stop if the outcome remains uncertain.
+
+For a retry template, fill `required` from the original call. Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
 
 Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
 Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.

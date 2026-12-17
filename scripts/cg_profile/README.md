@@ -51,7 +51,7 @@ These belong to the Windows MSIX package or host services and cannot be separate
 Install uv and Git. Use PowerShell 7.5 or later (`winget install --id Microsoft.PowerShell`).
 
 <!-- bridge-docs:begin installation -->
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.8#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.9#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 <!-- bridge-docs:end installation -->
 
 Put the uv tool directory first on PATH. Check `dot_bridge version`. Sign in before profile setup.

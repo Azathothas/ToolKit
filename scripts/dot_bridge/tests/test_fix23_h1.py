@@ -108,9 +108,14 @@ def test_drop_explicit_history(job, tmp_path, selector):
     out = read(team, **{selector: True}, save_to="page", offset=1, limit=4)
     assert out["status"] == "historical" and not out["retry_safe"]
     assert out["next_call"] == dict(
+        tool="agent_result",
+        arguments=dict(name="job", turn=1, ack=False, expected_generation_id=row["id"], offset=5, limit=4),
+    )
+    assert read(team, **out["next_call"]["arguments"])["text"] == row["turns"][0]["text"][5:9]
+    assert out["background_call"] == dict(
         tool="agent_result", arguments=dict(name="job", turn=1, ack=True, expected_generation_id=row["id"])
     )
-    assert read(team, **out["next_call"]["arguments"])["text"] == row["turns"][0]["text"]
+    assert read(team, **out["background_call"]["arguments"])["text"] == row["turns"][0]["text"]
     if selector == "last_successful":
         assert out["selected_turn"] == 1 and out["skipped_turns"] == [{"turn": 2, "reason": "dropped"}]
     data = (tmp_path / "page").read_bytes()

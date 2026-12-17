@@ -111,6 +111,15 @@ def _annotate(page, entry, prior, label):
         page.update(claimed_by=entry["claimed_by"], claimed_at=entry["claimed_at"])
 
 
+def blockers(pages):
+    return [
+        dict(name=member, claimed_by=entry["claimed_by"])
+        for row, turn, targets, _ in pages
+        for member in targets
+        if (entry := _receipt(row, turn["turn"], member)) and "claimed_by" in entry
+    ]
+
+
 def reserve(row, positions, page, label, *, claim):
     """Publish before sending so two simultaneous readers cannot both advertise first.
 

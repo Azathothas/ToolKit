@@ -181,8 +181,11 @@ def test_early_delivery_shared_cursor(dispatcher, selector):
     assert early["turn_id"] == later[0]["turn_id"]
     assert early["completion_id"] != later[0]["completion_id"]
     assert not tool(d, "wait", timeout=0)["structuredContent"]["ready"]
-    assert not tool(d, "list")["structuredContent"]["agents"][0]["unread"]
+    roster = tool(d, "list")["structuredContent"]["agents"][0]
+    assert roster["unread"] and roster["first_read"] == dict(name="fast", turn=1, offset=0)
     assert not tool(d, "wait", names=["slow"], timeout=0)["structuredContent"]["ready"]
+    tool(d, "result", **roster["first_read"], ack=True)
+    assert not tool(d, "list")["structuredContent"]["agents"][0]["unread"]
 
 
 @pytest.mark.parametrize("text", ["", "some text"])

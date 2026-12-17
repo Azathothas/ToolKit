@@ -8,25 +8,10 @@ from .result_files import ResultFileError, check_extraction_paths, file_blocks
 
 
 def blocks(store, row, member, number, body):
+    from .retained_inputs import read
+
     def attachment(path, binary):
-        images, texts = row.get("input_images", {}), row.get("input_text", {})
-        for key in sorted(images.keys() | texts.keys(), key=int, reverse=True):
-            image = images.get(key, {}).get(member, {}).get(path)
-            item = image or texts.get(key, {}).get(member, {}).get(path)
-            if int(key) <= number and item:
-                pending = row.get("submissions", {}).get(key, {})
-                turn = next((t for t in row["turns"] if t["turn"] == int(key)), {})
-                receipt = turn.get("submission_evidence", pending).get(member, {})
-                if receipt.get("state") in ("prepared", "rejected"):
-                    continue
-                if not (receipt.get("admitted_at") or receipt.get("state") == "admitted"):
-                    raise ResultFileError("Input admission is uncertain. Attach the file again.")
-                if bool(image) != binary:
-                    break
-                raw = store.read(dict(generation_id=row["id"], turn=int(key)), item)
-                return raw if binary else raw.decode("utf-8")
-        kind = "image" if binary else "text file"
-        raise ResultFileError(f"Unknown input {kind}. Use the exact attached path after @input.")
+        return read(store, row, member, number, path, binary)
 
     return file_blocks(body, attachment=attachment)
 

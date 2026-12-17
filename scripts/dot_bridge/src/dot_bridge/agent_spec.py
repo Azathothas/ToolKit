@@ -239,7 +239,7 @@ ERROR_CODES: dict[str, str] = {
     "Use a new request_key for new work with agent_spawn or agent_send.",
     "stream_lost": "The bridge could not verify the final answer. " + DRAFT_RECOVERY,
     "queue_timeout": "The queue wait expired before admission. Follow next_call. Check agent_list for queue position.",
-    "turn_timeout": "Startup or execution timed out. Check submission and next_call before retrying. "
+    "turn_timeout": "Startup or execution timed out. Check submission evidence before retrying. "
     + TURN_CLOCK
     + " "
     + DRAFT_RECOVERY,
@@ -382,6 +382,9 @@ def wait_receipt(page, generation=None):
         "total_bytes",
         "delivery",
         "legacy_delivery",
+        "delivery_modes",
+        "duration_ms",
+        "queued_ms",
         "staging_ms",
         "turn_deadline",
         "time_left_s",
@@ -408,6 +411,8 @@ def wait_receipt(page, generation=None):
         receipt["settings_mismatch"] = (
             {name: sorted(fields) for name, fields in mismatch.items()} if page.get("assignments") else sorted(mismatch)
         )
+    if page.get("error_code") == "model_unavailable":
+        receipt.update(error=page["error"], suggested_action=page.get("suggested_action"))
     if receipt.get("confirmed"):
         confirmation = receipt["confirmed"].partition(" window ")[0]
         receipt["confirmed"] = confirmation.replace("/? ? effort unverified", "/effort unverified")
@@ -447,7 +452,8 @@ QUESTION_RULE = (
     " Answer questions in text. Return requested files as one complete block per relative path. "
     "Use === FILE: path === for text or === FILE: path (base64) === for binary. "
     "For an exact copy put @input followed by a space and the exact attached path alone in the body "
-    "(text block for text, base64 block for an image). Put each delimiter on its own line. "
+    "from this assignment and turn. Use base64 for any file or a text block for text. "
+    "Put each delimiter on its own line. "
     "Close each block with === END FILE ===. Encode literal FILE markers as base64. Follow these examples."
     + FILE_EXAMPLE
     + "\n"
@@ -590,9 +596,10 @@ def limits(*, max_wait: int, page_chars: int, max_window: int = CONTEXT_WINDOW_F
 
 WINDOW_DEFAULTS = {
     "omit": "max",
-    "default": "standard",
+    "default": "max",
+    "explicit_default": "standard",
     "integer": "explicit",
-    "dots_default_context_window": "Dot maximum request",
+    "dots_default_context_window": "per-model maximum after clamp",
     "standard": "model context_window",
     "effective": "95% estimate. Check settings.confirmed.",
     "usual_effective_percent": 95,
@@ -641,9 +648,6 @@ def capability_summary(report: dict) -> dict:
             m["model"]: [m.get("context_window"), m["dots_default_context_window"], m["estimated_effective_at_max"]]
             for m in report["models"]
         }
-        report["models"] = [
-            row for row in report["models"] if row["model"] == DEFAULT_MODEL or row.get("refused_since")
-        ]
         if len({tuple(w) for w in windows.values()}) == 1:
             windows = {"*": next(iter(windows.values()))}
         report["model_windows"] = windows
@@ -678,12 +682,12 @@ WINDOW_RULE = (
     "A window of exactly 90% passes. An unconfirmed window remains unknown."
 )
 EFFORT_RULE = (
-    f"The default model is `{DEFAULT_MODEL}`. Explicit effort overrides the server's default guidance. "
-    "The server checks `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then a `catalog_effort_hint` "
-    "the worker supports. "
+    f"Check `defaults.model_status` for `{DEFAULT_MODEL}`. "
+    "After refusal, omitted models can use the latest accepted alternative. "
+    "Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. "
     "Fresh `post-install` leaves effort unpinned but upgrades can keep pins. "
     "By default, `setup-profile` and remote setup pin `xhigh`. "
-    f"Without a usable hint, workers use `{FALLBACK_EFFORT}` or the first supported effort in a limited catalog."
+    f"Fallback effort is `{FALLBACK_EFFORT}` when supported, otherwise the first supported effort."
 )
 
 
@@ -776,7 +780,8 @@ def _backends_block() -> str:
             "An incomplete block or manifest mismatch prevents all writes even with `allow_partial=true`. "
             "Use `expected_sha256` with `extract_files` to check bytes by output path.",
             "",
-            "Use `@input fixtures/a.txt` as the entire text block body to copy that exact attached path. "
+            "Use `@input fixtures/a.txt` alone inside a FILE block. "
+            "Base64 blocks copy any attachment's original bytes. "
             "For a completed answer, combine `save_to` and `extract_files` to save both. "
             "Check `newer_pending` before using an unpinned read.",
             "",

@@ -172,7 +172,9 @@ def test_draft_advice(dispatcher, tmp_path, code, include):
     if not include:
         assert part["next_call"]["arguments"]["offset"] == 2
         last = call(d, "result", **part["next_call"]["arguments"])
-        assert last["text"] == "aft" and last["next_call"] is None
+        assert last["text"] == "af" and last["next_call"]["arguments"]["limit"] == 2
+        tail = call(d, "result", **last["next_call"]["arguments"])
+        assert tail["text"] == "t" and tail["next_call"] is None
     saved = call(d, "result", **args, save_to="draft.txt")
     assert saved["next_call"] is None and "save_to" not in saved["error"]
     assert (tmp_path / "draft.txt").read_bytes() == b"draft"
@@ -295,7 +297,8 @@ def test_disk_export(dispatcher, tmp_path):
     assert len(result["structuredContent"]["written"]) == 2
     assert all(item["type"] == "text" for item in result["content"])
     assert all((tmp_path / h / "x.bin").read_bytes() == h.encode() for h in turns)
-    assert tool(d, "result", **args, inline_artifacts=False)["isError"]
+    replay = call(d, "result", **args, inline_artifacts=False)
+    assert replay["written"] == [] and replay["already_published"] == result["structuredContent"]["written"]
     inline = tool(d, "result", **args, overwrite=True, inline_artifacts=True)
     assert sum(item["type"] == "resource" for item in inline["content"]) == 2
 
@@ -364,7 +367,9 @@ def test_draft_without_root(dispatcher):
     assert page["text"] == "dr" and page["acknowledged"]
     assert page["next_call"]["arguments"]["offset"] == 2 and "save_to" not in page["error"]
     last = call(d, "result", **page["next_call"]["arguments"])
-    assert last["text"] == "aft" and last["next_call"] is None
+    assert last["text"] == "af" and last["next_call"]["arguments"]["limit"] == 2
+    tail = call(d, "result", **last["next_call"]["arguments"])
+    assert tail["text"] == "t" and tail["next_call"] is None
 
 
 def test_partial_batch_save(dispatcher, tmp_path):

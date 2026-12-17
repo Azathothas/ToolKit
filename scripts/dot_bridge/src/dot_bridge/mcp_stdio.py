@@ -2620,6 +2620,7 @@ _META_KEYS = (
     "error_code",
     "confirmed",
     "duration_ms",
+    "queued_ms",
     "staging_ms",
     "turn_deadline",
     "time_left_s",
@@ -2628,6 +2629,7 @@ _META_KEYS = (
     "eof",
     "completion_id",
     "delivery",
+    "delivery_modes",
     "legacy_delivery",
     "delivery_pending",
     "first_delivered_at",
@@ -2825,6 +2827,11 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
                     counts[status] += 1
                 elif status in ("interrupted", "partial_failure"):
                     counts["failed"] += 1
+        if totals := structured.get("batch_counts"):
+            structured["delivery_counts"] = counts
+            counts = totals.copy()
+            if counts["failed"]:
+                structured["status"] = "partial_failure" if counts["completed"] else "failed"
         structured["counts"] = counts
         if structured.get("question") or counts.get("needs_input"):
             structured["status"] = "needs_input"
@@ -2855,6 +2862,13 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
         rows = [r for r in (ready if isinstance(ready, list) else [ready]) if isinstance(r, dict)]
     answered = [r for r in rows if isinstance(r.get("text"), str) and r["text"]]
     if not answered:
+        if name in ("agent_result", "agent_wait") and structured.get("error_code") == "model_unavailable":
+            return [
+                {"type": "text", "text": "model_unavailable: " + structured["error"] + "\n" + _wire_json(structured)}
+            ]
+        if name == "agent_result" and structured.get("outputs_incomplete"):
+            first = "outputs_incomplete: " + ", ".join(structured.get("missing_outputs") or ["manifest unavailable"])
+            return [{"type": "text", "text": first + "\n" + _wire_json(structured)}]
         if name in _ANSWER_ONE and structured.get("written"):
             files = ", ".join(f"{w['path']} ({w['bytes']} B)" for w in structured["written"][:20])
             return [
@@ -2865,17 +2879,36 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
                 }
             ]
         text = _wire_json(structured) if name == "agent_wait" else json.dumps(structured, ensure_ascii=False)
+        settings = structured.get("settings") or {}
+        if name == "agent_spawn" and settings.get("default_substituted_from"):
+            text = (
+                f"Using {settings['default_substituted_to']} for omitted models. "
+                f"The default {settings['default_substituted_from']} was refused at {settings['refused_at']}.\n" + text
+            )
         return [{"type": "text", "text": text}]
     if len(answered) == 1:
         first = answered[0]
         text = first["text"]
         if name == "agent_result" and "acknowledged" in first:
-            keys = ("acknowledged", "claimed", "claimed_by", "generation_id", "status", "turn")
+            keys = ("acknowledged", "claimed", "blocking_member", "claimed_by", "generation_id", "status", "turn")
             text = " ".join(f"{k}={first[k]}" for k in keys if k in first) + "\n" + text
     else:
         text = "\n\n".join(
             f"=== {r.get('name') or r.get('id')} turn {r.get('turn')} ===\n{r['text']}" for r in answered
         )
+    warnings = []
+    for row in rows:
+        if row.get("error_code") == "model_unavailable":
+            warnings.append("model_unavailable: " + str(row.get("error") or "Choose an accepted model."))
+        if row.get("outputs_incomplete") or row.get("status") == "outputs_incomplete":
+            warnings.append("outputs_incomplete: " + ", ".join(row.get("missing_outputs") or ["manifest unavailable"]))
+        for warning in ("stale_outputs", "freshness_unknown"):
+            if paths := row.get(warning):
+                warnings.append(warning + ": " + ", ".join(paths))
+    if unsent := structured.get("unsent_members"):
+        warnings.append("Unsent assignments: " + ", ".join(item["name"] for item in unsent))
+    if warnings:
+        text = "\n".join([*warnings, text])
     meta = "; ".join(f"[{name}] " + _meta_line(r) for r in rows)
     if name == "agent_wait" and (counts := structured.get("counts")):
         meta += " outcome=mixed" if structured.get("outcome") == "mixed" else ""

@@ -7678,3 +7678,61 @@ Bridge coverage 100%: 117 commands, 251 options, 25 profile verbs, 54 tools, 70 
 - MEASURED locally on 2026-12-17, `doc_spec.listings()`, eight tools per agents listing. Maximum JSON size was 8,171 bytes for stdio and 8,189 for HTTP.
 - MEASURED locally on 2026-12-17, 195 focused files, 5,444 passed, 5 failed and 12 skipped after reruns. All five TLS failures also reproduced on unchanged 705be71: the remote setup server certificate had no authority key identifier, which Python 3.13 refuses under strict verification. `remote_mcp._prepare_tls` now adds subject and authority key identifiers and replaces an existing certificate that lacks one; `tests/test_fix32_tls_aki.py` covers strict verification, a kept trust anchor and the replacement. MEASURED locally on 2026-12-17, the five TLS cases and the new file pass.
 - The 2026-12-17 G3 offline drill covers a simulated 420-second outage. The disposable live drill and release rescoring remain open. See `.tmp/t57/fix32/INT18-result.md` for shard counts and release disposition.
+
+## TOOL-97. Integrate the 0.1.8 scorer findings for 0.1.9: delivery state, account-aware default model, attachment copies, recovery and batch advice
+
+**Source** The operator and the QA18, QA19 and Polaris round 10 scorer reports, 2026-12-17.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A worker listing could show that pickup was complete while normal close still
+required part of an answer. An omitted model could select a recently refused
+default. A client following batch advice could miss a rejected member.
+
+## Premise
+
+MEASURED 2026-12-17 on the installed 0.1.8 package. QA18's list and close
+disagreed over 159 unread characters. QA19's exact-copy request for an attached
+text file received an image error. Polaris round 10's batch retry left two
+assignments unsent. Each scorer report identifies the calls for its finding.
+
+## Approach
+
+Use the same delivery state for list, wait, result and close in `agents.py`.
+Select omitted models from account observations in `model_health.py`.
+Retain admitted bytes in `retained_inputs.py`. Bind retries, page cursors
+and claim verdicts to their source generation, member and turn.
+
+## Consumers
+
+Codex and Claude Code profiles consume the tagged package, generated guides
+and eight-tool agents listing. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` with the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest tests/test_fix33_h2e.py
+```
+
+Require exit zero and all three legacy retry cases to pass. The focused
+integration manifest and per-shard results are in `.tmp/t57/fix33/`.
+
+## Closing
+
+**Closed 2026-12-17T17:49:15Z.** Assembled 0.1.9 on main for independent rescoring.
+
+- MEASURED locally 2026-12-17, `dot_bridge.docs --check`:
+
+```text
+Bridge coverage 100%: 117 commands, 251 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 171 inputs, 239 files, 221 codes, 960 examples
+```
+
+- MEASURED locally 2026-12-17, `doc_spec.listings()` with JSON serialization of the eight-tool agents result. All eight stdio configurations measured 8,171 bytes. The 16 HTTP configurations measured 8,117 to 8,189 bytes.
+- MEASURED locally 2026-12-17, the H2e regressions pass for incomplete legacy checkpoints, original shared digests and canonical attachment paths. See `.tmp/t57/fix33/INT19-result.md` for the wider run.
+- MEASURED locally 2026-12-17, 3,543 focused cases passed after reruns and 6 POSIX-only cases skipped. Two intermittent cases passed unchanged on rerun.

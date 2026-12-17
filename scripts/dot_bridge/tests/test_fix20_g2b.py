@@ -138,7 +138,7 @@ def test_wait_typo_and_ack(dispatcher):
     inbox = call(d, "wait", names=["team"], include_text=False, timeout=1)
     assert [p["name"] for p in inbox["ready"]] == ["right"]
     assert inbox["delivery"] == "collected"
-    assert not call(d, "list")["agents"][0]["undelivered"]
+    assert call(d, "list")["agents"][0]["undelivered"]
     blocked = call(d, "close", name="team")
     assert blocked["status"] == "unread_results" and blocked["next_call"] == inbox["ready"][0]["next_call"]
     assert blocked["next_call"]["arguments"]["name"] == "right"
@@ -256,7 +256,7 @@ def test_default_tool_budgets(dispatcher):
 
     check("capabilities", 14000, refresh=True)
     check("spawn", 3000, name="team", prompt="hello")
-    check("wait", 3200, timeout=2)
+    check("wait", 3200 + 3 * len(', "queued_ms": 0'), timeout=2)
     roster = check("list", 3200)["agents"][0]
     assert "preview" not in roster and roster["last_message_preview"] == "hello"
     check("list", 1700, compact=True)
@@ -266,7 +266,19 @@ def test_default_tool_budgets(dispatcher):
     assert receipt["delivery"] == "collected" and not receipt["pending"]
     item = receipt["ready"][0]
     assert item["completion_id"] and item["generation_id"] == roster["generation_id"]
-    saved = check("result", 2400, name="team", save_to="text")
+    # A save now retains the projected delivery state and the applicable modes.
+    # Keep the previous 2400-byte allowance for the rest of this MCP reply.
+    delivery_state = dict(
+        unread=True,
+        undelivered=True,
+        unread_turns=[2],
+        unread_turn_count=1,
+        first_read=dict(name="team", turn=2, offset=0),
+        delivery_modes=[],
+    )
+    added = len(json.dumps(delivery_state)) + len(" delivery_modes=[]")
+    saved = check("result", 2400 + added, name="team", save_to="text")
+    assert {key: saved[key] for key in delivery_state} == delivery_state
     assert saved["written"] and saved["next_call"] == item["next_call"]
     assert check("result", 2400, **item["next_call"]["arguments"])["acknowledged"]
     assert check("close", 800, name="team")["status"] == "closed"

@@ -353,6 +353,10 @@ def _repair(home, item):
 
 
 def reconcile(home, ref, *, base_url=None, asb_url=None, allow_direct_refresh=False):
+    if re.fullmatch("model-[a-f0-9]{32}", ref):
+        from .model_health import clear_refusal
+
+        return clear_refusal(home, ref)
     if re.fullmatch("managed-[a-f0-9]{32}", ref):
         from .asb import AsbClient
         from .auth import AuthManager

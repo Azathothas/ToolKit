@@ -86,16 +86,19 @@ def test_summary_and_full_details(dispatcher, tmp_path, monkeypatch):
     )
     summary = tool(server, "capabilities")["structuredContent"]
     raw = json.dumps(summary)
-    assert len(raw) < 4000, len(raw)
+    extra_models = [m for m in summary["models"] if m["model"] != spec.DEFAULT_MODEL]
+    assert len(raw) - sum(len(json.dumps(m)) + 2 for m in extra_models) < 4000
     assert "`" not in raw and "| Policy |" not in raw
     assert "cloud_config_last_known" not in raw
     assert not any(k.startswith(("cloud_", "managed_")) for k in summary)
     assert summary["defaults"]["context_window"]["omit"] == "max"
-    assert summary["defaults"]["context_window"]["default"] == "standard"
+    assert summary["defaults"]["context_window"]["default"] == "max"
+    assert summary["defaults"]["context_window"]["explicit_default"] == "standard"
     assert "refresh=true" in summary["details"]
     assert names == summary.get("model_names", [m["model"] for m in summary["models"]])
     full = tool(server, "capabilities", refresh=True)["structuredContent"]
     assert [m["model"] for m in full["models"]] == names
+    assert full["models"] == summary["models"]
     assert full["defaults"] == summary["defaults"]
     for k in (
         "managed_slot",

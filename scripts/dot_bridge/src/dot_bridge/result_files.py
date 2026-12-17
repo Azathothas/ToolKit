@@ -205,6 +205,8 @@ def check_extraction_paths(files, spans, args) -> None:
     ]
     if save := args.get("save_to"):
         entries.append(("/".join(check_relative(save)), "save_to"))
+    if len(entries) > MAX_FILES:
+        raise ResultFileError(f"At most {MAX_FILES} files per call.")
     _check_conflicts(entries, argument="extract_files")
     if expected := args.get("expected_files"):
         _expected_paths(expected)
@@ -214,16 +216,21 @@ def _metadata(name: str, data: bytes) -> dict[str, Any]:
     return {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def check_inline_size(files):
+    remaining = MAX_RESULT_FILE_BYTES
+    for _, content in files:
+        remaining -= len(content if isinstance(content, bytes) else content.encode("utf-8"))
+        if remaining < 0:
+            raise ResultFileError("Extracted files exceed 1 MiB. Request one assignment or page the answer.")
+
+
 def client_files(files: list[tuple[str, str | bytes]], base: str | None = None) -> list[dict[str, Any]]:
     """Return a complete, bounded set without consulting the server's filesystem."""
     names = _validated_names(files, base)
-    remaining = MAX_RESULT_FILE_BYTES
+    check_inline_size(files)
     result = []
     for name, (_, content) in zip(names, files, strict=True):
         data = content if isinstance(content, bytes) else content.encode("utf-8")
-        if len(data) > remaining:
-            raise ResultFileError("Extracted files exceed 1 MiB. Request one assignment or page the answer.")
-        remaining -= len(data)
         if isinstance(content, bytes):
             result.append(
                 {**_metadata(name, data), "encoding": "base64", "content": base64.b64encode(data).decode("ascii")}
@@ -974,6 +981,14 @@ def capture_outputs(session, paths, *, missing=None, observed=None, commit=None,
     return results
 
 
+def blob_path(root, generation, turn, item):
+    # Never interpolate a worker name, assignment, path or artifact ID into the filename.
+    prefix = hashlib.sha256(generation.encode()).hexdigest()[:32]
+    key = json.dumps([turn, item], sort_keys=True).encode()
+    marker = "-input" if item.get("attachment") else ""
+    return root / f"{prefix}{marker}-{hashlib.sha256(key).hexdigest()}.blob"
+
+
 class TurnArtifacts:
     """Private turn storage. Only published agent records survive session shutdown."""
 
@@ -988,10 +1003,7 @@ class TurnArtifacts:
         self.entries = {}
 
     def _blob(self, generation, turn, item):
-        # Never interpolate a worker name, assignment, path or artifact ID into the filename.
-        prefix = hashlib.sha256(generation.encode()).hexdigest()[:32]
-        key = json.dumps([turn, item], sort_keys=True).encode()
-        return self.root / f"{prefix}-{hashlib.sha256(key).hexdigest()}.blob"
+        return blob_path(self.root, generation, turn, item)
 
     def persist(self, generation, turn, item, data):
         from .fileio import atomic_write_bytes
@@ -1266,7 +1278,12 @@ class TurnArtifacts:
                 )
         if not files:
             raise ResultFileError(
-                "This turn has no artifacts to export. export_artifacts writes managed /workspace checkpoints "
+                (
+                    "Use extract_files=true for this answer. "
+                    if "extract_files" in page.get("delivery_modes", ())
+                    else "Read this answer with agent_result. "
+                )
+                + "This turn has no artifacts to export. export_artifacts writes managed /workspace checkpoints "
                 "(declare them with outputs=[paths] on an environment=managed worker) and generated images. "
                 "For '=== FILE: path ===' blocks in the answer, use extract_files=true."
             )
@@ -1274,7 +1291,8 @@ class TurnArtifacts:
             raise ResultFileError("No artifact uses that folder. Call agent_result with a matching strip_prefix.")
         return files
 
-    def export(self, page, writer, base, overwrite, *, strip_prefix=None, expected_files=None):
-        plan = TurnArtifacts.export_plan(page, strip_prefix=strip_prefix, expected_files=expected_files)
+    def export(self, page, writer, base, overwrite, *, strip_prefix=None, expected_files=None, plan=None):
+        if plan is None:
+            plan = TurnArtifacts.export_plan(page, strip_prefix=strip_prefix, expected_files=expected_files)
         files = [(path, self.read(page, item)) for path, item in plan]
         return writer.write_many(files, base=base, overwrite=overwrite)

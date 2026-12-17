@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from datetime import UTC, datetime
@@ -71,12 +72,61 @@ def _row(home, key):
     return row if isinstance(row, dict) else {}
 
 
-def refused_models(home):
+def _recent_catalog(row, now):
+    names = row.get("catalog")
+    at = row.get("catalog_at")
+    if isinstance(names, list) and type(at) in (int, float) and 0 <= now - at < TTL_S:
+        return [name for name in names if valid_model(name)]
+    return []
+
+
+def default_health(home, model, rows):
+    from .asb import model_hidden
+    from .catalog import base_rows
+
     row = _row(home, dot_limits.scope(home))
+    now = time.time()
+    recent = _recent(row, now)
+    observation = recent.get(model, {})
+    visible = {r["slug"] for r in base_rows(rows) if not model_hidden(r)} if rows else set(_recent_catalog(row, now))
+    accepted = [m for m in recent if m in visible and m != model and "since" not in recent[m]]
+    result = {
+        "model_status": "refused" if "since" in observation else "verified" if observation else "unverified",
+        "model_observed_at": datetime.fromtimestamp(observation["at"], UTC).isoformat() if observation else None,
+    }
+    if accepted:
+        result["accepted_alternative"] = max(accepted, key=lambda m: recent[m]["at"])
+    return result
+
+
+def _clear_ref(key, model, at):
+    return "model-" + hashlib.sha256(f"{key}/{model}/{at}".encode()).hexdigest()[:32]
+
+
+def clear_refusal(home, ref):
+    key = dot_limits.scope(home)
+    cleared = None
+
+    def clear(row):
+        nonlocal cleared
+        for name, obs in _recent(row, time.time()).items():
+            if "since" in obs and _clear_ref(key, name, obs["at"]) == ref:
+                cleared = name
+                return dict(row, models={m: v for m, v in row["models"].items() if m != name})
+        return row
+
+    saved = dot_limits._update(home, STORE, key, clear) if key else {}
+    return {"ref": ref, "status": "cleared" if cleared and cleared not in saved.get("models", {}) else "stale"}
+
+
+def refused_models(home):
+    key = dot_limits.scope(home)
+    row = _row(home, key)
     now = time.time()
     return {
         name: {
             "refused_since": datetime.fromtimestamp(v["since"], UTC).isoformat(),
+            "clear_ref": _clear_ref(key, name, v["at"]),
             "age_s": max(0, int(now - v["since"])),
         }
         for name, v in _recent(row, now).items()
@@ -90,10 +140,7 @@ def refusal(home, key, model, cause):
 
     row = _row(home, key)
     now = time.time()
-    names = row.get("catalog")
-    at = row.get("catalog_at")
-    if not isinstance(names, list) or type(at) not in (int, float) or not 0 <= now - at < TTL_S:
-        names = []
+    names = _recent_catalog(row, now)
     if not names and isinstance(home, Path):
         names = [r["slug"] for r in base_rows(cached_models(home)) if not model_hidden(r)]
     recent = _recent(row, now)

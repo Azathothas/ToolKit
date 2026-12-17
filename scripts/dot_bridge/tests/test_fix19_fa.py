@@ -55,6 +55,11 @@ def test_partial_capture(tmp_path, managed, monkeypatch, paths):
         assert page["missing_outputs"] == ["missing"]
         assert [a["path"] for a in page["artifacts"]] == ["good"]
         assert not managed.asb.stopped
+        assert "export_artifacts" not in page["delivery_modes"]
+        read = tool(d, "result", name="one", turn=page["turn"])["structuredContent"]
+        assert "export_artifacts" not in read["delivery_modes"]
+        refused = tool(d, "result", name="one", turn=page["turn"], export_artifacts=True, dest="complete")
+        assert refused["isError"] and not (tmp_path / "complete").exists()
         assert not tool(d, "result", name="one", export_artifacts=True, allow_partial=True, dest="out")["isError"]
         assert (tmp_path / "out/good").read_bytes() == b"x"
     finally:

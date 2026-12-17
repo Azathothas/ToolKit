@@ -697,6 +697,12 @@ FILES = {
         "agents",
         "Private verified turn bytes until worker close",
     ),
+    "D/agents/{generation-hash}-input-{attachment-hash}.blob": FileFamily(
+        "D/agents/{generation-hash}-input-{attachment-hash}.blob",
+        "Workers and cloud",
+        "retained_inputs",
+        "Private attachment bytes until close, oldest-turn eviction or one-hour expiry",
+    ),
     "D/agents/{name-sha256}.closed": FileFamily(
         "D/agents/{name-sha256}.closed",
         "Workers and cloud",

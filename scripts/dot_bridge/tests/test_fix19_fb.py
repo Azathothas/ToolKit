@@ -84,8 +84,11 @@ def test_member_failure_replay(tmp_path, bundle, monkeypatch):
     member = call(a, "result", name="fast")
     assert not member["isError"] and member["structuredContent"]["outcome"] == "worker_failure"
     page = member["structuredContent"]
-    assert page["next_call"] == dw.read_call(dict(id=page["generation_id"]), "tests", 1, ack=True)
-    inspected = call(a, "result", **page["next_call"]["arguments"])["structuredContent"]
+    assert page["next_call"]["tool"] == "agent_spawn"
+    batch = call(a, "result", name="team")["structuredContent"]
+    assert batch["next_call"] == dw.read_call(dict(id=page["generation_id"]), "tests", 1, ack=True)
+    call(a, "result", **batch["next_call"]["arguments"])
+    inspected = call(a, "result", name="team")["structuredContent"]
     assert inspected["next_call"]["tool"] == "agent_spawn" and inspected["retry_safe"]
     assert set(inspected["next_call"]["required"]) == set(args)
     batch = call(a, "result", name="team")["structuredContent"]
@@ -268,7 +271,8 @@ def test_actions(dispatcher):
     row["turns"].append(dict(turn=4, status="completed", parts={"a": "ok"}))
     # The failed turn still owes an empty status receipt before the newer answer.
     assert team._turn_advice(row, t)["next_call"] == dw.read_call(row, "a", 2, ack=True)
-    team.seen.add(agents.delivery_ledger.cursor(row, t, "a"))
+    agents.delivery_ledger.reserve(row, [agents.delivery_ledger.cursor(row, t, "a")], {}, "reader", claim=True)
+    row["deliveries"]["g:2:a"].pop("pending")
     assert team._turn_advice(row, t)["next_call"] == dw.read_call(row, "a", 4, ack=True)
     row["inflight"] = {"5": ["a"]}
     assert team._turn_advice(row, t)["later_turns"] == [4, 5]

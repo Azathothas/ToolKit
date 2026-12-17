@@ -122,8 +122,10 @@ def test_staging_clock(client, managed, monkeypatch):
 
 def test_delivery(dispatcher, tmp_path):
     d = start(dispatcher)
-    first = wait_ready(d, ["team"], include_text=False)[0]
-    assert first["delivery"] == "first"
+    preview = wait_ready(d, ["team"], include_text=False)[0]
+    assert preview["delivery"] == "preview"
+    first = call(d, "result", name="team", ack=True)
+    assert first["delivery"] == "first" and first["completion_id"] == preview["completion_id"]
     page = call(d, "result", name="team", extract_files=True, dest="output")
     assert page["delivery"] == "reread"
     assert page["completion_id"] == first["completion_id"]

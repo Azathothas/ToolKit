@@ -676,7 +676,8 @@ def test_recollection_does_not_offer_an_empty_wait(clients, managed, monkeypatch
         roster = tool(peer, "list", name="job", compact=True)["structuredContent"]["agents"][0]
         for response in (roster, call(peer, "result", turn=1)):
             assert response["status"] == "running" and response["available"] is False
-            assert not response.get("next_call") and "owning session" in response["suggested_action"]
+            assert response["next_call"]["tool"] == "agent_result" and response["retry_after_s"] == 2
+            assert response["collector"] and response["files_to_rescue"][0]["turn"] == 1
         for response in (view, call(owner, "close")):
             assert response["status"] == "running" and response["available"] is False
             assert response["next_call"]["tool"] == "agent_wait"

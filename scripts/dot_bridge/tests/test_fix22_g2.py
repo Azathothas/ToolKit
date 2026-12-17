@@ -182,7 +182,7 @@ def test_superseded_broadcast_reads_whole_replacement(dispatcher):
     old = call(d, "result", name="team", turn=2, all=True)
     assert old["terminal_state"] == "superseded" and old["superseded_by"] == 3
     assert old["error"] == "Every assignment failed (upstream_unavailable)."
-    assert old["suggested_action"] == "Delivery complete." and not old["retry_safe"]
+    assert "superseded by turn 3" in old["suggested_action"] and not old["retry_safe"]
     assert old["next_call"] is None
     current = call(d, "result", name="team", turn=old["superseded_by"], all=True)
     assert current["turn"] == 3 and current["status"] == "completed"

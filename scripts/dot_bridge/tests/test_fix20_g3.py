@@ -144,7 +144,7 @@ def test_timeout_explains_admission_and_next_call(workers):
     assert page["error_code"] == "turn_timeout"
     assert "admission" in page["error"] and "agent_result" not in page["error"]
     assert page["terminal_state"] == "timeout_empty" and page["next_call"] is None
-    assert page["suggested_action"] == "Delivery complete."
+    assert "turn_timeout" in page["suggested_action"]
     assert "admission" in agents.TIMEOUT_S["description"]
 
 

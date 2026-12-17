@@ -229,7 +229,9 @@ def test_capture_paging_export_and_restore(tmp_path, managed):
         assert not result["isError"]
         assert base64.b64decode(result["content"][-2]["data"]) == raw
         assert base64.b64decode(result["content"][-1]["resource"]["blob"]) == b"\0state"
-        assert tool(d, "result", **export)["isError"]
+        repeat = tool(d, "result", **export)
+        assert not repeat["isError"] and repeat["structuredContent"]["written"] == []
+        assert repeat["structuredContent"]["already_published"] == result["structuredContent"]["written"]
         assert (tmp_path / "out/check").read_bytes() == b"\0state"
         assert (tmp_path / "out/a.png").read_bytes() == raw
         tool(d, "close", name="one")

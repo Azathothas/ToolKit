@@ -90,7 +90,7 @@ def test_follow_up_advice(dispatcher, batch):
     finish_batch(d, name, 2)
     ready = wait_ready(d, [name], include_text=False, verbose=True)[0]
     assert ready["turn"] == 2
-    assert ready["delivery"] == "first"
+    assert ready["delivery"] == "preview"
     assert_read(ready, member, 2)
     roster = call(d, "list", name=name)["agents"][0]
     assert_read(roster["assignment_status"][member] if batch else roster, member, 2)
@@ -117,7 +117,10 @@ def test_oldest_unread_and_partial_page(dispatcher):
     page = call(d, "result", name=name, turn=1, ack=True, limit=4)
     assert page["next_call"]["arguments"]["offset"] == 4
     assert call(d, "close", name=name)["unread_turns"] == [1]
-    assert_complete(call(d, "result", **page["next_call"]["arguments"]))
+    while not page["eof"]:
+        assert page["next_call"]["arguments"]["limit"] == 4
+        page = call(d, "result", **page["next_call"]["arguments"])
+    assert_complete(page)
     assert call(d, "close", name=name)["status"] == "closed"
 
 
@@ -149,7 +152,15 @@ def test_incomplete_delivery_stays_unread(dispatcher, mode):
         call(d, "result", name=name, turn=1, ack=True, save_to="tail.txt", offset=4)
     refused = call(d, "close", name=name)
     assert refused["status"] == "unread_results" and refused["unread_turns"] == [1]
-    assert_read(refused, name, 1)
+    if mode == "slice":
+        assert refused["first_read"] == dict(name=name, turn=1, offset=0)
+        step = refused["next_call"]
+        assert step["tool"] == "agent_result" and step["gap_fill"]
+        assert step["arguments"]["limit"] == 4
+        call(d, "result", **step["arguments"])
+        assert call(d, "close", name=name)["status"] == "closed"
+    else:
+        assert_read(refused, name, 1)
 
 
 def test_batch_receipts_are_per_member(dispatcher):

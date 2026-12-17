@@ -84,6 +84,11 @@ def check(value: Any, schema: dict, field: str = "arguments") -> None:
                 raise ValidationError(f"Unknown option {field}.{key}.{hint}")
     elif kind == "array":
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
+            if field.endswith(".outputs"):
+                raise ValidationError(
+                    f"{field} accepts {schema.get('minItems', 1)} to {schema['maxItems']} paths. "
+                    "For a fresh declaration, start a new assignment and omit outputs."
+                )
             raise ValidationError(f"Invalid item count for {field}.")
         for i, item in enumerate(value):
             check(item, schema.get("items", {}), f"{field}[{i}]")

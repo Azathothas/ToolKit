@@ -20,6 +20,8 @@ def decide(facts):
             None,
             "Only the owning session can continue or close this worker. Adopt only if orphaned.",
         )
+    if transfer := facts.get("transfer"):
+        return transfer["next_call"], transfer["suggested_action"]
     if facts.get("lost"):  # 3
         return dict(tool="agent_adopt", arguments=target), "The owner exited. Adopt this generation."
     if facts.get("discard"):  # 4
@@ -36,6 +38,9 @@ def decide(facts):
             else "Work or file collection is pending. Wait for completion."
         )
         return dict(tool="agent_wait", arguments=args), reason
+    if outstanding := facts.get("outstanding"):
+        names = ", ".join(i["name"] for i in outstanding)
+        return outstanding[0]["next_call"], f"Retry unsent assignments individually: {names}."
     for item in items:  # 5
         if item.get("question"):
             if item.get("send_blocked"):
@@ -150,6 +155,9 @@ def decide(facts):
         if any(item.get("uncertain_start") for item in uncertain):
             return None, UNCERTAIN_START + " History did not confirm admission. Do not resend."
         return None, "Submission remains uncertain. Do not resend."
+    if failure := facts.get("failed_batch_member"):
+        member, turn = failure
+        return read_call(facts, member, turn, verbose=True), f"Inspect the failure for {member!r} on turn {turn}."
     if facts.get("retire") and not facts.get("member"):  # 13
         return dict(tool="agent_close", arguments=target), "Delivery complete. Close this generation."
     return None, DELIVERED
@@ -157,12 +165,18 @@ def decide(facts):
 
 def guidance(facts):
     """Project the decision without choosing a different operation for smaller replies."""
+    if transfer := facts.get("transfer"):
+        return transfer.copy()
     call, reason = decide(facts)
     if facts.get("close_unresolved"):
         reason += " Closing discards unresolved work. Use discard_unread=true only to accept that loss."
-    if call is None and reason == DELIVERED:
+    if call is None and reason == DELIVERED and not facts.get("batch_counts"):
         return dict(next_call=None, suggested_action=reason)
     out = dict(next_call=call, suggested_action=reason, retryable=False, retry_safe=False)
+    if counts := facts.get("batch_counts"):
+        out["batch_counts"] = counts
+    if outstanding := facts.get("outstanding"):
+        out["unsent_members"] = outstanding
     if call and call["tool"] == "agent_result":
         for item in facts.get("items", ()):
             if (
@@ -179,6 +193,6 @@ def guidance(facts):
         if question:
             out["question"] = question
         else:
-            retry = next(i["unsent"] for i in facts["items"] if i.get("unsent"))
+            retry = next((i["unsent"] for i in facts["items"] if i.get("unsent")), {})
             out.update(retryable=True, retry_safe=True, request_key_reusable=bool(retry.get("reusable")))
     return out

@@ -102,7 +102,9 @@ def test_two_losses_and_partial_rescue(clients, managed, monkeypatch, tmp_path):
         assert adopting["recovery_summary"]["pending"] == [4]
         assert adopting["next_call"]["tool"] == "agent_wait"
         poll = tool(peer, "wait", names=["job"], timeout=0)["structuredContent"]
-        assert poll["pending"] and all(p["turn"] < 4 for p in poll["ready"]) and not poll.get("next_call")
+        assert poll["pending"] and all(p["turn"] < 4 for p in poll["ready"])
+        assert poll["next_call"]["tool"] == "agent_result" and poll["next_call"]["arguments"]["turn"] == 4
+        assert poll["files_to_rescue"][0]["files_done"] == 2
         assert poll["agents"][0]["capture"]["files_done"] == 2
         checkpoint = snapshot(second)
     finally:
@@ -408,7 +410,12 @@ def test_rescue_reads_unseen_pages_before_close(partial_job):
     page = call(owner, "result", ack=True, turn=1, limit=4)
     assert page["next_call"]["arguments"]["offset"] == 4
     tail = follow(owner, page)
-    assert tail["text"].endswith("TAIL99")
+    body = page["text"] + tail["text"]
+    while not tail["eof"]:
+        assert tail["next_call"]["arguments"]["limit"] == 4
+        tail = follow(owner, tail)
+        body += tail["text"]
+    assert body == "important TAIL99"
     assert not tail["next_call"]["arguments"].get("ack")
     tail = follow(owner, tail)
     assert not tail.get("acknowledged")

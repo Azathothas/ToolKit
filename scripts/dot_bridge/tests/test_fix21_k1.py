@@ -164,7 +164,7 @@ def check_recovered_pair(d, page):
     assert read["arguments"]["name"] == "left" and read["arguments"]["ack"]
     left = call(d, "result", **read["arguments"])
     assert left["text"] == "FAST"
-    step = left["next_call"]
+    step = call(d, "result", name="team", turn=1)["next_call"]
     assert step == dict(
         tool="agent_result",
         arguments=dict(name="right", turn=1, verbose=True, ack=True, expected_generation_id=page["generation_id"]),
@@ -403,7 +403,8 @@ def test_only_unsubmitted_batch_member_can_retry(dispatcher, monkeypatch):
     assert left["text"] == "FAST"
     own = call(d, "result", name="right", turn=1)
     retry = own["next_call"]
-    assert retry == left["next_call"] and retry["tool"] == "agent_spawn" and own["retry_safe"]
+    assert retry == call(d, "result", name="team", turn=1)["next_call"]
+    assert retry["tool"] == "agent_spawn" and own["retry_safe"]
     assert "assignments" in retry["required"] and retry["arguments"]["request_key"] != SPAWN["request_key"]
     assert wait_ready(d, ["right"])[0]["status"] == "interrupted"
     before = len(dispatcher[1].asb.added)

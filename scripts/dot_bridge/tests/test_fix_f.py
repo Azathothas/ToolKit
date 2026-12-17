@@ -349,9 +349,10 @@ def test_inputs_are_confined_to_the_root(tmp_path):
     (root / "src").mkdir(parents=True)
     (root / "src" / "a.py").write_bytes(b"print(1)\n")
     (tmp_path / "secret.txt").write_text("x", encoding="utf-8")
-    got = read_inputs(root, ["src/a.py", str(root / "src" / "a.py").replace("a.py", "a.py")][:1])
+    got = read_inputs(root, ["src/a.py"])
     assert got[0].path == "src/a.py" and got[0].data == b"print(1)\n"
-    assert read_inputs(root, [str(root / "src" / "a.py")])[0].path == "src/a.py"
+    with pytest.raises(ResultFileError):
+        read_inputs(root, [str(root / "src" / "a.py")])
     for bad in ["../secret.txt", str(tmp_path / "secret.txt"), "src/../../secret.txt", ".git/config", "src", "nope.py"]:
         with pytest.raises(ResultFileError) as e:
             read_inputs(root, [bad])
