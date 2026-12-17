@@ -10,7 +10,7 @@ Use [tooling.md](tooling.md) for acceptance commands and results. Paths start at
 ```text
 session started 2026-12-17T08:28:05Z
 baseline        dot-bridge-v0.1.7
-head            main at 36c964d (manuals, records and help text after the 36ce790 release)
+head            main; commits after the 36ce790 release change only docs and records (git log dot-bridge-v0.1.7..main)
 entries         total 341  open 24  blocked 0  done 317
 this session    Release record, issue verification list and approved local worker design
 ```
@@ -21,7 +21,7 @@ MEASURED 2026-12-17 UTC on the Windows operator PC unless dated separately.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Release | Published 08:26:49Z, tag at `36ce790`, main one documentation commit ahead (`36c964d`, text only: manuals, records, help and error texts), eight bridge tags through 0.1.7 | `git describe --tags --exact-match`, `git log -3`, `git tag -l 'dot-bridge-v*'`, `gh release view dot-bridge-v0.1.7 -R Azathothas/ToolKit` |
+| Release | Published 08:26:49Z, tag at `36ce790`, main ahead only by documentation and record commits (`36c964d` changed manuals, records, help and error texts), eight bridge tags through 0.1.7 | `git describe --tags --exact-match`, `git log -3`, `git tag -l 'dot-bridge-v*'`, `gh release view dot-bridge-v0.1.7 -R Azathothas/ToolKit` |
 | Notes | Published body matches the rendered notes | `.tmp/t57/release/v017/RELEASE_NOTES.md` and `RELEASE_NOTES.rendered.md` |
 | Bridge suite | 197 unique files, 5,448 passed, 26 skipped across successful shards. Group 0 rerun covers both failures in `final2.log` | `.tmp/t57/release/v017/suite/`, `g0-rerun.log`, `g1.log` and `g2.log`. See TOOL-93 |
 | Release gate | 25/25 passed | `.tmp/t57/release/v017/gate-final.log` |
