@@ -130,6 +130,8 @@ def usage_rows(command, shared):
             notes.append("uses saved settings when available")
         elif not required and default not in (None, argparse.SUPPRESS, []) and not isinstance(default, bool):
             notes.append("default " + str(default))
+        if action.dest == "raw" and command.path in ("usage", "stats", "analytics"):
+            purpose = "Print the redacted /wham/usage JSON."
         yield spelling, ", ".join(notes), purpose
 
 

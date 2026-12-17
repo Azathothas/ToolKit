@@ -290,6 +290,10 @@ Set `queue_timeout_s` for queueing. The default is {fact:agents.queue_default_s}
 
 {fact:agents.turn_clock} {fact:agents.startup_rule}
 
+Allow up to {fact:agents.staging_total_s} seconds for first-turn staging. Follow-up uploads precede admission.
+Check `input_route` for the transfer and `route` for the worker. The bridge can group three or more files up to
+4 MiB each in a verified archive. It uploads larger files individually.
+
 Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`.
 Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running.
 
@@ -399,6 +403,9 @@ Keep credentials out of chat. Stop on a digest mismatch.
 """,
     "cg-profile": """## Windows and PowerShell 7.5 or later
 
+Before an upgrade or removal, finish open work, run `dot_bridge gateway stop` and quit Codex and Claude Code.
+If `install.ps1` exits with code 12, close the listed processes and retry.
+
 Run `cg_profile list -Json`. Use the name, email or alias as launch shorthand.
 Create an isolated profile with `cg_profile add demo`. Preview `cg_profile launch demo -DryRun`.
 
@@ -437,6 +444,10 @@ For a manual SDK client, set ANTHROPIC_BASE_URL to the origin. Supply ANTHROPIC_
 Use `--claude-aliases recommended` on `serve` for family aliases. Check `alias_patterns` in `/v1/models`.
 Send `Idempotency-Key` from the first call. Without a retry identity, identical requests can run twice.
 
+During a quiet continuation after a tool call, the gateway keeps the started turn attached.
+Retry recovery can wait up to 45 seconds within the request deadline. For HTTP 409, check
+`dot_bridge replay status` and the original result before retrying with the same identity.
+
 Use POST /v1/messages with an offered model or explicit alias. Count with /v1/messages/count_tokens.
 
 Upload a vision image at /v1/files. Pass its file_id to Responses input_image.
@@ -446,12 +457,21 @@ A direct room_attachments upload persists in the selected room. Verify the room 
 Downloads may use signed oaiusercontent.com subdomains. Dot may change the image encoding.
 One punctuation repair can cost a second room message. Only execute approved client tools.
 
-Use --dot-pool with explicit sharing consent in .dot_bridge/dot-pools.json.
+For a managed gateway, get consent from distinct users of the same workspace to share conversation history.
+Run `dot_bridge pool create team --members primary,secondary --same-workspace --share-history`.
+When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-pool team` and `dot_bridge gateway start`.
+Check `dot_bridge gateway status`. To disable pooling, repeat with `dot_bridge gateway configure --no-dot-pool`.
+
+A move sends history to the other user's private thread. The gateway skips blocked members for portable work.
+It keeps started turns on their owner.
+
+For a standalone listener, use --dot-pool with explicit sharing consent in .dot_bridge/dot-pools.json.
 Pin exact unbound principals. Check x-dot-bridge-profile-failover and Retry-After.
 Keep the dot_bridge provider. Resend complete history only when requested for migration.
 
 --hedge-first-output can double Dot usage during degradation.
 Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
+
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
 
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.

@@ -852,6 +852,11 @@ def _limits_block() -> str:
 def documented_errors() -> dict[str, str]:
     """Include structured delivery outcomes without changing runtime exception messages."""
     errors = ERROR_CODES.copy()
+    errors["dot_worker_limit"] = (
+        "Check quota.limits.worker for reset_at and retry_after. Without a reset clock, wait for the probe delay. "
+        "Use force=true to try once despite a recorded refusal."
+    )
+    errors["rpc_unavailable"] = "A required worker method is unavailable. Check the bridge version."
     errors["outputs_incomplete"] = (
         "Check missing_outputs. Follow next_call to repair text blocks or recover managed files before close."
     )

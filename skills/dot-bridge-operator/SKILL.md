@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=9d0b88b3cff869b49dd8d102cd079da2b3eecc3ba8d1d76175a3bf5850c9cc09 -->
+<!-- bridge-sha256: PinnedSha256=f69981425e33f60ec519a740b98a6f8fc6a993fd69414776269c23d60ef30a28 -->
 
 # dot-bridge-operator
 
@@ -70,6 +70,10 @@ For a manual SDK client, set ANTHROPIC_BASE_URL to the origin. Supply ANTHROPIC_
 Use `--claude-aliases recommended` on `serve` for family aliases. Check `alias_patterns` in `/v1/models`.
 Send `Idempotency-Key` from the first call. Without a retry identity, identical requests can run twice.
 
+During a quiet continuation after a tool call, the gateway keeps the started turn attached.
+Retry recovery can wait up to 45 seconds within the request deadline. For HTTP 409, check
+`dot_bridge replay status` and the original result before retrying with the same identity.
+
 Use POST /v1/messages with an offered model or explicit alias. Count with /v1/messages/count_tokens.
 
 Upload a vision image at /v1/files. Pass its file_id to Responses input_image.
@@ -79,12 +83,21 @@ A direct room_attachments upload persists in the selected room. Verify the room 
 Downloads may use signed oaiusercontent.com subdomains. Dot may change the image encoding.
 One punctuation repair can cost a second room message. Only execute approved client tools.
 
-Use --dot-pool with explicit sharing consent in .dot_bridge/dot-pools.json.
+For a managed gateway, get consent from distinct users of the same workspace to share conversation history.
+Run `dot_bridge pool create team --members primary,secondary --same-workspace --share-history`.
+When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-pool team` and `dot_bridge gateway start`.
+Check `dot_bridge gateway status`. To disable pooling, repeat with `dot_bridge gateway configure --no-dot-pool`.
+
+A move sends history to the other user's private thread. The gateway skips blocked members for portable work.
+It keeps started turns on their owner.
+
+For a standalone listener, use --dot-pool with explicit sharing consent in .dot_bridge/dot-pools.json.
 Pin exact unbound principals. Check x-dot-bridge-profile-failover and Retry-After.
 Keep the dot_bridge provider. Resend complete history only when requested for migration.
 
 --hedge-first-output can double Dot usage during degradation.
 Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
+
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
 
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
@@ -107,6 +120,34 @@ Doctor explains Desktop fallback. A generic transport failure cannot establish a
 
 Fleet uses the profile sandbox by default. Use `--sandbox workspace-write` to allow edits.
 The `--out` option selects report paths. Use `--skip-git-repo-check` only for a trusted directory.
+
+### Dot worker refusals
+
+Check `dot_bridge quota`, `dot_bridge doctor`, `dot_bridge gateway status` or `agent_capabilities(refresh=true)`.
+Inspect `quota.limits.worker` in the capability result. Check `first_hit_at`, `count`, `observed_at` and `age_s`.
+Worker and room records are separate. Success clears the corresponding refusal.
+Evidence expires after a day. `local_active_workers` counts local active forks.
+
+The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
+Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
+During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
+
+The bridge reads a clock without a zone as UTC (ASSUMED).
+Check `reset_at`, `reset_source` and `reset_precision`. The bridge blocks new work until reset.
+Eligible pool requests can move to another member.
+
+Without a clock, the delay starts at 10 minutes. Repeated refusals double it to 60 minutes (ASSUMED policy values).
+Check `retry_after` and `probe_due`. One request can probe when the delay expires.
+
+To try once, set `force=true` on `agent_spawn` or `agent_send`.
+For the gateway, send `x-dot-bridge-force: 1`.
+For the CLI, add `--force` to `fleet run`, `fleet send`, `workers probe`,
+`doctor --live --probe-worker` or `mcp-probe --spawn`. Fleet applies it to the first request only.
+
+A forced request can spend Dot credits. Replay keys still apply.
+Check the original submission before retrying. Use a fresh key only for separate work.
+
+### Fleet and room checks
 
 Fleet defaults to xhigh effort. A send inherits settings unless you override them.
 Check the selected account's model and effort before switching. Check replay status after an uncertain exit.
@@ -172,7 +213,11 @@ These intervals overlap. Missing timings remain unknown.
 
 ### Reading the usage report
 
-Run `dot_bridge usage` for the combined overview. Check the pool rows to separate Dot and Codex activity.
+Run `dot_bridge usage`, `dot_bridge analytics` or `dot_bridge stats` for the same overview.
+Check the pool rows to separate Dot and Codex activity. Check worker refusals and reset evidence separately from costs.
+Use `dot_bridge stats --table` or `dot_bridge analytics --table` for a plain table grouped by route by default.
+Choose `--json` separately. For `stats` and `analytics`, JSON includes bridge telemetry and `ledger_totals`.
+
 The headline shows API cost estimates, tokens, turns and sessions.
 It includes active days, cache reads and success rate.
 Model rows separate uncached input, cache reads, cache writes and output.
@@ -212,6 +257,9 @@ Failures include failed, timeout and error outcomes. Health shares use selected 
 Each error trend scales to its own 14-day peak. Probes stay separate.
 Losing branches contribute only tokens and cost. Overview and detail shares use known tokens.
 First-output percentiles use nearest ranks for measured winners. Zero milliseconds counts.
+
+The bridge reads ledger segments for the requested window. Check coverage before comparing totals.
+The report labels inferred matches between gateway records and Codex sessions. Ambiguous pairs stay separate.
 
 Add `--notes` for data limits, conflicts and pricing gaps. A plus sign marks an incomplete total.
 A question mark means unknown. A tilde marks estimated tokens or clipped labels. `Unpriced` means no price.
@@ -781,7 +829,7 @@ dot_bridge usage
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
-| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON.` |
 | `--no-color` | `optional` | `Disable ANSI colour.` |
 | `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
 | `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
@@ -811,7 +859,7 @@ dot_bridge analytics
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
-| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON.` |
 | `--no-color` | `optional` | `Disable ANSI colour.` |
 | `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
 | `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
@@ -846,7 +894,7 @@ dot_bridge stats
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
-| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON.` |
 | `--no-color` | `optional` | `Disable ANSI colour.` |
 | `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
 | `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
@@ -2486,7 +2534,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `destructive_tool_disabled` | `agent_spec` | `This server blocks mutations. Ask the operator to enable the required tools.` |
 | `disabled` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `discovery_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
-| `dot_worker_limit` | `agent_spec` | `Dot refused this turn at a worker limit. The Dot reset time is unknown. Check quota.limits and honor retry_after when present. Retry later on Dot credits. agent_capabilities reset windows apply only to Codex credits.` |
+| `dot_worker_limit` | `agent_spec` | `Check quota.limits.worker for reset_at and retry_after. Without a reset clock, wait for the probe delay. Use force=true to try once despite a recorded refusal.` |
 | `dots_declined` | `agent_spec` | `The room refused the request. Call agent_list. Retry only members proven unsubmitted.` |
 | `dots_incomplete` | `agent_spec` | `The room report is incomplete. Call agent_list for the existing job. Keep completed answers with agent_result. Retry only members proven unsubmitted.` |
 | `dots_room_changed` | `agent_spec` | `Room changed. Call agent_list. Keep answers. Retry only proven unsubmitted members.` |
@@ -2620,7 +2668,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `room_turn_interrupted` | `ws` | `Inspect the redacted cause and operation status before retrying.` |
 | `room_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
 | `route_not_found` | `http_server` | `Check the HTTP method and decoded path against the route table.` |
-| `rpc_unavailable` | `agent_spec` | `The server no longer offers a method the worker needs. The bridge may need an update.` |
+| `rpc_unavailable` | `agent_spec` | `A required worker method is unavailable. Check the bridge version.` |
 | `seed_turn_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |

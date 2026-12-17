@@ -1,112 +1,97 @@
 # PROGRESS.md
 
-The record: the state, the measured baseline, what this session did, what is in
-progress, the work order and the open questions. ⛔ **Rewritten every session; it
-carries no history**, and the record check refuses a section the model does not
-have. [INDEX.md](INDEX.md) lists the entries, [RULES.md](RULES.md) holds the
-standing rules and the rulings in force, and history is in git, the entries and
-`docs/HISTORY/`.
+On the operator's PC, read `.tmp/t57/HANDOFF.md` first: it holds the exact rollout, the gateway ports to
+avoid, the worker runner and the release procedure. This file is the public work order.
+[INDEX.md](INDEX.md) lists the work. [RULES.md](RULES.md) holds standing rules.
+Use [tooling.md](tooling.md) for acceptance commands and results. Paths start at the repository root.
 
 ## State
 
 ```text
-session started 2026-12-17 (Windows integration)
-baseline        dot-bridge-v0.1.6
-head            main at 6325131, bridge 0.1.7 changes in the working tree
-entries         total 339  open 23  blocked 0  done 316
-this session    Integrated the 0.1.7 fixes and recorded the 0.1.6 scores
+session started 2026-12-17T08:28:05Z
+baseline        dot-bridge-v0.1.7
+head            main at 36ce790 (release), then the documentation commit after it
+entries         total 340  open 23  blocked 0  done 317
+this session    Release record, issue verification list and approved local worker design
 ```
 
 ## Baseline
 
-The Windows probe and gate cover this checkout. The documentation checks cover the current edits.
-Older suite and host measurements retain their original scope. See `TOOL-87` for the 0.1.6 trials.
+MEASURED 2026-12-17 UTC on the Windows operator PC unless dated separately.
 
-| what | value | read from |
+| Check | Result | Evidence |
 | --- | --- | --- |
-| the gate | 25/25 passed, no skips | `pwsh -NoProfile -File scripts/common/check-gate.ps1` |
-| bridge release | Seven tags from `dot-bridge-v0.1.0` through `dot-bridge-v0.1.6`. | `git tag --list 'dot-bridge-v*'` and `git describe --tags --exact-match` |
-| bridge documentation | 52 tests passed. Ruff lint and format checks passed. | `tests/test_docs.py` and `tests/test_doc_facts.py` |
-| last recorded full bridge runs | 3,030 passed and 16 skipped twice before 0.1.0 | `TOOL-83` |
-| last blind QA | 0.1.6 Codex rubric 9.8, Opus 9.5, operator's agent 7/10. | `TOOL-87` |
-| Pester | 37/37 passed | `TOOL-79`, profile checks |
-| profile suite | 79 passed, 5 live cases skipped | Earlier run of `pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1` |
-| ShellCheck | 0.9.0 and 0.11.0 each passed 67 tracked scripts | `TOOL-79`, `-s sh` |
-| manuals and skills | 100% coverage. 112 commands, 245 options, 25 profile verbs, 54 tools, 70 variants and 25 routes. 171 inputs, 221 files, 218 codes and 908 examples. | `dot_bridge.docs --check` |
-| mutation rows | 2,161 at `2225272` | `tools/repo/mutations.json` |
-| CI | 20 jobs, 3 of them required; a `wsl-toolkit` push 752 to 780 s, its 12 shards at most 736 s | `gh run view` on the last five runs |
-| the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time | `.githooks/pre-push` |
-| the acceptance suite | 104 cases quick, 111 full; the full suite 998 s with the installed 9.0.1 on a fresh instance | `acceptance.ps1`; the last run |
-| last WSL release | `wsl-toolkit-v9.0.1`, 22 assets, 19 release jobs green on a second attempt | `gh release view`, `gh run view` |
-| this host | Windows 11 Pro 26300, PowerShell 7.7.1, Go 1.27.0, git 2.55.0, ShellCheck 0.11.0, PSScriptAnalyzer 1.25.0, node 26.7.0, uv 0.12.0 | `scripts/doctor/doctor.ps1` |
-
-### This host's state
-
-The inventory below comes from prior checks. The record pass did not change live profiles.
-
-| | what is there, and how to undo it |
-| --- | --- |
-| the tools | `%USERPROFILE%\bin\wsl-toolkit.exe` 9.0.1, `text-tool.exe`, `cc_profile.{ps1,cmd}`, `ag_profile.{ps1,cmd}`, `gc_profile{,.ps1,.cmd}`, `cg_profile.{ps1,cmd}`, `dot_bridge{,.ps1,.cmd}`, and `dot_executor{,.ps1,.cmd}` |
-| distributions | `podman-machine-default`, stopped and WSL's default, its engine empty and its disk sparse. `wsl-toolkit-jobs`, the default base, with no grant, no job and no session |
-| WSL's memory | `.wslconfig` caps the VM at `memory=16GB` and `swap=8GB`, with `autoMemoryReclaim=gradual` |
-| the podman connection | `podman-machine-default`, the rootless one, is the default again |
-| the skills | Check the installed skills, guidance and running server before live acceptance. Restore the copies set aside for the blind trial. |
-| the provider | One profile used command authentication. A second kept its built-in provider and used the packaged MCP launcher in a snapshot trial. Verify each with `cg_profile backend NAME status`. |
-| herdr in the default base | one workspace, `work`, in the account's home |
-| scratch under `.tmp` | `check.exe`, `repo.exe`, `repo-pre-push.exe` and `consumer-wsl-toolkit.exe`, which the gate and the hooks rebuild; `go-tmp`; `bsd67-driver` |
-| git | `main` alone, and one worktree, this checkout |
-| StormWatch | the task `StormWatch` runs `C:\Program Files\StormWatch\stormwatch.ps1 run` at logon. `stormwatch.ps1 uninstall` removes the task; the folder stays |
+| Release | Published 08:26:49Z, tag at HEAD, eight bridge tags through 0.1.7 | `git describe --tags --exact-match`, `git log -3`, `git tag -l 'dot-bridge-v*'`, `gh release view dot-bridge-v0.1.7 -R Azathothas/ToolKit` |
+| Notes | Published body matches the rendered notes | `.tmp/t57/release/v017/RELEASE_NOTES.md` and `RELEASE_NOTES.rendered.md` |
+| Bridge suite | 197 unique files, 5,448 passed, 26 skipped across successful shards. Group 0 rerun covers both failures in `final2.log` | `.tmp/t57/release/v017/suite/`, `g0-rerun.log`, `g1.log` and `g2.log`. See TOOL-93 |
+| Release gate | 25/25 passed | `.tmp/t57/release/v017/gate-final.log` |
+| Host | Windows 11 Pro 26300.10251, PowerShell 7.7.1, Go 1.27.0, git 2.55.0, Node 26.7.0, uv 0.12.0 | `pwsh -NoProfile -File scripts/doctor/doctor.ps1`, exit 0 |
+| Installed tool | At 08:44Z `uv tool list` shows dot-bridge 0.1.6. Five dot_bridge processes. Loopback ports 18426 and 18450 listen | `Get-Process -Name dot_bridge` and `Get-NetTCPConnection -State Listen -LocalPort 18426,18450`. Verify each profile before use |
+| Scoring | MEASURED 2026-12-16 UTC on 0.1.6, Codex 9.8, Opus 9.5, operator 7/10 | `.tmp/t57/release/qa14/REPORT.md`, `qa15/REPORT.md` and `.tmp/polaris-qa8/REPORT.md` |
 
 ## This session
 
-- Integrated the 0.1.7 changes under `TOOL-93`. Updated the manuals, skills and contract.
-- Recorded the three 0.1.6 trials in `TOOL-87`. The operator's agent scored below target.
+- TOOL-91 and TOOL-93 are done. TOOL-87 owns release scoring and TOOL-58 owns live Linux CLI acceptance.
+- TOOL-94 records the approved 0.2.0 design and its 32 slices. Implementation is open.
+- The local gate command is `pwsh -NoProfile -File scripts/common/check-gate.ps1`.
+  MEASURED 2026-12-17, initial Windows run 119.84 s, 24/25. See [SUMMARY.md](SUMMARY.md) for the final check.
 
 ## In progress
 
-- Check the review findings before release. Repeat the three trials after release.
-- Verify the fixes for issues 135 to 138 with the reporters.
-- The manual Linux executor ran a command. Only fakes cover `dot_bridge computer`.
-  Live acceptance needs Bubblewrap, user namespaces and user sign-in.
-- The VPS was unreachable. Clean public installs remain unverified from 0.1.2 onward.
-  The earlier public proof covers 0.1.0. Keep the fresh-clone check separate.
-- The proxy helper and configuration checks have offline coverage. The named snapshot needs the updated worker files.
-  A base image cannot prove the named configuration. Keep experimental passthrough off.
-- Dot refusals establish no balance, exact reset or account-wide worker cap. The earlier slot timing failure remains unexplained.
+**Operator prerequisite.** Install the published package on this PC, configure the approved Business
+pool, then update the cloud image of both homes. Follow `.tmp/t57/HANDOFF.md` sections 1 and 2 exactly:
+its rollout script stops every running `dot_bridge` process (MCP servers, the gateways on 18426 and
+18450) and both desktop profiles, installs the tag and runs setup for each home. Windows cannot replace
+a tool that is in use, so a plain `gateway stop` is not enough. The pool commands then run once on the
+idle ajam gateway (`.tmp/t57/fix29/M5-result.md`), followed by `cloudenv verify` and, where needed,
+`cloudenv update` for each home. Confirm the two consented members and their state. The gateway selection covers gateway traffic.
+MCP selection is a separate 0.2.0 deliverable. Preserve all existing channels and fallback paths.
 
 ## The work order
 
-1. **Blind QA first.** Run both rubric tracks and the operator's active-crash trial on the next release for `TOOL-87` and `TOOL-91`.
-   Check recovery, claims, orphan release and replay. Record each score. Require at least 9/10 on every track.
-2. **Issue verification.** Under `TOOL-91`, verify pending setup cleanup (54), Windows executable checks (63) and lost draft replies (69).
-   Close each issue only with evidence.
-3. **Linux acceptance.** Exercise the opt-in `computer` commands and confirm desktop continuity under `TOOL-58`.
-4. **Public installs.** Verify 0.1.5 in a clean container first. Complete the other missing tags under `TOOL-81`.
-5. **Cloud rollout.** Refresh and verify the named snapshot under `TOOL-85`. Repeat live SSH and offline checks under `TOOL-84`.
-6. **Live clients.** Finish observer and project checks in `TOOL-54`. Verify two-host recovery in `TOOL-55`.
-   Finish joint-host and Desktop acceptance in `TOOL-56` and `TOOL-58`.
-7. **Managed VM.** Package the keeper and prove loss recovery under `TOOL-86`.
-8. **Other checks.** Prove offline fixtures and guard mutations in `TOOL-49`.
-   Finish rest windows, fanout retry budgets and deep health in `TOOL-50`. Check credential patterns and pin expiry in `TOOL-51`.
-9. **Deferred work.** Keep D9 with `TOOL-55` and `TOOL-86`. It covers combined recovery, durable jobs, payload checks and project transfers.
-   Keep wrapper ranks 3 and 6 deferred. They cover recent room evidence and minimal policy context.
-10. **Host environment.** Continue `HOST-05`, then `HOST-06` and `HOST-02`. The data disk is `HOST-04`.
-11. **Package managers and benchmark.** Decide `HOST-08` before `HOST-03`. Then measure `HOST-07`.
-12. **Kernel and measurements.** Continue `HOST-13`, `HOST-12` and `HOST-14`.
-13. **Recovery and worker interaction.** **Closed:** `TOOL-67`, `TOOL-68` and `TOOL-82`.
-14. **Media and clients.** **Closed:** `TOOL-69`, `TOOL-70`, `TOOL-71`, `TOOL-72` and `TOOL-73`.
-15. **Routing, integration and cloud.** **Closed:** `TOOL-74`, `TOOL-75`, `TOOL-76`, `TOOL-77`, `TOOL-78`, `TOOL-79` and `TOOL-80`.
-16. **Integrated review.** **Closed:** `TOOL-83`. Six reviews produced 60 dispositions and seven fix packages.
-17. **Release fixes.** **Closed:** `TOOL-88`, `TOOL-89` and `TOOL-90` shipped in 0.1.2, 0.1.3 and 0.1.4 respectively.
-   Each release received three trial scores.
-18. **Bridge integration.** **Closed:** `TOOL-93` covers the 0.1.7 changes.
+1. **Score published 0.1.7 first (`TOOL-87`).** The round awaits the next session by operator decision.
+   Check the installed server, profile, credits, roots, route, fallback, model and effort. Keep the
+   two blind rubric clients isolated. Collect each scorer's `LIVE-NOTES.md` and `REPORT.md`.
+   - Codex CLI, `.tmp/t57/release/qa16/GUIDE.md`. Check the polaris test gateway on loopback 18450.
+     Run `pwsh -NoProfile -File .tmp/t57/release/qa16/run-codex.ps1 -DryRun`, then repeat without `-DryRun`.
+   - Claude Code with Opus, `.tmp/t57/release/qa17/GUIDE.md`. Set the brief's `RATER_DIR` to
+     `(Resolve-Path .tmp/t57/release/qa17).Path`. Record the actual start time.
+   - The operator's polaris app agent uses `.tmp/polaris-qa9/GUIDE.md` with installed guidance.
+     Record each independent score, fix findings and repeat until **all three reach 9/10** on one release.
+   - On this PC, `.tmp/t57/HANDOFF.md` section 3 has the exact steps the scorers need: restart
+     `serve-polaris-fixers.ps1` on 18450 after the rollout, create the qa17 hook opt-out file, and run the
+     additional CLI crash trial.
+   - Beside the scorers, one subagent finds why `dot_bridge usage` puts most tokens in the "Not recorded"
+     credit pool (operator, 2026-12-17). The operator's usage was almost all Dot, yet the report showed
+     about 850M for Dot and 3.9B or more not recorded. Read the report code and the ledger first, then fix
+     with tests. Evidence: `.tmp/t57/fix30/U1-result.md` and `.tmp/t57/HANDOFF.md` section 3, step 5.
+2. **Verify and answer the external reporter.** MEASURED 2026-12-17,
+   `gh issue list -R Azathothas/ToolKit --state open --limit 200`. Refresh the list and read each
+   `gh issue view NUMBER -R Azathothas/ToolKit --comments`. Reproduce on published 0.1.7 using
+   `.tmp/t57/issues/v016/` and `v017/`. Reply with version, steps, observed result and regression guard.
+   Close only confirmed fixes. Leave partial cases open with the exact remaining symptom.
+   Record each posted reply under a new marker folder `.tmp/t57/verify17/post/`; `verify16/post/` holds
+   the markers of the 0.1.6 round and would hide the 0.1.7 replies.
+   Evidence paths below start at `.tmp/t57/`.
+   - `fix26/L4-result.md`, 74 fork rank and timing, 78 visible pages, 81 member turn, 82 disk export,
+     84 cost samples, 86 Messages validation logs, 87 optional client probe, 89 guidance opt-out,
+     90 queue timing, 91 rejected-member retry. Cross-check 91 against `fix29/M3-result.md`.
+   - `verify16/IV1-result.md` and the Windows cold-start fix in `release/v017/RELEASE_NOTES.md`,
+     93 Fleet with CLI 0.178.0, 94 managed Claude setup, 95 one-shot Claude launcher.
+     `fix26/L4-result.md` covers 96 aliases, 102 backup pruning and 108 version advisory.
+   - `fix26/L4-result.md` and `verify16/IV2-result.md`, 110 stale lease recheck, 114 attachment reuse,
+     126 Docker storage, 133 non-editable discard and 134 predecessor cleanup. Confirm actual storage
+     and termination separately from diagnostics. Check publication and cleanup independently.
+   - `fix27/M2-result.md`, 135 assignment isolation and targeted stop, 137 PDF refusal budgets.
+     `fix27/M1-result.md`, 136 multi-file staging and 138 truncated follow-up.
+     `fix29/M3-result.md`, 139 failed start, 140 staging deadline and 141 same-session reread.
+   - Keep feature requests 116 to 125, 127, 130 and 131 separate (`verify16/IV2-result.md`).
+3. **Build 0.2.0 (`TOOL-94`).** Follow `.tmp/t57/plan/DESIGN-0.2.0-local-workers.md` in slice order.
+   Include `.tmp/t57/review22/BACKLOG-0.2.0.md` rule 0 and section H, operator decision 2026-12-17,
+   plus `.tmp/t57/fix29/DET-result.md` change 5 for authorized MCP workers through the pool.
+   Start with the delivery benchmark and read-only inspection. Prove route loss and L1 to L9.
+   Keep unattended writes off. Other open work stays indexed in [INDEX.md](INDEX.md).
 
 ## Open questions for the operator
 
-1. `HOST-08`: should `host.sh` install its tools through `bootstrap.sh`'s table? The
-   entry recommends doing it once `HOST-03` needs more than apt.
-2. One provider's own firewall drops inbound 8022. Only its control panel can open it;
-   until then that host keeps port 22.
-3. `HOST-13`: run a PVM host kernel of our own, to get VMs on the three hosts without
-   nested virtualisation? It costs about 10 to 15 person-days once and 6 to 10 hours a
-   month, and PVM's guest-entry buffer clearing is unconfirmed.
+None for this sequence.

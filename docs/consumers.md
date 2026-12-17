@@ -31,9 +31,10 @@ The `dot-bridge` package includes `dot_bridge` and the Windows `cg_profile` comm
 Use the release tag in the Git URL. GitHub's Latest release follows a different release train.
 
 ```sh
-uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.5#subdirectory=scripts/dot_bridge"
+uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.7#subdirectory=scripts/dot_bridge"
 ```
 
+On Windows, finish open work, run `dot_bridge gateway stop` and quit Codex and Claude Code before upgrading.
 For an upgrade, add `--force` after `install`. Check `dot_bridge version`.
 Follow the [bridge setup steps](../scripts/dot_bridge/README.md#install) for each CLI home.
 For Windows profiles, review the [profile installation plan](../scripts/cg_profile/README.md#install).

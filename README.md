@@ -8,15 +8,17 @@ says which hosts it runs on, and fails with a message on the ones it does not.
 
 **Licence:** 0BSD. Use it however you like.
 
-**One thing is published from here.** The
+**Three things are published from here.** The
 [`wsl-toolkit`](tools/windows/wsl-toolkit/wsl-toolkit.md) tool is cut as a
 [GitHub release](https://github.com/Azathothas/ToolKit/releases), with a
-`SHA256SUMS` computed in CI over the bytes that are uploaded. The release holds
-the executable for two Windows architectures, the sums file, and one keyless
-signature bundle per published file.
+`SHA256SUMS` computed in CI over the bytes that are uploaded. herdr's
+development branch is published as a nightly prerelease. The `dot-bridge-v*`
+tags publish the `dot-bridge` Python package (`dot_bridge` and `cg_profile`),
+installed from the pinned Git URL. [`docs/AGENTS.md`](docs/AGENTS.md) lists
+what each release holds.
 
 Everything else here is scripts and their documentation: no images, no packages,
-no second release train. The BSD container images some of its history refers to
+no other release train. The BSD container images some of its history refers to
 are built by
 [`pkgforge-dev/docker-bsd`](https://github.com/pkgforge-dev/docker-bsd).
 
@@ -43,7 +45,7 @@ is the one page to read.
 | ⭐ [`tools/text-tool/`](tools/text-tool/README.md) | one program that writes a file, adds to a file, changes part of a file, and converts line endings, without the shell ever touching the payload. ⭐ It is PUBLISHED for Windows and Linux, so an agent downloads one asset and needs no clone. Its `eol` mode is the whole of `dos2unix` and `unix2dos` |
 | [`tools/repo/`](tools/repo/) | the tools that are NOT gate rules: the mutation harness, open-items reader, `git-sync`, release verifier/tagger, binfmt probe, `deslop`, and licence filler |
 | [`LICENSES/`](LICENSES/README.md) | the SPDX texts `scripts/common/fill-license.sh` reads |
-| [`skills/`](skills/) | four skills for an agent driving this repository's products: `wsl-toolkit` itself, the agents that run under herdr inside a base, `text-tool`, and `stormwatch`. ⭐ Each stands alone and tells the reader to generate the manual rather than carrying a flag list that rots |
+| [`skills/`](skills/) | nine skills for an agent driving this repository's products: `wsl-toolkit` itself, the agents that run under herdr inside a base (`wsl-toolkit-agents`), `text-tool`, `stormwatch`, `cg-profile`, and the four `dot-bridge` skills (`dot-bridge`, `dot-bridge-cloud`, `dot-bridge-operator`, `dot-bridge-remote`). ⭐ Each stands alone and tells the reader to generate the manual rather than carrying a flag list that rots |
 
 Every tool has a `.md` beside it that stands alone. **Read the tool's own page,
 not this one**, before using it.

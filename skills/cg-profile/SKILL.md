@@ -2,7 +2,7 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=45e8dc92c0c150480f66f3f2043d275e401470f5c13f31933b99efecebb73f80 -->
+<!-- bridge-sha256: PinnedSha256=68a005a61fdddd69ce987943dac2847910b444c09a5df3c34abf075f164d1418 -->
 
 # cg-profile
 
@@ -29,6 +29,9 @@ Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the 
 The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Windows and PowerShell 7.5 or later
+
+Before an upgrade or removal, finish open work, run `dot_bridge gateway stop` and quit Codex and Claude Code.
+If `install.ps1` exits with code 12, close the listed processes and retry.
 
 Run `cg_profile list -Json`. Use the name, email or alias as launch shorthand.
 Create an isolated profile with `cg_profile add demo`. Preview `cg_profile launch demo -DryRun`.

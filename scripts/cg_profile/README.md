@@ -55,6 +55,9 @@ Install the release with `uv tool install --python 3.13 "git+https://github.com/
 <!-- bridge-docs:end installation -->
 
 Put the uv tool directory first on PATH. Check `dot_bridge version`. Sign in before profile setup.
+Before replacing or removing the bridge, finish open work, run `dot_bridge gateway stop` and quit Codex and Claude Code.
+If `install.ps1` exits with code 12, close the processes it lists and retry.
+
 After installation or an upgrade, review the preview before running the second command.
 
 ```powershell
@@ -258,7 +261,7 @@ Run `cg_profile setup NAME -DryRun` to preview local changes. Use `cg_profile se
 Setup pins the Codex MCP entry to the profile home. It refreshes owned client skills and the managed `AGENTS.md` hint. Review warnings for changed guidance or shared folders.
 Run `cg_profile doctor` to compare installed content. Reconnect after repairs.
 
-New entries and older entries without a tool selection get `--tool-set agents`. Setup keeps an explicit selection.
+Entries without a tool selection get `--tool-set agents`. Setup keeps an explicit selection.
 Use `dot_bridge --profile NAME install-mcp --tool-set full` to enable the room, project, quota and environment tools.
 The full set hides personal account and contact fields by default. For a single call, set `include_personal` to `true` on a tool that offers it.
 
@@ -330,7 +333,7 @@ Validation rejects unknown keys. Each gateway requires a port.
 - The launcher restarts a gateway with old settings when the profile is idle. For a running profile, `launch NAME -Restart` stops the instance, applies the new gateway settings and starts the app.
 - The managed provider calls the absolute launcher with `--codex-home HOME gateway token`. It reads the saved settings under a lock and verifies gateway health. It can start a stopped gateway or replace an unhealthy managed child. The only stdout is the bearer. Codex reads the new token after rotation. No `DOT_BRIDGE_HTTP_TOKEN` export is needed.
 - The owner-only token lives in `<home>/.dot_bridge/managed-token.txt`. Stop the gateway before `gateway start --rotate-token`. Update any client using a static bearer.
-- A healthy gateway with older code continues serving active requests. A pending update takes effect after five idle seconds with no requests in flight. Older versions without this support need a planned idle restart.
+- A healthy gateway continues serving active requests. A pending update takes effect after five idle seconds with no requests in flight.
 - `status` prints `MODE (fallback F) port P` and `healthy`, `UNHEALTHY` or `stopped`. `status -Json` returns the same object.
   - An active opt-in adds `, Codex credits enabled`.
   - Changed profile keys add `, settings changed: restart to apply`.
@@ -421,7 +424,7 @@ In `doctor`, email mismatches and duplicate `chatgpt_account_id` bindings across
 ## Exit codes
 
 - `0` command succeeded
-- `1` command refused, validation failed, or `doctor` found problems
+- `1` PowerShell below 7.5, command refused, validation failed, or `doctor` found problems
 - `2` unsupported host or environment precondition missing
 
 Read exit codes unpiped from the process.

@@ -30,8 +30,12 @@ Call `agent_capabilities(refresh=true)` for full model rows, overhead, examples,
 
 Check `quota.limits` for recent Dot refusals. A success on that plane clears the refusal. Evidence expires after a day.
 
-A typed ListTurns refusal can supply `retry_after`. The bridge interprets the clock as the next occurrence in UTC.
-Check `observed_at` and `age_s` before retrying. Treat refusals as observations. They do not give a balance.
+For `dot_worker_limit`, check `quota.limits.worker` for `reset_at`, `reset_source` and `reset_precision`.
+The bridge reads a structured refusal from the stream or `ListTurns`. It treats a clock without a zone as UTC (ASSUMED).
+
+It holds new worker requests until reset. Without a clock, it allows one probe after a delay of 10 minutes, doubling to 60 on repeated refusals (ASSUMED policy values).
+Use `force=true` on `agent_spawn` or `agent_send` to try once despite the local refusal. This can spend Dot credits.
+Check admission before resending. A refusal gives no remaining balance.
 
 ## Spawn
 
@@ -108,7 +112,7 @@ For `outputs_incomplete`, check `missing_outputs`. A repair can start another tu
 Check `omitted_from_earlier_turns` after batch extraction. The check compares paths across the entire batch.
 When members reuse a path, fetch each version by member and turn. Use separate destinations.
 
-`unchanged_since_turn` maps each unchanged path to an earlier turn. The bridge compares bytes and, for managed files, modification times.
+`unchanged_since_turn` identifies the matching turn for each unchanged path. The bridge compares bytes and, for managed files, modification times.
 Use `require_fresh=true` with `extract_files=true` or `export_artifacts=true`. Omit `save_to`.
 The bridge refuses unchanged files, `stale_outputs`, `freshness_unknown` and files without declared proof before writing.
 
@@ -144,6 +148,8 @@ For an existing destination, choose another `dest` or explicitly permit replacem
 
 During `phase=capture`, check `capture.files_done`, `files_total`, `bytes`, `last_remote_observation` and `workspace_reachable`.
 After owner exit, adopt the batch. Check `agent_list` during recovery. Follow the latest `next_call`.
+
+The bridge uses one decision table for compact and detailed replies. After a failed start, follow `next_call` to wait for running work or inspect an uncertain submission once. Never resend uncertain work. Retry only when `retry_safe=true` and `retryable=true`.
 
 Skip old questions marked `question_current=false`. Answer open questions and read outstanding replies first. Keep the proposed `outputs` when answering a question.
 For a retry template, fill `required` from the original call. Stop if the outcome remains uncertain.
@@ -192,7 +198,7 @@ agent_list()
 ```
 
 - Wait between your own tasks and before you finish. Repeat the wait while work remains. One wait lasts at most {fact:agents.wait_s} s or the lower server limit. The server refuses longer waits before collecting results. Call `agent_wait` again to keep waiting.
-- The inbox delivers each completed turn once per session. After collection, the same session sees `delivery=reread` and another session sees `delivery=redelivered`. Check `first_delivered_by` and `first_delivered_at`. A pending delivery still needs confirmation.
+- The inbox delivers each completed turn once per session. After confirmation, the collecting session sees `delivery=reread` and another session sees `delivery=redelivered`. Pending or interrupted receipts can also show `redelivered`. Check `first_delivered_by` and `first_delivered_at`. A pending delivery still needs confirmation.
 - Read the result before taking external action. Call `agent_result` with `ack=true` and `expected_completion_id` set to the returned `completion_id`.
 - Act only on `claimed=true`. A lost reply preserves the claim. Check `claimed_by` and `claimed_at` before any manual recovery.
 - An ordinary acknowledgement collects the result for your session. It gives no exclusive claim. Use `next_offset` with `agent_result` for more pages.
@@ -221,6 +227,7 @@ agent_list()
 | Containers | The bridge reserves one fork slot per account and one draft slot per owned configuration. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
+| Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
 | First turn | Allow {fact:agents.managed_first_turn_s} s for provisioning. Stale content can block admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
 | Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. Check `environment_config.thread_sandbox` for `workspace_write` or a refusal. |
 | Lost writes | If `/workspace` becomes read-only, the worker ends with `WRITE_ACCESS_LOST`. Check `write_access_lost`. Close the worker. Spawn again. |
@@ -232,7 +239,7 @@ agent_list()
 | Recap | After mid-turn compaction, the client recaps the first and latest turns on the next turn. Check `recap_chars`. Repeat essential rules in follow-ups. Ask the worker to keep state in `/workspace/NOTES.md`. |
 | Tool output | Read up to about 512 KB per command, less to save tokens. Check the middle of larger reads against the file. Verify counts or checksums. |
 | Files in | The bridge writes `files` into `/workspace`. On the first turn the worker waits for `/workspace/.dot-bridge-inputs`. Check `staging` in `agent_list` for phase, elapsed seconds and timeout. Do not send secrets. |
-| Transfer | Check `input_route` for the upload method and `route` for the worker. The bridge can group three or more files up to 4 MiB each. Larger files transfer separately. |
+| Transfer | Check `input_route` for the upload method and `route` for the worker. The bridge can group three or more files up to 4 MiB each. Larger files transfer separately. The bridge verifies the archive before publishing the ready marker. Check `inputs_used` on the result. |
 | Upload failure | For `input_upload_failed`, check the phase and path. Follow `next_call`. Never resend an admitted turn. |
 | Early answer | If `inputs_used=false`, the answer excludes staged files. Inspect `input_note` on the full result. |
 | Cancellation | `input_commit=uncertain` means the marker may exist. `committed` confirms the upload only. Check admission before retrying. |

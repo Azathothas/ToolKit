@@ -62,7 +62,7 @@ Plane numbers in the code: Plane 1 is the Dot room API. Plane 2 is the ASB gRPC 
 - With a fallback enabled, every re-routed response carries `x-dot-bridge-route`, `x-dot-bridge-fallback-from` and `x-dot-bridge-fallback-reason`.
 - MCP has a separate fallback. If a fork is unavailable, an eligible `backend=dots` request can reach the persistent room. Check `route: dot_coordinator` and `fallback: true`. The room cannot guarantee model or effort. Managed workers require a fork.
 - `agent_spawn backend=codex` never falls back. With exhausted Codex credits it refuses with `out_of_credits` and the reset time.
-- Project sessions do not fail over to another profile. That failover ran on the other profile's Codex credits, so it was removed.
+- Project sessions stay on their selected profile. Gateway pools apply to eligible worker requests.
 - The gateway checks the cloud alias (worker), `x-dot-bridge-plane`, `--force-plane`, the `dot:` slug (room) and the default, in that order. A client can send history to the persistent room even with a forced worker and no fallback. The header value `subagent` is honoured only on a gateway started with `--allow-codex-credits`. Otherwise the request fails with HTTP 403 `codex_credits_disabled`.
 
 ### Worker creation strategies
@@ -199,7 +199,7 @@ For launcher shims alone, run `./scripts/dot_bridge/dot_bridge install` on Unix 
 | `--all-profiles` | Every discovered `cg_profile` account |
 | `--uninstall`, `--dry-run` | Remove the entry, or print the plan |
 
-The Codex entry pins the absolute home with `--codex-home`. It no longer forwards `CODEX_HOME`. Setup forwards `UV_OFFLINE` and `UV_PYTHON_INSTALL_DIR` only when they have values.
+The Codex entry pins the absolute home with `--codex-home`. It omits `CODEX_HOME` from the forwarded environment. Setup forwards `UV_OFFLINE` and `UV_PYTHON_INSTALL_DIR` only when they have values.
 
 The default tool timeout is <!--fact:codex.host_timeout_s-->300<!--/fact--> seconds. Poll workers with `agent_wait`. Keep synchronous `env_exec` calls within the host timeout or raise it first.
 Profile setup adds `--tool-set agents` to unpinned entries and preserves an explicit `full` selection.
@@ -381,7 +381,6 @@ The picker lists `SLUG-max` when the model offers Max, plus `SLUG-cloud` and `SL
 For an MCP-only profile, use `acceptance --profile NAME --clients mcp --live`. MCP acceptance starts the test server with the profile's MCP default effort and omits effort from the spawn. Check `mcp_effort` and `mcp_effort_source` for the verified result.
 
 Fresh `post-install` can report `low` and `catalog default`. A profile pin can give `xhigh` and `server default`. Pass `--effort` to test an explicit request. Other clients use the app setting or `low`.
-
 
 Live provider checks require this home's active managed gateway with `dot_bridge` selected and Codex credits disabled. The MCP check runs independently. For a separate HTTPS endpoint, supply its own `DOT_BRIDGE_HTTP_TOKEN` for read-only checks. The managed file is used only after matching the loopback port and running instance.
 
@@ -644,7 +643,7 @@ Every worker response reports what happened.
 
 The bridge sends your instructions with the first message of a worker thread. It sends them again when the text changes, after a compaction, and whenever it cannot prove that the thread still has them. The values describe delivery, not whether the model obeys. `acceptance --live` and `doctor --live` check that with a test rule, for an MCP worker and for the gateway.
 
-When a worker pauses for a client tool before reporting counters, the gateway returns `usage: null` and logs `usage_pending: true`. Later counters reflect what the worker reports. They do not establish the cost of each earlier tool call.
+When a worker pauses for a client tool before reporting counters, the gateway returns `usage: null` and logs `usage_pending: true`. Later counters reflect what the worker reports. They do not establish the cost of each individual tool call.
 
 ### Conversation binding
 
@@ -710,8 +709,6 @@ For ordinary JSON the server checks the `Host` header against an allowlist, reje
 
 Errors use `{"error": {"message", "type", "code"}}` with `X-Request-Id`. Terminal refusals include `X-Should-Retry: false`. Streams send keep-alive comments. An identified worker Responses request continues after a disconnect. Anonymous requests without retry identity retain disconnect cancellation.
 
-Codex 0.177.4 treats streamed `insufficient_quota` as fatal. The bridge reserves that mapping for Codex usage refusals. Dot worker limits retain `dot_worker_limit`. Before streaming, the gateway can wait up to two seconds for one FIFO admission retry, respecting Retry-After. A remaining refusal gets HTTP 503 and Retry-After. During a stream the failure carries the retryable Dot code.
-
 ### Gateway checks and streaming
 
 Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entries, Fleet and compute there.
@@ -727,6 +724,34 @@ Doctor explains Desktop fallback. A generic transport failure cannot establish a
 
 Fleet uses the profile sandbox by default. Use `--sandbox workspace-write` to allow edits.
 The `--out` option selects report paths. Use `--skip-git-repo-check` only for a trusted directory.
+
+### Dot worker refusals
+
+Check `dot_bridge quota`, `dot_bridge doctor`, `dot_bridge gateway status` or `agent_capabilities(refresh=true)`.
+Inspect `quota.limits.worker` in the capability result. Check `first_hit_at`, `count`, `observed_at` and `age_s`.
+Worker and room records are separate. Success clears the corresponding refusal.
+Evidence expires after a day. `local_active_workers` counts local active forks.
+
+The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
+Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
+During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
+
+The bridge reads a clock without a zone as UTC (ASSUMED).
+Check `reset_at`, `reset_source` and `reset_precision`. The bridge blocks new work until reset.
+Eligible pool requests can move to another member.
+
+Without a clock, the delay starts at 10 minutes. Repeated refusals double it to 60 minutes (ASSUMED policy values).
+Check `retry_after` and `probe_due`. One request can probe when the delay expires.
+
+To try once, set `force=true` on `agent_spawn` or `agent_send`.
+For the gateway, send `x-dot-bridge-force: 1`.
+For the CLI, add `--force` to `fleet run`, `fleet send`, `workers probe`,
+`doctor --live --probe-worker` or `mcp-probe --spawn`. Fleet applies it to the first request only.
+
+A forced request can spend Dot credits. Replay keys still apply.
+Check the original submission before retrying. Use a fresh key only for separate work.
+
+### Fleet and room checks
 
 Fleet defaults to xhigh effort. A send inherits settings unless you override them.
 Check the selected account's model and effort before switching. Check replay status after an uncertain exit.
@@ -798,7 +823,7 @@ For worker Responses retries, keep the same turn ID, distinct client request ID 
 
 Without a retry identity, identical requests start independent work unless an eligible hedged stream is still running in the same explicit conversation.
 Clients that retry automatically should send the same `Idempotency-Key` or the same session and turn IDs from the first call onward.
-Adding a key on retry cannot identify an earlier unkeyed call.
+A retry key must be present on the original call.
 Check uncertain unkeyed work before you submit another request.
 
 Private `.dot_bridge/replay/` receipts include tool arguments and response content. Treat them as sensitive. A full replay uses the original response ID and event sequence for one hour. The bridge periodically removes old receipts.
@@ -811,9 +836,7 @@ The managed lease holder restarts a crashed listener after 0.2 seconds and doubl
 
 After three failed upstream operations, that client's affected circuit opens for ten seconds. Check `upstream_circuits` in health or doctor and wait for the reported retry delay. An uncertain mutation needs reconciliation before retry.
 
-Use `dot_bridge quota` for `dot`, or doctor for `checks.dot_quota`. Worker and room evidence is profile-local. A later success clears that plane, and evidence older than a day becomes unknown. Only structured refusals count. Dot notices and retry clocks are informational.
-
-A daily reset estimate requires repeated, tightly bracketed recoveries. No account-wide concurrent cap or percentage has been verified. `local_active_workers` counts active local fork records. The nine-session observation coincided with a daily refusal and cannot establish a cap.
+ASSUMED pending verification of the observation date and call. Nine sessions coincided with a daily refusal. This count does not establish a concurrency limit.
 
 On the tested Astra catalog, `tool_mode=code_mode_only` sends the client dispatcher and `direct` sends individual tools even when both `features.code_mode` and `features.code_mode_host` are toggled. The gateway uses the tool definitions in the request, including developer `additional_tools`. In Code Mode use `local__functions__exec` with JavaScript input and `local__functions__wait` for yielded cells. The outer dispatcher transports client calls. Worker-local execution remains disabled.
 
@@ -834,7 +857,7 @@ The MCP server uses Dot credits by default. `dot_bridge mcp --allow-codex-credit
 | Tool | Purpose |
 | --- | --- |
 | `agent_spawn` | Start a named worker. The receipt can show queued or starting work. |
-| `agent_wait` | Collect each completion once per session. Check `delivery` for first delivery or redelivery. Claim the result before taking external action. Use `include_text=false` for status and `total_bytes` in UTF-8. Add `verbose=true` for delivery details, `total_chars` and `first_line` up to <!--fact:agents.wait_preview_chars-->160<!--/fact--> characters. Use `agent_result(name="tests", save_to="report.txt")` for the complete answer. `names` filters the roster. `all=true` waits until completion or timeout. Collect any `pending` batch turn numbers on the next poll. With `_meta.progressToken`, receive phases, summary updates, tool names and output previews about once a second. At most `--max-wait-seconds` (<!--fact:agents.wait_s-->30<!--/fact--> s) per call. The server refuses longer waits. Call `agent_wait` again to keep waiting. |
+| `agent_wait` | Collect each completion once per session. Check `delivery` for `first`, `reread` in the collecting session or `redelivered` in another session. Claim the result before taking external action. Use `include_text=false` for status and `total_bytes` in UTF-8. Add `verbose=true` for delivery details, `total_chars` and `first_line` up to <!--fact:agents.wait_preview_chars-->160<!--/fact--> characters. Use `agent_result(name="tests", save_to="report.txt")` for the complete answer. `names` filters the roster. `all=true` waits until completion or timeout. Collect any `pending` batch turn numbers on the next poll. With `_meta.progressToken`, receive phases, summary updates, tool names and output previews about once a second. At most `--max-wait-seconds` (<!--fact:agents.wait_s-->30<!--/fact--> s) per call. The server refuses longer waits. Call `agent_wait` again to keep waiting. |
 | `agent_result` | Read a page of a finished answer (<!--fact:agents.page_chars-->6000<!--/fact--> characters), one assignment's answer (`name` = assignment), or extract files. HTTP without a result root returns files for the client to write. |
 | `agent_send` | Follow up with a worker or a single assignment. <!--fact:agents.turn_rule-->Turn numbers count across the batch.<!--/fact--> Use `interrupt=true` for one member only when the backend supports separate cancellation. |
 | `agent_list` | List the profile roster, owners and unread turns. Use `compact=true` for status without previews. |
@@ -861,10 +884,10 @@ Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverI
 | File sizes | Allow <!--fact:agents.managed_file_mib-->8<!--/fact--> MiB per file and <!--fact:agents.managed_total_mib-->32<!--/fact--> MiB total. The bridge counts decoded bytes. |
 | Direct inputs | Path text and inline text share <!--fact:agents.inline_kib-->256<!--/fact--> KiB in UTF-8. Media uses separate limits. The Dot room can retain text on fallback. |
 | Managed inputs | A fork receives files at `/workspace/<path>` through EnvironmentService WriteFile, even with `network=false`. On turn one it waits for `/workspace/.dot-bridge-inputs`. Request outputs before release. |
-| Upload method | `input_route` describes the transfer. `route` identifies the worker. The bridge can group three or more files of up to 4 MiB each in an archive. Larger files transfer separately. |
+| Upload method | Check `input_route` for the transfer and `route` for the worker. The bridge can archive three or more files of up to 4 MiB each. It verifies the archive before publishing the ready marker. Larger files transfer separately. |
 | Staging connection | Check `staging` in the roster for progress. Connection takes up to <!--fact:agents.staging_connect_s-->120<!--/fact--> seconds. |
 | Staging step | Allow <!--fact:agents.staging_step_s-->30<!--/fact--> seconds for each directory step, file and marker. |
-| Staging total | Allow up to <!--fact:agents.staging_total_s-->210<!--/fact--> seconds within the remaining budget. First uploads use turn time. Follow-up uploads precede admission. |
+| Staging total | First-turn uploads have a separate budget of up to <!--fact:agents.staging_total_s-->210<!--/fact--> seconds. Follow-up uploads precede admission. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running. |
 | `context_window` | Each Dot worker uses its model's catalog maximum unless you pass a token count or `default` for the standard window. Values below <!--fact:agents.context_window_min-->56000<!--/fact--> return `context_window_too_small`: the worker's preamble needs room, and its size depends on the account and model. Auto-compaction starts at 75% of the configured window. |
 | `environment` | `dots` only: `none` (default) or `managed` |
 | `allow_writes` | `managed` only. Without it the whole container file system is read-only. |
@@ -897,7 +920,7 @@ After cancellation, `input_commit=uncertain` means the marker write may have suc
 A committed upload alone does not prove that the worker read the inputs.
 For `instructions_unconfirmed`, `admission_unknown` or `stream_lost`, inspect the original turn. Avoid duplicate submissions.
 
-Use verbose receipts to check `delivery` on each completion. Another session can receive `redelivered` after the first collection. The wait summary reports `collected` or `redelivered`. Check `first_delivered_at` and `first_delivered_by` for the first receipt. A pending confirmation sets `delivery_pending=true`.
+Use verbose receipts to check `delivery` on each completion. Fresh entries show `first` and the wait summary shows `collected`. After confirmation, the collecting session sees `reread` with `legacy_delivery=redelivered`. Another session or a pending or interrupted receipt can give `redelivered`. Redelivery takes precedence over rereads. Check `first_delivered_at`, `first_delivered_by` and `delivery_pending` before acting.
 
 A plain result read leaves delivery unchanged. Use `agent_result` with `ack=true` to collect it.
 A short wait can collect a turn without displaying its answer. For `unread_results`, follow the pinned reads through the last page.
@@ -939,14 +962,14 @@ For `extract_files=true`, close each `=== FILE: relative/path ===` block with `=
 Use `agent_result(name="tests", member_turn=2)` for that assignment's second turn. Omit `turn` and `snapshot`.
 
 Batch extraction lists paths absent from the current file set in `omitted_from_earlier_turns`.
-If another member supplies the same path, the list can omit the earlier version.
+If another member supplies the same path, the list can omit a member's version.
 Read that member's original turn separately. Use a distinct `dest` for each version.
 
 To copy an attached image, put `@input photo.png` alone in a base64 block. Use the exact input path.
 
 For a text worker, inspect `missing_outputs` on `outputs_incomplete`. Resolve conflicting FILE paths. Follow the proposed repair once for the complete set.
 
-`unchanged_since_turn` lists earlier turns with matching file bytes. Managed files also need matching modification times.
+`unchanged_since_turn` identifies turns with matching file bytes. Managed files also need matching modification times.
 Use `require_fresh=true` with `extract_files=true` or `export_artifacts=true`. Omit `save_to`.
 The bridge refuses unchanged or undeclared files and paths in `stale_outputs` or `freshness_unknown` before writing.
 
@@ -1061,7 +1084,7 @@ With writes enabled, the managed preamble asks the worker to keep state in `/wor
 
 Owner exit alone cannot release a reservation. Run `dot_bridge doctor` to inspect the holder. Run `dot_bridge env gc` to check for orphans. The bridge checks ownership, local references and remote inventory before release. If a check fails, inspect `blocked_check`. Keep the reservation files.
 
-Each slot has its own `cloud-cooldown.json`. A capacity refusal starts a delay of <!--fact:agents.cooldown_s-->5 to 600<!--/fact--> seconds. Repeated refusals can double the delay. Successful provisioning clears the earlier refusal. Closing a worker alone starts no delay.
+Each slot has its own `cloud-cooldown.json`. A capacity refusal starts a delay of <!--fact:agents.cooldown_s-->5 to 600<!--/fact--> seconds. Repeated refusals can double the delay. Successful provisioning clears the refusal. Closing a worker alone starts no delay.
 
 Check `settings.confirmed` for the effective context window. A catalog limit of <!--fact:agents.context_window_fallback-->872000<!--/fact--> with a 95 percent allowance gives <!--fact:agents.context_window_fallback_effective-->828400<!--/fact--> tokens. Queue time and container setup add to worker time. After close, check `managed_slot.free` with `agent_capabilities(refresh=true)`. A cooldown can persist.
 
@@ -1111,7 +1134,7 @@ The target is a managed worker's container or the Dot's own workspace (`--target
 | --- | --- |
 | Output cap | <!--fact:env.output_cap_kib-->64<!--/fact--> KiB default, <!--fact:env.output_cap_max_mib-->8<!--/fact--> MiB maximum (`--output-bytes-cap`) |
 | Command timeout | 1000 to <!--fact:env.timeout_ms_max-->600000<!--/fact--> ms, default <!--fact:env.timeout_ms_default-->60000<!--/fact--> (`--timeout-ms`) |
-| One `WriteFile` or `ReadFile` call | 32 MiB worked. 48 MiB was refused for body size. |
+| One `WriteFile` or `ReadFile` call | MEASURED. Both calls passed at 32 and 47 MiB. At 48 MiB the write returned 413 and the read returned 500. |
 | `push` and `pull` | 4 MiB parts. The whole file's size and sha256 are verified. |
 | Writes | Through a partial file, verified by sha256, then renamed |
 
@@ -1119,7 +1142,11 @@ Exec, read, write, list and transfers use audited operations. Status, info, hist
 
 ### Managed container inventory
 
-`TOOL-57` measured the stock base and the Dot workspace below. Images vary. Check the setup report for available tools.
+MEASURED with `ExecuteCommand`. The direct output cap accepted 1 MiB and rejected 1 MiB plus one byte and 8 MiB. Use a file for larger logs. The table above gives bridge validation bounds.
+
+MEASURED with `ExecuteCommand`. With `timeout_ms=960000` on a direct service call, a 15-minute job finished in 903.619 seconds. With a ten-minute timeout, it returned 124.
+
+ASSUMED for planning. The table preserves the `TOOL-57` inventory sample (original date and call unverified). Check the selected image with `dot_bridge env info --worker HANDLE`.
 
 | | Managed container | Dot workspace |
 | --- | --- | --- |
@@ -1137,11 +1164,12 @@ Exec, read, write, list and transfers use audited operations. Status, info, hist
 
 ### Docker and packages in a managed container
 
-The measured base had no GPU. The bridge offers no GPU selector. Unprobed devices remain unknown.
+ASSUMED for planning. One inventory sample reports no GPU (date and call unverified).
+The bridge offers no GPU selector. Check the devices in the selected guest.
 For CPU PyTorch in a virtual environment, run `uv pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
 Check `docker info` inside the guest. Without a daemon, ask for a prepared image.
-One guest ran rootless Docker `29.9.2` with Compose `v2.40.3`.
+MEASURED on a fork and draft with `ExecuteCommand`. Both ran rootless Docker `29.9.2` and Compose `v2.40.3`.
 Its socket linked `/var/run/docker.sock` to `/run/codex-docker/docker.sock`.
 
 Pulls, builds, Compose and guest-local port publishing worked there. Test published ports inside the guest.
@@ -1152,7 +1180,7 @@ CPU quota can differ from visible cores. Do not assume CPU pinning, privileged a
 
 Check `docker info --format '{{.Driver}}'` for the daemon storage driver.
 The guest used an overlay filesystem, but Docker used `vfs`. It copies whole layers.
-A 119 MB image used 419 MB of guest storage.
+ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified date and call.
 
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
 The provider controls the daemon. The bridge cannot switch its driver or guarantee cache persistence.
@@ -1427,11 +1455,15 @@ The proxy binds loopback only, rejects browser `Origin` headers (HTTP 403), chec
 | `usage --offline` | No network: no quota panel and no price refresh |
 | `usage --server`, `--history`, `--breakdown`, `--credits` | Redacted `/wham` daily breakdown, plan history and reset credits |
 | `quota` | Unified Plane 2 and Plane 1 quota, history and plan flags |
-| `analytics` (alias `stats`) | Local zero-PII tokens, cache hit rate, context use and p95 latency. A table on a terminal, JSON otherwise. |
+| `analytics` (alias `stats`) | Same usage report as `usage`. Use `--table` for a plain table or `--json` for usage and bridge telemetry. |
 
 ### Reading the usage report
 
-Run `dot_bridge usage` for the combined overview. Check the pool rows to separate Dot and Codex activity.
+Run `dot_bridge usage`, `dot_bridge analytics` or `dot_bridge stats` for the same overview.
+Check the pool rows to separate Dot and Codex activity. Check worker refusals and reset evidence separately from costs.
+Use `dot_bridge stats --table` or `dot_bridge analytics --table` for a plain table grouped by route by default.
+Choose `--json` separately. For `stats` and `analytics`, JSON includes bridge telemetry and `ledger_totals`.
+
 The headline shows API cost estimates, tokens, turns and sessions.
 It includes active days, cache reads and success rate.
 Model rows separate uncached input, cache reads, cache writes and output.
@@ -1472,6 +1504,9 @@ Each error trend scales to its own 14-day peak. Probes stay separate.
 Losing branches contribute only tokens and cost. Overview and detail shares use known tokens.
 First-output percentiles use nearest ranks for measured winners. Zero milliseconds counts.
 
+The bridge reads ledger segments for the requested window. Check coverage before comparing totals.
+The report labels inferred matches between gateway records and Codex sessions. Ambiguous pairs stay separate.
+
 Add `--notes` for data limits, conflicts and pricing gaps. A plus sign marks an incomplete total.
 A question mark means unknown. A tilde marks estimated tokens or clipped labels. `Unpriced` means no price.
 
@@ -1487,15 +1522,15 @@ Read `views.details` for groups without token measurements. Fractions range from
 
 A turn covers one client submission through its terminal outcome. A tool pause ends an HTTP exchange and leaves the turn open. A batch can include several model calls. The table shows observed calls and exchanges, every status and separate latency samples. Older rows can lack these measurements.
 
-An unmatched start indicates work still running or an outcome the ledger missed. Ledger reads show the home, time span and whether the 16 MiB or 50,000-row tail limit cut off records.
+An unmatched start indicates work still running or an outcome the ledger missed. Check the reported range and any gaps in coverage.
 
 Output includes reasoning. A missing reasoning count appears as null in the ledger. Responses omits unknown cache and reasoning details. Measured zeros stay zero.
 
 Messages estimates missing input and output counts. Check `estimated`. Check `partial_reasons` when a summary reports partial coverage. Check `unknown_reasoning_rows` before comparing reasoning across efforts.
 
-For new batches, `dot_analytics` groups model and effort by assignment. Each assignment contributes its own usage and duration. Overall totals count the batch once. Older rows without assignment measurements keep their original groups.
+For batches with assignment measurements, `dot_analytics` groups model and effort by assignment. Each assignment contributes its own usage and duration. Overall totals count the batch once. Rows without assignment measurements retain their batch groups.
 
-Cache hit uses only measured input. A question mark or JSON null means unknown. Room estimates divide prompt and reply characters by four and round each count up. These reports describe recorded usage. The Dot balance is unavailable.
+Cache hit uses only measured input. A question mark or JSON null means unknown. Room estimates divide prompt and reply characters by four and round each count up. These reports describe recorded usage. The report gives no remaining Dot balance.
 
 Input is uncached input. OpenAI `input_tokens` include cached tokens, so the table subtracts them. Total is Input plus Output plus Cache Create plus Cache Read.
 
@@ -1503,11 +1538,11 @@ Cost is the API-equivalent list price. The sources in order are `.dot_bridge/pri
 
 `--raw` prints the redacted `/wham/usage` JSON. No output mode prints an email, user, account or workspace identifier. `sessions.json` and `analytics.jsonl` never store prompts, replies, emails or tokens.
 
-No Dot-specific quota endpoint was found. Check `server_notice` and `is_throttled` separately. A daily limit notice fails the room turn. Check `error_code` and `error` for details.
+Check `server_notice` and `is_throttled` separately. A daily limit notice fails the room turn. Check `error_code` and `error` for details.
 
-The bridge reports recent refusals in `agent_capabilities.quota.limits`. The bridge converts a ListTurns retry clock to the next matching UTC time in `retry_after`.
+The bridge reports recent refusals in `agent_capabilities.quota.limits`. See the Dot worker refusals section for reset evidence and force options.
 
-A worker turn was admitted with the Codex meter at 100 percent, and the meter did not move. That proves availability, not billing.
+ASSUMED pending verification of the observation date and call. One worker turn ran with the Codex meter at 100 percent and no recorded movement. A meter reading alone cannot establish billing.
 
 ---
 
@@ -1515,7 +1550,7 @@ A worker turn was admitted with the Codex meter at 100 percent, and the meter di
 
 ### Worker failure diagnostics
 
-Run `dot_bridge analytics --since 1h` or `dot_bridge logs review --since 1h`. Both show failures by stage, the ten most common causes and suggested actions. JSON readers can use `failures.by_stage` and `failures.top_causes`. Older records use stage `unknown`.
+Run `dot_bridge analytics --since 1h --json` for `failures.by_stage` and `failures.top_causes`. Use `dot_bridge logs review --since 1h` for a local review. Records without a stage use `unknown`.
 
 During startup, `agent_list` and `agent_wait` report the current phase. For a parallel batch, inspect each helper in `assignment_status`.
 
@@ -1529,14 +1564,16 @@ The local `.dot_bridge/analytics.jsonl` ledger adds optional fields to agent rec
 | `correlation_id` | Random local reference shared with the MCP stderr failure line. |
 | `error_stage`, `error_detail`, `upstream` | Phase such as validation, queue, acquire, fork, verify, start, run or close. The detail contains up to 300 characters of redacted upstream text or a local code. The upstream field gives the service and available HTTP or RPC code. |
 | `attempts`, `retry_after_ms`, `retryable` | Tries at the failed operation (peak on success), minimum delay when known and whether a retry is appropriate. Refusals before dispatch have zero tries and `status=refused`. They count separately from turns. |
-| `prior_attempts` | Up to two earlier managed admission refusals with cleanup outcomes. The total in `attempts` includes these tries. A session limit after admission stops replay. |
+| `prior_attempts` | Up to two managed admission refusals with cleanup outcomes. The total in `attempts` includes these tries. A session limit after admission stops replay. |
 | `queue_ms`, `acquire_ms`, `fork_ms` | Time queued, elapsed worker acquisition and time inside fork calls. Acquisition includes fork locks and RPCs, so these values overlap. |
 | `first_event_ms`, `run_ms`, `close_ms` | Time from admission to the first matching event, elapsed execution after admission and cleanup performed within the operation. Missing timings mean the phase was unobserved. |
 | `remote_thread_created`, `remote_turn_created`, `remote_archive` | Creation during this operation is true, false or null for unknown. Archive state is `confirmed`, `not_needed`, `pending`, `failed` or `unknown`. |
 | `retry_safe`, `suggested_action` | Whether resubmission risks duplicate work or unresolved cleanup, and how to proceed. |
 | `helper_diagnostics` | Individual helper records within one batch usage entry. A failed helper appears in the failure summary even when another helper completed. |
 
-On startup failure, follow the result's `next_call` using its tool and arguments. If verification failed after a successful fork, check the archive receipt. If a reply was lost and creation is unknown, closing the local entry can still leave `remote_archive=unknown`. Check remote work before resubmitting. A worker without acquired history refuses a follow-up and returns the original acquisition details.
+One decision table in `src/dot_bridge/advice.py` supplies `next_call` and `suggested_action` for compact and detailed worker replies. After a failed start, the bridge checks turn history. Wait for confirmed running work. Follow the inspection call once for unknown admission. If it stays uncertain, stop.
+
+Retry only with `retry_safe=true` and `retryable=true`. Fill the template from the original arguments and check `request_key_reusable`. Check the archive receipt if fork verification fails. For `remote_archive=unknown`, inspect remote work before resubmitting. A worker without acquired history refuses a follow-up and returns the acquisition details.
 
 ### `doctor`
 
@@ -1615,8 +1652,8 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `closed_generation` | The worker closed. Check `key_expires_at`. Spawn with a fresh `request_key`. |
 | `file_type_mismatch` | The file header does not match its extension. Use `agent_send` to request valid bytes in a base64 block. |
 | `tailnet_credential_auth_key` | A join key cannot list or delete devices. Run `dot_bridge tailnet setup` with an API token or OAuth client. |
-| `cloud_env_busy` | The requested slot lacks capacity. HTTP 429. Check `retry_after_s` and the slot state before retrying. |
-| `queue_timeout` | The queue deadline expired. Check `agent_list` before retrying. |
+| `cloud_env_busy` | The requested slot lacks capacity. HTTP 429. Check `retry_after_s`. For direct commands when the fork is busy, try `dot_bridge env start --draft`. |
+| `queue_timeout` | The queue deadline expired. Check `next_call` and `request_key_reusable`. |
 | `turn_timeout` | Startup or execution exceeded its budget. Check `submission` and `next_call` before retrying. |
 | `network_isolation_unsupported` | `network=false` without a ready, owned, network-disabled offline config (`dot_bridge cloudenv offline create`). |
 | `file_output_disabled` | HTTP `save_to` needs `serve --mcp-result-root DIR`. |
@@ -2361,7 +2398,7 @@ dot_bridge usage
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
-| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON.` |
 | `--no-color` | `optional` | `Disable ANSI colour.` |
 | `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
 | `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
@@ -2391,7 +2428,7 @@ dot_bridge analytics
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
-| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON.` |
 | `--no-color` | `optional` | `Disable ANSI colour.` |
 | `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
 | `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
@@ -2426,7 +2463,7 @@ dot_bridge stats
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
-| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON.` |
 | `--no-color` | `optional` | `Disable ANSI colour.` |
 | `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
 | `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
@@ -3590,7 +3627,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 While the owner lock remains held, recheck `agent_list` after one second. Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `agent_wait` while recovery follows active work.
 
-Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `superseded`, `unresolved` and `files_to_rescue`. Adoption verifies stored files against their hashes. It retrieves missing workspace files without a model turn. If the workspace no longer holds the original bytes, check `missing_outputs`.
+Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `superseded`, `unresolved` and `files_to_rescue`. Adoption verifies stored files against their hashes. It retrieves missing workspace files without a model turn. If the original bytes are missing from the workspace, check `missing_outputs`.
 
 Check unresolved work once with `verbose=true`. Never repeat an uncertain submission. `usage_partial` flags gaps in recovered usage. Check the original ledger entry.
 
@@ -3724,7 +3761,7 @@ Absent members show `not_in_this_turn` and the other turn number. A wrong member
 
 Completion alone does not validate files. Check `artifact_validation` for `valid`, `signatures_only`, `invalid` or `no_files`.
 
-For the last extractable answer, combine `last_successful=true` with `extract_files=true`. There is no separate `last_extractable` option. Use `expected_files` to require an exact set of paths. An invalid FILE block gives `status=invalid_files` on the selected answer. For one worker, extraction can select an earlier turn.
+For the last extractable answer, combine `last_successful=true` with `extract_files=true`. There is no separate `last_extractable` option. Use `expected_files` to require an exact set of paths. An invalid FILE block gives `status=invalid_files` on the selected answer. For one worker, select a specific turn for extraction.
 
 Use `last_successful=true` with `export_artifacts=true` to select the last exportable managed files. `digest_verified` means the stored bytes matched their recorded hashes. The bridge checks the stored bytes and requested paths before export. Check `selected_turn` and `skipped_turns` before using any historical result.
 
@@ -3736,7 +3773,7 @@ Check `observed_at`, `files` and `missing_outputs`. Files can change during the 
 
 Declare `outputs` on spawn or send. Text workers must return matching FILE blocks. For `outputs_incomplete`, inspect `missing_outputs` and check for conflicting paths. Follow the proposed repair once. If files remain missing, review the answer. To copy an attached image, use `@input photo.png` alone inside a base64 block.
 
-`unchanged_since_turn` maps paths to earlier turns with matching bytes. Managed files also need matching modification times. Use `require_fresh=true` on extraction or export. Omit `save_to`. The bridge refuses unchanged, stale or unverified files before writing. Check `stale_outputs` and `freshness_unknown`.
+`unchanged_since_turn` identifies the turns with matching bytes for each path. Managed files also need matching modification times. Use `require_fresh=true` on extraction or export. Omit `save_to`. The bridge refuses unchanged, stale or unverified files before writing. Check `stale_outputs` and `freshness_unknown`.
 
 For managed outputs, the bridge retains verified bytes until close. Other sessions need matching profile and custody for historical exports. The owner can remain active.
 
@@ -3839,7 +3876,7 @@ Top-level `files` go to each worker. Add `assignments[].files` for one member. C
 
 Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`. Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running.
 
-For managed uploads, check `input_route` for archive or individual transfers. Check `route` separately for the worker. For `input_upload_failed`, inspect the phase and path. Follow `next_call` and check admission before any retry.
+For managed uploads, check `input_route` for `archive`, `archive+per_file`, `per_file` or `per_file_fallback`. The bridge stops on ambiguous unpack results. Check `route` separately for the worker. For `input_upload_failed`, inspect the phase and path. Follow `next_call` and check admission before any retry.
 
 Check `input_note` if the worker finishes early. With `inputs_used=false`, review the answer separately. After cancellation, `input_commit` can be `uncertain` or `committed`. Never assume that the worker read the uploaded files.
 
@@ -3940,7 +3977,7 @@ Success with failure or cancellation gives `outcome=mixed`. Each session collect
 
 Another session can receive the same `completion_id`. Check each entry for `delivery=first`, `delivery=reread` in the first session or `delivery=redelivered` in another. A reread includes `legacy_delivery=redelivered`. The wait summary shows `collected` for fresh results. Redelivery takes precedence over rereads.
 
-`delivery_pending=true` means the bridge still awaits confirmation of an earlier delivery.
+Pending or interrupted receipts can show `delivery=redelivered` in the same session. `delivery_pending=true` means the bridge still awaits delivery confirmation.
 
 `first_delivered_at` records the first collection time in UTC. `first_delivered_by` gives the session label. Legacy receipts can show a null time and an unknown label. Confirm an interruption and its recovered answer separately. Both share one claim. The roster shows `unread=true` and `undelivered=true` until a session confirms each result. If a name fails validation, check `valid_names` before retrying.
 
@@ -4734,7 +4771,8 @@ Two isolated decoder slots allow 15 seconds and 768 MiB per process.
 Only trusted library callers can enable public HTTPS, pinned per hop on 443 with three redirects, ten seconds and no
 proxy or credentials.
 
-UTF-8 text passes directly. PDF conversion accepts up to 40 pages and 1 MiB of labelled text.
+UTF-8 text passes directly. PDF conversion accepts up to 40 pages per file and 1 MiB of labelled text.
+Keep converted media within 40 parts and 64 million pixels in total.
 Each page adds a PNG up to 2048 pixels per side at up to 2x scale. Long documents share the pixel budget.
 For HTTP 413 `media_too_large`, check the budget and split the document across requests.
 
@@ -4866,6 +4904,11 @@ With hedging, identical concurrent tool-free requests in one explicit conversati
 After the last reader leaves, the gateway allows 12 seconds to reconnect. It then interrupts the turn.
 Responses sends response.in_progress and Messages sends ping during silence. A missing terminal means delivery failed.
 
+For a quiet continuation after a tool call, the gateway keeps the started turn attached.
+On retry, recovery can wait up to 45 seconds within the request deadline for that turn's answer.
+If you receive HTTP 409, check the original result and `dot_bridge replay status` before resending.
+Keep the same owner and retry identity.
+
 Every 45 seconds without an event, the worker checks the original turn.
 A running turn continues. The worker reconnects a lost attachment and delivers confirmed results or errors.
 Three consecutive missing or unreadable checks trigger recovery. A running result or turn event resets the count.
@@ -4897,7 +4940,7 @@ transport upgrade gives no evidence of free generation.
 
 ## Pool consent and cost
 
-Keep provider dot_bridge. Pooling is off by default. For two distinct users of one workspace, use profile names
+Keep provider dot_bridge. Pooling is off by default. For distinct users of one Business workspace, use profile names
 or aliases from CG_PROFILES_CONFIG or ~/.cg_profiles.json. Each must resolve to one distinct signed-in home.
 On failover dot_bridge sends conversation history to the other account as that user's private thread.
 The bridge does not publish a shared thread to the workspace.
@@ -4910,9 +4953,14 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 
 For a standalone listener use `serve --dot-pool dev` with authenticated tokens.
 
-An example is `[{"id":"dev","members":["p1","p2"],"principals":["local"],"share_history":true,"probe":false}]`.
+For users of one workspace, set `member_key` to `workspace_user` in the standalone pool entry.
 
-Replace local with the exact unbound principal ID. Members need distinct homes and accounts.
+```json
+[{"id":"dev","members":["p1","p2"],"principals":["local"],
+  "member_key":"workspace_user","share_history":true,"probe":false}]
+```
+
+Replace local with the exact unbound principal ID. Use a distinct signed-in home for each member.
 
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
@@ -4922,7 +4970,9 @@ one second of queuing.
 
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
 
-Only proven dot_worker_limit rejection before output permits a switch. Look for x-dot-bridge-profile-failover set to 1.
+The gateway skips members with a recorded worker block when work can move.
+After dispatch, only a confirmed dot_worker_limit rejection before output permits a switch.
+A started turn stays on its owner. Look for x-dot-bridge-profile-failover set to 1.
 
 Honor Retry-After on 429 or 503. Retry uncertainty on the same member. For pool_replay_required send complete paired
 history within 64 MiB.
@@ -4943,7 +4993,7 @@ Acceptance lasts 420 seconds. Shutdown cancels probes.
 Failures back off from 15 seconds or 420 after repeated quota, up to 3600 plus 20 percent jitter or longer server
 delays.
 
-Repeated quota needs successful probing. No reset time is inferred.
+Check `reset_at` for a recorded worker clock. Without one, `retry_after` can reflect bridge backoff.
 
 Opt in with `--hedge-first-output 8` only with approval for extra Dot spend.
 
@@ -5093,7 +5143,7 @@ Ordinary text never triggers a control action. Workspace execution requires a dy
 
 Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
 it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
-Records from 0.1.0 that carry no owner principal are skipped silently, like another principal's records.
+The bridge silently skips records without an owner principal and records owned by another principal.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.
 
@@ -5867,7 +5917,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `destructive_tool_disabled` | `agent_spec` | `This server blocks mutations. Ask the operator to enable the required tools.` |
 | `disabled` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `discovery_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
-| `dot_worker_limit` | `agent_spec` | `Dot refused this turn at a worker limit. The Dot reset time is unknown. Check quota.limits and honor retry_after when present. Retry later on Dot credits. agent_capabilities reset windows apply only to Codex credits.` |
+| `dot_worker_limit` | `agent_spec` | `Check quota.limits.worker for reset_at and retry_after. Without a reset clock, wait for the probe delay. Use force=true to try once despite a recorded refusal.` |
 | `dots_declined` | `agent_spec` | `The room refused the request. Call agent_list. Retry only members proven unsubmitted.` |
 | `dots_incomplete` | `agent_spec` | `The room report is incomplete. Call agent_list for the existing job. Keep completed answers with agent_result. Retry only members proven unsubmitted.` |
 | `dots_room_changed` | `agent_spec` | `Room changed. Call agent_list. Keep answers. Retry only proven unsubmitted members.` |
@@ -6001,7 +6051,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `room_turn_interrupted` | `ws` | `Inspect the redacted cause and operation status before retrying.` |
 | `room_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
 | `route_not_found` | `http_server` | `Check the HTTP method and decoded path against the route table.` |
-| `rpc_unavailable` | `agent_spec` | `The server no longer offers a method the worker needs. The bridge may need an update.` |
+| `rpc_unavailable` | `agent_spec` | `A required worker method is unavailable. Check the bridge version.` |
 | `seed_turn_failed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |

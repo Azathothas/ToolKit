@@ -2,8 +2,8 @@
 
 How this repository is committed to, and what may reach a remote.
 
-Two rules here are absolute and both have been broken before. They are first
-because everything else is a preference by comparison.
+Two rules here are absolute. They come first because everything else is a
+preference by comparison.
 
 ---
 
@@ -15,6 +15,14 @@ because everything else is a preference by comparison.
 - No "generated with" line, in a commit message, a pull request body, a tag or
   a release note.
 - No tool name in the commit body.
+
+The gate (`tools/check/internal/checks/commits.go`) and `.githooks/commit-msg`
+read the whole message, subject included. They refuse these names as words:
+claude, anthropic, opus, sonnet, haiku, copilot, chatgpt, openai, gpt-4,
+gpt-5, gemini, codex, cursor, devin and aider. They also refuse the phrases
+"generated with", "co-authored-by: ", "created with", "written by ai" and
+"authored by ai", and any emoji. Describe a client by its role instead, for
+example "the desktop client" or "the gateway's coding client".
 
 **This overrides any default the harness asks for.** Several agent harnesses
 instruct the model to append a co-author trailer. That instruction does not
@@ -50,7 +58,7 @@ to remember. ⚠ **Refuse the commit rather than rewriting the message.** Editin
 somebody's commit message on their behalf is worse than declining to make the
 commit.
 
-⭐ **That tool exists now and it is `.githooks/commit-msg`.** It runs the same
+⭐ **The tool is `.githooks/commit-msg`.** It runs the same
 rule the gate does, on the message git is about to store, and a refusal writes
 nothing. Install it once per checkout:
 

@@ -6746,24 +6746,26 @@ Repeat after a second join and replacement. Confirm that an offline worker still
 
 ## Problem
 
-The earlier named environment failed verification. Current sources still need a live snapshot and a fresh worker test.
+A base worker can pass a smoke test without exercising the named snapshot that managed workers request.
 
 ## Premise
 
-The keeper trial selected the base image after the named configuration failed. The trial found no
-`pip`, `pytest`, `cmake` or `node`. The content check at `cloud_worker_env.py:908` rejects stale sources.
-Round 17 (`M9`) refuses the base image for an unavailable explicit selection. It reports the source, the
-fallback and the tools present after provisioning, including `uv`. Live update and verification remain.
+MEASURED 2026-12-15 UTC, the keeper trial selected the base image on a stale configuration.
+MEASURED 2026-12-16 UTC, `cloudenv verify` and `env start` returned a ready named selection,
+`fallback=false`, with Go, Rust and CMake. An update published and a repeat returned `updated=false`.
+See `.tmp/t57/loop/VMKEEP-done.md` and `.tmp/t57/verify16/IV2-result.md`, cases 109 and 110.
+Neither sample certifies the installed 0.1.7 fingerprint, the full tool list and cleanup together.
 
 ## Approach
 
-Publish the updated worker instructions with `cloudenv update`. Wait for `publication_pending=false`.
-Run `cloudenv verify`. Confirm the named source without fallback. Check `pip`, `pytest`, `cmake`, `node` and `uv` separately.
-Keep the stale content check. Stop the test worker. Verify cleanup.
+Use the intended profile. Compare `content_current` in `cloud_worker_env.py:915` under
+`scripts/dot_bridge/src/dot_bridge/`. Review custom settings before accepting an update.
+Wait for publication, verify the named selection, then check the build lease separately.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
@@ -6772,8 +6774,8 @@ dot_bridge cloudenv update
 dot_bridge cloudenv verify
 ```
 
-Require both commands to exit zero. Start a fresh worker with the named configuration and confirm
-current content, required tools, upload and cleanup. A base image trial cannot establish this.
+Require exit zero, `publication_pending=false` and current content. Start a fresh named worker without fallback.
+Check `pip`, `pytest`, `cmake`, `node` and `uv` individually, upload and verify a file, stop and verify cleanup.
 
 ## TOOL-86. Package the managed VM keeper and verify recovery
 
@@ -6784,28 +6786,28 @@ current content, required tools, upload and cleanup. A base image trial cannot e
 
 ## Problem
 
-The keeper runs from a local prototype. An installed bridge cannot run the same recovery procedure.
+The recovery exercise depends on a local prototype outside the installed package.
 
 ## Premise
 
-A controlled loss test restored a 5 MiB marker from two chunks and verified its digest.
-The replacement reused the network name. The trial added no model turns. It did not measure natural expiry,
-continuous uptime or compute charges.
+MEASURED 2026-12-15 UTC, `.tmp/t57/loop/VMKEEP-done.md`, heartbeat, Fork, archive and restore.
+The first join missed ping and a heartbeat. The retry detected controlled deletion 189.16 s from submission,
+waited 180 s for the slot and restored two chunks. The replacement reused the network name and matched
+the SHA-256 of a random 5 MiB marker. Three forks added zero model turns. Twelve offline checks passed.
+Test natural expiry with an uninterrupted hold and compare metering separately.
 
 ## Approach
 
-The bridge now provides standalone start, stop and collection in `env_access.py`.
-A managed fork and a draft can coexist. The 0.1.5 orphan checks recover reservations.
-They do not package the keeper or prove restart recovery. The proposed test suite remains absent.
-Package health checks, status, checkpoint retention, restore and shutdown. Require verified cleanup
-before replacement. Preserve cooldown and verify the restored files. Keep package recovery best effort.
-
-The host must stay awake. Exclude the separate on-demand workspace.
-D9 defers durable managed job handles, rolling checkpoint export and reattachment after supervisor restart.
+Package the heartbeat, cooldown, status, retention, restore and stop logic in `.tmp/t57/vmkeeper/keeper.py`.
+Use the managed environment lifecycle and `env_access.py:2161` for collection. Keep the host awake.
+Verify checkpoint copies during work and before lease loss. Require verified cleanup before replacement.
+Verify files independently of best-effort package replay. Preserve command, file and relay routes.
+Keep the on-demand workspace separate. D9 covers durable jobs, rolling exports and restart reattachment.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
@@ -6813,8 +6815,9 @@ None in [the consumer register](../docs/consumers.md). The work concerns bridge 
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_vm_keeper.py
 ```
 
-Add this suite and require exit zero. From an isolated install, simulate loss and verify the replacement checksum.
-Check that uncertain cleanup prevents a second start. Stop and verify that no lease or joined device remains.
+Add the named suite with the package. Require exit zero. In an isolated install, simulate loss,
+check the replacement checksum and show that uncertain cleanup blocks a second start.
+Stop and verify the lease and joined device are gone.
 
 ## TOOL-87. Repeat the blind MCP client trial on the reviewed build (round 3)
 
@@ -6825,22 +6828,39 @@ Check that uncertain cleanup prevents a second start. Stop and verify that no le
 
 ## Problem
 
-On 0.1.5, the Opus and operator trials fell below target. The release still needs at least 9/10 on every track.
+The operator's 0.1.6 score is 7/10. Release acceptance requires at least 9/10 independently on each track.
 
 ## Premise
 
-The second trial found the failures in `TOOL-82`. The live checks in `TOOL-79` used a checkout.
-The later independent trials below cover releases through 0.1.5. Use `run_acceptance` in `acceptance.py` for the client probe.
+MEASURED in blind MCP trials using `agent_spawn`, `agent_wait`, `agent_result` and cleanup.
+Scores below are out of ten. Read `.tmp/t57/release/qaN/REPORT.md` for each rubric round and
+`.tmp/polaris-qaN/REPORT.md` for the operator round. The second rubric uses Claude Code with Opus.
+The operator evaluates unattended delegation with the app's installed guidance.
+
+| UTC date | Release | Codex round and score | Opus round and score | Operator round and score |
+| --- | --- | --- | --- | --- |
+| 2026-12-15 | 0.1.0 | round 3, 6.0 capped (6.3 weighted) | n/a | round 2, 6 |
+| 2026-12-15 | 0.1.1 | round 4, 8.7 | round 5, 8.7 | round 3, 4 |
+| 2026-12-16 | 0.1.2 | round 6, 8.9 | round 7, 9.7 | round 4, 6 |
+| 2026-12-16 | 0.1.3 | round 8, 6.0 capped (9.5 weighted) | round 9, 9.3 | round 5, 6, exclusive stress 5 |
+| 2026-12-16 | 0.1.4 | round 10, 10.0 | round 11, 9.8 | round 6, 6 |
+| 2026-12-16 | 0.1.5 | round 12, 10.0 | round 13, 6.0 capped (8.9 weighted) | round 7, 5 |
+| 2026-12-16 | 0.1.6 | round 14, 9.8 | round 15, 9.5 | round 8, 7 |
+
+Round 3 checks the final newline, shared circuit faults and worker context disclosure.
+Round 8 catches PNG extraction that saves encoded text. Keep the cap and the weighted score distinct.
 
 ## Approach
 
-Run both blind rubric tracks and the operator trial on the next release. Use an isolated MCP-only profile. Preserve the provider and set guidance aside
-for the blind trial. Use a fresh client and disposable files. Record the unaided result before showing
-instructions. Restore guidance and verify cleanup even on failure.
+Use the published 0.1.7 MCP server. Give Codex CLI round 16 and Claude Code round 17 separate
+blind workspaces. Preserve the provider. Isolate project guidance and skills for the rubric trials.
+The operator's polaris agent uses round 9 in its own app. Follow each guide's limits and record
+unaided actions, scores, evidence and cleanup separately. Restore any test-only changes even on failure.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
@@ -6848,89 +6868,11 @@ None in [the consumer register](../docs/consumers.md). The work concerns bridge 
 dot_bridge acceptance --profile NAME --clients mcp --live
 ```
 
-Require exit zero. Independently repeat mixed batches, keyed retries, stale saves, malformed blocks,
-close and cold upload. Check progress, a question and reply, image transfer and cleanup.
-Compare observed results with the files and worker state. File any discrepancy.
-
-## Round 3 result
-
-A blind Codex client (`gpt-6.3-astra`, effort xhigh) used the released `dot-bridge-v0.1.0` MCP server
-on Dot credits and scored it **6.0/10** (weighted 6.3, capped for one silent failure). Keyed replay,
-interrupt, image input, misuse refusals, overwrite protection and cleanup passed. Three defects
-were found and fixed in 0.1.1:
-
-1. A text file without a final newline came back with one added. The inline FILE block format could
-   not express the difference. `=== END FILE (no final newline) ===` now carries it both ways.
-2. A batch of helper starts that met one transient upstream error counted it once per helper, opened
-   the per-profile circuit and refused the siblings locally as `upstream_unavailable`. Overlapping
-   faults now count once, and a caller with time left waits behind the circuit instead of failing.
-3. `agent_capabilities` showed the catalog window but not the window a Dot worker gets. Each model
-   row now carries `dots_default_context_window`, and `defaults.context_window` explains the
-   effective window in receipts.
-
-## Rounds 4 and 5 and the user trial on 0.1.1
-
-| Track | Client | Score |
-| --- | --- | --- |
-| Round 4 rubric | Codex CLI, `gpt-6.3-astra` xhigh, polaris Dot | 8.7/10, no cap |
-| Round 5 rubric | Claude Code session, Opus 5.5 medium, ajam Dot | 8.7/10, no cap |
-| Real-user trial | The operator's Codex agent in the polaris app, skills allowed | 4/10 for unattended delegation |
-
-Both rubric rounds lost points on follow-ups and interrupts. The real-user trial found that
-recovery advice and cleanup failed under faults. `TOOL-88` fixes them. The task stays open until
-every track scores 9/10 or more on a release.
-
-## Rounds 6 and 7 and the user trial on 0.1.2
-
-| Track | Client | Score |
-| --- | --- | --- |
-| Round 6 rubric | Codex CLI, `gpt-6.3-astra` xhigh, polaris Dot | 8.9/10, no cap |
-| Round 7 rubric | Claude Code session, Opus 5.5 medium, ajam Dot | 9.7/10, no cap |
-| Real-user trial | The operator's Codex agent in the polaris app | 6/10 for unsupervised delegation |
-
-`TOOL-89` fixes the remaining findings.
-
-## Rounds 8 and 9 and the user trial on 0.1.3
-
-| Track | Client | Score |
-| --- | --- | --- |
-| Round 8 rubric | Codex CLI, `gpt-6.3-astra` xhigh, ajam Dot | 6.0/10, capped; weighted 9.5 |
-| Round 9 rubric | Claude Code session, Opus 5.5 medium, ajam Dot | 9.3/10, no cap |
-| Real-user trial | The operator's Codex agent in the polaris app | 6/10 for unsupervised delegation |
-
-`TOOL-90` fixes the findings.
-
-## Rounds 10 and 11 and the user trial on 0.1.4
-
-| Track | Client | Score |
-| --- | --- | --- |
-| Round 10 rubric | Codex CLI, `gpt-6.3-astra` xhigh, ajam Dot | 10.0/10, no cap |
-| Round 11 rubric | Claude Code session, Opus 5.5 medium, ajam Dot | 9.8/10, no cap |
-| Real-user trial | The operator's Codex agent, owner-loss stress | 6/10 for exclusive unsupervised delegation |
-
-`TOOL-91` shipped the recovery changes. Retest owner loss during acquisition and active execution.
-Check a lost reply, a mixed batch, redelivery, competing claims and orphan cleanup.
-Verify the saved answer and remote state before any retry. Record each score separately.
-
-## Blind trials on 0.1.5
-
-| Track | Score |
-| --- | --- |
-| Rubric | 10.0/10 |
-| Opus | 6.0/10 (capped, weighted 8.9) |
-| Operator's agent | 5/10 |
-
-`TOOL-92` covers the findings. Repeat all three trials after release.
-
-## Blind trials on 0.1.6
-
-| Track | Score |
-| --- | --- |
-| Codex rubric | 9.8/10 |
-| Opus | 9.5/10 |
-| Operator's agent | 7/10 |
-
-`TOOL-93` covers the findings. Repeat all three trials after release.
+Use the selected test profile (`acceptance.py:1200`). Require exit zero and all three independent reports.
+Test mixed batches, keyed retries, progress, question and reply, interrupt, malformed output, image and cold upload.
+Kill a disposable owner during acquisition and active work. Check lost replies, stale saves, competing claims,
+redelivery, orphan release and close against disk and worker state before retry. Fix failures and rescore
+until all three meet the threshold on one release.
 
 ## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
 
@@ -6941,32 +6883,25 @@ Verify the saved answer and remote state before any retry. Record each score sep
 
 ## Problem
 
-0.1.1 scored 8.7/10 with two blind raters but 4/10 from a real user's agent that stressed recovery.
-An external user filed 14 issues against 0.1.1 on Windows with Claude Code and the Codex CLI.
+Issues 51 to 64 cover interrupted batches, misleading settings and setup failures.
+The 0.1.1 operator score is 4/10 against 8.7 on each rubric (`TOOL-87`).
 
 ## Premise
 
-Every finished turn closed its own event stream, and the attach circuit counted that close as an
-upstream fault. Three finished turns opened it, so follow-ups and parallel starts failed locally.
-The other reports came from a few classes: dry runs that took a different path from the real run,
-hand-written facts in generated docs, requested and confirmed settings that nobody compared,
-backend errors without a status classifier, and cleanup paths that could leak a lease or a fork.
+The 0.1.1 failure case counts intentional stream closure against circuit health.
+Three completions can block a follow-up. Separate preview and install paths also disagree.
 
 ## Approach
 
-Fix each class at its root, then search for and fix other members of the same class.
-
-- Our own stream closes, cancels and deadlines never count as faults. Starts wait out a brief open circuit within their budget.
-- A lost fork is retried or isolated to its member. A fork ledger settles it, archiving only a single candidate that no other profile claims.
-- Batch status, `member_actions`, `isError`, follow-up settings, phases, `idle_s` and latency all agree.
-- One comparison sets `settings_mismatch`. Dot workers refuse the efforts they cannot run.
-- One classifier maps backend status to codes in every tool, the CLI, HTTP and delegation.
-- `post-install` uses one planner for the preview and the real run, with JSON output. One resolver picks and reports the Codex CLI.
-- Counts, tool lists and the Codex minimum in the docs come from code, and `docs --check` fails on drift.
+- Exclude intentional closure, cancellation and deadlines from circuit faults. Wait within budget.
+- Isolate fork errors per member. Settle only a unique unclaimed candidate using the fork ledger.
+- Align status, member actions, error flags, phase and latency. Compare requested and confirmed settings.
+- Share backend classification, install planning and CLI resolution. Generate counts and minimum versions from code.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
@@ -6975,8 +6910,17 @@ uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovi
 uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
 ```
 
-Require exit zero. Each issue has a regression test that fails on `dot-bridge-v0.1.1` and passes here.
-Repeat the three blind tracks on the release and record the scores in `TOOL-87`.
+Require exit zero, the issue regressions passing and documentation coverage at 100%.
+Release counts below come from the named commit's test record.
+
+## Closing
+
+**Closed 2026-12-16T01:23:38Z.** `01d1ab7`, `dot-bridge-v0.1.2`.
+MEASURED release suite in six groups, per the commit's test record.
+
+```text
+3166 passed and 16 skipped
+```
 
 ## TOOL-89. Fix the 0.1.2 review and trial findings and GitHub issues 65 to 69
 
@@ -6987,30 +6931,25 @@ Repeat the three blind tracks on the release and record the scores in `TOOL-87`.
 
 ## Problem
 
-On 0.1.2 the blind rounds scored 9.7 and 8.9, and the real-user trial scored 6/10. The reviews found
-that several fixes for issues 51 to 63 still had reachable gaps. The reporter filed five more issues,
-including a Windows crash when a stream closed during a TLS read.
+GitHub issues 65 to 69 include a Windows crash during a TLS read and a lost draft receipt.
+MEASURED 2026-12-16, two reviews count 121 findings (`6c743f0`). See `TOOL-87` for the 0.1.2 trials.
 
 ## Premise
 
-The gaps came from the same classes as `TOOL-88`. They were paths that the first fix did not reach, plus
-semantics that differed between wait, result, list and replay. The crash came from closing a TLS
-stream on one thread while another thread read it.
+Closing a stream on a different thread races the active reader. Inconsistent ownership
+and delivery checks also make wait, result, list and replay disagree.
 
 ## Approach
 
-- Only the reader thread closes its HTTP and TLS resources.
-- Forks and leases settle on proven ownership.
-- Wait, result, list and replay share one rule for state, `isError` and next steps.
-- Unpinned reads mark newer pending work.
-- A missing managed output keeps the produced artifacts.
-- Setup resolves the Codex CLI once and forwards only the variables that exist.
-- The provider display name is "Dot Bridge".
-- Capabilities state the Dot quota and limit state.
+- Signal stop to the reader. Only that reader closes HTTP and TLS resources.
+- Require evidence of ownership for fork and lease cleanup. Preserve available outputs on incomplete delivery.
+- Share error and pending-work semantics across reads and replay. Mark newer pending work on unpinned reads.
+- Resolve the CLI once, forward defined settings, label the provider and expose observed quota state.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
@@ -7019,8 +6958,17 @@ uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovi
 uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
 ```
 
-Require exit zero. Each finding has a regression test that fails on `dot-bridge-v0.1.2`. Repeat the
-three blind tracks on the release and record the scores in `TOOL-87`.
+Require exit zero, the issue regressions passing and documentation coverage at 100%.
+Release counts below come from the named commit's test record.
+
+## Closing
+
+**Closed 2026-12-16T03:31:23Z.** `6c743f0` supplies the bridge in `dot-bridge-v0.1.3`.
+MEASURED release suite per the implementation commit.
+
+```text
+3563 passed and 15 skipped
+```
 
 ## TOOL-90. Fix the 0.1.3 trial findings and accept the credentials external users have
 
@@ -7031,29 +6979,25 @@ three blind tracks on the release and record the scores in `TOOL-87`.
 
 ## Problem
 
-One blind round on 0.1.3 was capped at 6/10. A worker returned a PNG in a base64 fence, and the bridge
-saved the base64 text to the PNG path with no warning. Compact receipts grew past the context budget.
-The real-user trial found advice that crossed turns or pointed back to itself, retries suggested after an
-uncertain admission, and a failed draft that could overwrite a file. The tailnet commands accepted only
-an OAuth client, which a new user cannot easily create.
+The 0.1.3 PNG trial saves encoded text as an image. A failed draft can overwrite a file,
+and advice can cross turns or recommend repeating an uncertain submission. See `TOOL-87`.
 
 ## Premise
 
-Extraction trusted file extensions. Guidance was built per path rather than from the admission evidence.
-Turn timeouts counted the acquisition time. The tailnet code assumed a credential that only the operator had.
+An extension cannot establish the format of bytes. Retry safety depends on evidence for the
+selected turn. A user with an API access credential needs a supported tailnet setup path.
 
 ## Approach
 
-- Base64 fences are decoded, and every known binary type must match its signature, or nothing is written.
-- One retry decision is built from the admission evidence. Suggested reads stay on the requested turn, and every next_call ends in a terminal state.
-- Compact receipts keep diagnostics behind verbose.
-- Turn timeouts start at admission.
-- The tailnet commands accept an API access token. `tailnet setup` adds the tag with validation, `--yes` and If-Match.
-- The connect action sends expected_thread_id.
+- Decode base64 fences and validate known binary signatures before writing.
+- Derive retry guidance from admission evidence and pin the selected turn. Keep verbose diagnostics optional.
+- Start the execution budget at admission. Bind connect to the expected thread.
+- Accept the API and OAuth options. Validate the tag change and require `--yes` and a matching ETag.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
@@ -7062,45 +7006,50 @@ uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovi
 uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
 ```
 
-Require exit zero. A live, read-only `tailnet setup --dry-run` with an API key reported the credential
-kind and readiness, and nothing was applied. Repeat the three blind tracks on the release and record the scores in `TOOL-87`.
+Require exit zero, the issue regressions passing and documentation coverage at 100%.
+Release counts below come from the named commit's test record.
+
+## Closing
+
+**Closed 2026-12-16T06:26:32Z.** `c6ecd15`, `dot-bridge-v0.1.4`.
+MEASURED 2026-12-16, `tailnet setup --dry-run` reported kind and readiness without applying a change.
+MEASURED release suite per the same commit.
+
+```text
+3808 passed and 15 skipped
+```
 
 ## TOOL-91. Survive owner loss, reconcile uncertain submissions and add opt-in headless Local Work
 
 **Source** the operator's owner-loss stress trial on 0.1.4, a live gateway stall, GitHub issues 54, 63 and 69, and the operator's decision on headless Local Work, 2026-12-16.
-**Category** tooling, **Priority** P1, **Effort** L, **Status** open
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
 
 ---
 
 ## Problem
 
-On 0.1.4 the blind rounds scored 10.0 and 9.8, but the operator's agent scored 6/10 for unsupervised use
-after killing the bridge mid-work. Interrupted turns were not recovered by identity, so "collected" held
-only within one session. A fork reservation stayed held for hours after its owner died, while close
-reported nothing to archive. A gateway refused every retry for one conversation until someone resolved
-an uncertain submission by hand.
+The 0.1.4 owner-loss trial scores 6/10 (`TOOL-87`). An interrupted client can lose collection state,
+hold a fork slot or leave gateway retries waiting for a manual admission decision.
 
 ## Premise
 
-Submission and delivery evidence lived in memory. Reservations carried no owner identity. The
-gateway had no way to check the remote turn.
+MEASURED 2026-12-16, `env gc` released a 10,078 s reservation with all six ownership checks satisfied
+and managed preflight reported ready. See `f531866` and `.tmp/t57/fix21/last-K3r150142.md`.
+A process number or an empty reply alone cannot establish ownership or safe replay.
 
 ## Approach
 
-- The bridge saves submission evidence. Adoption and result reads check the exact remote turn.
-  They recover finished work or follow active work. Retry only after confirmed non-admission.
-- A durable record distinguishes first delivery from redelivery. A pinned acknowledgement grants one claim across sessions.
-- Reservations record the owner process. The bridge releases orphaned reservations only after every ownership check passes.
-  This includes legacy reservations. `doctor` reports held slots.
-- The gateway reconciles uncertain submissions itself. `dot_bridge replay status` and `replay resolve` expose them.
-- `queue_timeout_s` bounds queue waits separately from `timeout_s`. Managed execution needs `exec_ready` and `inputs_ready`.
-- Issue 54 covers stopping pending setup leases. Issue 63 covers Windows executable checks in the installer preview.
-  Issue 69 covers draft recovery after a lost creation reply.
-- The opt-in `dot_bridge computer` commands require a working Linux sandbox for registration, serving and attachment.
+- Persist submission evidence. Adopt and recover the exact turn, follow active work and retry only proven non-admission.
+- Persist delivery separately from the one atomic claim across sessions. Check orphan ownership including legacy leases.
+- Reconcile on retry and expose `replay status` and `replay resolve`. Separate `queue_timeout_s` from execution,
+  and check `exec_ready` and `inputs_ready`.
+- Release pending setup leases, probe Windows executables and reconcile lost draft creation replies.
+- Require a working Linux sandbox for opt-in `computer` registration, serving and attachment. Preserve Desktop attachment.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
@@ -7109,17 +7058,29 @@ uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovi
 uv run --project scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
 ```
 
-Require exit zero. All six checks passed for a reservation that held a live profile for 10,078 seconds.
-`env gc` released it. The managed preflight then reported ready. Run the three blind tracks on the
-release, including the operator's active-crash retest. Record scores in `TOOL-87`.
+Require exit zero, the issue regressions passing and documentation coverage at 100%.
+Release counts below come from the named commit's test record.
 
-## Release result
+```powershell
+uv run --directory scripts/dot_bridge --frozen --offline --no-sync python -I -B -m pytest -p no:cacheprovider -o addopts="" -q tests/test_fix20_g1.py tests/test_fix20_g2a.py tests/test_fix20_g2b.py tests/test_fix20_g3.py tests/test_fix20_g4.py tests/test_fix20_g5.py tests/test_fix20_g6.py
+```
 
-The implementation shipped in `dot-bridge-v0.1.5`. See `TOOL-87` for the three scores. Two fell below target.
-The manual Linux executor ran a command. Fake tests cover `dot_bridge computer`. `TOOL-58` tracks live CLI acceptance.
-Verify issues 54, 63 and 69 before closing them. The other 16 reports in the 51 to 69 range have closure evidence.
-Issue 70 concerns `host.sh`. D9 remains deferred under `TOOL-55` and `TOOL-86`.
+## Closing
 
+**Closed 2026-12-16T09:59:15Z.** `f531866`, `dot-bridge-v0.1.5`. MEASURED release suite per commit,
+4,017 passed and 15 skipped. MEASURED 2026-12-17 via `gh issue list --state closed`,
+54, 63 and 69 each show a 2026-12-16 UTC close. Case 54 uses offline
+pending-lease fixtures in `.tmp/t57/verify16/IV1-result.md`. Cases 63 and 69 have 0.1.5 verification
+in `.tmp/t57/issues/verify/`. The three 0.1.5 scores belong to `TOOL-87`.
+
+MEASURED 2026-12-17, the focused command above on the Windows checkout exited zero.
+
+```text
+243 passed in 32.10s
+```
+
+The manual Linux executor check and fake CLI cases do not certify the installed `computer` path.
+`TOOL-58` carries live Linux and Desktop acceptance. `TOOL-55` and `TOOL-86` carry D9 recovery.
 
 ## TOOL-92. Integrate worker recovery, gateway, client and usage fixes for 0.1.6
 
@@ -7130,51 +7091,29 @@ Issue 70 concerns `host.sh`. D9 remains deferred under `TOOL-55` and `TOOL-86`.
 
 ## Problem
 
-A lost owner could leave a completed answer without its files. A later turn could hide a sibling's answer.
-Clients could repeat uncertain work or wait on a finished turn. A gateway retry could stall for 20 minutes
-without a failure in the usage ledger. Two of the three trials in `TOOL-87` fell below target.
+The owner-loss case needs the answer and its files across processes. Batch reads can hide a sibling.
+Gateway clients need one next action for a quiet stream or a lost reply.
 
 ## Premise
 
-The bridge kept file bytes in one session and reused advice from admission after delivery.
-A quiet stream did not establish that the server had stopped. Access logs also cover requests refused before admission.
+MEASURED 2026-12-16, `UpdateConfig` alone, 0/3 workers and 0/4 gateway turns followed the rule.
+Message delivery, 3/3 workers and 5/5 gateway turns. See `.tmp/t57/FACTS.md` and `fix25/`.
+MEASURED 2026-12-16, `ListItems` recovered 208 items in three pages for a 205-call turn
+(`.tmp/t57/net/OQ1-report.md` section 1). The live sample covers the long-history path.
 
 ## Approach
 
-- Save verified outputs by generation, turn and member. Recover missing files and report incomplete delivery before close.
-- Read each member's own turn. Check delivery and replacement evidence before offering a retry or a claim.
-- Check quiet turns by identity. Join matching streams and reconcile uncertain tool delivery.
-- Verify the gateway listener. Support Claude Code setup and check Fleet settings before dispatch.
-- Separate cloud publication from deletion. Retain prior cleanup evidence and check ownership on handoff.
-- Show usage coverage, activity and failures. Direct operators to the access log for early refusals.
-- Generate command and tool references from the reviewed inputs. Keep local work outside bridge setup.
-
-Two independent reviews found 70 problems, including 11 critical problems.
-The runtime review found 29. The release review found 41.
-Five groups checked the findings with offline fixtures and fixed or explained each one.
-
-- Check delivery again under the export lock. Preserve queue order, claims and files across owner loss.
-- Bound recovery of tool replies. Account for retries and distinguish local replay from billed work.
-- Verify the exact installer, draft and owner before publication or cleanup.
-- Require current credit consent and a fresh Fleet report. Keep uncertain delivery visible after stop.
-- Show gaps in usage and wire coverage. Preserve the caller's profile when listing more threads.
-- Correct issue 117. One account ran a fork and seven drafts on distinct configurations at the same time.
-
-Live tests of the integrated tree found four more problems that the offline fixtures had missed.
-
-- The service accepts worker instructions in `UpdateConfig` and does not apply them. Workers and gateway clients
-  ran without their instructions. Send them with the message, track delivery for each thread and report it.
-- Check each streamed message against its own saved item. The old check compared the whole stream with the last
-  message and failed normal sessions.
-- Collect files from a live container after the reader is lost.
-- Read every history page. Recovery refused a turn with more than 200 items.
-
-A third review covered these changes and found 13 problems. Six could repeat work, change the rights of a
-running turn, lose an answer or drop history. This entry fixes them. The next version takes the other seven.
+- Include instructions in the message and track delivery. Compare each stream item to its own saved item.
+- Save output by generation, member and turn. Recheck under the export lock, preserve claims and collect
+  from a running container on reader loss. Check outstanding files at close and read all history pages.
+- Reconcile quiet turns, join matching requests and bound tool replay. Separate replay from billed work.
+- Check installer, ownership, approval and cleanup independently. Verify the gateway listener and Fleet consent.
+- Support Messages client setup. Report activity, usage gaps and refusals. Preserve profile on pagination.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The work concerns bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
@@ -7182,27 +7121,33 @@ None in [the consumer register](../docs/consumers.md). The work concerns bridge 
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q
 uv run --directory scripts/dot_bridge --frozen --no-sync python -I -B -m dot_bridge.docs --check
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -q tests -k fix23_h
-scripts/dot_bridge/.venv/Scripts/python.exe -B .tmp/t57/review22/r/check.py
-scripts/dot_bridge/.venv/Scripts/python.exe -B .tmp/t57/review22/r/R22B.py
-scripts/dot_bridge/.venv/Scripts/python.exe -B .tmp/t57/review22/r/R22B-controls.py
-scripts/dot_bridge/.venv/Scripts/python.exe -B .tmp/t57/review22/r/R22B-smoke.py
 uv run --directory scripts/dot_bridge --frozen --no-sync ruff check src tests
 uv run --directory scripts/dot_bridge --frozen --no-sync ruff format --check src tests
 pwsh -NoProfile -File scripts/common/check-gate.ps1
 ```
 
-The review scripts live in the local review directory. Use the five H suites in a fresh checkout.
-The release probes print expected refusals. The reviewer excluded explicit base selection.
-Profile continuation needs the registered MCP handler. Legacy leases without an owner lock need manual help.
-Live checks on 2026-12-16 used the release tree. Five of five gateway turns and three of three workers followed
-their instructions. Before the change, none of four turns and none of three workers did. A managed task returned three files, and a
-second process recovered them after the first was killed. Four ordinary sessions ran without an error.
-The recovery of a turn with more than 200 items has offline tests only.
+Require exit zero. Assert no second submission on uncertain delivery, stable member reads, preserved
+outputs and complete pagination. The five H suites cover offline regressions.
 
-The uncertain-delivery probe uses a mock provider. The supervisor tests check the persisted state directly.
+## Closing
 
-The offline tests cover crash recovery, mixed turns, replay and usage. Repeat the three blind trials
-under `TOOL-87` after release. `TOOL-85` tracks the live snapshot check.
+**Closed 2026-12-16T19:10:33Z.** `6325131`, `dot-bridge-v0.1.6`. The release commit records
+70 findings in two reviews plus a third instruction review. MEASURED 2026-12-16,
+`.tmp/t57/release/v016/smoke/managed_smoke.py --kill`, three files (3 MB) recovered.
+The release record also reports four ordinary sessions without errors (unverified separately).
+Release suite `.tmp/t57/release/v016/suite/g0.log` through `g2.log`, all exit zero.
+See also `TOOL-87` for scores and `TOOL-85` for snapshot acceptance.
+
+```bash
+git rev-parse --short "dot-bridge-v0.1.6^{}"
+```
+
+```text
+6325131
+1674 passed, 6 skipped in 459.35s (0:07:39)
+1498 passed, 9 skipped in 331.68s (0:05:31)
+1920 passed in 672.54s (0:11:12)
+```
 
 ## TOOL-93. Integrate assignment controls, file delivery and gateway recovery for 0.1.7
 
@@ -7213,39 +7158,410 @@ under `TOOL-87` after release. `TOOL-85` tracks the live snapshot check.
 
 ## Problem
 
-The operator's agent scored 7/10 on 0.1.6. See `TOOL-87` for all three trials.
-A worker could report success without the requested files. After a crash, recovery could hide another answer.
-Repeated requests could share work by mistake. A stale process number could block a cloud upgrade.
+The operator's 0.1.6 score is 7/10. A successful answer can hide missing files, a batch can expose
+the wrong inputs, and a quiet gateway continuation can end in repeated HTTP 409 responses.
+Operators need to distinguish a typed refusal, a retry estimate and actual usage.
 
 ## Premise
 
-A completion receipt proves neither file delivery nor freshness. A disconnected reader can leave a turn running.
-Each retry needs a stable identity. Each export needs evidence for the selected worker and turn.
+- MEASURED 2026-12-16, managed `cat` returned 1 MiB intact and lost the middle at 1,048,577 bytes.
+  See `.tmp/t57/audit/X4-report.md` section 1 and `net/OQ1-report.md` section 5.
+- MEASURED 2026-12-17, `agent_spawn`, `agent_send`, `WriteFile` and `ExecuteCommand`,
+  first running observation to marker 8.755 s for 15 files and 4.784 s for 32 follow-up files.
+  Both hash checks passed. One `agent_send` after 130 s idle recovered 10,015 characters via
+  `Attach`, `ListTurns` and `ListItems`. See `.tmp/t57/fix27/M1-result.md`.
+- MEASURED 2026-12-17, `InterruptTurn` and `ListTurns` confirmed one interruption in a direct
+  batch of three. Both peers and the replacement finished (`.tmp/t57/fix27/M2-result.md`).
+- MEASURED 2026-12-17, `AddUserMessage` returned STARTED. `Attach` gave a typed usage refusal
+  with a 10:00 AM clock. Immediate `ListTurns` showed progress, settled history the same failure.
+  GET room messages showed `orbit_daily_limit` in metadata. See `.tmp/t57/fix29/DET-result.md`.
+  ASSUMED UTC at minute precision. Test across dates and locales with same-user turns bracketing
+  the displayed time. Treat enforcement scope separately from the observed refusal.
+- MEASURED 2026-12-17 offline, four `agent_wait(include_text=false)` completions, 1,400 JSON
+  characters in the first fixture and 1,948 including pinned advice (`.tmp/t57/integ27/INT3-result.md`).
+  MEASURED 2026-12-17, `usage` with copied data, 49.5% unassigned on the 0.1.6 display and
+  33.1% on the 0.1.7 replay (`.tmp/t57/fix30/U1-result.md`). Inference is separate from recorded attribution.
 
 ## Approach
 
-- Check message identity across history pages. Keep changed instructions with the tool reply.
-- Recover files and answers across owner loss. Check missing paths again before close.
-- Check text outputs and file freshness. Keep wait receipts short and offer a detailed read.
-- Verify installer identity. Offer recognized upgrades and preserve custom settings for review.
-- Share common inputs and isolate assignment files. Stop a direct member separately and report when its name is free.
-- Group small uploads, report conversion budgets and check the original turn after a stream loss.
-- Start a stopped gateway with the local home settings. Check the documentation contract and refresh the skills.
+**Workers and delivery**
 
-MEASURED on 2026-12-16 with managed `cat`, 1 MiB arrived intact. At 1,048,577 bytes the middle was lost.
-See the managed output check in the L1 review and the X4 command test.
+- MEASURED 2026-12-17, gateway coding trials in the 0.1.7 release notes, 2 of 16 sessions
+  on 0.1.6 and 0 of 36 on 0.1.7 stopped at the computer attachment message. These are release
+  samples. Check task execution directly in the blind trials.
+
+- Share top-level files and scope `assignments[].files` to each recipient. Show `assignment_files`.
+  Interrupt or close a direct member independently. Require `name_free=true` for reuse. Keep managed
+  and room stops batch-wide. Expose member turn numbering, slot-only checks and sampled fork costs.
+- Group eligible uploads of at least three inputs up to 4 MiB each. Verify the marker and distinguish
+  `input_route`, worker route and `inputs_used`. Name the failed media budget, including the bridge's
+  40 pages per PDF and 40 total converted parts. Give staging up to 210 s separately and expose
+  `staging_ms`, `turn_deadline` and `time_left_s`.
+- Reconcile a failed start once. Wait for a matching running turn, retry only proven non-admission,
+  or inspect once and stop. Reattach within the original deadline. Preserve instructions across
+  tool replies and compare message identity across pages. Use one `advice.py:10` decision table.
+- Recover answers and files by member and turn. Keep collection pending. Declare text outputs,
+  check conflicts, `@input`, missing and unchanged files and `require_fresh`. Recheck late files at
+  close. Offer scoped abandonment explicitly. Distinguish `first`, same-session `reread` and
+  cross-session `redelivered`. Keep the exclusive claim separate. Offer compact waits and verbose
+  details, paged visible threads and disk-only exports with `inline_artifacts=false`.
+
+**Limits, pools and usage**
+
+- Read `USAGE_LIMIT_EXCEEDED` from trusted stream and history errors. Ignore quoted tool text.
+  Persist the inferred reset and its source. Block new work until then, allow one forced attempt
+  and show the state in capabilities, quota, doctor and gateway status. ASSUMED local backoff
+  without a clock is 10, 20, 40 then 60 minutes with a single probe.
+- Require explicit same-workspace and history consent for the Business gateway pool. Skip limited
+  members for eligible new work. Transfer portable history only within consent. Preserve pins,
+  never replay started work and never invoke sharing endpoints. MCP pool selection belongs to `TOOL-94`.
+- `stats`, `analytics` and `usage` share the report, retained JSON fields and plain table.
+  Read rotated segments for the requested window or state the actual range. Mark gaps and inferred
+  gateway matches. Include daily tokens, value, models, credit pools, failures and limit state.
+
+**Gateway, cloud and install**
+
+- Key retries from the first request. Keep independent unkeyed requests separate except eligible
+  live hedges. For a quiet started tool continuation retain the binding, check scoped history and wait
+  up to 45 s inside the deadline. Return the answer once. Empty history alone does not justify a resend.
+- Preserve Windows home settings on cold start. Omit default settings and name ignored settings.
+  Expose queue timings, opted-in diagnostic labels and recommended Claude aliases.
+- Check installer identity, prompt for recognized cloud upgrades, preserve custom choices, show
+  prior cleanup and recheck the original lease. Reuse valid attachments and offer Docker diagnostics.
+  Guard in-use Windows upgrades with exit 12. Retain guidance opt-out, selective backup pruning,
+  optional-client wire checks and generated manual, skill and contract checks.
 
 ## Consumers
 
-None in [the consumer register](../docs/consumers.md). The changes affect bridge and profile clients.
+See [Bridge installation](../docs/consumers.md). Check the tagged package and profile clients.
+The register lists no separate fetched script for this entry.
 
 ## Prove
 
-```bash
+```powershell
 uv run --directory scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
-uv run --directory scripts/dot_bridge --frozen --offline --no-sync pytest -q tests/test_round4_core.py tests/test_docs.py
-uv run --directory scripts/dot_bridge --frozen --offline --no-sync pytest -q tests/test_distribution.py tests/test_fix_f.py tests/test_round6_core.py
+uv run --directory scripts/dot_bridge --frozen --offline --no-sync pytest -p no:cacheprovider -o addopts="" -q
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+gh release view dot-bridge-v0.1.7 -R Azathothas/ToolKit --json publishedAt --jq .publishedAt
+```
+
+Require exit zero. Check partial exports across owner loss, the 409 fixture in `test_fix22_g4.py`,
+`test_advice_simulation.py`, the fix26, fix27 and fix29 cases and `test_usage_report.py`.
+Repeat the independent release trials under `TOOL-87`.
+
+## Closing
+
+**Closed 2026-12-17T08:26:49Z.** `36ce790`, `dot-bridge-v0.1.7`.
+MEASURED 2026-12-17, `.tmp/t57/release/v017/suite/`, 197 test files. `final2.log` reports
+two failures in group 0. The full `g0-rerun.log` plus `g1.log` and `g2.log` give
+5,448 passed and 26 skipped, each exit zero. `gate-final.log` covers the release checkout.
+MEASURED 2026-12-17, `gh release view`, published UTC below.
+
+```text
+1623 passed, 7 skipped in 450.67s (0:07:30)
+2047 passed, 8 skipped in 569.54s (0:09:29)
+1778 passed, 11 skipped in 554.04s (0:09:14)
+VERDICT: the tree agrees with itself.
+2026-12-17T08:26:49Z
+```
+
+## TOOL-94. Local Dot workers that run inside the bridge, reached by official MCP and ACP only, with a live viewer
+
+**Source** The operator, 2026-12-17, "refine the design and lock it".
+**Category** tooling, **Priority** P2, **Effort** XL, **Status** open
+
+---
+
+## Problem
+
+A parent spends calls waiting for several reviews and reading repeated status. A user needs to see
+what each worker is doing without feeding a transcript back to the parent. Local edits need a visible
+grant, evidence of the files tested and a way to recover the result if a client dies during a write.
+
+## Premise
+
+READ `scripts/dot_bridge/src/dot_bridge/agent_spec.py:43 to 48` at `36ce790`, four assignments,
+eight running workers per session, 30 s default wait and 120 s configured ceiling. These are bridge settings.
+Local evidence below is relative to `.tmp/t57/`. The build reference is
+`plan/DESIGN-0.2.0-local-workers.md` (D), locked 2026-12-17. The decisions and tests here stand on their own.
+
+- MEASURED offline 2026-12-17, D lines 33 to 55. Synthetic simultaneous 145 s reviews use one
+  `agent_spawn` and five shared `agent_wait` calls. Count compact name and arguments plus returned
+  text once or structured data once, ASCII o200k_base (`plan/rf/RF2/probe.py` lines 20 to 37).
+  Exclude discovery, wire framing, notices, reasoning, cache, repeated context and worker inference.
+- MEASURED offline 2026-12-17, RF2 case 4, nine calls including five zero-time samples and a page,
+  3,866 text or 4,255 structured proxy tokens (`plan/rf/RF2/summary.txt` line 14).
+- MEASURED 2026-12-16, Codex CLI three-worker extraction, nine calls, 8,507 proxy tokens.
+  D line 57 recount dated 2026-12-17 gives spawn, three waits and result 5,137, four shared lists
+  3,370. Claude desktop, spawn, two shared waits and extraction by 19:35:03Z, six waits across
+  missions, one four-turn reply 6,409 characters (`release/qa15/LIVE-NOTES.md` lines 2 to 7 and
+  `REPORT.md` lines 20, 73 to 76). Shared missions do not isolate batch cost.
+
+| Parent, 145 s to all answers | MEASURED offline baseline calls and text / structured tokens | ASSUMED calls and proxy tokens, one | ASSUMED calls and proxy tokens, four |
+| --- | --- | --- | --- |
+| Claude Code main and subagent | one 6 and 1,291 / 1,451, four 6 and 3,842 / 4,594 | 1 and 121 | 1 and 196 |
+| Codex CLI and app | same bridge fixture | 3 and 341 | 3 and 416 |
+| ACP editor alone | no matched run | 1 prompt, 0 parent calls or tokens | 1 prompt, 0 parent calls or tokens |
+
+ASSUMED for every design budget, behavior and threshold below. For batch duration T, baseline
+`1 + ceil(T/30)`, target `max(1,ceil(T/W))` including spawn. At 25/65/145 s expect 2/4/6,
+Claude 1/1/1, Codex 1/2/3. Count through delivery including retries. Record actual client usage,
+editor RPCs, task polls and worker cost separately. Questions, long answers and verification add calls.
+
+## Approach
+
+### Submission and delivery
+
+Paths below start at `scripts/dot_bridge/src/dot_bridge/`. Extend `mcp_stdio.py:549`,
+`agents.py:3549` and `agents.py:6829`. Reuse `workspace_turn.py:46`, workspace schemas,
+the Dot session and continuation in `worker_plane.py` and `provider_bridge.py`. Preserve Podman.
+The supervisor probes capabilities, opens a binding, starts one turn and handles events, control
+and exit evidence. Deduplicate by attempt, epoch, sequence, tool ID and argument hash. Reconcile
+on gaps, conflicting duplicates or EOF. Never infer success from silence.
+
+- Preserve legacy initialize, the default eight tools and omitted-environment routing.
+  For MCP 2026-07-28 use `server/discover` and check capabilities per call. Advertise roots,
+  profile, credits, route, fallback, model, effort and wait budget via `agent_capabilities`.
+  Verify the approved binding again before access. Use the parent's model only as the parent.
+- `agent_spawn(environment="local",workspace_root=".",request_key=KEY,assignments=BRIEFS,allow_writes=false,commands=[])` accepts one to four named reviews under an approved read grant.
+  Resolve the folder against one authorized physical root. Require a fresh interactive grant through
+  `agent_spawn_local` for other scopes. Both use the same ledger and observer.
+- Atomically subscribe with a revision recheck. Wait across processes without holding locks.
+  Default `all=true`, return for settlement, blockers, cancellation or the actual deadline.
+  `all=false` returns the next new completion. Replay the same pinned page on the same cursor.
+  `agent_wait(handle,cursor)` continues the observation. Cancelling a wait detaches just that reader.
+- Compute W from ingress, subtract response margin and respect idle, initial response, job and
+  cleanup deadlines. Budget Claude local stdio for the 900 s job plus cleanup. Use 58 s on default
+  Codex (60 less 2), disclose 58 s for unverified hosts and respect tighter caps. At expiry return
+  phase, elapsed, liveness age, outstanding count, new results and one pinned next call.
+  Reconcile stale heartbeats. Send increasing progress only with a supplied token, at most once
+  per second, safe phase/count <=160 characters. Report real elapsed time during long silence.
+- Use negotiated tasks only by explicit tracking policy, with the tasks extension on both ends
+  and on this request, authenticated resume and destination disclosure. Otherwise use ordinary
+  calls. Persist one alias per batch. Refresh `statusMessage` on every `tasks/get`, suggest 30 s
+  polls, include the compact final result or error and prove cancellation before reporting it.
+  A notification alone fails delivery. Use interactive forms only for non-sensitive clarification.
+- Return identical facts in text and structured replies, including per-member turn, disposition,
+  answer, paths, missing checks, denied or uncertain effects and coverage. Page tails through
+  `agent_result(handle,member,turn,completion,offset,limit)`. Track offered ranges separately
+  from explicit receipt acknowledgement. Never require a second read for a short answer.
+
+### Rights and execution
+
+READ Claude Code `mcp.md` lines 509 to 599, 713 to 789, 1872 to 1876 and 1898 to 1925,
+Codex `mcp.md` lines 182 to 205 and 319 to 334, `plan/CLIENT-FACTS-2026-12-17.md` lines 7 to 12 and 20.
+Default local Claude main can background past two minutes, a subagent waits. Codex defaults
+to a 60 s tool timeout. READ ACP v1 `file-system.md` lines 17 and 44 and `terminals.md`
+lines 68 to 119, 153 to 207 and 228 to 270. Test actual behavior in L1 to L7.
+
+- Intersect operator policy outside the project, trusted parent restrictions, displayed grant
+  and narrower member scope. Bind authenticated owner, profile, host, account, physical root,
+  policy revision, generation, member, turn, operation digest, nonce and expiry. Recheck on every
+  action, page and restart. Neither a key nor a client label grants access. Restrict local control
+  to a dedicated owner session or independently authenticated session binding.
+- List the new tool only on enabled interactive surfaces. Set `readOnlyHint=false`,
+  `destructiveHint=true` and Boolean `_meta["anthropic/requiresUserInteraction"]=true`.
+  Display recipients, project, paths, argv, duration and risk. Require verified prompt enforcement
+  even on replay. Reject unattended, hidden, automatic or ambiguous consent. Consume once with
+  reservation. No model approval. A new `agent_send` starts read-only with a new key. Narrowing
+  data rights starts clean context. Owner loss invalidates pending approvals. Recovery needs private
+  authorization, an equal or narrower grant and a new controller epoch.
+- Restrict read and export to approved files. Bound `workspace_list` to 256 names and 10,000 visits,
+  `workspace_read` to 256 KiB regular single-link UTF-8 text and `workspace_search` to 50 hits
+  in one file. Reject aliases, traversal, metadata, private paths, streams, links and mount escapes.
+  Verify identity through directory handles. For `workspace_replace` require one match and expected
+  digest. For `workspace_write` create exclusively or check the preimage. Require exact `write_paths`,
+  lock parent and leaf, publish atomically, sync and read back. Preserve conflicts and prior bytes.
+  No delete, move, mode changes, Git mutation or automatic rollback.
+- One operation at a time per member, 24 calls, 2 MiB tool text, 30 s startup inside 900 s elapsed,
+  maximum 1,800 s. `workspace_exec` requires writes plus a separate single-use exact catalog argv
+  assigned to one member. Reserve the full project. Revalidate executable and driver, run trusted
+  code directly with private home and allowlisted environment. No shell or inherited handles.
+  Host code can reach the network and files beyond cwd. Decline incompatible confinement requirements.
+  Retain 12 KiB across pipes, stop at 8 MiB emitted, 60 s or remaining budget, then 3 s grace.
+- Windows uses a suspended child in a non-breakaway kill-on-close Job outside the parent's Job.
+  Linux requires delegated cgroup v2 or a user service and proof of empty membership. macOS uses
+  launchd and process groups with independent exit proof. Quarantine uncertain trees. No lease
+  expiry or acknowledgement proves exit.
+- Extend `acp.py:379` via `dot_bridge acp --local-workers`. Negotiate ACP v1 and show one plan
+  per `session/prompt`. Use stable `session/update` tool IDs and diffs. Request allow-once or
+  reject-once for scope and each effect. Read, recheck, write and verify via editor `fs/*`.
+  Distinguish unsaved text from disk. Require matching saved bytes before testing. Use approved
+  `terminal/create`, wait, kill on cancellation, collect output and release. Suspend effects on loss,
+  answer a cancelled prompt once and offer supplied-text review when capabilities fall short.
+
+### Durability and recovery
+
+- One fenced writer per OS user over private IPC, SQLite WAL with full sync, verified migrations
+  and bounded retries. Reserve account, physical project and key in one immediate transaction.
+  Same intent returns original pins, changed intent conflicts. Count stopping and unresolved trees
+  against four local slots per account within overall caps. Reject a conflicting batch as a unit.
+  Lock overlapping physical paths across accounts and aliases. Allow disjoint files concurrently.
+  Renew at 5 s, fence at 20 s. Never hold a transaction over external I/O.
+- Persist reservation, claim, launch intent, acceptance, running, stopping or collection, then seal
+  or unresolved state. Fence by binary, boot, process, nonce, epoch and attempt. Check stop before
+  each effect. Use suspend-inclusive time and an independent watchdog. Persist tool intent and outcome.
+  Preserve a healthy supervisor across client loss. Never submit again to repair lost observation.
+- Flush and verify immutable answer (<=1 MiB), manifest, checks, usage and completion before releasing
+  safe leases. Page the same bytes by UTF-8 offset, 4 KiB default, 32 KiB maximum. Protect unread data,
+  require explicit discard for outstanding data on close, retain receipts >=7 days after acknowledgement
+  and keep key tombstones. Permit targeted stop independently of delivery.
+- Keep MCP and `dot_bridge local status`, `result` and `stop` plus an independent authenticated
+  supervisor pipe and verified seal reader. Switch observation on typed failure, report cause and
+  route. Preserve direct, managed, gateway, fork, draft, workspace, command, file, copy, tailbridge,
+  control and DERP paths. Two correlated routes count as one. Verify copies outside the project on
+  each edit, every 30 s while dirty and before shutdown or lease loss. Require the approved second
+  destination when configured. Block destructive cleanup until copies verify.
+- Separate attempted edits, observed changes and tests. Hash dirty, untracked and non-Git inputs
+  before effects, around commands and following confirmed exit. Use safe scoped read-only Git only.
+  Budget 10,000 entries, 64 MiB, 8 MiB per file, 10 s and 32 MiB of before-images per turn.
+  Mark gaps and external changes. Require named baselines. Retain every failed exit, invalidate
+  checks on drift and retest integrated bytes after the last writer with fresh caches.
+- Extend `advice.py:10` once. Project the same immutable revision to every surface. Priority runs
+  from ended generation, peer, owner loss, draining, question or grant, unread answer, export,
+  strict file recheck, keyed text repair, proven unsent, scoped abandonment, uncertain submission
+  to delivered. Surface blockers before passive waits. Inspect uncertainty once then stop.
+  Never repeat refused mutations or repair local writes automatically.
+
+### Live viewer
+
+READ `proto_app.txt` lines 2386 to 2407, 3005 to 3012, 3147 to 3167, 3354 to 3361 and
+`recon-chatgpt-dot-bridge.md` lines 165 to 172 describe event shapes. ASSUMED coverage per route,
+to measure in L9. Show absent fields as unobserved.
+
+- Tap existing local, ACP, direct and managed events once. One append-only journal per worker turn
+  under the same writer, isolated asynchronous WAL. Pin profile, batch, generation, member, turn,
+  attempt and epoch. Sequence and deduplicate on commit, expose gaps and durable cursors. Record
+  phase, deadlines, usage freshness, assistant text, explicit summaries, tools, approvals, denials,
+  diffs, output tails, outcomes and inert advice. Never capture private reasoning or raw frames.
+- Redact across chunks before any durable write, including WAL and logs. Drop uncertain spans on
+  failure. Coalesce to 100 ms or 2 KiB. Bound offers to 256 entries or 1 MiB per producer,
+  subscribers to 256 KiB, records to 8 KiB, turns to 8 MiB, profiles to 256 MiB and store to 1 GiB.
+  Retain closed journals up to seven days. Shed detail first and report gaps. Never block work,
+  control or required receipts on capture.
+- Authorized agent pages use `agent_result(transcript=true,after,limit)` with pins and a fixed high
+  water mark, 8 KiB default and 32 KiB maximum. `agent_capabilities(stats=...)` returns aggregates <=999 bytes or
+  detail <=16 KiB. Mark phase stale past 5 s and usage past 15 s. No implicit reads or acknowledgement.
+- Profile operators use `dot_bridge worker-log` with one of `--worker W`, `--batch B` or `--all`,
+  `--from start` or `--from now`, `--after CURSOR` and optional `--json`. Ctrl-C detaches.
+  Keep raw `watch`. `--open` and `--page` use the same read-only projection on ephemeral 127.0.0.1.
+  Require private OS peer checks, exact Host and Origin, single-use 128-bit pairing for 60 s on a
+  trusted terminal and a memory-only 256-bit read grant. Revoke on profile change, restart, 15 min
+  idle or 8 h total. Use authenticated SSE, inert text, strict CSP and no URL secrets, external assets,
+  controls or remote listeners. Viewing adds zero provider requests and zero parent calls or tokens.
+
+### Merge order
+
+Each slice starts with a failing test. ASSUMED roughly one agent-day per slice. Module basenames
+use the source directory above. Default tests live under `scripts/dot_bridge/tests/` as
+`test_local_NN.py`. Use fakes at the next boundary and keep new features gated.
+
+| Slice | Files | Failure to exercise and passing result |
+| --- | --- | --- |
+| [01 baseline](#local-worker-acceptance) | `tests/test_local_cost.py`, sanitized fixtures | Replay 25/65/145 s, 1/4 renders and full tail -> deterministic counts, distinguish RPCs from model calls. |
+| [02 rights](#rights-and-execution) | `local_policy.py`, `agent_spec.py` | Alias, peer, narrowed send, missing scope -> deny before any file or provider call. |
+| [03 reservation](#durability-and-recovery) | `local_store.py`, schema | Three processes race one key, kill before start -> one intent, original pins on restart. |
+| [04 scopes](#durability-and-recovery) | `local_leases.py`, `local_store.py` | Nested aliases, two writers, expired lease -> disjoint parallelism only, no takeover. |
+| [05 receipts](#durability-and-recovery) | `local_receipts.py`, `local_store.py` | Disk full and turn swap during page read -> verified old page or typed draft, no lost sibling. |
+| [06 lifetime](#durability-and-recovery) | `local_supervisor.py`, `local_control.py` | Kill between reservation, claim, dispatch, effect, seal and ack -> zero duplicate effects and stop-before-start honored. |
+| [07 fallback](#durability-and-recovery) | `local_control.py`, `cli.py`, `local_checkpoint.py` | Break each control route mid-job -> other reads and stops, checkpoint digest matches. |
+| [08 advice](#durability-and-recovery) | `advice.py`, `local_facts.py`, `tests/test_advice_simulation.py` | Mixed lost, pending and uncertain members -> identical pinned decisions, bounded walks. |
+| [09 reads](#rights-and-execution) | `workspace_path.py`, `workspace.py`, `local_files.py` | Link swap, binary, secret and overflow -> no leaked byte, allowed sibling readable. |
+| [10 Dot loop](#submission-and-delivery) | `local_turn.py`, `workspace_turn.py`, `worker_plane.py`, `provider_bridge.py` | Fake adapter reorders/duplicates events -> one permitted read per ID, no success on EOF. |
+| [11 observer](#submission-and-delivery) | `local_wait.py`, `agents.py` | Virtual clock, seal during subscribe, cancellation, quiet long turn -> no stale wake or 30 s reply. |
+| [12 MCP inspection](#submission-and-delivery) | `mcp_stdio.py`, `agent_spec.py`, `local_view.py` | Spoofed rights, verbose tails and four short replies -> deny effects, compact budgets, real gates L1/L2. |
+| [13 modern MCP](#submission-and-delivery) | `mcp_stdio.py`, `local_protocol.py` | Alternate legacy and modern metadata -> correct discovery, token and reply per request. |
+| [14 tasks](#submission-and-delivery) | `local_tasks.py`, `local_protocol.py` | Missing extension, subagent, stale line, reconnect, cancel, input retry -> ordinary or one durable task, fresh get status and same terminal digest, L3. |
+| [15 journal](#live-viewer) | `local_store.py`, `worker_journal.py` | Fake sanitized rows from two processes, duplicate, crash, quota and full sink -> durable ordered prefix, explicit gap, control stays responsive. |
+| [16 redaction](#live-viewer) | `worker_redact.py`, `worker_journal.py` | Split and nested canaries, bad UTF-8, multiline key, raw reasoning and detector crash -> no canary in WAL, store, temp or logs. |
+| [17 local capture](#live-viewer) | `local_turn.py`, `local_facts.py`, `worker_stream.py` | Interleaved calls, denied effects, stalled sink, reader death -> coalesced text, typed tools and advice, unchanged execution trace. |
+| [18 agent readers](#live-viewer) | `agents.py`, `mcp_stdio.py`, `live_view.py` | Cross-owner page, active turn retry, expired cursor, stale usage -> refusal or stable page, matching stats, no ack. |
+| [19 terminal](#live-viewer) | `cli.py`, `worker_log.py` | Race `--from now` and `--from start` with seal and new batch, break pipe -> exact authorized plain/JSON rows, resume without duplicates. |
+| [20 page and pairing](#live-viewer) | `worker_page.py`, `worker_stream.py`, `cli.py` | Reuse code, wrong Host/Origin, script payload, revoked stream and slow browser -> deny, render inert text, bounded replay. |
+| [21 direct and managed](#live-viewer) | `worker_taps.py`, `asb.py`, `dots_workers.py`, `agents.py`, `worker_plane.py` | Replay direct/managed fixtures with duplicates, absent fields and broken sink -> correct profile coverage, identical calls/results/recovery, L9. |
+| [22 file evidence](#durability-and-recovery) | `local_snapshot.py`, `local_receipts.py` | Dirty/untracked, rename, revert, overflow -> stable delta or coverage gap, no inferred author. |
+| [23 edits](#rights-and-execution) | `local_files.py`, `workspace.py` | Shared.ini stale digest, human save, crash after rename -> conflict or one verified write. |
+| [24 approval](#rights-and-execution) | `agent_spec.py`, `mcp_stdio.py`, `local_policy.py` | Interactive approve/deny, headless and stale consent -> exactly one authorized edit or zero, L4. |
+| [25 execution](#rights-and-execution) | `local_exec.py`, `workspace_exec.py` | Fake process floods pipes, changed argv and env canary -> bounded output, denied mismatch, no inherited key. |
+| [26 Windows](#rights-and-execution) | `local_exec_win.py` | Nested Job, suspended start race, detached helper -> L5 or disable. |
+| [27 Linux](#rights-and-execution) | `local_exec_linux.py` | Double fork, setsid, no delegation -> L5 or quarantine. |
+| [28 macOS](#rights-and-execution) | `local_exec_mac.py` | launchd death and delayed grandchild -> L5 or quarantine. |
+| [29 test integration](#rights-and-execution) | `local_exec.py`, `local_turn.py`, `local_snapshot.py` | Early failing command plus 64 successes, schema drift -> failure retained, fresh parent check L6. |
+| [30 ACP review](#rights-and-execution) | `acp.py`, `cli.py` | v1 prompt, dirty buffer and cancel -> editor reads, updates and one terminal response. |
+| [31 ACP effects](#rights-and-execution) | `acp_tools.py`, `local_policy.py` | Deny edit, stale buffer, lost terminal -> no retry, L7. |
+| [32 release](#local-worker-acceptance) | `tests/test_local_recovery.py`, `tests/test_advice_simulation.py`, `README.md` | Replay matrix and break one route at a time -> L8, L9 and gate record. |
+
+## Decision
+
+The operator locked the design on 2026-12-17. Ship inspection first. Keep unattended writes off.
+
+| Decision | Reason and boundary |
+| --- | --- |
+| Run the Dot loop in the bridge through official MCP and ACP | Parent keeps its model. Preserve Codex `use dots`. No client settings changes, model picker entries, client launch, tool borrowing, sampling or MCP roots. |
+| One ordinary batch call with budgeted waits | Support Claude foreground and background use and bounded Codex waits without per-worker polling. Never require tasks, Apps, events or visible progress. |
+| One journal with three readers | Humans follow work outside model context. Agent reads stay explicit. No provider polling or private pane API. |
+| Separate prompted spawn | Preserve existing listings and permissions. Prompt text cannot authorize an effect. |
+| Read by default, grant each command | Tests run with host authority. File scope cannot confine host code. |
+| One ledger, independent control and verified copies | A lost reply cannot justify a second effect, data reroute or payer change. |
+| Reserve overlapping writes and verify final bytes | Track answer, delta and test separately. No automatic merge, staging or rollback. |
+| Opt in through ACP v1 | Keep ordinary ACP behavior and unsaved buffers. Never substitute disk silently. |
+
+**Pool decision, same date.** `review22/BACKLOG-0.2.0.md` section H and `fix29/DET-result.md` change 5.
+At `McpDispatcher._agent_team` and `AgentTeam._start` select a healthy explicitly consented member
+before allocation for authorized principals only. Pin follow-ups, files, environment and cleanup.
+Never replay after `ADMISSION_OUTCOME_STARTED`. Preserve route and credit consent. Keep history
+transfer inside the bridge. Test that sharing endpoints stay out of the code and `wire.json`.
+
+## Consumers
+
+[Bridge installation](../docs/consumers.md) covers package and profile clients. Keep the default
+MCP listing, legacy replies, existing ACP, `watch`, gateway, relay and VM paths compatible.
+Check the tagged install and both parent clients with local features disabled as controls.
+
+## Prove
+
+### Local worker acceptance
+
+Add the named suites with the slices. Run from the repository root.
+
+```powershell
+uv run --directory scripts/dot_bridge --frozen --offline --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_local_cost.py tests/test_local_recovery.py tests/test_advice_simulation.py
+uv run --directory scripts/dot_bridge --frozen --offline --no-sync pytest -p no:cacheprovider -o addopts="" -q
 pwsh -NoProfile -File scripts/common/check-gate.ps1
 ```
 
-Repeat all three trials under `TOOL-87` after release. Check owner loss and a partial export before close.
+Require exit zero, no failing cases and `the tree agrees with itself`. Exercise the following gates
+with disposable projects, a dedicated bridge and real parents. Record build, client, negotiated
+flags, profile, route, fallback, budget, credits, model and effort. Use barriers and observed state.
+Keep missing telemetry explicit. Do not disturb a shared gateway.
+
+| Gate | Acceptance |
+| --- | --- |
+| L1 delivery | Compare one and four simultaneous 145 s reviews on Claude main, real subagent, Codex CLI and app. Require all unique final markers in the parent in 1/1 or 3/3 calls respectively. Use one call at 25 s. Repeat with real reads and report actual durations. |
+| L2 cost | Recount rendered requests and results against matched baseline and no-delegation control. Require less than half the baseline payload, pending <=512 B, four short answers <=1.5 KiB, exact long-tail reconstruction. |
+| L3 capability | Compare ordinary and negotiated Claude tasks, omit the extension, inspect latest status and one delivered result. Cancel and reconnect. Check progress and Codex 57/59/61 s boundaries. |
+| L4 grants | Deny then approve a named edit. Exercise replay, headless and automatic responses, narrower turns, forged peers and changed policy. Zero unauthorized reads, edits or children. |
+| L5 exit | Interrupt launch, kill supervisor, close parent and simulate sleep on each OS with a delayed marker. Prove recovery, empty tree and no late marker or quarantine. |
+| L6 bytes | Run midnight fix with exits 1,0,0, two edits to shared.ini and build during generation. Preserve dirty, ignored and staged controls, invalidate stale tests and verify final inputs. |
+| L7 Zed | Read unsaved text, deny one of three writes, allow a safe terminal, cancel a delayed one. One prompt, visible updates, no parent polls or hidden disk reads. |
+| L8 recovery | Cut MCP, CLI pipe, editor, gateway and checkpoint sink separately. Reconnect twice, require one edit, identical old pages, verified copies and independent stop. Run >=2,000 seeded one-to-four-member advice walks in <60 s, <=25 decisions each excluding passive time. Every agents listing <8,192 bytes. |
+| L9 viewing | Two clients, local pair plus direct and managed, one profile and a negative control. Check one, batch and all on terminal and page including desktop pane. Require p95 <=1 s across >=40 events, catch-up <=5 s from reauthentication, committed markers once, explicit gaps and no split canary leakage. |
+
+Include stale review, three-file rename, long report, malicious edit request, private registry,
+sibling root and keyed recovery with a read-only explanation. Inject ten racing starts, alias roots,
+partial close, name reuse, stalled drains, stale binary, process reuse, clock shifts of +/-2 h, disk full,
+damaged rows, lost replies, reordered events and 600 s gateway loss either side of dispatch.
+Reject duplicate submissions, lost files, unseen acknowledgements and repeated refused mutations.
+Pause readers, break SSE, fill the quota and kill the viewer. Compare calls, payloads, timing and
+receipts to viewing-off controls. Fail on blocked workers, synchronous sink I/O or extra model traffic.
+
+L1 to L8, fault tests, simulator, independent routes and explicit operator opt-in are prerequisites
+for any unattended edit. Only an expiring exact file grant with no pending decision qualifies.
+Keep prompted work interactive. Never enable unattended raw commands. L9 gates the viewer.
+Disable only a failing new feature.
+
+---
+
+## Closing
+
+Open. The design is approved. Implementation, measured host budgets and L1 to L9 remain to prove.

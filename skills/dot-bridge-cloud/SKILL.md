@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=1adf067d01e3699aeb2a25e95feb7a4fee17b988950d6a23e01549dc0b459dcf -->
+<!-- bridge-sha256: PinnedSha256=af41a2d44d326ecb2e57d85ed2a1c6d830560d7b9a6e7d043a8b94c7b38c31d0 -->
 
 # dot-bridge-cloud
 
@@ -43,6 +43,10 @@ Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s`
 Set `queue_timeout_s` for queueing. The default is 300 seconds.
 
 The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. Acquisition and fork use a separate startup budget. First-turn input staging has its own budget.
+
+Allow up to 210 seconds for first-turn staging. Follow-up uploads precede admission.
+Check `input_route` for the transfer and `route` for the worker. The bridge can group three or more files up to
+4 MiB each in a verified archive. It uploads larger files individually.
 
 Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`.
 Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running.
@@ -187,11 +191,12 @@ Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspe
 
 ### Docker and packages in a managed container
 
-The measured base had no GPU. The bridge offers no GPU selector. Unprobed devices remain unknown.
+ASSUMED for planning. One inventory sample reports no GPU (date and call unverified).
+The bridge offers no GPU selector. Check the devices in the selected guest.
 For CPU PyTorch in a virtual environment, run `uv pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
 Check `docker info` inside the guest. Without a daemon, ask for a prepared image.
-One guest ran rootless Docker `29.9.2` with Compose `v2.40.3`.
+MEASURED on a fork and draft with `ExecuteCommand`. Both ran rootless Docker `29.9.2` and Compose `v2.40.3`.
 Its socket linked `/var/run/docker.sock` to `/run/codex-docker/docker.sock`.
 
 Pulls, builds, Compose and guest-local port publishing worked there. Test published ports inside the guest.
@@ -202,7 +207,7 @@ CPU quota can differ from visible cores. Do not assume CPU pinning, privileged a
 
 Check `docker info --format '{{.Driver}}'` for the daemon storage driver.
 The guest used an overlay filesystem, but Docker used `vfs`. It copies whole layers.
-A 119 MB image used 419 MB of guest storage.
+ASSUMED for planning. A 119 MB image used 419 MB. The sample lacks a verified date and call.
 
 Check image and build cache usage with `docker system df`. Check guest space with `df -h /workspace`.
 The provider controls the daemon. The bridge cannot switch its driver or guarantee cache persistence.
