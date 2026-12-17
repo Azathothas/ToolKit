@@ -124,7 +124,8 @@ def test_account_default(dispatcher, tmp_path, monkeypatch):
         name="mixed",
         assignments=[dict(name="automatic", prompt="choose"), dict(name="pinned", prompt="use pin", model=MODEL)],
     )
-    assert mixed["settings"]["default_substituted_to"] == ALT
+    assert mixed["settings"]["substitutions"]["automatic"]["default_substituted_to"] == ALT
+    assert "pinned" not in mixed["settings"]["substitutions"]
     finish_batch(d, "mixed")
     assert ALT in call(d, "result", name="automatic")["confirmed"]
     assert MODEL in call(d, "result", name="pinned")["confirmed"]
@@ -139,7 +140,9 @@ def test_account_default(dispatcher, tmp_path, monkeypatch):
     spawn("refused-last", model=MODEL)
     clock.return_value += model_health.TTL_S
     assert caps()["model_status"] == "unverified"
-    assert spawn("expired")["structuredContent"]["model"] == MODEL
+    assert spawn("expired")["structuredContent"]["model"] == ALT
+    clock.return_value += model_health.DEFAULT_REPROBE_S
+    assert spawn("reprobe")["structuredContent"]["model"] == MODEL
 
 
 def test_recent_visible_alternative(tmp_path, monkeypatch):
@@ -156,7 +159,9 @@ def test_recent_visible_alternative(tmp_path, monkeypatch):
     model_health.remember_catalog(tmp_path, key, [r["slug"] for r in rows])
     assert model_health.default_health(tmp_path, MODEL, [])["accepted_alternative"] == "second"
     write_auth_json(tmp_path, user_id="other")
-    assert model_health.default_health(tmp_path, MODEL, rows) == dict(model_status="unverified", model_observed_at=None)
+    health = model_health.default_health(tmp_path, MODEL, rows)
+    assert health["model_status"] == "unverified" and health["model_observed_at"] is None
+    assert health["effective_model"] == MODEL and "accepted_alternative" not in health
 
 
 @pytest.mark.parametrize("blocks,artifacts", [(True, True), (True, False), (False, True), (False, False)])

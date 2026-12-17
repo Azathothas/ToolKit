@@ -19,7 +19,7 @@ from .fork_ledger import ForkLedger
 from .gateway import _saved_settings
 from .profiles import _pool_entries, validate_pool_name
 from .status import _local_record
-from .worker_plane import WorkerRegistry, _parse_registry, key_hash, managed_worker_block
+from .worker_plane import WorkerRegistry, _parse_registry, key_hash, managed_worker_block, standalone_blocks_managed
 
 
 def _display_command(argv):
@@ -29,7 +29,9 @@ def _display_command(argv):
     # directory and keeps a quoted backslash from consuming the closing quote in native argv.
     argv = [word + "." if word.endswith("\\") else word for word in argv]
     plain = re.compile(r"[a-zA-Z0-9_./:-]+").fullmatch
-    powershell = " ".join(word if plain(word) else "'" + word.replace("'", "''") + "'" for word in argv)
+    powershell = " ".join(
+        word if plain(word) else "'" + re.sub(r"['\u2018-\u201b]", lambda m: "'" + m[0], word) + "'" for word in argv
+    )
     if any(any(ch in word for ch in '%!"\r\n') for word in argv):
         # cmd expands percent variables even inside double quotes. Keep these literals in PowerShell.
         encoded = base64.b64encode(powershell.encode("utf-16-le")).decode("ascii")
@@ -39,7 +41,7 @@ def _display_command(argv):
     return dict(action=powershell, action_shell="powershell", action_cmd=cmd)
 
 
-def inventory(home, backend, asb, *, offline=False):
+def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     root = home / ".dot_bridge"
     rows = []
     errors = {}
@@ -60,6 +62,46 @@ def inventory(home, backend, asb, *, offline=False):
     manager = Environments(home, backend, asb)
     leases = read("leases", manager.records, {})
     account = read("account_slot", lambda: compute_root(home, asb), None)
+
+    def add_configurations():
+        selection = read("profile selection", lambda: read_selection(home), None)
+        pending = read("snapshot journal", lambda: _pending_record(_snapshot_pending(home)), {})
+        local_ids = {
+            lease.get("environment_config_id")
+            for lease in leases.values()
+            if account and lease.get("account") == account.name
+        }
+        selected_id = selection
+        local_ids.add(pending.get("config"))
+        configs = read("configurations", lambda: ConfigService(asb).list(), [])
+        owned_matches = [
+            cfg for cfg in configs if selection and selection == cfg.get("name") and _field(cfg, "is_owner") is True
+        ]
+        if len(owned_matches) == 1 and not any(cfg.get("id") == selection for cfg in configs):
+            selected_id = owned_matches[0].get("id")
+        local_ids.add(selected_id)
+        for cfg in configs:
+            if not cfg.get("id") or cfg["id"] not in local_ids or _field(cfg, "is_owner") is not True:
+                continue
+            name = cfg.get("name") or "(unnamed)"
+            selected = cfg["id"] == selected_id
+            entry(
+                "configuration",
+                name,
+                "ready" if is_ready(cfg) else "present",
+                ["cloudenv", "select", "default"] if selected else None,
+                selected=selected,
+                action_effect="Clear selection" if selected else None,
+                reason="The CLI supports deselecting persistent configurations. It has no deletion command.",
+            )
+
+    if configurations_only:
+        add_configurations()
+        for row in rows:
+            if row["action_argv"]:
+                row.update(_display_command(row["action_argv"]))
+        return dict(status="partial" if errors else "complete", configurations=rows, count=len(rows), errors=errors)
+
     bindings = {}
     agents = {}
     unconfirmed_generations = set()
@@ -266,6 +308,7 @@ def inventory(home, backend, asb, *, offline=False):
                     for h, lease in leases.items()
                     if lease.get("mode") == "fork"
                     and lease.get("account") == account.name
+                    and standalone_blocks_managed(lease)
                     and not lease.get("reservation_released")
                 ),
                 None,
@@ -274,6 +317,8 @@ def inventory(home, backend, asb, *, offline=False):
             bound = bindings[lease_handle]
             item = entry("slot", scope, "held", source="standalone fork lease", owner_state=bound["state"])
             item.update(action=bound["action"], action_argv=bound["action_argv"])
+        elif scope == "account" and any(standalone_blocks_managed(v) for v in leases.values()):
+            entry("slot", scope, "held", source="standalone lease", reason="Standalone lease blocks managed startup.")
         elif failed := [k for k in ("workers", "leases") if k in errors]:
             entry("slot", scope, "unverified", reason="Could not verify " + ", ".join(failed) + ".")
         else:
@@ -322,29 +367,7 @@ def inventory(home, backend, asb, *, offline=False):
             member_count=len(pool.get("members", [])),
         )
     if not offline:
-        selection = read("profile selection", lambda: read_selection(home), None)
-        pending = read("snapshot journal", lambda: _pending_record(_snapshot_pending(home)), {})
-        local_ids = {
-            lease.get("environment_config_id")
-            for lease in leases.values()
-            if account and lease.get("account") == account.name
-        }
-        local_ids.update((selection, pending.get("config")))
-        configs = read("configurations", lambda: ConfigService(asb).list(), [])
-        for cfg in configs:
-            if not cfg.get("id") or cfg["id"] not in local_ids or _field(cfg, "is_owner") is not True:
-                continue
-            name = cfg.get("name") or "(unnamed)"
-            selected = selection is not None and selection in (name, cfg.get("id"))
-            entry(
-                "configuration",
-                name,
-                "ready" if is_ready(cfg) else "present",
-                ["cloudenv", "select", "default"] if selected else None,
-                selected=selected,
-                action_effect="Clear selection" if selected else None,
-                reason="The CLI supports deselecting persistent configurations. It has no deletion command.",
-            )
+        add_configurations()
     for row in rows:
         control = row.get("action_tool", {})
         if control.get("arguments", {}).get("expected_generation_id") in unconfirmed_generations:
@@ -353,7 +376,12 @@ def inventory(home, backend, asb, *, offline=False):
         if argv := row["action_argv"]:
             row.update(_display_command(argv))
     return dict(
-        status="partial" if errors else "complete",
+        status="partial" if offline or errors else "complete",
+        coverage=dict(
+            requested="offline" if offline else "live",
+            skipped_resource_classes=["configuration"] if offline else [],
+            skipped_observations=["live worker history", "live environment status"] if offline else [],
+        ),
         resources=rows,
         errors=errors,
         configurations_source="skipped_offline" if offline else "profile-linked service configurations",

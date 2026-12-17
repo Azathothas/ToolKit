@@ -1695,8 +1695,7 @@ def _drop_top_level_key(text: str, key: str) -> str:
     return _verified_splice("".join(lines), expected, text)
 
 
-@config_writer
-def set_profile_defaults(codex_home, *, model=None, effort=None, reset=None, dry_run=False):
+def set_profile_defaults(codex_home, *, model=None, effort=None, reset=None, dry_run=False, discover=None):
     """Change only the two Codex client defaults under the ordinary profile write lock."""
     from .asb import known_efforts
     from .model_health import valid_model
@@ -1716,6 +1715,17 @@ def set_profile_defaults(codex_home, *, model=None, effort=None, reset=None, dry
         raise ValidationError("Supply a model slug with --model.")
     if effort is not None and effort not in known_efforts():
         raise ValidationError("Choose --effort from " + ", ".join(sorted(known_efforts())))
+    from .model_cli import default_model_evidence
+
+    # Verify before taking the config writer lock. Preview and commit use the same validation.
+    evidence = default_model_evidence(codex_home, model, discover) if model is not None else {}
+    return dict(
+        _write_profile_defaults(codex_home, model=model, effort=effort, clearing=clearing, dry_run=dry_run), **evidence
+    )
+
+
+@config_writer
+def _write_profile_defaults(codex_home, *, model, effort, clearing, dry_run):
     path = registered_path(codex_home, "H/config.toml")
     original, bom = _read_config_text(path) if path.exists() else ("", False)
     try:

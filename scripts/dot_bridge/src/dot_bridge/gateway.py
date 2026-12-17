@@ -115,7 +115,7 @@ class GatewaySettings:
     rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE
     default_model: str | None = None
     default_effort: str | None = None
-    default_context_window: int | None = None
+    default_context_window: int | str | None = None
     codex_bin: str | None = None
     worker_strategy: tuple[str, ...] | None = None
     worker_max: int | None = None
@@ -299,11 +299,13 @@ def gateway_settings(
     if default_effort is not None and (not isinstance(default_effort, str) or default_effort not in efforts):
         raise ValidationError(f"Gateway defaultEffort must be one of {', '.join(sorted(efforts))}.")
     window = explicit["default_context_window"]
-    if window is not None:
+    if window is not None and window != "default":
         if isinstance(window, str) and window.strip().isdigit():
             window = int(window)
         if type(window) is not int or window < MIN_MODEL_CONTEXT_WINDOW:
-            raise ValidationError(f"Gateway defaultContextWindow must be an integer >= {MIN_MODEL_CONTEXT_WINDOW}.")
+            raise ValidationError(
+                f"Gateway defaultContextWindow must be default or an integer >= {MIN_MODEL_CONTEXT_WINDOW}."
+            )
     binary = explicit["codex_bin"]
     if binary is not None and (not isinstance(binary, str) or not binary.strip()):
         raise ValidationError("Gateway codex binary must be a nonempty path.")
@@ -1247,7 +1249,7 @@ def advertise_options(home: Path) -> dict[str, Any]:
     window = settings.get("default_context_window")
     return {
         "plane": mode if mode in GATEWAY_PLANES else DEFAULT_MODE,
-        "default_context_window": window if type(window) is int else None,
+        "default_context_window": window if type(window) is int or window == "default" else None,
         "cloud_aliases": settings.get("expose_cloud_models") is True,
         "max_aliases": settings.get("expose_max_models") is not False,
     }
@@ -2028,7 +2030,9 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--default-model")
     parser.add_argument("--default-effort")
-    parser.add_argument("--default-context-window", type=int)
+    from .sessions import cli_window
+
+    parser.add_argument("--default-context-window", type=cli_window)
     parser.add_argument(
         "--codex-bin", help="codex binary tried first for token refresh (then the packaged app, then PATH)."
     )

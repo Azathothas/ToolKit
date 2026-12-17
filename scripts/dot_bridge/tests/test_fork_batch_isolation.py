@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 from test_agent_tools import call, client
+from test_fix_f import resolve_next_call
 from test_worker_plane import SRC_A, FakeAsb, FakeBackend, done, make_pool, notif
 
 from dot_bridge import worker_plane
@@ -256,7 +257,7 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     assert set(actions) == {failed["name"]}
     retry = actions[failed["name"]]
     assert retry["action"] == "retry" and retry["retry_safe"]
-    assert retry["next_call"]["template"]
+    assert resolve_next_call(out["structuredContent"], retry)["arguments"]["assignments"]
     assert out["isError"] is False
     assert len(asb.forks) == 4  # no blind second Fork for the uncertain one
 
@@ -539,7 +540,7 @@ def test_mixed_batch_stays_partial_failure_and_advises_each_member(tmp_path, bun
             assert step["tool"] == "agent_result" and step["arguments"]["name"] == member["name"]
             assert step["arguments"]["ack"] and step["arguments"]["turn"] == 1 and not member["retry_safe"]
     # A question is live: never close the batch, answer it first.
-    assert page["next_call"] == {
+    assert page["next_call_template"] == {
         "tool": "agent_send",
         "arguments": {"name": "asker", "expected_generation_id": page["generation_id"]},
         "template": True,
@@ -568,19 +569,20 @@ def test_failed_start_member_is_retried_alone(tmp_path, bundle, monkeypatch):
     monkeypatch.setattr(worker_plane.WorkerPool, "acquire", acquire)
     a = client(tmp_path, "host", bundle)
     _spawn(a, {"m1": "task one", "m2": "task two"})
-    page = _wait(a)["structuredContent"]["ready"][0]
+    envelope = _wait(a)["structuredContent"]
+    page = envelope["ready"][0]
     assert page["status"] == "partial_failure", page
     (failed,) = page["failed_members"]
     action = next(m for m in page["member_actions"] if m["name"] == failed["name"])
     # Nothing ran for it: retry that member alone, never close the batch.
     assert action["action"] == "retry"
-    step = page["next_call"]
-    assert step == action["next_call"] and step["tool"] == "agent_spawn" and step["template"]
-    assert set(step["required"]) == {"assignments", "backend", "name", "prompt"}
+    step = resolve_next_call(envelope, page)
+    assert step == resolve_next_call(envelope, action) and step["tool"] == "agent_spawn"
+    assert {"assignments", "backend", "name", "prompt"} <= step["arguments"].keys()
     assert step["arguments"]["expected_generation_id"] == page["generation_id"] and step["arguments"]["request_key"]
     tasks = [dict(name=n, prompt=p, ephemeral=True) for n, p in {"m1": "task one", "m2": "task two"}.items()]
     before = len(bundle.asb.added)
-    sent = call(a, "spawn", prompt="common", backend="dots", assignments=tasks, **step["arguments"])
+    sent = call(a, "spawn", **step["arguments"])
     assert not sent["isError"], sent
     again = _wait(a, names=(failed["name"],))["structuredContent"]["ready"][0]
     assert again["status"] == "completed" and again["text"] == "answer to: " + next(

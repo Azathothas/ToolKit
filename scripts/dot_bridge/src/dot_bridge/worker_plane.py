@@ -1558,6 +1558,37 @@ class WorkerSession:
         self.pool.flush_drift()
 
 
+def turn_confirmation(info, status=None):
+    """Discard inherited settings as evidence of what a failed turn actually ran."""
+    if info.get("model_accepted") is not False and (info.get("status") or status) not in (
+        "failed",
+        "refused",
+        "cancelled",
+        "interrupted",
+        "partial_failure",
+    ):
+        return info
+    # Legacy confirmed blocks predate evidence labels. An explicit model and settings in
+    # such a block remain the recorded confirmation of that turn.
+    legacy_confirmed = bool(info.get("model") and "model_accepted" not in info)
+    result = dict(info)
+    if info.get("effort_evidence") != "configuration_update" and not (
+        legacy_confirmed and "effort_evidence" not in info
+    ):
+        result["effort"] = None
+    if info.get("context_window_evidence") != "turn" and not (
+        legacy_confirmed and "context_window_evidence" not in info
+    ):
+        result.pop("context_window", None)
+        result.pop("context_window_mismatch", None)
+        result.pop("effective_window_percent", None)
+    if mismatch := result.pop("settings_mismatch", None):
+        verified = {key: value for key, value in mismatch.items() if result.get(key) is not None}
+        if verified:
+            result["settings_mismatch"] = verified
+    return result
+
+
 def settings_mismatch(requested: dict, confirmed: dict) -> dict[str, dict[str, Any]]:
     """Requested versus server-confirmed model, effort and context window, one entry per setting the server
     confirmed differently: {"effort": {"requested": "ultra", "confirmed": "xhigh"}}. A setting the server has
@@ -1565,8 +1596,7 @@ def settings_mismatch(requested: dict, confirmed: dict) -> dict[str, dict[str, A
     when the server applied less than 90% of the request (it normally applies 95%). Every receipt, wait,
     result and list view, and the mid-turn settings_warning, read this one comparison."""
     out: dict[str, dict[str, Any]] = {}
-    if not confirmed.get("model") and confirmed.get("status") in ("cancelled", "interrupted"):
-        return out
+    confirmed = turn_confirmation(confirmed)
     for key in ("model", "effort"):
         asked, got = requested.get(key), confirmed.get(key)
         if isinstance(asked, str) and isinstance(got, str) and got and asked.strip().lower() != got.strip().lower():
@@ -2128,16 +2158,17 @@ def managed_worker_block(rows, khash=None):
     return None
 
 
+def standalone_blocks_managed(lease):
+    return ("account" not in lease or lease.get("mode") == "fork") and lease.get("state") != "unverified_stopped"
+
+
 def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry=None, gate=None):
     from .env_access import Environments
 
     if worker := managed_worker_block(rows, khash):
         return worker
     leases = Environments(home, backend, asb)
-    if any(
-        ("account" not in r or r["mode"] == "fork") and r.get("state") != "unverified_stopped"
-        for r in leases.records().values()
-    ):
+    if any(standalone_blocks_managed(r) for r in leases.records().values()):
         return {"state": "held", "reason": "standalone", "retry_after_s": 120}
     slot = ContainerLock.compute(compute_root(home, asb))
     detail = reconcile_managed_fork(home, backend, asb, registry=registry, gate=gate)

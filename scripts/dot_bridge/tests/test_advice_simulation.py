@@ -224,7 +224,7 @@ class World:
         return page
 
     def execute(self, page):
-        call = page["next_call"]
+        call = page.get("next_call") or page["next_call_template"]
         op = call["tool"]
         args = call["arguments"].copy()
         h = args.get("name")
@@ -237,7 +237,7 @@ class World:
                 assert page["question"] == "Which city?"
                 args["message"] = "Tokyo"
             else:
-                assert set(self.original) <= set(call["required"])
+                assert set(self.original) <= set(call["required"]) | args.keys()
                 for key in call["required"]:
                     args.setdefault(key, self.original[key])
         assert args["expected_generation_id"] == self.row["id"]
@@ -364,7 +364,7 @@ class World:
                 if self.events.get(step) == "reuse":
                     self.row["id"] = "new"
             page = self.reply()
-            if not page.get("next_call"):
+            if not page.get("next_call") and not page.get("next_call_template"):
                 assert self.closed or page.get("suggested_action")
                 if page.get("suggested_action") == advice.DELIVERED:
                     assert not self.questions and self.files <= self.saved

@@ -72,7 +72,7 @@ from .runtime_env import (
     is_http2_available,
     resolve_iana_timezone,
 )
-from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, parse_context_window_arg
+from .sessions import DEFAULT_FANOUT_WORKERS, ProjectSessionManager, cli_window, parse_context_window_arg
 from .status import add_profile_arguments, add_status_arguments
 from .usage_report import (
     DEFAULT_SESSION_LIMIT,
@@ -114,7 +114,7 @@ CODEX_CREDITS_HELP = (
 )
 
 
-def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
+def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
     class ArgumentParser(argparse.ArgumentParser):
         issue = None
 
@@ -161,6 +161,8 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
                 return super()._get_value(action, arg_string)
             except argparse.ArgumentError:
                 expected = {"type": getattr(action.type, "__name__", "value")}
+                if action.type is cli_window:
+                    expected["type"] = "integer or default"
                 if self.prog == "dot_bridge workers" and action.dest == "context_window":
                     expected.update(minimum=DOTS_CONTEXT_WINDOW_MIN, maximum="model-specific")
                 self._input_error(action, arg_string, expected)
@@ -194,7 +196,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
                     if missing and missing.choices:
                         expected["choices"] = list(missing.choices)
                 else:
-                    expected = matched[2] if matched else "see --help"
+                    expected = matched[2] if matched else message
                 issue = dict(argument=option, rejected_value=None, expected=expected)
             expected = issue["expected"]
             if isinstance(expected, dict) and "choices" in expected:
@@ -205,10 +207,17 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
                     help_text += f" in range {expected['minimum']} to {expected['maximum']}"
             else:
                 help_text = expected
-            text = f"{issue['argument']} {help_text}"
+            text = (
+                message
+                if issue["argument"] == "arguments" and expected == message
+                else f"{issue['argument']} {help_text}"
+            )
+            if issue["argument"] in ("pool_action", "cloudenv_verb", "compute_action"):
+                listing = "ls" if issue["argument"] == "compute_action" else "list"
+                text += f". Run {self.prog} {listing} to inspect saved entries"
             if issue["rejected_value"] is not None:
                 text += f". Rejected value {issue['rejected_value']!r}"
-            text += ". No work was admitted."
+            text = text.rstrip(".") + ". No work was admitted."
             if json_errors:
                 raise ValidationError(text, details=dict(issue, pre_admission=True))
             super().error(text)
@@ -244,9 +253,11 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     from .agent_spec import DOTS_CONTEXT_WINDOW_MIN
     from .asb import MIN_MODEL_CONTEXT_WINDOW, max_context_window
 
+    if asb_window_limit is None:
+        asb_window_limit = max_context_window()
     window_help = (
         "Room delegation uses the room-managed window. "
-        f"ASB overrides range from {MIN_MODEL_CONTEXT_WINDOW} to {max_context_window()}. "
+        f"ASB overrides range from {MIN_MODEL_CONTEXT_WINDOW} to {asb_window_limit}. "
         f"Dot workers: {DOTS_CONTEXT_WINDOW_MIN} to the model-specific maximum (models --workers)."
     )
     root_globals = _make_global_parent(suppress_defaults=False)
@@ -762,7 +773,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_work.add_argument("key", nargs="?", help="close: the worker key, or a key-hash prefix from `workers list`.")
     p_work.add_argument("--model", default="gpt-6.2-sol", help="probe: requested model.")
     p_work.add_argument("--effort", default="low", help="probe: requested reasoning effort.")
-    p_work.add_argument("--context-window", type=int, help=window_help)
+    p_work.add_argument("--context-window", type=cli_window, help=window_help + " Use default for the standard window.")
     p_work.add_argument("--older-than", type=float, default=86400.0, help="gc: idle seconds before archiving.")
     p_work.add_argument("--refresh", action="store_true", help="list: rescan Dot threads instead of the cache.")
     p_work.add_argument("--show-ids", action="store_true", help="Print raw thread ids and key hashes.")
@@ -831,6 +842,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.",
     )
     cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
+    cesub.add_parser("list", parents=[sub_globals], help="List configurations linked to this profile.")
     pool_warning = (
         "Persistent configurations cannot be deleted by this CLI. "
         "Use cloudenv select default to clear a selection. Use env stop for standalone compute."
@@ -1067,6 +1079,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
 
     pools = _add("pool", "Manage consented Dot gateway pools.")
     pool_actions = pools.add_subparsers(dest="pool_action", required=True)
+    pool_actions.add_parser("list", parents=[sub_globals], help="List saved gateway pools and the selected pool.")
     remove = pool_actions.add_parser("remove", parents=[sub_globals], help="Remove a saved gateway pool.")
     remove.add_argument("name")
     create = pool_actions.add_parser("create", parents=[sub_globals], description=POOL_CONSENT, allow_abbrev=False)
@@ -1240,8 +1253,8 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     )
     p_serve.add_argument(
         "--default-context-window",
-        type=int,
-        help="Context window (at least 32000) for requests that name none; also the advertised window.",
+        type=cli_window,
+        help="Default and advertised window. Use a token count of at least 32000 or default for the standard window.",
     )
     p_serve.add_argument(
         "--standard-context-window",
@@ -2342,18 +2355,34 @@ def main(argv: list[str] | None = None) -> int:
             from .install_mcp import set_profile_defaults
 
             show = not args.reset and args.model is None and args.effort is None
+
+            def discover():
+                auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
+                with (
+                    DotsBackendClient(auth, base_url=args.base_url) as backend,
+                    AsbClient(auth, asb_url=args.asb_url) as asb,
+                ):
+                    rows = []
+                    catalog = discover_unified_models(backend, asb, worker_rows=rows)
+                return catalog, rows
+
             result = set_profile_defaults(
                 pctx.codex_home,
                 model=args.model,
                 effort=args.effort,
                 reset=args.reset,
                 dry_run=args.dry_run or show,
+                discover=discover,
             )
             result.update(operation="show" if show else "reset" if args.reset else "set", dry_run=args.dry_run)
             _emit(result, as_json=args.as_json)
             return 0
         if args.command == "pool":
-            from .profiles import create_pool, remove_pool
+            from .profiles import create_pool, list_pools, remove_pool
+
+            if args.pool_action == "list":
+                _emit(list_pools(pctx), as_json=args.as_json)
+                return 0
 
             if args.pool_action == "remove":
                 _emit(remove_pool(pctx, args.name), as_json=args.as_json)
@@ -2654,7 +2683,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValidationError("--rate-limit-per-minute must be at least 1.")
             if args.worker_max < 1:
                 raise ValidationError("--worker-max must be at least 1.")
-            if args.default_context_window is not None and args.default_context_window < 32000:
+            if isinstance(args.default_context_window, int) and args.default_context_window < 32000:
                 raise ValidationError("--default-context-window must be at least 32000.")
             cfg = HttpGatewayConfig(
                 host=args.host,
@@ -2756,12 +2785,18 @@ def main(argv: list[str] | None = None) -> int:
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
-            if args.command == "compute":
+            if args.command == "compute" or (args.command == "cloudenv" and args.cloudenv_verb == "list"):
                 from .owned_compute import inventory
 
-                report = inventory(pctx.codex_home, backend, asb, offline=args.offline)
+                report = inventory(
+                    pctx.codex_home,
+                    backend,
+                    asb,
+                    offline=getattr(args, "offline", False),
+                    configurations_only=args.command == "cloudenv",
+                )
                 _emit(report, as_json=args.as_json)
-                return int(report["status"] == "partial")
+                return int(bool(report["errors"]))
             if args.command == "contract":
                 from .contract import run_checks
 
@@ -2790,13 +2825,21 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "workers":
                 from .worker_plane import ORBIT_ORIGINATORS, WorkerPool, pool_options_from_env, workers_command
 
+                # Only an explicit --context-window (an integer or "default") is validated and resolved here.
+                # A plain probe keeps its released behaviour: no window is sent and model and effort pass through.
                 if args.workers_action == "probe" and args.context_window is not None:
+                    from .catalog import ModelCatalog, cached_models
                     from .dots_workers import validate_dots
+
+                    def probe_catalog():
+                        return cached_models(pctx.codex_home) or ModelCatalog().rows(backend, pctx.codex_home, None)[0]
 
                     raw = args.context_window
                     try:
                         args.model, args.effort, args.context_window, _ = validate_dots(
-                            dict(model=args.model, effort=args.effort, context_window=raw), pctx.codex_home
+                            dict(model=args.model, effort=args.effort, context_window=raw),
+                            pctx.codex_home,
+                            probe_catalog,
                         )
                     except ValidationError as exc:
                         if "minimum" in exc.details:
@@ -3009,7 +3052,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "models":
-                from .model_cli import login_command, render_models, worker_view
+                from .model_cli import login_command, login_hints, render_models, worker_view
 
                 worker_rows = [] if args.workers else None
                 view = discover_unified_models(
@@ -3019,6 +3062,8 @@ def main(argv: list[str] | None = None) -> int:
                     worker_rows=worker_rows,
                     login_command=login_command(pctx.codex_home),
                 )
+                if view.get("next_command") == login_command(pctx.codex_home):
+                    view.update(login_hints(pctx.codex_home))
                 if args.workers:
                     view = worker_view(pctx.codex_home, view, worker_rows)
                 _emit(view if args.as_json else render_models(view), as_json=args.as_json)

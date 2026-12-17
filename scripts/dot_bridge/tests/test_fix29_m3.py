@@ -75,8 +75,9 @@ def test_lost_start(dispatcher, history):
         assert page["terminal_state"] == "not_submitted"
         assert call(d, "result", name="job")["terminal_state"] == "not_submitted"
         assert page["retry_safe"] and page["retryable"]
-        step = page["next_call"]
-        assert step["tool"] == "agent_spawn" and set(args) <= set(step["required"])
+        step = page["next_call_template"]
+        assert step["tool"] == "agent_spawn" and step["required"] == ["files"]
+        assert set(args) <= step["arguments"].keys() | set(step["required"])
         rpc.add_user_message = add
         call(d, "spawn", **(args | step["arguments"]))
         assert wait_ready(d, ["job"])[0]["status"] == "completed"

@@ -327,9 +327,16 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "models":
+            out.append(
+                "Use `--workers` to compare completed turns recorded in the profile ledger. "
+                "Rows group token ranges and counts by route and environment. "
+                "Dot debit requires a per-turn billing observation. USD estimates use separate fields."
+            )
         if key == "models defaults":
             out.append(
                 "Run `dot_bridge models defaults` to show Codex client overrides. "
+                "Model changes require a catalog match. Inspect the account observation and its age before saving.\n\n"
                 "Set either field with `--model` or `--effort`. "
                 "Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.\n\n"
                 "Fleet sets its own model and effort at spawn. Sends inherit that selection. "
@@ -340,7 +347,8 @@ def cli_text(spec, owner=None):
         if key == "compute ls":
             out.append(
                 "This profile inventory reads local journals and checks live bindings. "
-                "Use `--offline` for local evidence. "
+                "Offline coverage skips configurations and live checks. "
+                "Expect partial status even when local reads succeed.\n\n"
                 "Run each action in its indicated session. "
                 "On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. "
                 "Scripts can pass `action_argv` directly."
@@ -454,8 +462,10 @@ def worker_help(name):
             "The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.\n\n"
             "Check `defaults.model_status` and `defaults.model_observed_at`. "
             "`defaults.accepted_alternative` identifies a recently accepted catalog model. "
-            "An omitted model can retry once. Named models stay pinned. Refusals expire after one hour. "
-            "A later acceptance clears the refusal immediately.\n\n"
+            "An omitted model can retry once. Named models stay pinned.\n\n"
+            "Account observations stay fresh for one hour. A refusal can affect default selection for six hours. "
+            "Run `dot_bridge recovery reconcile REF` with `defaults.clear_ref` to clear that refusal. "
+            "A later acceptance also clears it.\n\n"
             "Check `models_source` and `models_age_s` for cached catalog results. "
             "Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.\n\n"
             "Cached and refreshed replies list every catalog entry in `models`. "
@@ -466,14 +476,21 @@ def worker_help(name):
             "Use only current `cloud_config_state` and `managed_slot.free` for managed forks.\n\n"
             "Use `agent_capabilities(slot_only=true)` for the account fork slot alone. "
             "Check `retry_after_s` before retrying. The slot check excludes drafts.\n\n"
-            "Check `confirmation_fields` for the receipt format. "
+            "Read `freshness` per section. A catalog refresh and a capability snapshot have independent ages. "
+            "A retry decision includes `retry_after_s`.\n\n"
+            "Check `settings_paths` for requested and confirmed fields per operation. "
+            "Spawn reports selected settings in `helper_settings` for a batch. "
+            "Check `confirmation_fields` for results. Use verbose waits and results for `settings.requested`.\n\n"
+            "Use a relative directory for `agent_result.dest`. "
             "Read `confirmed` on compact results and `assignments[].confirmed` on batch results. "
             "For details, call `agent_result` with `verbose=true`. "
             "Look up each worker by name in `settings.confirmed`."
         )
     if name == "agent_spawn":
         return (
+            "Use paths or inline objects for `files`. Worker network access is proxied unless disabled.\n\n"
             f"Dot workers accept `context_window` from {agent_spec.DOTS_CONTEXT_WINDOW_MIN} to the model maximum. "
+            "Check `model_refusals` for account evidence on explicit models. "
             "For `context_window_too_small` or `context_window_too_large`, use the reported bounds. "
             f"{agent_spec.TURN_CLOCK}\n\n{agent_spec.STARTUP_RULE}\n\n"
             "Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. "
@@ -519,7 +536,9 @@ def worker_help(name):
             "For `submission=unknown`, check `agent_list`. Never resend unconfirmed work. "
             "For a started turn, call `agent_wait`. After rejection, wait for the retry delay. "
             "Repeat the same send with the same key only when `request_key_reusable=true`.\n\n"
-            "A dropped send never ran. Check its targeted template and `request_key_reusable`.\n\n"
+            "A dropped send never ran. Execute its `next_call` as given. "
+            "If it has `next_call_template` instead, supply the listed original arguments. "
+            "Check `request_key_reusable`.\n\n"
             "Preserve all arguments when retrying a reusable key. Keep a rejected batch key for replay only. "
             "Use a fresh key for a rejected member's targeted retry.\n\n"
             "Check `superseded_by` for a verified replacement. Inspect unrelated later work separately. "
@@ -541,7 +560,7 @@ def worker_help(name):
             "Check unresolved work once with `verbose=true`. Never repeat an uncertain submission. "
             "`usage_partial` flags gaps in recovered usage. Check the original ledger entry.\n\n"
             "For `interrupted`, read the original turn with `agent_result`. Do not resend uncertain work. "
-            "For `not_submitted`, fill the template's `required` fields from the original request. "
+            "For `not_submitted`, fill any `next_call_template.required` fields from the original request. "
             "Keep the member selection. Reuse the key only with `request_key_reusable=true`.\n\n"
             "**Unattended decisions**\n\n"
             "Another session can collect and claim a completion. Ownership controls the worker. "

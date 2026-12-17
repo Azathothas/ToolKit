@@ -269,9 +269,9 @@ def test_a_refused_follow_up_says_to_send_again():
     assert data["retry_safe"] is True and data["retryable"] is True
     assert data["retry_after_ms"] == 9000
     step = _decision(row, data)
-    args = step["next_call"]["arguments"]
-    assert step["next_call"]["tool"] == "agent_send" and step["next_call"]["template"]
-    assert step["next_call"]["required"] == ["message"]
+    args = step["next_call_template"]["arguments"]
+    assert step["next_call"] is None and step["next_call_template"]["tool"] == "agent_send"
+    assert step["next_call_template"]["required"] == ["message"]
     assert args["name"] == "essay" and args["expected_generation_id"] == "g" and args["request_key"]
     assert "agent_send" in step["suggested_action"] and "request_key" in step["suggested_action"]
     assert "agent_close" not in step["suggested_action"]
@@ -287,7 +287,8 @@ def test_a_refused_spawn_retries_the_original_tool():
     row, data = _refused(1, "spawn")
     assert data["retryable"] is True
     step = _decision(row, data)
-    retry = step["next_call"]
+    assert step["next_call"] is None
+    retry = step["next_call_template"]
     assert retry["tool"] == "agent_spawn" and retry["required"] == ["prompt"]
     assert retry["arguments"]["expected_generation_id"] == "g" and retry["arguments"]["request_key"]
     assert step["retry_safe"] and "agent_spawn" in step["suggested_action"]

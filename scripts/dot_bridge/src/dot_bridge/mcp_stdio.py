@@ -1101,7 +1101,13 @@ class McpDispatcher:
                     structured["inline_hint"] = "For disk only, set inline_artifacts=false."
                 if arguments.get("inline_artifacts", True):
                     inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
-            content = _answer_content(name, structured) + inline
+            seen_retries = {}
+            if name.startswith("agent_"):
+                structured = _project_retries(structured, self._tools, seen_retries)
+            text_view = (
+                _project_retries(structured, self._tools, seen_retries, text_only=True) if seen_retries else structured
+            )
+            content = _answer_content(name, text_view) + inline
             return {"content": content, "structuredContent": structured, "isError": failed}
         except BridgeError as exc:
             # `error_code` mirrors `code` so refusals and failed turns share one field across backends.
@@ -1122,6 +1128,7 @@ class McpDispatcher:
                     "key_expires_at",
                     "question",
                     "next_call",
+                    "next_call_template",
                     "suggested_action",
                     "retry_safe",
                     "retryable",
@@ -1201,6 +1208,8 @@ class McpDispatcher:
                 err_payload["error"] += " " + agent_spec.ENV_DRAFT_HINT
             if exc.code == "cloud_env_busy" and exc.details.get("holder"):
                 err_payload.update(holder=exc.details["holder"], holder_worker=exc.details.get("worker"))
+            if name.startswith("agent_"):
+                err_payload = _project_retries(err_payload, self._tools, {})
             text = _refusal_text(err_payload)
             return {
                 "content": [{"type": "text", "text": text}],
@@ -2861,6 +2870,71 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
     return False
 
 
+def _project_retries(page, tools, seen, path="#", *, text_only=False):
+    """Keep one executable retry per structured reply and point duplicate guidance to it."""
+    if isinstance(page, list):
+        return [_project_retries(row, tools, seen, f"{path}/{i}", text_only=text_only) for i, row in enumerate(page)]
+    if not isinstance(page, dict):
+        return page
+    page = page.copy()
+    field = "next_call" if page.get("next_call") else "next_call_template"
+    call = page.get(field) or {}
+    tool = call.get("tool") if isinstance(call, dict) else None
+    if tool in ("agent_spawn", "agent_send") and isinstance(call.get("arguments"), dict):
+        args = call["arguments"].copy()
+        missing = list(call.get("required", ()))
+        unsupported = []
+        for key, value in list(args.items()):
+            schema = tools[tool].properties.get(key) if tool in tools else None
+            try:
+                if schema is None:
+                    raise ValidationError("Option unavailable on this transport.")
+                check(value, schema)
+            except ValidationError:
+                del args[key]
+                unsupported.append(key)
+                missing.append(key)
+        if missing:
+            page.update(
+                next_call=None,
+                next_call_template=dict(call, arguments=args, template=True, required=list(dict.fromkeys(missing))),
+            )
+            if unsupported:
+                page["next_call_template"]["unsupported_here"] = unsupported
+        elif field == "next_call" and "request_key" in args:
+            identity = json.dumps(call, sort_keys=True)
+            if identity in seen:
+                page["next_call"] = None
+                page["next_call_ref"] = seen[identity]
+                if text_only:
+                    supplied = {k: v for k, v in args.items() if k not in ("prompt", "message", "assignments")}
+                    page["next_call_template"] = dict(
+                        tool=tool, arguments=supplied, template=True, required=sorted(args.keys() - supplied.keys())
+                    )
+            elif page.get("retry_safe") or "proof" in page:
+                seen[identity] = path + "/next_call"
+    for key in (
+        "ready",
+        "agents",
+        "workers",
+        "pending",
+        "assignments",
+        "member_actions",
+        "unsent_members",
+        "recovery_summary",
+        "files_to_rescue",
+        "details",
+    ):
+        if key in page:
+            page[key] = _project_retries(page[key], tools, seen, f"{path}/{key}", text_only=text_only)
+    if isinstance(states := page.get("assignment_status"), dict):
+        page["assignment_status"] = {
+            name: _project_retries(row, tools, seen, f"{path}/assignment_status/{name}", text_only=text_only)
+            for name, row in states.items()
+        }
+    return page
+
+
 def _wire_json(obj: dict[str, Any]) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
@@ -2908,6 +2982,13 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
                 f"Using {settings['default_substituted_to']} for omitted models. "
                 f"The default {settings['default_substituted_from']} was refused at {settings['refused_at']}.\n" + text
             )
+        if name == "agent_spawn" and structured.get("model_refusals"):
+            warnings = []
+            for obs in structured["model_refusals"]:
+                alt = obs.get("accepted_alternative")
+                alternative = f" Accepted alternative: {alt}." if alt else " No accepted alternative observed."
+                warnings.append(f"Account refused {obs['model']} {obs['age_s']}s ago.{alternative}")
+            text = " ".join(warnings) + "\n" + text
         return [{"type": "text", "text": text}]
     if len(answered) == 1:
         first = answered[0]

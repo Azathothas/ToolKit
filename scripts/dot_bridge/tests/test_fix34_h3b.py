@@ -61,7 +61,9 @@ def test_worker_models(tmp_path, capsys, services):
     assert row["worker"]["efforts"] == ["low"] and body["cost"]["quote"]["status"] == "unpriced"
 
 
-def test_defaults(tmp_path, capsys):
+def test_defaults(tmp_path, capsys, services):
+    services[0].get_wham_models.return_value = {"models": [{"slug": "gpt-6.2-sol"}]}
+    services[1].list_models.return_value = {}
     path = tmp_path / "config.toml"
     path.write_text("# keep\n[other]\nx = 1\n")
     cmd = ["models", "defaults"]

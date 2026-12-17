@@ -992,7 +992,9 @@ MANUAL_ROWS = (
     ),
     (
         "Retry only with `retry_safe=true` and `retryable=true`. Fill the template",
-        "Retry only with `retry_safe=true` and `retryable=true`. Fill the template from the original arguments "
+        "Retry only with `retry_safe=true` and `retryable=true`. Execute `next_call` directly. "
+        "Follow a repeated retry's `next_call_ref` within structuredContent. "
+        "Fill missing `next_call_template` fields from the original arguments "
         "and check `request_key_reusable`. Check the archive receipt if fork verification fails. "
         "For `remote_archive=unknown`, inspect remote work before resubmitting. "
         "A worker without acquired history refuses a follow-up and returns the acquisition details.",

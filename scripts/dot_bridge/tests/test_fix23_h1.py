@@ -208,7 +208,7 @@ def test_recovered_question_and_legacy_batch(job):
     for page in (read(team), read(team, turn=1), team._page(row, answer, waited=True)):
         assert page["status"] == "needs_input"
         assert page["assignments"][0]["question"] == "Which?"
-        assert page["next_call"] == dict(
+        assert page["next_call_template"] == dict(
             tool="agent_send",
             arguments=dict(name="left", expected_generation_id=row["id"]),
             template=True,

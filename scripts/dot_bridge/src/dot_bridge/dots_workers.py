@@ -175,7 +175,7 @@ def worker_efforts(efforts) -> list[str]:
 def _one_setting(model, effort, window, home, catalog=None):
     """Checked (model, effort, window). With a catalog (cached, or fetched when none is cached) the model
     must be in it and the effort one the model offers; the refusal lists the valid values."""
-    from .catalog import supported_efforts
+    from .catalog import supported_efforts, worker_window
 
     if not isinstance(model, str) or not model.strip():
         raise ValidationError("A model name is required.")
@@ -235,8 +235,8 @@ def _one_setting(model, effort, window, home, catalog=None):
         standard = (row or {}).get("context_window")
         if window is not None:
             window = min(window, ceiling)
-        elif type(standard) is int and standard > ceiling:
-            window = ceiling
+        elif (clamped := worker_window(row, standard=True)) != standard:
+            window = clamped
     return model, effort.strip().lower(), window
 
 

@@ -322,7 +322,7 @@ def test_p1_batch(team):
     a._save(r)
     with pytest.raises(BridgeError) as error:
         a._result("job", None, dict(export_artifacts=True, allow_partial=True), CTX)
-    assert error.value.details["next_call"]["tool"] == "agent_spawn"
+    assert error.value.details["next_call_template"]["tool"] == "agent_spawn"
     assert error.value.details["written"] == []
 
 

@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=722b3b43ab46d70ba68fdd429a3614f738b531d8886eaa1f4134030df9fdbf9a -->
+<!-- bridge-sha256: PinnedSha256=1a3011ab3bd5cfe91ddcc4fa97d1f72c39ac22af7bbbd4acc8bd6ba5bf792e85 -->
 
 # dot-bridge
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.10#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.11#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -252,7 +252,11 @@ The bridge uses one decision table for compact and detailed replies. After a fai
 
 Skip old questions marked `question_current=false`. Answer open questions and read outstanding replies first. Keep the proposed `outputs` when answering a question.
 
-For a retry template, fill `required` from the original call. Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
+For an omitted model, read `defaults.effective_model` and `defaults.effective_reason` in capabilities. A refusal can select the last accepted visible model for up to six hours. The next omitted-model spawn after expiry tries the configured default. Acceptance restores it immediately.
+
+Execute a retry's `next_call` as given or follow `next_call_ref` within structuredContent. Retry arguments over 2 KiB use a template. Fill its `required` fields from the original call and choose a compatible transport when an option is unavailable.
+
+Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
 
 Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
 Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.
@@ -377,7 +381,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 
 ## What a result proves
 
-- Pass `verbose=true` for full `settings`, diagnostics and timing. Compact results show `confirmed`. Check `assignments[].confirmed` in a batch. With `timing: buffered`, treat missing durations as unknown.
+- Pass `verbose=true` for full `settings`, diagnostics and timing. Spawn reports selected settings. The `settings_paths` map describes each operation. Compact results show `confirmed`. Check `assignments[].confirmed` in a batch. With `timing: buffered`, treat missing durations as unknown.
 - For example, `gpt-6.3-astra/high ok window 828400` confirms the model and effort. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
 - `settings.confirmed` is what the server reported for model, effort and `context_window`. Check `context_window_evidence` before interpreting `context_window_mismatch`.
 - Read `effort_evidence`. A switch gives `configuration_update`. The worker's initial effort gives `thread_default` without a switch. A previous confirmation can give `unchanged_since_confirmed`. Codex reports only `requested`. Treat `unverified` as unknown.
@@ -486,7 +490,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `41992f1da8f7`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `7bbe9daec55a`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -517,7 +521,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### agent_adopt
 
-`Take ownership of orphaned workers.`
+`Take ownership of an orphan.`
 
 While the owner lock remains held, recheck `agent_list` after one second. Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `agent_wait` while recovery follows active work.
 
@@ -525,7 +529,7 @@ Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `supersed
 
 Check unresolved work once with `verbose=true`. Never repeat an uncertain submission. `usage_partial` flags gaps in recovered usage. Check the original ledger entry.
 
-For `interrupted`, read the original turn with `agent_result`. Do not resend uncertain work. For `not_submitted`, fill the template's `required` fields from the original request. Keep the member selection. Reuse the key only with `request_key_reusable=true`.
+For `interrupted`, read the original turn with `agent_result`. Do not resend uncertain work. For `not_submitted`, fill any `next_call_template.required` fields from the original request. Keep the member selection. Reuse the key only with `request_key_reusable=true`.
 
 **Unattended decisions**
 
@@ -549,11 +553,13 @@ Check availability for `expected_generation_id, name`.
 
 ### agent_capabilities
 
-`Check models, limits and roots. refresh=true probes.`
+`Check models and roots. refresh=true.`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
-Check `defaults.model_status` and `defaults.model_observed_at`. `defaults.accepted_alternative` identifies a recently accepted catalog model. An omitted model can retry once. Named models stay pinned. Refusals expire after one hour. A later acceptance clears the refusal immediately.
+Check `defaults.model_status` and `defaults.model_observed_at`. `defaults.accepted_alternative` identifies a recently accepted catalog model. An omitted model can retry once. Named models stay pinned.
+
+Account observations stay fresh for one hour. A refusal can affect default selection for six hours. Run `dot_bridge recovery reconcile REF` with `defaults.clear_ref` to clear that refusal. A later acceptance also clears it.
 
 Check `models_source` and `models_age_s` for cached catalog results. Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.
 
@@ -563,7 +569,11 @@ If cloud data is missing, `capability_cache.cloud_config_last_known` can show pr
 
 Use `agent_capabilities(slot_only=true)` for the account fork slot alone. Check `retry_after_s` before retrying. The slot check excludes drafts.
 
-Check `confirmation_fields` for the receipt format. Read `confirmed` on compact results and `assignments[].confirmed` on batch results. For details, call `agent_result` with `verbose=true`. Look up each worker by name in `settings.confirmed`.
+Read `freshness` per section. A catalog refresh and a capability snapshot have independent ages. A retry decision includes `retry_after_s`.
+
+Check `settings_paths` for requested and confirmed fields per operation. Spawn reports selected settings in `helper_settings` for a batch. Check `confirmation_fields` for results. Use verbose waits and results for `settings.requested`.
+
+Use a relative directory for `agent_result.dest`. Read `confirmed` on compact results and `assignments[].confirmed` on batch results. For details, call `agent_result` with `verbose=true`. Look up each worker by name in `settings.confirmed`.
 
 `agent_capabilities({})`
 
@@ -573,7 +583,7 @@ Check availability for `refresh, slot_only`.
 
 ### agent_close
 
-`Close worker and archive threads.`
+`Close and archive a worker.`
 
 Adopt by batch name. Close a direct member by name. Its peers keep running. Wait for a queued broadcast first. Close managed or shared room work by batch name. After a member leaves, send to the remaining members individually.
 
@@ -597,7 +607,7 @@ Check availability for `abandon, clear_fork_cleanup, discard_unread, expected_ge
 
 ### agent_list
 
-`List workers and unread results.`
+`List workers and unread turns.`
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -625,7 +635,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### agent_result
 
-Read batch/member turns. last_completed=finished, last_successful, all. ack=delivery. Save full_answer/page_only. Check eof, hashes.
+Read batch/member turn: last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. Check eof, hashes.
 
     === FILE: hello.py ===
     print(1)
@@ -715,7 +725,7 @@ Check availability for `ack, all, allow_partial, dest, expected_completion_id, e
 
 ### agent_send
 
-`Send a turn to a worker or batch. Retry with request_key.`
+`Send a batch/worker turn (request_key).`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -724,7 +734,7 @@ Suppose helpers `edge` and `copy` finished their first turn together. Each send 
 
 For `submission=unknown`, check `agent_list`. Never resend unconfirmed work. For a started turn, call `agent_wait`. After rejection, wait for the retry delay. Repeat the same send with the same key only when `request_key_reusable=true`.
 
-A dropped send never ran. Check its targeted template and `request_key_reusable`.
+A dropped send never ran. Execute its `next_call` as given. If it has `next_call_template` instead, supply the listed original arguments. Check `request_key_reusable`.
 
 Preserve all arguments when retrying a reusable key. Keep a rejected batch key for replay only. Use a fresh key for a rejected member's targeted retry.
 
@@ -740,9 +750,11 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start workers on Dot credits with name+prompt or assignments (<first assignment>-batch). 4 assignments per spawn, 8 running workers total. Lost reply? Reuse request_key.`
+`Start on Dot credits with name+prompt or assignments (<first assignment>-batch). 4 assignments per spawn, 8 running workers total. Lost reply? Reuse request_key.`
 
-Dot workers accept `context_window` from 56000 to the model maximum. For `context_window_too_small` or `context_window_too_large`, use the reported bounds. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.
+Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
+
+Dot workers accept `context_window` from 56000 to the model maximum. Check `model_refusals` for account evidence on explicit models. For `context_window_too_small` or `context_window_too_large`, use the reported bounds. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.
 
 Acquisition and fork use a separate startup budget. First-turn input staging has its own budget.
 
@@ -774,7 +786,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Collect pending results. total_bytes counts UTF-8 bytes.`
+`Collect pending results. total_bytes is UTF-8.`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 

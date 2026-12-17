@@ -254,7 +254,10 @@ def test_default_tool_budgets(dispatcher):
         assert size <= budget, (action, size)
         return result["structuredContent"]
 
-    check("capabilities", 14000, refresh=True)
+    # The field-path and effective-default additions are serialized in both MCP representations.
+    # Section freshness and retry advice appear in both reply representations.
+    verbose_path = len(', "verbose_requested": "ready[].settings.requested"')
+    check("capabilities", 14000 + 2 * 650 + 1100 + 2 * verbose_path, refresh=True)
     check("spawn", 3000, name="team", prompt="hello")
     check("wait", 3200 + 3 * len(', "queued_ms": 0'), timeout=2)
     roster = check("list", 3200)["agents"][0]

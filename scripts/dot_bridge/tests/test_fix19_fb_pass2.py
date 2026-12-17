@@ -6,7 +6,7 @@ import threading
 import time
 
 from test_agent_tools import call, client
-from test_fix_f import tool, wait_ready
+from test_fix_f import resolve_next_call, tool, wait_ready
 from test_followup_polish import _finish_stalled, _stalling, _team
 from test_followup_polish import bundle as bundle
 from test_fork_batch_isolation import _wait
@@ -339,9 +339,10 @@ def test_keyed_targeted_retry_preserves_assignment(tmp_path, bundle):
         bundle.asb.add_error = BridgeError("Refused.", code="upstream_unavailable", details={"local": True})
         args = dict(name="fast", message="again", request_key="only")
         call(a, "send", **args)
-        rejected = _wait(a)["structuredContent"]["ready"][0]
+        page = _wait(a)["structuredContent"]
+        rejected = page["ready"][0]
         assert rejected["name"] == "fast" and rejected["request_key_reusable"]
-        assert rejected["next_call"]["arguments"]["name"] == "fast"
+        assert resolve_next_call(page, rejected)["arguments"]["name"] == "fast"
         assert "fresh request_key" not in json.dumps(rejected)
         bundle.asb.add_error = None
         retry = call(a, "send", **args)["structuredContent"]

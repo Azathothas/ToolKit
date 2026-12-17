@@ -394,7 +394,7 @@ def test_incomplete_legacy_receipt_does_not_shrink_required_outputs(clients, man
     assert view["status"] == "outputs_incomplete" and not view["available"]
     assert not view["recovery_summary"]["safe_completions"]
     assert call(adopter, "close")["outputs_incomplete"]
-    step = view["next_call"]
+    step = view["next_call_template"]
     assert step["required"] == ["expected_files"]
     reply = tool(adopter, "result", **step["arguments"], expected_files=["first", "second"])
     assert not reply["isError"] and reply["structuredContent"]["available"]
@@ -469,7 +469,7 @@ def test_lost_legacy_manifest_requires_exact_declaration(clients, managed, tmp_p
     adopter = clients()
     view = call(adopter, "adopt")
     assert view["status"] == "outputs_incomplete"
-    assert view["next_call"]["required"] == ["expected_files"]
+    assert view["next_call_template"]["required"] == ["expected_files"]
     assert tool(adopter, "result", name="job", turn=1, export_artifacts=True, expected_files=["second"])["isError"]
     assert not (tmp_path / "second").exists()
     assert export(adopter, expected_files=["first", "second"])["status"] == "completed"
@@ -503,23 +503,16 @@ def test_managed_batch_preserves_incomplete_workspace(clients, managed, monkeypa
     monkeypatch.setattr(managed.asb, "_exec", original)
     next(iter(managed.asb.files.values()))["/workspace/first"] = b"restored"
     step = page["next_call"]
-    assert step["tool"] == "agent_spawn" and "assignments" in step["required"]
-    retry = tool(
-        owner,
-        "spawn",
-        **step["arguments"],
-        environment="managed",
-        allow_writes=True,
-        assignments=[dict(name=h, prompt="prepare") for h in ("left", "right")],
-        outputs=["first"],
-    )
+    assert step["tool"] == "agent_spawn" and "assignments" in step["arguments"]
+    retry = tool(owner, "spawn", **step["arguments"])
     late = retry["structuredContent"]["next_call"]
     assert late["tool"] == "agent_result" and late["arguments"]["name"] == "left"
     assert tool(owner, "result", **late["arguments"])["structuredContent"]["written"]
     assert len(managed.asb.added) == 1
 
 
-def test_snapshot_reads_only_live_declarations(clients, managed, monkeypatch):
+@pytest.mark.parametrize("recovered", [False, True])
+def test_snapshot_reads_only_live_declarations(clients, managed, monkeypatch, recovered):
     from test_followup_polish import _finish_stalled, _stalling
 
     owner = clients()
@@ -532,7 +525,23 @@ def test_snapshot_reads_only_live_declarations(clients, managed, monkeypatch):
             time.sleep(0.03)
         workspace = next(iter(managed.asb.files.values()))
         workspace.update({"/workspace/progress": b"7", "/workspace/private": b"hidden"})
-        live = call(owner, "result", turn=1, snapshot=True)
+        with monkeypatch.context() as patch:
+            if recovered:
+                load = owner.team._load
+                reader = threading.get_ident()
+                recovered_reads = []
+
+                def followed(*args, **kwargs):
+                    row = load(*args, **kwargs)
+                    if threading.get_ident() == reader and "1" in row.get("submissions", {}):
+                        row["recovering"] = {"1": {"submission_evidence": row["submissions"].pop("1")}}
+                        recovered_reads.append(row["owner"] == owner.team.session)
+                    return row
+
+                patch.setattr(owner.team, "_load", followed)
+            live = call(owner, "result", turn=1, snapshot=True)
+            if recovered:
+                assert recovered_reads and all(recovered_reads)
         assert live["status"] == "running" and live["snapshot"]
         assert [base64.b64decode(item["content"]) for item in live["files"]] == [b"7"]
         assert not list(owner.team.root.glob("*.blob"))

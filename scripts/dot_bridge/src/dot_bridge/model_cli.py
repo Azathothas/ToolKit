@@ -2,6 +2,7 @@
 """Model discovery and the evidence available before submitting a Dot turn."""
 
 import os
+import re
 import shlex
 from datetime import UTC, datetime
 
@@ -40,6 +41,55 @@ def cost_evidence(home, *, estimate=None, balance=None):
     }
 
 
+def token_observations(home):
+    """Range of measured per-turn usage, grouped by model, route and environment."""
+    groups = {}
+    for row in AnalyticsLedger(home).read_records():
+        if row.get("estimated_tokens") or row.get("probe"):
+            continue
+        members = row.get("member_usage") or ([] if row.get("helper_diagnostics") else [row])
+        if not isinstance(members, list):
+            continue
+        for sample in members:
+            if not isinstance(sample, dict):
+                continue
+            if (
+                sample.get("status") != "completed"
+                or not sample.get("usage_known")
+                or sample.get("usage_partial")
+                or sample.get("output_tokens_known") is False
+                or sample.get("model_source") == "requested"
+            ):
+                continue
+            model = sample.get("model")
+            route = sample.get("route") or row.get("route") or row.get("plane")
+            inp, out = sample.get("input_tokens"), sample.get("output_tokens")
+            if (
+                not isinstance(model, str)
+                or not isinstance(route, str)
+                or type(inp) is not int
+                or type(out) is not int
+                or min(inp, out) < 0
+            ):
+                continue
+            if sample is row and out == 0 and not sample.get("output_tokens_known"):
+                continue
+            environment = row.get("environment")
+            if not isinstance(environment, str):
+                environment = "unspecified"
+            group = groups.setdefault(model, {}).setdefault(
+                (route, environment),
+                dict(
+                    route=route, environment=environment, samples=0, input_tokens=[inp, inp], output_tokens=[out, out]
+                ),
+            )
+            group["samples"] += 1
+            for field, count in (("input_tokens", inp), ("output_tokens", out)):
+                low, high = group[field]
+                group[field] = [min(low, count), max(high, count)]
+    return {model: [groups[model][key] for key in sorted(groups[model])] for model in groups}
+
+
 def worker_view(home, discovery, worker_rows):
     catalog = {row["id"]: row for row in discovery["models"]}
     wham_ok = discovery["sources"]["wham"]["ok"]
@@ -74,6 +124,10 @@ def worker_view(home, discovery, worker_rows):
         for r in catalog.values()
         if r["id"] not in present
     ]
+    samples = token_observations(home)
+    for row in models + catalog_only:
+        source = (row["worker"] or {}).get("alias_of", row["id"])
+        row["token_observations"] = samples.get(source, [])
     state = backend_state(home)
     return dict(
         discovery,
@@ -84,16 +138,107 @@ def worker_view(home, discovery, worker_rows):
         observation_ttl_s=model_health.TTL_S,
         defaults=dict(model=agent_spec.DEFAULT_MODEL, **health),
         profile_defaults=dict(model=state["model"], effort=state["effort"]),
-        cost=cost_evidence(home),
+        cost=dict(
+            cost_evidence(home),
+            debit={
+                "unit": "Dot credits",
+                "amount": None,
+                "status": "unverified",
+                "basis": "Token observations do not establish a per-turn charge.",
+            },
+        ),
     )
+
+
+def default_model_evidence(home, model, discover):
+    from .asb import model_hidden
+    from .catalog import ModelCatalog, cached_models, resolve_alias
+    from .errors import ValidationError
+    from .gateway import advertise_options
+    from .model_aliases import project_aliases
+
+    patterns = {}
+    hidden = set()
+
+    def offered(rows):
+        visible = {}
+        for r in ModelCatalog.advertise(rows, home=home, alias_patterns=patterns, **advertise_options(home)):
+            slug = r.get("alias_of") or (
+                resolve_alias(r["slug"], None, rows)[0] if r.get("dot_bridge_alias") else r["slug"]
+            )
+            if model_hidden(r):
+                # A hidden catalogued model is still a valid choice (the gateway accepts it).
+                hidden.add(r["slug"])
+            else:
+                visible[r["slug"]] = slug
+        return visible
+
+    slugs = offered(cached_models(home))
+
+    def target():
+        if model in slugs:
+            return slugs[model]
+        if model in hidden:
+            return model
+        match = max((p for p in patterns if model.startswith(p[:-1])), key=len, default=None)
+        return patterns[match]["model"] if match else None
+
+    source = "profile_cache"
+    canonical = target()
+    if canonical is None and discover is not None:
+        discovery, worker_rows = discover()
+        live_rows, live_patterns = project_aliases(home, discovery["models"], key="id")
+        patterns.update(live_patterns)
+        slugs.update({r["id"]: r.get("alias_of") or r["id"] for r in live_rows})
+        slugs.update(offered(worker_rows))
+        canonical = target()
+        source = "discovery"
+    if not slugs and not hidden:
+        raise ValidationError("Could not verify the profile model catalog. Run dot_bridge models and retry.")
+    if canonical is None:
+        raise ValidationError(
+            f"Unknown model {model!r}. Available models: {', '.join(sorted(slugs))}.",
+            details={"available_models": sorted(slugs)},
+        )
+    observation = model_health.model_observation(home, canonical)
+    result = {
+        "status": "verified" if observation["status"] == "accepted" else "warning",
+        "catalog": dict(
+            status="hidden" if model in hidden and model not in slugs else "verified",
+            source=source,
+            model=model,
+            resolved_model=canonical,
+        ),
+        "observation": dict(model=canonical, **observation),
+    }
+    if result["catalog"]["status"] == "hidden":
+        result["status"] = "warning"
+        result.setdefault("warnings", []).append(
+            f"{model} is hidden in the catalog: it is accepted, but not listed by default."
+        )
+    if observation["status"] == "refused":
+        result.setdefault("warnings", []).append(f"This account refused {model} {observation['age_s']} seconds ago.")
+    elif observation["status"] == "unverified":
+        age = observation["age_s"]
+        detail = "Observation age is unknown." if age is None else f"The last observation was {age} seconds ago."
+        result.setdefault("warnings", []).append(f"{canonical} has no fresh account observation. {detail}")
+    return result
 
 
 def login_command(home):
     path = str(home)
     if os.name == "nt":
-        quoted = "'" + path.replace("'", "''") + "'"
+        quoted = "'" + re.sub(r"['\u2018-\u201b]", lambda m: "'" + m[0], path) + "'"
         return f"$env:CODEX_HOME = {quoted}; codex login"
     return f"CODEX_HOME={shlex.quote(path)} codex login"
+
+
+def login_hints(home):
+    return (
+        dict(next_command_shell="powershell", next_command_sh=f"CODEX_HOME={shlex.quote(str(home))} codex login")
+        if os.name == "nt"
+        else dict(next_command_shell="sh")
+    )
 
 
 def render_models(view):
@@ -101,7 +246,9 @@ def render_models(view):
     if view.get("warnings"):
         msg = ", ".join(view["warnings"])
         if cmd := view.get("next_command"):
-            msg += f". Run {cmd} for this profile."
+            msg += f". Run in {view.get('next_command_shell', 'sh')}: {cmd}"
+            if cmd_sh := view.get("next_command_sh"):
+                msg += f" | Git Bash: {cmd_sh}"
         lines.append(msg)
     if "defaults" not in view:
         import json
@@ -116,10 +263,18 @@ def render_models(view):
     lines.append(
         f"Worker default {defaults['model']} ({defaults['model_status']}). Accepted alternative {alternative}."
     )
+    if defaults.get("effective_reason") == "model_unavailable":
+        lines.append(
+            f"Using {defaults['effective_model']} after refusal. Recheck in {defaults['reprobe_after_s']} seconds."
+        )
     lines.append(
-        f"Catalog checked {view['observed_at']}. Account observations expire after {view['observation_ttl_s']} seconds."
+        f"Catalog checked {view['observed_at']}. Fresh observations last {view['observation_ttl_s']} seconds. "
+        f"Default selection can retain a refusal for {model_health.DEFAULT_REPROBE_S} seconds."
     )
-    lines.append("Model | Catalog standard/max and efforts | Worker standard/max and efforts | Account observation")
+    lines.append(
+        "Model | Catalog standard/max and efforts | Worker standard/max and efforts | "
+        "Estimated effective (omitted / explicit default) | Account observation"
+    )
     for row in view["models"]:
         worker = row["worker"] or {}
         obs = row["observation"]
@@ -132,21 +287,32 @@ def render_models(view):
         worker_window = f"{worker.get('context_window', '?')}/{worker.get('max_context_window', '?')}"
         if not worker:
             worker_window = row["worker_status"]
+        standard = worker.get("context_window")
+        estimated_standard = standard * 95 // 100 if standard else "?"
         lines.append(
             " | ".join(
                 (
                     row["id"],
                     catalog_window + " " + ", ".join(row["supported_efforts"]),
                     worker_window + " " + ", ".join(worker.get("efforts", [])),
+                    f"{worker.get('estimated_effective_at_max', '?')}/{estimated_standard}",
                     evidence,
                 )
             )
         )
+        if not row.get("token_observations"):
+            lines[-1] += " | 0 measured token samples"
+        for sample in row.get("token_observations", ()):
+            inp, out = sample["input_tokens"], sample["output_tokens"]
+            lines.append(
+                f"  Observed on {sample['route']} ({sample['environment']}), {sample['samples']} samples: "
+                f"input {inp[0]}-{inp[1]}, output {out[0]}-{out[1]} tokens."
+            )
     cost = view["cost"]
     sample = cost["first_turn_input_tokens"]
     lines.append(
-        f"Dot balance {cost['balance']['status']}. Quote unpriced. "
-        "See dot_bridge usage --credits for historical estimates."
+        f"Dot balance {cost['balance']['status']}. Per-turn debit unverified. Quote unpriced. "
+        "See dot_bridge usage --credits for historical USD estimates."
     )
     lines.append(f"Observed direct first-turn input was {sample['min']}-{sample['max']} tokens. {sample['scope']}")
     return "\n".join(lines)

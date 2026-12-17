@@ -78,12 +78,23 @@ def _register(rows: list[dict[str, Any]]) -> None:
     register_catalog_limits(efforts, widest or None)
 
 
-def worker_window(row: dict[str, Any] | None) -> int:
+def worker_window(row: dict[str, Any] | None, *, standard=False, dot=True) -> int | None:
+    if standard:
+        size = (row or {}).get("context_window")
+        if type(size) is not int or size <= 0:
+            return None
+        if dot:
+            from .dots_workers import dot_window
+
+            return min(size, dot_window(row.get("slug"), row))
+        return size
     maximum = (row or {}).get("max_context_window")
     return maximum if type(maximum) is int and maximum > 0 else WORKER_CONTEXT_WINDOW
 
 
-def codex_models(rows, *, expose_hidden=False, standard_window=False, window: int | None = None, worker=False):
+def codex_models(
+    rows, *, expose_hidden=False, standard_window=False, window: int | str | None = None, worker=False, dot=True
+):
     """Rows as Codex's ModelsResponse expects them.
 
     `window` pins every advertised context window (the worker plane's fork window, or an operator
@@ -102,7 +113,12 @@ def codex_models(rows, *, expose_hidden=False, standard_window=False, window: in
             entry["visibility"] = "hide"
         maximum = entry.get("max_context_window")
         standard = entry.get("context_window")
-        if window is not None or worker:
+        if window == "default":
+            if worker:
+                if (size := worker_window(row, standard=True, dot=dot)) is not None:
+                    entry["context_window"] = size
+                entry.setdefault("effective_context_window_percent", EFFECTIVE_WINDOW_PERCENT)
+        elif window is not None or worker:
             entry["context_window"] = window or worker_window(row)
             entry.setdefault("effective_context_window_percent", EFFECTIVE_WINDOW_PERCENT)
         elif not standard_window and type(maximum) is int and type(standard) is int and maximum > standard > 0:
@@ -392,7 +408,7 @@ class ModelCatalog:
         plane: str,
         expose_hidden: bool = False,
         standard_window: bool = False,
-        default_context_window: int | None = None,
+        default_context_window: int | str | None = None,
         cloud_aliases: bool = False,
         max_aliases: bool = True,
         home: Path | None = None,
@@ -411,6 +427,7 @@ class ModelCatalog:
             standard_window=standard_window,
             window=default_context_window,
             worker=plane in EXPLICIT_WINDOW_PLANES,
+            dot=plane == "worker",
         )
         if cloud_aliases:
             worker = codex_models(rows, expose_hidden=expose_hidden, window=default_context_window, worker=True)

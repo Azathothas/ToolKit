@@ -30,7 +30,7 @@ def reject_twice(client, monkeypatch, left, right, **options):
         call(client, "spawn", **args)
         wait_ready(client, ["job"], all=True)
         finish_batch(client, "job")
-        step = call(client, "list", name="job")["agents"][0]["next_call"]
+        step = call(client, "list", name="job")["agents"][0]["next_call_template"]
         call(client, "spawn", **(args | step["arguments"]))
         wait_ready(client, ["job"], all=True)
         finish_batch(client, "job", 2)

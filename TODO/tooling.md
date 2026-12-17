@@ -7793,3 +7793,68 @@ Bridge coverage 100%: 121 commands, 254 options, 25 profile verbs, 54 tools, 70 
 - MEASURED locally on 2026-12-17 with `doc_spec.listings()`. The eight-tool result measured 8,173 bytes for all eight stdio variants and 8,111 to 8,191 bytes for sixteen HTTP variants.
 - The focused integration manifest, shard results and release disposition are recorded in `.tmp/t57/fix34/INT110-result.md`.
 - MEASURED locally on 2026-12-17, the six test shards reached 5,280 unique passes after reruns, with seven POSIX skips. The latest review holds publication for the remaining CLI and inventory findings.
+
+## TOOL-99. Integrate the 0.1.10 scorer and CLI audit findings for 0.1.11: executable next calls, model-selection provenance, adopter reads, account default model, models defaults validation, compute coverage, pool and config lists, tools/list headroom
+
+**Source** The operator, QA22, Polaris round 12, CLI audit round 2 and the H3e/f and H4 reviews.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A client recovering an unsent assignment could receive a retry without the
+original arguments. Later receipts could lose the reason for selecting a
+different model. The CLI accepted an invented default and could describe
+an offline inventory as complete.
+
+## Premise
+
+MEASURED on the 0.1.10 install on 2026-12-17 UTC. Polaris round 12 followed
+recovery calls and had to reinsert original inputs. CLI round 2 wrote and read
+back an invented default that worker admission rejected.
+
+## Approach
+
+Bound retry arguments in `advice.py` and publish the replay or required inputs
+through the serving MCP schema. Preserve turn-specific model selection in
+`agents.py` and evaluate account refusals in `model_health.py`. Use the
+catalog in `model_cli.py` for defaults validation and the profile's ownership
+records in `owned_compute.py` for inventory coverage.
+
+## Consumers
+
+The tagged CLI, Codex and Claude Code MCP clients, and the generated profile
+guides consume these contracts. Clients executing recovery advice must handle
+both literal calls and templates. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_fix35_h4.py tests/test_fix35_h4b.py tests/test_fix35_h4c.py
+```
+
+Require exit zero, complete documentation coverage and passing recovery,
+selection, inventory and discovery regressions.
+
+## Closing
+
+**Closed 2026-12-17T23:38:22Z.** Assembled the 0.1.11 checkout for release and rescoring.
+
+- MEASURED locally on 2026-12-18 (Kathmandu) with the documentation check.
+
+```text
+Bridge coverage 100%: 123 commands, 254 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 171 inputs, 239 files, 223 codes, 976 examples
+```
+
+- MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,020 bytes. Sixteen HTTP results measured 7,992 to 8,039 bytes.
+- MEASURED locally on 2026-12-18 with the three H4 regression files.
+
+```text
+57 passed in 23.99s
+```
+
+- The integration manifests, pytest counts and release disposition are in `.tmp/t57/fix35/INT111-result.md`.

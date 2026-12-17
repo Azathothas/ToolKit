@@ -98,4 +98,6 @@ def test_capabilities_and_expiry(dispatcher, tmp_path, monkeypatch):
         assert row["refused_since"] == caps["refused_models"][MODEL]["refused_since"]
     assert gateway.manage(home, "status", port=48765)["refused_models"][MODEL]["age_s"] == 10
     clock.return_value += model_health.TTL_S
+    assert MODEL in model_health.refused_models(home)
+    clock.return_value += model_health.DEFAULT_REPROBE_S - model_health.TTL_S
     assert not model_health.refused_models(home)

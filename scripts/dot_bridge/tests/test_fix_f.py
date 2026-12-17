@@ -107,6 +107,17 @@ def finish_batch(d, name, turn=1):
         assert not job[1].is_alive()
 
 
+def resolve_next_call(page, row):
+    """Resolve a retry before detaching a nested receipt from the MCP response."""
+    if not (ref := row.get("next_call_ref")):
+        return row.get("next_call")
+    assert ref.startswith("#/")
+    value = page
+    for key in ref[2:].split("/"):
+        value = value[int(key) if isinstance(value, list) else key.replace("~1", "/").replace("~0", "~")]
+    return value
+
+
 def wait_ready(d, names, n=1, **kw):
     got = []
     for _ in range(40):
@@ -115,7 +126,8 @@ def wait_ready(d, names, n=1, **kw):
         if page.get("error_code") == "busy":
             continue
         assert "ready" in page, page
-        got += page["ready"]
+        for row in page["ready"]:
+            got.append(dict(row, next_call=resolve_next_call(page, row)) if row.get("next_call_ref") else row)
         if len(got) >= n:
             return got
     raise AssertionError(f"no answers for {names}")

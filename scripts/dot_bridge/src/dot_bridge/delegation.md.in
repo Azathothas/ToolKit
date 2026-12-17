@@ -157,7 +157,11 @@ The bridge uses one decision table for compact and detailed replies. After a fai
 
 Skip old questions marked `question_current=false`. Answer open questions and read outstanding replies first. Keep the proposed `outputs` when answering a question.
 
-For a retry template, fill `required` from the original call. Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
+For an omitted model, read `defaults.effective_model` and `defaults.effective_reason` in capabilities. A refusal can select the last accepted visible model for up to six hours. The next omitted-model spawn after expiry tries the configured default. Acceptance restores it immediately.
+
+Execute a retry's `next_call` as given or follow `next_call_ref` within structuredContent. Retry arguments over 2 KiB use a template. Fill its `required` fields from the original call and choose a compatible transport when an option is unavailable.
+
+Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
 
 Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
 Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.
@@ -262,7 +266,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 
 ## What a result proves
 
-- Pass `verbose=true` for full `settings`, diagnostics and timing. Compact results show `confirmed`. Check `assignments[].confirmed` in a batch. With `timing: buffered`, treat missing durations as unknown.
+- Pass `verbose=true` for full `settings`, diagnostics and timing. Spawn reports selected settings. The `settings_paths` map describes each operation. Compact results show `confirmed`. Check `assignments[].confirmed` in a batch. With `timing: buffered`, treat missing durations as unknown.
 - For example, `gpt-6.3-astra/high ok window {fact:agents.context_window_fallback_effective}` confirms the model and effort. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
 - `settings.confirmed` is what the server reported for model, effort and `context_window`. Check `context_window_evidence` before interpreting `context_window_mismatch`.
 - Read `effort_evidence`. A switch gives `configuration_update`. The worker's initial effort gives `thread_default` without a switch. A previous confirmation can give `unchanged_since_confirmed`. Codex reports only `requested`. Treat `unverified` as unknown.

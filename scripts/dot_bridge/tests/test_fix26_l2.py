@@ -168,7 +168,7 @@ def test_question_after_delivery(clients, managed):
     exit_at(owner, row)
     for page in (call(other, "adopt"), roster(other)):
         assert page["question"] == "Which fruit?"
-        step = page["next_call"]
+        step = page["next_call_template"]
         assert step["tool"] == "agent_send" and step["required"] == ["message"]
         assert step["arguments"] == dict(name="job", expected_generation_id=row["id"])
 
@@ -662,7 +662,10 @@ def test_remaining_batch_question_after_adopt(clients, managed):
     assert adopted["recovery_summary"]["unresolved"] == [dict(name="right", turn=1)]
     for view in (adopted, roster(other)):
         assert "right?" in view["question"]
-        assert view["next_call"]["tool"] == "agent_send" and view["next_call"]["arguments"]["name"] == "right"
+        assert (
+            view["next_call_template"]["tool"] == "agent_send"
+            and view["next_call_template"]["arguments"]["name"] == "right"
+        )
 
 
 def test_live_kill_pending_until_last_file(clients, managed, tmp_path, monkeypatch):
@@ -764,7 +767,7 @@ def test_managed_question_continues_missing_outputs(partial_job):
     row.update(status="needs_input", phase="needs_input")
     owner.team._save(row)
     view = roster(owner)
-    step = view["next_call"]
+    step = view["next_call_template"]
     assert view["question"] == "City?" and step["arguments"]["outputs"] == ["second"]
     state[0] = "appeared"
     sent = tool(owner, "send", **step["arguments"], message="Tokyo")["structuredContent"]
@@ -865,11 +868,11 @@ def test_managed_batch_replays_only_unsent_members(clients, managed, monkeypatch
     trace = []
     for _ in range(20):
         trace.append((page.get("status"), page.get("error_code"), page.get("suggested_action"), len(requests)))
-        if not (step := page.get("next_call")):
+        if not (step := page.get("next_call") or page.get("next_call_template")):
             break
         assert step["arguments"]["expected_generation_id"] == first["generation_id"]
         if step.get("template"):
-            assert step["tool"] == "agent_spawn" and set(args) == set(step["required"])
+            assert step["tool"] == "agent_spawn" and set(args) <= set(step["required"]) | step["arguments"].keys()
             filled = {**args, **step["arguments"]}
             page = tool(owner, "spawn", **filled)["structuredContent"]
             finish(owner)

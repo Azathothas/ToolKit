@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: 0BSD
 """One ordered decision over immutable observations. No registry, clock or transport access."""
 
+import json
+
 from .dots_workers import read_call
+
+RETRY_ARGUMENT_BYTES = 2048
 
 DELIVERED = "Delivery complete."
 UNCERTAIN_START = "The bridge failed with no tokens recorded, and the turn may or may not have started."
@@ -40,7 +44,8 @@ def decide(facts):
         return dict(tool="agent_wait", arguments=args), reason
     if outstanding := facts.get("outstanding"):
         names = ", ".join(i["name"] for i in outstanding)
-        return outstanding[0]["next_call"], f"Retry unsent assignments individually: {names}."
+        first = outstanding[0]
+        return first.get("next_call") or first["next_call_template"], f"Retry unsent assignments individually: {names}."
     for item in items:  # 5
         if item.get("question"):
             if item.get("send_blocked"):
@@ -180,7 +185,7 @@ def guidance(facts):
         out["batch_counts"] = counts
     if outstanding := facts.get("outstanding"):
         out["unsent_members"] = outstanding
-    if call and call["tool"] == "agent_result":
+    if call and call["tool"] == "agent_result" and "turn" in call["arguments"]:
         for item in facts.get("items", ()):
             if (
                 item.get("ack_gap")
@@ -191,11 +196,36 @@ def guidance(facts):
                 break
     if facts.get("lost") and call:
         out["terminal_state"] = "owner_lost"
-    if call and call.get("template") and call["tool"] in ("agent_send", "agent_spawn"):
+    if call and (call.get("template") or outstanding) and call["tool"] in ("agent_send", "agent_spawn"):
         question = next((i["question"] for i in facts["items"] if i.get("question")), None)
         if question:
             out["question"] = question
         else:
             retry = next((i["unsent"] for i in facts["items"] if i.get("unsent")), {})
             out.update(retryable=True, retry_safe=True, request_key_reusable=bool(retry.get("reusable")))
+    if call and call.get("template"):
+        out.update(call_fields(call))
     return out
+
+
+def bounded_arguments(arguments):
+    """Keep the routing fields and as much of the original request as fits."""
+    if len(json.dumps(arguments)) <= RETRY_ARGUMENT_BYTES:
+        return arguments
+    kept = arguments.copy()
+    routing = {"name", "request_key", "expected_generation_id"}
+    for key in sorted(kept, key=lambda k: (k in routing, -len(json.dumps(kept[k])))):
+        del kept[key]
+        if len(json.dumps(kept)) <= RETRY_ARGUMENT_BYTES:
+            break
+    return kept
+
+
+def call_fields(call):
+    """Only publish a literal next_call when all caller-supplied fields are available."""
+    args = bounded_arguments(call["arguments"])
+    missing = list(dict.fromkeys(k for k in [*call["required"], *call["arguments"]] if k not in args))
+    call = dict(call, arguments=args)
+    if missing:
+        return dict(next_call=None, next_call_template=dict(call, required=missing))
+    return dict(next_call={k: v for k, v in call.items() if k not in ("template", "required")})

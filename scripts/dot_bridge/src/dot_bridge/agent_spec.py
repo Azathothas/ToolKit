@@ -52,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "seconds from admission"
+TIMEOUT_DESCRIPTION = "seconds at admission"
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -338,7 +338,7 @@ SPAWN_RULE = (
 
 def spawn_description() -> str:
     return (
-        f"Start workers on Dot credits with {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
+        f"Start on Dot credits with {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
         f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running workers total. "
         "Lost reply? Reuse request_key."
     )
@@ -355,16 +355,16 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send a turn to a worker or batch. Retry with request_key."
-LIST_DESCRIPTION = "List workers and unread results."
+SEND_DESCRIPTION = "Send a batch/worker turn (request_key)."
+LIST_DESCRIPTION = "List workers and unread turns."
 
 
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = "false for UTF-8 total_bytes."
+WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect pending results. total_bytes counts UTF-8 bytes."
+    return "Collect pending results. total_bytes is UTF-8."
 
 
 def wait_receipt(page, generation=None):
@@ -395,6 +395,7 @@ def wait_receipt(page, generation=None):
         "question_current",
         "missing_outputs",
         "next_call",
+        "next_call_template",
         "read_cursor",
         "ack_gap",
         "outcome",
@@ -476,14 +477,14 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch/member turns. last_completed=finished, last_successful, all. ack=delivery. "
+_RESULT_OPTIONS = "Read batch/member turn: last_completed=finished last_successful all ack=delivery. "
 RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof, hashes."
 REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? extract_files returns content. Save full_answer or page_only."
 )
-ADOPT_DESCRIPTION = "Take ownership of orphaned workers."
-CLOSE_DESCRIPTION = "Close worker and archive threads."
-CAPABILITIES_DESCRIPTION = "Check models, limits and roots. refresh=true probes."
+ADOPT_DESCRIPTION = "Take ownership of an orphan."
+CLOSE_DESCRIPTION = "Close and archive a worker."
+CAPABILITIES_DESCRIPTION = "Check models and roots. refresh=true."
 
 
 def fork_observations(ledger):
@@ -661,14 +662,20 @@ def capability_summary(report: dict) -> dict:
             "*": common["efforts"],
             **{m["model"]: m["efforts"] for m in report["models"] if m["efforts"] != common["efforts"]},
         }
+    if report["models"]:
         windows = {
-            m["model"]: [m.get("context_window"), m["dots_default_context_window"], m["estimated_effective_at_max"]]
+            m["model"]: [
+                m.get("context_window"),
+                m["dots_default_context_window"],
+                m["estimated_effective_at_max"],
+                m["context_window"] * 95 // 100 if m.get("context_window") else None,
+            ]
             for m in report["models"]
         }
         if len({tuple(w) for w in windows.values()}) == 1:
             windows = {"*": next(iter(windows.values()))}
         report["model_windows"] = windows
-        report["window_columns"] = ["standard", "max", "estimated_effective_at_max"]
+        report["window_columns"] = ["standard", "max", "estimated_effective_at_max", "estimated_explicit_default"]
     return report
 
 

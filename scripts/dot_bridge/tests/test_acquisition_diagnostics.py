@@ -80,7 +80,12 @@ def test_exhausted_verification_archives_and_joins_log(workers, caplog, monkeypa
     assert record["correlation_id"] == page["correlation_id"] and record["correlation_id"] in caplog.text
     assert record["upstream"] == "asb HTTP 503 RPC UNAVAILABLE" and record["retry_after_ms"] == 2
     assert "replica lag" in record["error_detail"] and len(record["error_detail"]) <= 300
-    for secret in ("privateValue", "example.org", "canarySecret", "privateQuestion"):
+    # The executable retry returns the caller's prompt. Diagnostics and logs still exclude it.
+    retry = page["next_call"]
+    assert retry["arguments"]["prompt"] == "privateQuestion"
+    diagnostic_page = {key: value for key, value in page.items() if key != "next_call"}
+    assert "privateQuestion" not in json.dumps(diagnostic_page) + json.dumps(record) + caplog.text
+    for secret in ("privateValue", "example.org", "canarySecret"):
         assert secret not in json.dumps(record) + caplog.text + json.dumps(page)
     refused = tool(d, "send", name="atlas", message="again")
     assert refused["isError"] and refused["structuredContent"]["code"] == "worker_lost"

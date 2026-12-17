@@ -136,6 +136,38 @@ class _Cache:
             return {**self.data, "cache": cache, "cloud_config_last_known": history}
 
 
+def section_freshness(snapshot, *, model_age, catalog_ok, sources_ok):
+    """A cache publication and a model-catalog observation have independent clocks."""
+    cache = snapshot["cache"]
+    age = cache.get("age_s")
+    cache_ok = isinstance(age, (int, float)) and age < DEFAULT_QUOTA_CACHE_TTL
+
+    def decision(usable, **age_fields):
+        if usable:
+            return dict(age_fields, decision="use_cached")
+        return dict(age_fields, decision="retry_after", retry_after_s=2)
+
+    quota = snapshot.get("quota") or {}
+    sections = {
+        "model_catalog": decision(catalog_ok, age_s=model_age),
+        "capability_cache": decision(cache_ok, age_s=age),
+        "codex_quota": decision(
+            cache_ok and quota.get("allowed") is not None and not quota.get("error_code"), snapshot_age_s=age
+        ),
+        "fork_sources": decision(cache_ok and sources_ok, snapshot_age_s=age),
+    }
+    observed = snapshot.get("fork_source_scan", {}).get("observed_at")
+    if isinstance(observed, (int, float)) and 0 < observed <= time.time():
+        sections["fork_sources"]["source_age_s"] = int(time.time() - observed)
+    for name in ("managed", "offline"):
+        known = isinstance(snapshot["cloud_configs"].get(name), bool)
+        section = sections["cloud_" + name] = decision(cache_ok and known, snapshot_age_s=age)
+        last = snapshot.get("cloud_config_last_known", {}).get(name, {})
+        if not known and last.get("age_s") is not None:
+            section["last_known_age_s"] = last["age_s"]
+    return sections
+
+
 def capability_snapshot(bundle, pool, home: Path, *, refresh: bool) -> dict[str, Any]:
     """The dispatcher shares a client bundle only within one profile and cross-profile policy."""
     caches = vars(bundle).setdefault("_capability_caches", {})

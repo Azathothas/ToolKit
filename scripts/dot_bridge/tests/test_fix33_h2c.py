@@ -8,7 +8,7 @@ from test_fix20_g2b import call
 from test_fix22_g3 import clients as clients
 from test_fix22_g3 import snapshot, spawn
 from test_fix32_f4 import reject
-from test_fix_f import finish_batch, tool, wait_ready
+from test_fix_f import finish_batch, resolve_next_call, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 from test_w3_c import managed as managed
@@ -29,7 +29,8 @@ def rejected_batch(dispatcher, monkeypatch, *, files=False):
         patch.setattr(WorkerPool, "_inherited_turns", reject)
         call(d, "spawn", **args)
         finish_batch(d, "job")
-        step = call(d, "list", name="job")["agents"][0]["next_call"]
+        page = call(d, "list", name="job")["agents"][0]
+        step = page.get("next_call") or page["next_call_template"]
         call(d, "spawn", **(args | step["arguments"]))
         finish_batch(d, "job", 2)
     return d, args
@@ -37,7 +38,8 @@ def rejected_batch(dispatcher, monkeypatch, *, files=False):
 
 def unsubmitted(d, name):
     view = call(d, "result", name="job")
-    return next(m["next_call"] for m in view["unsent_members"] if m["name"] == name)
+    member = next(m for m in view["unsent_members"] if m["name"] == name)
+    return resolve_next_call(view, member) or member["next_call_template"]
 
 
 def test_transfer_terminal_projection_and_poll(clients, managed, monkeypatch):
@@ -194,7 +196,7 @@ def test_retry_attachment_custody(dispatcher, monkeypatch, expire):
     serialized = d.team._path("job").read_text() + json.dumps(step)
     assert all(body not in serialized for body in ("SHARED-PAYLOAD", "PRIVATE-PAYLOAD"))
     assert set(step["attachments"]) == {"files", "assignments[].files"}
-    assert set(step["required"]) == (set(step["attachments"]) if expire else set())
+    assert set(step.get("required", [])) == (set(step["attachments"]) if expire else set())
     retry = step["arguments"]
     if expire:
         denied = tool(d, "spawn", **retry)

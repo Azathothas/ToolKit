@@ -455,7 +455,7 @@ class HttpGatewayConfig:
     default_model: str | None = None
     default_effort: str | None = None
     # Applied when a request names no window; also the advertised window when set.
-    default_context_window: int | None = None
+    default_context_window: int | str | None = None
     worker_strategies: tuple[str, ...] = ()
     worker_max: int = DEFAULT_WORKER_MAX
     # Default environment of worker turns (none | managed | pc_readonly).
@@ -907,7 +907,9 @@ class _ServerState:
         return RequestDefaults(
             model=self.config.default_model,
             effort=self.config.default_effort,
-            context_window=self.config.default_context_window,
+            context_window=self.config.default_context_window
+            if isinstance(self.config.default_context_window, int)
+            else None,
         )
 
     def keepalive_seconds(self) -> float:
@@ -3313,7 +3315,7 @@ def create_http_server(
                     if not row or (window and window > worker_window(row)):
                         return False
                     if window is None:
-                        window = worker_window(row)
+                        window = worker_window(row, standard=config.default_context_window == "default")
                     return True
                 except (AuthError, ProfileIsolationError, ValidationError):
                     return False
@@ -3541,7 +3543,9 @@ def create_http_server(
                     row_sets = self._catalog_rows(principal, pctx, bundle, req.model)
                 row = self._validate_generation(row_sets, req, aliases)
                 if req.context_window is None:
-                    req.context_window = worker_window(row)
+                    req.context_window = worker_window(
+                        row, standard=config.default_context_window == "default", dot=plane == "worker"
+                    )
             except BridgeError as exc:
                 self._generation_error(exc, log, started, route="local")
                 return

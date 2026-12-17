@@ -11,7 +11,7 @@ from test_fix22_g3 import clients as clients
 from test_fix22_g3 import snapshot, spawn
 from test_fix32_f4 import reject
 from test_fix32_f5 import ALT, ERROR, MODEL
-from test_fix_f import finish_batch, tool, wait_ready
+from test_fix_f import finish_batch, resolve_next_call, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 from test_w3_c import managed as managed
@@ -41,7 +41,12 @@ def test_transfer_receipt(clients, managed):
         assert receipt["collector"] and 0 < receipt["retry_after_s"] <= 5
         assert receipt["files_to_rescue"][0]["paths"] == ["second"]
         assert receipt["files_to_rescue"][0]["files_done"] == 1
-        assert receipt["retryable"] and receipt["next_call"]["tool"] == "agent_result"
+        assert receipt["retryable"]
+        if action == "adopt":
+            assert receipt["status"] == "recovering" and receipt["next_call"]["tool"] == "agent_wait"
+            assert receipt["transfer_call"]["tool"] == "agent_result"
+        else:
+            assert receipt["next_call"]["tool"] == "agent_result"
     page = dict(status="outputs_incomplete", missing_outputs=["second"], text="DONE")
     text = mcp_stdio._answer_content("agent_result", page)[0]["text"]
     assert text.startswith("outputs_incomplete") and text.index("second") < text.index("DONE")
@@ -70,7 +75,7 @@ def test_repeated_member_rejections(dispatcher, monkeypatch):
         current = call(d, "result", name="job")
         item = next(i for i in current["unsent_members"] if i["name"] == target["name"])
         assert item["proof"] == dict(submission="rejected", remote_turn_created=False, turn=2)
-        retry = item["next_call"]["arguments"]
+        retry = resolve_next_call(current, item)["arguments"]
         assert retry["assignments"] == [target] and retry["queue_timeout_s"] > 1
         call(d, "spawn", **retry)
         finish_batch(d, "job", turn)

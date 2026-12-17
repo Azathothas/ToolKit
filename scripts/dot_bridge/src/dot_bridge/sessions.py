@@ -168,6 +168,11 @@ def parse_optional_int(value: Any, *, field_name: str) -> int | None:
     raise ValidationError(f"Invalid {field_name} {value!r}; expected an integer.")
 
 
+def cli_window(value: str) -> int | str:
+    """Argparse converter shared by numeric windows and the explicit standard policy."""
+    return "default" if value.strip().lower() == "default" else int(value)
+
+
 def parse_context_window_arg(value: Any, *, field_name: str = "context_window") -> int | str | None:
     """Parse an optional context_window accepting None, 'default' (opt-out), or integer."""
     if value is None:

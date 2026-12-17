@@ -104,6 +104,8 @@ ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
         "submission_digest",
         "helper_diagnostics",
         "member_usage",
+        "route",
+        "output_tokens_known",
         "prior_attempts",
         "host",
         "host_version",
@@ -712,6 +714,8 @@ def _member_record(item):
         "model_calls": count(item.get("model_calls")),
         "status": _clean_bounded_text(item.get("status")),
     }
+    if item.get("route") in ("dot_worker", "dot_worker_shared", "dot_coordinator", "codex_subagent"):
+        record["route"] = item["route"]
     for axis in ("model", "effort"):
         record[axis] = _clean_bounded_text(item.get(axis))
         record[axis + "_source"] = "confirmed" if item.get(axis + "_source") == "confirmed" else "requested"
@@ -763,6 +767,7 @@ class AnalyticsLedger:
         server_duration_ms: int | None = None,
         usage: dict[str, Any] | None = None,
         member_usage: list[dict] | None = None,
+        route: str | None = None,
         estimated_tokens: bool = False,
         ts: str | None = None,
         environment: str | None = None,
@@ -881,6 +886,13 @@ class AnalyticsLedger:
             "context_utilization_pct": util,
             "estimated_tokens": bool(estimated_tokens),
         }
+        if route in ("dot_worker", "dot_worker_shared", "dot_coordinator", "codex_subagent"):
+            raw_entry["route"] = route
+        if raw_input is not None and out == 0:
+            # Older single-turn records used zero for both a missing count and a reported zero.
+            raw_entry["output_tokens_known"] = (
+                u.get("output_tokens") is not None or u.get("completion_tokens") is not None
+            )
         if member_usage:
             raw_entry["member_usage"] = [_member_record(item) for item in member_usage[:4]]
         if not raw_entry["usage_known"]:

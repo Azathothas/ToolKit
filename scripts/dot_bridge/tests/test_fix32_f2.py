@@ -108,9 +108,9 @@ def test_first_capabilities(dispatcher, tmp_path, monkeypatch):
     )
     c = call(dispatcher[0], "capabilities")
     assert c["status"] == "ready" and not c.get("next_call") and c["unknown"]
-    assert c["model_windows"][SOL] == [272000, 272000, 258400]
-    assert c["model_windows"]["small"] == [272000, 300000, 285000]
-    assert c["model_windows"][ASTRA] == [272000, 872000, 828400]
+    assert c["model_windows"][SOL] == [272000, 272000, 258400, 258400]
+    assert c["model_windows"]["small"] == [272000, 300000, 285000, 258400]
+    assert c["model_windows"][ASTRA] == [272000, 872000, 828400, 258400]
     assert "estimate" in c["defaults"]["context_window"]["effective"]
 
 
@@ -204,7 +204,8 @@ def test_retry_redirect(tmp_path, monkeypatch, settle_now, key):
             assert r["request_key_reusable"]
             args["request_key"] = key
         assert args["request_key"]
-        call(d, "send", **args, message="instead")
+        assert args["message"] == "instead"
+        call(d, "send", **args)
         wait_ready(d, ["w"])
         assert len(b.added) == 1
     finally:

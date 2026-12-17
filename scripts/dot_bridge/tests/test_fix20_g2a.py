@@ -105,7 +105,7 @@ def test_admission_evidence(dispatcher, local):
     refused = tool(d, "result", save_to="no", **args)["structuredContent"]
     if local:
         assert page["request_key_reusable"]
-        assert "request_key" in page["next_call"]["required"]
+        assert page["next_call"]["arguments"]["request_key"] == send["request_key"]
         assert page["next_call"]["arguments"]["timeout_s"] == 15
         assert "same request_key" in refused["error"]
     else:
@@ -295,12 +295,11 @@ def test_rejected_broadcast(dispatcher):
     wait_ready(d, ["team"], all=True)
     page = tool(d, "result", name="team", turn=2, all=True)["structuredContent"]
     assert page["request_key_reusable"] and page["retry_safe"]
-    assert page["next_call"]["arguments"] == dict(
-        name="team", timeout_s=9, expected_generation_id=page["generation_id"]
-    )
+    assert page["next_call"]["arguments"] == dict(args, expected_generation_id=page["generation_id"])
     assert {item["name"] for item in page["member_actions"]} == {"left", "right"}
     assert all(
-        item["next_call"] == page["next_call"] and item["request_key_reusable"] for item in page["member_actions"]
+        item["next_call_ref"] == "#/next_call" and not item["next_call"] and item["request_key_reusable"]
+        for item in page["member_actions"]
     )
     dispatcher[1].asb.add_error = None
     assert tool(d, "send", **args)["structuredContent"]["turn"] == 3

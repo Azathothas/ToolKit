@@ -65,7 +65,11 @@ def test_capabilities(dispatcher, tmp_path):
     assert cap["models_age_s"] >= 0
     assert len(cap["model_names"]) == 9 and "high" in cap["model_efforts"]["*"]
     extra_models = [m for m in cap["models"] if m["model"] != agent_spec.DEFAULT_MODEL]
-    assert len(json.dumps(cap)) - sum(len(json.dumps(m)) + 2 for m in extra_models) <= 3303
+    # Preserve the existing discovery budget, plus the requested receipt paths and default-selection metadata.
+    assert len(json.dumps(cap["settings_paths"])) < 500 + len(', "verbose_requested": "ready[].settings.requested"')
+    freshness = cap.pop("freshness")
+    assert len(json.dumps(freshness)) <= 550
+    assert len(json.dumps(cap)) - sum(len(json.dumps(m)) + 2 for m in extra_models) <= 3303 + 650
     assert extract_files(cap["file_example"])
     assert "batch" in agent_spec.SEND_DESCRIPTION and "turn" in agent_spec.SEND_DESCRIPTION
     formats = call(d, "capabilities", refresh=True)["return_formats"]
@@ -382,7 +386,7 @@ def test_mixed_question_and_missing(dispatcher, tmp_path):
     left, right = page["assignments"]
     assert left["missing_outputs"] == ["y"] and left["status"] == "outputs_incomplete"
     assert right["status"] == "needs_input" and right["question"]
-    assert right["next_call"]["arguments"]["expected_generation_id"] == page["generation_id"]
+    assert right["next_call_template"]["arguments"]["expected_generation_id"] == page["generation_id"]
     assert tool(d, "result", name="team", all=True, extract_files=True)["isError"]
     assert not (tmp_path / "hello.txt").exists()
 
@@ -431,12 +435,12 @@ def test_compact_flags_and_question():
         decision = guidance(dict(name="job", id="g", items=[dict(name="job", question="?" * length)]))
         row = agent_spec.wait_receipt(dict(base, **decision))
         assert row["partial"] and row["fallback"] and "context_window" in row["settings_mismatch"]
-        assert row["next_call"]["arguments"]["expected_generation_id"] == "g"
-        assert row["question"] == "?" * length and row["next_call"]["tool"] == "agent_send"
+        assert row["next_call_template"]["arguments"]["expected_generation_id"] == "g"
+        assert row["question"] == "?" * length and row["next_call_template"]["tool"] == "agent_send"
         batch = agent_spec.wait_receipt(
             dict(base, name="batch", assignments=[dict(base, **decision)], settings_mismatch={}, **decision)
         )
-        assert batch["next_call"] == row["next_call"] and batch["question"] == row["question"]
+        assert batch["next_call_template"] == row["next_call_template"] and batch["question"] == row["question"]
         assert not agent_spec.wait_receipt(dict(base, question="Answered", question_current=False)).get("next_call")
 
 
@@ -581,6 +585,8 @@ def test_arguments_before_dispatch_and_in_queue(dispatcher, monkeypatch):
         call(d, "send", **second)
         pending = snapshot(d)
         assert pending["submissions"]["1"]["job"]["state"] == "prepared"
+        for number, args in [("1", first), ("2", second)]:
+            assert pending["original_calls"][number].pop("arguments") == {k: v for k, v in args.items() if k != "files"}
         assert pending["original_calls"] == {
             "1": dict(tool="spawn", required=sorted(first), model_inputs={"job": {}}),
             "2": dict(tool="send", required=sorted(second)),

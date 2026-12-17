@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from test_agent_tools import call, client
 from test_export_labels import _failing
-from test_fix_f import finish_batch, tool, wait_ready
+from test_fix_f import finish_batch, resolve_next_call, tool, wait_ready
 from test_followup_polish import _team
 from test_followup_polish import bundle as bundle
 from test_fork_batch_isolation import _wait
@@ -90,13 +90,24 @@ def test_member_failure_replay(tmp_path, bundle, monkeypatch):
     call(a, "result", **batch["next_call"]["arguments"])
     inspected = call(a, "result", name="team")["structuredContent"]
     assert inspected["next_call"]["tool"] == "agent_spawn" and inspected["retry_safe"]
-    assert set(inspected["next_call"]["required"]) == set(args)
+    assert set(args) <= inspected["next_call"]["arguments"].keys()
     batch = call(a, "result", name="team")["structuredContent"]
     assert batch["error_code"] == "batch_failed" and batch["error"].count("Every assignment failed") == 1
     assert not batch["partial"]
     assert {m["error_code"] for m in batch["failed_members"]} == {"worker_unavailable", "validation_error"}
     replay = call(a, "spawn", **args)
-    assert not replay["isError"] and replay["structuredContent"]["member_actions"] == batch["member_actions"]
+    assert not replay["isError"]
+
+    def actions(envelope):
+        return [
+            {
+                **{k: v for k, v in action.items() if k != "next_call_ref"},
+                "next_call": resolve_next_call(envelope, action),
+            }
+            for action in envelope["member_actions"]
+        ]
+
+    assert actions(replay["structuredContent"]) == actions(batch)
     assert [a["name"] for a in replay["structuredContent"]["assignments"]] == ["fast", "tests"]
     a.close()
 
@@ -266,8 +277,9 @@ def test_actions(dispatcher):
     team = dispatcher[0].team
     row = dict(id="g", name="batch", helpers=["a", "b"], workers={"a": {}}, pending_turns={"3": ["b"]}, turns=[t])
     page = team._turn_advice(row, t)
-    assert page["next_call"]["arguments"]["name"] == "a" and "fresh" in page["suggested_action"]
-    assert page["next_call"]["arguments"]["request_key"] and not page["request_key_reusable"]
+    assert page["next_call"] is None
+    assert page["next_call_template"]["arguments"]["name"] == "a" and "fresh" in page["suggested_action"]
+    assert page["next_call_template"]["arguments"]["request_key"] and not page["request_key_reusable"]
     row["turns"].append(dict(turn=4, status="completed", parts={"a": "ok"}))
     # The failed turn still owes an empty status receipt before the newer answer.
     assert team._turn_advice(row, t)["next_call"] == dw.read_call(row, "a", 2, ack=True)
@@ -286,8 +298,8 @@ def test_actions(dispatcher):
         )
         managed = dict(id="g", name="batch", helpers=["a", "b"], environment={"mode": "managed"}, turns=[first])
         action = team._guidance(managed, "a")
-        assert action["next_call"]["tool"] == ("agent_spawn" if state == info else "agent_send")
-        assert action["next_call"]["arguments"]["expected_generation_id"] == "g"
+        assert action["next_call_template"]["tool"] == ("agent_spawn" if state == info else "agent_send")
+        assert action["next_call_template"]["arguments"]["expected_generation_id"] == "g"
 
 
 def test_managed_questions(dispatcher):
@@ -428,7 +440,7 @@ def test_broadcast_refusal_only_retries_one(tmp_path, bundle):
     assert retry["arguments"]["expected_generation_id"] == page["generation_id"]
     assert retry["arguments"]["request_key"] and not page["request_key_reusable"]
     bundle.asb.add_user_message = real
-    assert not call(a, "send", message="again", **retry["arguments"])["isError"]
+    assert not call(a, "send", **retry["arguments"])["isError"]
     _wait(a, ("tests",))
     earlier = call(a, "result", name="team", turn=2)["structuredContent"]
     assert earlier["next_call"] is None and not earlier.get("retry_safe")

@@ -20,7 +20,10 @@ def spec():
     return doc_spec.extract()
 
 
-def test_reference_bytes_and_coverage():
+def test_reference_bytes_and_coverage(monkeypatch):
+    from dot_bridge import asb
+
+    monkeypatch.setattr(asb, "_catalog_max_window", 1200000)
     assert docs.run().startswith("Bridge coverage 100%")
 
 
@@ -53,8 +56,8 @@ def test_unregistered_flag(monkeypatch, spec):
 
     original = cli._build_parser
 
-    def changed():
-        parser = original()
+    def changed(**kwargs):
+        parser = original(**kwargs)
         branches = dict((name, child) for name, child, _ in doc_spec.walk(parser))
         branches["tailnet ssh"].add_argument("--undocumented")
         return parser

@@ -14,13 +14,15 @@ from .errors import ModelUnavailableError
 
 STORE = "worker-model-health"
 TTL_S = 3600
+# After this interval the next omitted-model submission tries the configured model again.
+DEFAULT_REPROBE_S = 6 * TTL_S
 
 
 def valid_model(model):
     return isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", model)
 
 
-def _recent(row, now):
+def _recent(row, now, ttl=TTL_S):
     models = row.get("models") if isinstance(row, dict) else None
     if not isinstance(models, dict):
         return {}
@@ -30,7 +32,7 @@ def _recent(row, now):
         if valid_model(name)
         and isinstance(value, dict)
         and type(at := value.get("at")) in (int, float)
-        and now - TTL_S < at <= now
+        and now - ttl < at <= now
         and type(since := value.get("since", at)) in (int, float)
         and 0 <= since <= at
     }
@@ -43,7 +45,7 @@ def observe(home, key, model, *, accepted):
 
     def change(row):
         # Writers can obtain the file lock in the reverse of observation order.
-        models = _recent(row, max(now, time.time()))
+        models = _recent(row, max(now, time.time()), DEFAULT_REPROBE_S)
         prior = models.get(model, {})
         if prior.get("at", 0) > now:
             return row
@@ -81,24 +83,42 @@ def _recent_catalog(row, now):
 
 
 def default_health(home, model, rows, *, on_refusal=False):
+    key = dot_limits.scope(home)
+    return _default_health(_row(home, key), time.time(), model, rows, key, on_refusal)
+
+
+def _default_health(row, now, model, rows, key, on_refusal=False):
     from .asb import model_hidden
     from .catalog import base_rows
 
-    row = _row(home, dot_limits.scope(home))
-    now = time.time()
     recent = _recent(row, now)
     observation = recent.get(model, {})
     catalog = [r["slug"] for r in base_rows(rows) if not model_hidden(r)] if rows else _recent_catalog(row, now)
     visible = set(catalog)
-    accepted = [m for m in recent if m in visible and m != model and "since" not in recent[m]]
+    history = _recent(row, now, DEFAULT_REPROBE_S)
+    last = history.get(model, {})
+    accepted = [m for m in history if m in visible and m != model and "since" not in history[m]]
     result = {
         "model_status": "refused" if "since" in observation else "verified" if observation else "unverified",
         "model_observed_at": datetime.fromtimestamp(observation["at"], UTC).isoformat() if observation else None,
     }
     if on_refusal or "since" in observation:
-        result["catalog_alternatives"] = [m for m in catalog if m != model and "since" not in recent.get(m, {})]
+        result["catalog_alternatives"] = [m for m in catalog if m != model and "since" not in history.get(m, {})]
+    effective = model
     if accepted:
-        result["accepted_alternative"] = max(accepted, key=lambda m: recent[m]["at"])
+        alt = max(accepted, key=lambda m: history[m]["at"])
+        result["accepted_alternative"] = alt
+        if "since" in last:
+            effective = alt
+            result["clear_ref"] = _clear_ref(key, model, last["at"])
+    result.update(
+        effective_model=effective,
+        effective_reason="model_unavailable" if effective != model else "configured_default",
+        selection_observed_at=datetime.fromtimestamp(last["at"], UTC).isoformat() if last else None,
+        reprobe_after_s=max(0, int(min(last["at"], history[effective]["at"]) + DEFAULT_REPROBE_S - now))
+        if effective != model
+        else 0,
+    )
     return result
 
 
@@ -112,7 +132,7 @@ def clear_refusal(home, ref):
 
     def clear(row):
         nonlocal cleared
-        for name, obs in _recent(row, time.time()).items():
+        for name, obs in _recent(row, time.time(), DEFAULT_REPROBE_S).items():
             if "since" in obs and _clear_ref(key, name, obs["at"]) == ref:
                 cleared = name
                 return dict(row, models={m: v for m, v in row["models"].items() if m != name})
@@ -132,7 +152,7 @@ def refused_models(home):
             "clear_ref": _clear_ref(key, name, v["at"]),
             "age_s": max(0, int(now - v["since"])),
         }
-        for name, v in _recent(row, now).items()
+        for name, v in _recent(row, now, DEFAULT_REPROBE_S).items()
         if "since" in v
     }
 
@@ -146,7 +166,7 @@ def refusal(home, key, model, cause):
     names = _recent_catalog(row, now)
     if not names and isinstance(home, Path):
         names = [r["slug"] for r in base_rows(cached_models(home)) if not model_hidden(r)]
-    recent = _recent(row, now)
+    recent = _recent(row, now, DEFAULT_REPROBE_S)
     alternatives = [
         name
         for name in dict.fromkeys(name for name in names if valid_model(name))
@@ -168,6 +188,41 @@ def refusal(home, key, model, cause):
         status_code=cause.status_code,
         codex_error_info=cause.codex_error_info,
     )
+
+
+def explicit_refusals(home, models, catalog):
+    """Snapshot fresh account evidence before a named model can start or clear the observation."""
+    key = dot_limits.scope(home)
+    row = _row(home, key)
+    now = time.time()
+    fresh = _recent(row, now)
+    refusals = []
+    for model in dict.fromkeys(models):
+        if "since" in fresh.get(model, {}):
+            health = _default_health(row, now, model, catalog, key)
+            refusals.append(
+                dict(
+                    model=model,
+                    status="refused",
+                    observed_at=health["model_observed_at"],
+                    age_s=int(now - fresh[model]["at"]),
+                    accepted_alternative=health.get("accepted_alternative"),
+                )
+            )
+    return refusals
+
+
+def model_observation(home, model):
+    now = time.time()
+    obs = _recent(_row(home, dot_limits.scope(home)), now, float("inf")).get(model)
+    if not obs:
+        return dict(status="unverified", age_s=None)
+    age = int(now - obs["at"])
+    status = "refused" if "since" in obs else "accepted"
+    result = dict(status=status, age_s=age, observed_at=datetime.fromtimestamp(obs["at"], UTC).isoformat())
+    if age >= TTL_S:
+        result.update(status="unverified", last_status=status)
+    return result
 
 
 def worker_catalog(home, rows):
@@ -202,13 +257,20 @@ def worker_catalog(home, rows):
 
 def observations(home):
     now = time.time()
-    models = _recent(_row(home, dot_limits.scope(home)), now)
-    return {
-        name: dict(
-            status="refused" if "since" in value else "accepted",
+    key = dot_limits.scope(home)
+    models = _recent(_row(home, key), now, DEFAULT_REPROBE_S)
+    result = {}
+    for name, value in models.items():
+        age = int(now - value["at"])
+        status = "refused" if "since" in value else "accepted"
+        if age >= TTL_S and status == "accepted":
+            continue
+        result[name] = dict(
+            status=status if age < TTL_S else "unverified",
             observed_at=datetime.fromtimestamp(value["at"], UTC).isoformat(),
-            age_s=int(now - value["at"]),
-            expires_in_s=TTL_S - int(now - value["at"]),
+            age_s=age,
+            expires_in_s=max(0, TTL_S - age),
         )
-        for name, value in models.items()
-    }
+        if age >= TTL_S:
+            result[name].update(last_status=status, clear_ref=_clear_ref(key, name, value["at"]))
+    return result

@@ -3,7 +3,7 @@
 
 import hashlib
 
-from . import delivery_files, retained_inputs
+from . import advice, delivery_files, retained_inputs
 from .dots_workers import admission_action, batch_text
 
 
@@ -185,6 +185,36 @@ def rejected(turn, member):
     )
 
 
+def prune_replay_arguments(row):
+    """Keep replay payloads only for the current retriable work of each member."""
+    calls = row.get("original_calls", {})
+    if not any("arguments" in call for call in calls.values()):
+        return
+    targets = row.get("inflight", {}).copy()
+    finished = set()
+    for turn in row.get("turns", ()):
+        key = str(turn["turn"])
+        targets[key] = turn.get("helpers") or turn.get("parts") or row.get("helpers") or [row["name"]]
+        if turn.get("status") in ("completed", "needs_input") or turn.get("follow_up") == "superseded":
+            finished.add(key)
+    latest = {}
+    for key, names in targets.items():
+        for name in names:
+            latest[name] = max(latest.get(name, 0), int(key))
+    for key, call in calls.items():
+        if "arguments" not in call:
+            continue
+        if (
+            row.get("closing")
+            or key in finished
+            or targets.get(key)
+            and all(latest[h] > int(key) or h in row.get("released_names", ()) for h in targets[key])
+        ):
+            call.pop("arguments")
+        else:
+            call["arguments"] = advice.bounded_arguments(call["arguments"])
+
+
 def retry_fields(row, turn, member):
     saved = row.get("original_calls", {}).get(str(turn["turn"]), {})
     spawn = saved.get("tool") == "spawn" or turn.get("retry_spawn") or turn["turn"] == 1
@@ -198,7 +228,7 @@ def retry_fields(row, turn, member):
             required.append("request_key")
     if turn.get("error_code") == "input_upload_failed":
         required.append("files")
-    args = dict(turn.get("retry_arguments", {}))
+    args = {**saved.get("arguments", {}), **turn.get("retry_arguments", {})}
     if saved.get("interrupt") and (turn.get("diagnostics") or {}).get("fork_cleanup_pending"):
         args["interrupt"] = True
     receipt = turn.get("submission_evidence", {}).get(member, {})
@@ -207,7 +237,9 @@ def retry_fields(row, turn, member):
             args.setdefault(field, receipt[field])
     reusable = bool(turn.get("request_key_reusable") and (spawn or turn.get("retry_target") or member == row["name"]))
     args["name"] = row["name"] if spawn else turn.get("retry_target") or member
-    if not reusable:
+    if reusable and receipt.get("request_key"):
+        args["request_key"] = receipt["request_key"]
+    elif not reusable:
         args["request_key"] = retry_key(row, member, turn["turn"], "spawn" if spawn else "send")
     return dict(
         tool="agent_spawn" if spawn else "agent_send",
@@ -277,6 +309,13 @@ def observations(row, store):
                         if own:
                             task = dict(own[0])
                             args["assignments"] = [task]
+                            shared_hashes = args.pop("_omitted", {})
+                            task_hashes = task.pop("_omitted", {})
+                            if shared_hashes or task_hashes:
+                                retry["omitted_hashes"] = (shared_hashes, task_hashes)
+                                required.extend(shared_hashes)
+                                if task_hashes:
+                                    required.append("assignments")
                             attachments = {}
                             for group, values in (("files", args), ("assignments[].files", task)):
                                 if descriptors := values.get("files"):

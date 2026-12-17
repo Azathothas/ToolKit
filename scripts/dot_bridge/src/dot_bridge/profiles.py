@@ -512,6 +512,24 @@ def create_pool(base: ProfileContext, name: str, members: list[str], *, same_wor
     return {"pool": name, "members": members, "consent": POOL_CONSENT}
 
 
+def list_pools(base):
+    from .gateway import _saved_settings
+
+    root = base.codex_home / ".dot_bridge"
+    entries = _pool_entries(root / "dot-pools.json", creating=True)
+    selected = (_saved_settings(base.codex_home).get("dot_pool") or "").casefold() if entries else ""
+    pools = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValidationError("Expected a saved gateway pool.")
+        name = entry.get("id")
+        validate_pool_name(name)
+        pools.append(
+            dict(name=name, member_count=len(_labels(entry.get("members"))), selected=name.casefold() == selected)
+        )
+    return dict(pools=pools, count=len(pools))
+
+
 def remove_pool(base, name):
     """Remove only the named local pool definition."""
     from filelock import FileLock

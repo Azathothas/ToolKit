@@ -215,7 +215,8 @@ def parse(parser, argv):
 def commands():
     token = registry.inputs.set({})
     try:
-        parser = faults.executable_parser(cli._build_parser())
+        # Published reference uses the bundled limit, independent of catalogs seen in this process.
+        parser = faults.executable_parser(cli._build_parser(asb_window_limit=agent_spec.CONTEXT_WINDOW_FALLBACK))
     finally:
         registry.inputs.reset(token)
     result = {}

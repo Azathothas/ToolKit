@@ -25,7 +25,7 @@ from dot_bridge.errors import BridgeError
 
 def follow(d, result, **kwargs):
     step = result["next_call"]
-    return call(d, step["tool"].removeprefix("agent_"), **step["arguments"], **kwargs)
+    return call(d, step["tool"].removeprefix("agent_"), **(step["arguments"] | kwargs))
 
 
 def test_refusal_text(dispatcher):
@@ -264,7 +264,7 @@ def test_queue_retry_member(dispatcher, monkeypatch):
     wait_ready(d, ["team"], all=True)
     page = call(d, "result", name="right", turn=1, verbose=True)
     assert page["retryable"] and page["retry_safe"] and not page["request_key_reusable"]
-    assert "request_key" in page["next_call"]["required"]
+    assert "request_key" in page["next_call"]["arguments"]
     diag = page["settings"]["confirmed"]["right"]["diagnostics"]
     assert all(diag[f] == page[f] for f in ("retryable", "retry_safe", "request_key_reusable"))
     replay = call(d, "spawn", **args)
@@ -272,7 +272,7 @@ def test_queue_retry_member(dispatcher, monkeypatch):
     assert replay["error"] == "Some assignments failed."
     assert replay["suggested_action"] == page["suggested_action"]
     assert replay["next_call"] == page["next_call"] and page["next_call"]["arguments"]["name"] == "team"
-    assert page["next_call"]["tool"] == "agent_spawn" and "assignments" in page["next_call"]["required"]
+    assert page["next_call"]["tool"] == "agent_spawn" and "assignments" in page["next_call"]["arguments"]
     monkeypatch.setattr(pool, "acquire", acquire)
     follow(d, page, assignments=args["assignments"])
     assert wait_ready(d, ["right"])[0]["status"] == "completed"

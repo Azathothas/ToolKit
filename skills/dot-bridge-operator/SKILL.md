@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=5aa6708d449baf291d17044dadeb89ac45d9557777714af17b7a705da76f24f1 -->
+<!-- bridge-sha256: PinnedSha256=502a50aab82025a5ef52fb27da5a9f747531328a23c06ca776e8a40fa12fedf9 -->
 
 # dot-bridge-operator
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.10#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.11#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -955,6 +955,8 @@ dot_bridge models --workers
 | `--workers` | `optional` | `Compare catalog limits, worker policy, account observations and pre-job costs.` |
 | `--include-hidden` | `optional` | `Include hidden models from /wham/models.` |
 
+Use `--workers` to compare completed turns recorded in the profile ledger. Rows group token ranges and counts by route and environment. Dot debit requires a per-turn billing observation. USD estimates use separate fields.
+
 ### models defaults
 
 `Show, set or reset this profile's Codex client model and effort.`
@@ -970,7 +972,9 @@ dot_bridge models defaults --model gpt-6.2-sol --effort low --dry-run
 | `--reset [{model,effort,both}]` | `optional` | `Remove one override or both (default).` |
 | `--dry-run` | `optional` | `Show the proposed defaults.` |
 
-Run `dot_bridge models defaults` to show Codex client overrides. Set either field with `--model` or `--effort`. Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.
+Run `dot_bridge models defaults` to show Codex client overrides. Model changes require a catalog match. Inspect the account observation and its age before saving.
+
+Set either field with `--model` or `--effort`. Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.
 
 Fleet sets its own model and effort at spawn. Sends inherit that selection. MCP uses the worker default and server effort override. Check `agent_capabilities` for the current selection. The gateway uses request settings and its configured defaults.
 
@@ -1233,7 +1237,7 @@ dot_bridge gateway status --owner-only
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
 | `--default-model DEFAULT_MODEL` | `optional` | `default model` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `default effort` |
-| `--default-context-window N` | `optional` | `default context window` |
+| `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `default context window` |
 | `--codex-bin CODEX_BIN` | `optional` | `codex binary tried first for token refresh (then the packaged app, then PATH).` |
 | `--rotate-token` | `optional` | `start: mint a new managed token (the gateway must be stopped).` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `serve --worker-strategy.` |
@@ -1255,6 +1259,14 @@ dot_bridge gateway status --owner-only
 
 ```sh
 dot_bridge pool --help
+```
+
+### pool list
+
+`List saved gateway pools and the selected pool.`
+
+```sh
+dot_bridge pool list --json
 ```
 
 ### pool remove

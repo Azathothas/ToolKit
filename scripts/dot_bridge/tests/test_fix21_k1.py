@@ -291,10 +291,10 @@ def test_unkeyed_early_loss_has_working_retry(dispatcher, monkeypatch):
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", turn=1)
     step = page["next_call"]
-    assert step["tool"] == "agent_spawn" and step["template"] and "prompt" in step["required"]
+    assert step["tool"] == "agent_spawn" and step["arguments"]["prompt"] == "pear"
     assert step["arguments"]["request_key"] and step["arguments"]["expected_generation_id"] == page["generation_id"]
     assert wait_ready(d, ["team"])[0]["status"] == "interrupted"
-    assert call(d, "spawn", prompt="pear", **step["arguments"])["turn"] == 2
+    assert call(d, "spawn", **step["arguments"])["turn"] == 2
     done = wait_ready(d, ["team"])[0]
     assert done["turn"] == 2 and done["status"] == "completed"
 
@@ -405,7 +405,7 @@ def test_only_unsubmitted_batch_member_can_retry(dispatcher, monkeypatch):
     retry = own["next_call"]
     assert retry == call(d, "result", name="team", turn=1)["next_call"]
     assert retry["tool"] == "agent_spawn" and own["retry_safe"]
-    assert "assignments" in retry["required"] and retry["arguments"]["request_key"] != SPAWN["request_key"]
+    assert "assignments" in retry["arguments"] and retry["arguments"]["request_key"] != SPAWN["request_key"]
     assert wait_ready(d, ["right"])[0]["status"] == "interrupted"
     before = len(dispatcher[1].asb.added)
     assert call(d, "spawn", **(dict(SPAWN, assignments=PAIR) | retry["arguments"]))["turn"] == 2
@@ -431,8 +431,8 @@ def test_keyed_batch_retry_preserves_targets(dispatcher, monkeypatch):
     call(d, "adopt", name="team")
     page = call(d, "result", name="team")
     assert page["retry_safe"]
-    assert "assignments" in page["next_call"]["required"]
-    assert "request_key" in page["next_call"]["required"]
+    assert "assignments" in page["next_call"]["arguments"]
+    assert "request_key" in page["next_call"]["arguments"]
     assert call(d, "spawn", **SPAWN, assignments=PAIR)["turn"] == 2
     wait_ready(d, ["team"], all=True)
     assert {req["text"].splitlines()[-1] for req in bundle.asb.added[-2:]} == {"L", "R"}

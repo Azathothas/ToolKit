@@ -146,7 +146,8 @@ def test_crash_table(team, point, expected):
         a._store_recovery(r, turn)
     page = read(a, r)
     if point == "before dispatch":
-        step = page["next_call"]
+        assert page["next_call"] is None
+        step = page["next_call_template"]
         assert step["tool"] == "agent_spawn" and page["retry_safe"] and step["template"]
         assert step["required"] == ["assignments"] and step["arguments"]["request_key"]
         assert step["arguments"]["expected_generation_id"] == r["id"]

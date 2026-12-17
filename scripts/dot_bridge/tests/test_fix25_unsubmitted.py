@@ -40,14 +40,14 @@ def test_export_of_an_unsent_turn_names_the_call_to_repeat(team, args):
     text, details = str(failure.value), failure.value.details
     assert "corrupt" not in text and "independent copy" not in text
     assert "never submitted" in text and "same request_key" in text
-    assert details["next_call"]["tool"] == "agent_spawn"
+    assert details["next_call_template"]["tool"] == "agent_spawn"
     assert details["retry_safe"] is True and details["written"] == []
 
 
 def test_read_of_an_unsent_turn_reports_no_lost_files(team):
     a, _ = unsent(team)
     page = a._result("job", None, {"turn": 1}, CTX)
-    assert page["terminal_state"] == "not_submitted" and page["next_call"]["tool"] == "agent_spawn"
+    assert page["terminal_state"] == "not_submitted" and page["next_call_template"]["tool"] == "agent_spawn"
     assert "corrupt" not in repr(page) and not page.get("outputs_incomplete")
 
 

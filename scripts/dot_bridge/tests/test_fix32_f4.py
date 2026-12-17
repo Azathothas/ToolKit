@@ -41,11 +41,12 @@ def test_rejected_start(clients, managed, monkeypatch, cloud):
     if cloud:
         refused = tool(d, "result", **pin, export_artifacts=True, inline_artifacts=False)["structuredContent"]
         assert refused["error_code"] == "worker_unavailable" and not refused.get("written")
-    if first["next_call"]["tool"] == "agent_spawn":
-        call(d, "spawn", **(args | first["next_call"]["arguments"]))
+    step = first.get("next_call") or first["next_call_template"]
+    if step["tool"] == "agent_spawn":
+        call(d, "spawn", **(args | step["arguments"]))
         assert wait_ready(d, ["job"])[0]["status"] == "completed"
     else:
-        assert first["next_call"]["tool"] == "agent_close" and "history" in first["suggested_action"]
+        assert step["tool"] == "agent_close" and "history" in first["suggested_action"]
     assert call(d, "result", **pin)["error"] == page["error"]
 
 
@@ -64,7 +65,7 @@ def test_rejected_close(clients, monkeypatch, adopted):
     )
     call(d, "spawn", **args)
     first = wait_ready(d, ["job"])[0]
-    call(d, "spawn", **(args | first["next_call"]["arguments"]))
+    call(d, "spawn", **(args | (first.get("next_call") or first["next_call_template"])["arguments"]))
     second = wait_ready(d, ["job"])[0]
     assert second["error"] == first["error"] and second["error_code"] == "worker_unavailable"
     assert second["next_call"]["tool"] == "agent_close"

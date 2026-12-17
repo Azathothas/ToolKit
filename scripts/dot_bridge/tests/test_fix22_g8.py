@@ -87,7 +87,8 @@ def test_summary_and_full_details(dispatcher, tmp_path, monkeypatch):
         ),
     )
     summary = tool(server, "capabilities")["structuredContent"]
-    raw = json.dumps(summary)
+    assert len(json.dumps(summary["freshness"])) <= 550
+    raw = json.dumps({k: v for k, v in summary.items() if k != "freshness"})
     extra_models = [m for m in summary["models"] if m["model"] != spec.DEFAULT_MODEL]
     assert len(raw) - sum(len(json.dumps(m)) + 2 for m in extra_models) < 4000
     assert "`" not in raw and "| Policy |" not in raw
