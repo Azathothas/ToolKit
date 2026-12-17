@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import wave
 from fractions import Fraction
 from pathlib import Path
@@ -45,6 +46,18 @@ MAX_VIDEO_SECONDS = 60
 _MEMORY = 768 << 20
 _TIMEOUT = 15
 _SLOTS = threading.BoundedSemaphore(2)
+_DECODERS = {}
+_DECODER_LOCK = threading.Lock()
+DECODER_QUEUE_S = 0.25
+
+
+def decoder_status():
+    with _DECODER_LOCK:
+        return dict(
+            active=len(_DECODERS),
+            oldest_age_s=max((time.monotonic() - at for at in _DECODERS.values()), default=0),
+            timeout_s=_TIMEOUT,
+        )
 
 
 def _limit_memory():
@@ -326,19 +339,27 @@ def _worker():
 def inspect_media(data: bytes, mime: str, *, convert: bool) -> dict:
     from .registry import process as bridge_env
 
-    if not _SLOTS.acquire(timeout=_TIMEOUT):
-        raise MediaError("Media decoder busy.", code="media_busy", status_code=429)
+    ticket = object()
+    if not _SLOTS.acquire(timeout=min(_TIMEOUT, DECODER_QUEUE_S)):
+        error = MediaError("Media decoder busy.", code="media_busy", status_code=429)
+        error.details = decoder_status()
+        raise error
     try:
-        child = subprocess.run(
-            [sys.executable, "-I", "-B", str(Path(__file__).resolve()), mime, "1" if convert else "0"],
-            input=data,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=_TIMEOUT,
-            check=False,
-            env={key: bridge_env[key] for key in ("SYSTEMROOT", "WINDIR") if key in bridge_env},
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        with _DECODER_LOCK:
+            _DECODERS[ticket] = time.monotonic()
+        from .recovery import track
+
+        with track(None, "document_converter"):
+            child = subprocess.run(
+                [sys.executable, "-I", "-B", str(Path(__file__).resolve()), mime, "1" if convert else "0"],
+                input=data,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=_TIMEOUT,
+                check=False,
+                env={key: bridge_env[key] for key in ("SYSTEMROOT", "WINDIR") if key in bridge_env},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         if child.returncode == 3:
             if child.stdout:
                 raise MediaError(json.loads(child.stdout), code="media_too_large", status_code=413)
@@ -352,6 +373,8 @@ def inspect_media(data: bytes, mime: str, *, convert: bool) -> dict:
     except (OSError, ValueError):
         pass
     finally:
+        with _DECODER_LOCK:
+            _DECODERS.pop(ticket, None)
         _SLOTS.release()
     raise MediaError(
         "Media decoder unavailable. Convert locally or use a client tool.", code="media_unavailable", status_code=503

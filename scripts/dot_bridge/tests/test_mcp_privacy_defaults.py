@@ -25,8 +25,8 @@ from dot_bridge.worker_plane import StrategyFailed, WorkerPool
 def test_default_inventory_and_explicit_full(tmp_path):
     parser = cli._build_parser()
     ctx = resolve_profile(codex_home=tmp_path)
-    for command in ("mcp", "install-mcp", "setup-profile"):
-        assert parser.parse_args([command]).tool_set == "agents"
+    for command, default in (("mcp", "agents"), ("install-mcp", None), ("setup-profile", "agents")):
+        assert parser.parse_args([command]).tool_set == default
         assert parser.parse_args([command, "--tool-set", "full"]).tool_set == "full"
     d = McpDispatcher(ctx)
     try:

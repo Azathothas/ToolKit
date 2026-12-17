@@ -45,6 +45,8 @@ def cached_models(home: Path) -> list[dict[str, Any]]:
         st = path.stat()
     except OSError:
         return []
+    if not 0 <= time.time() - st.st_mtime < LOCAL_CATALOG_STALE_S:
+        return []
     stamp = (st.st_mtime_ns, st.st_size)
     key = str(path)
     with _cache_lock:
@@ -232,6 +234,7 @@ class ModelCatalog:
         self._rows: dict[tuple[str, str], tuple[float, list[dict[str, Any]], str]] = {}
         # Single flight: one fetch per (home, client_version); concurrent callers wait for it.
         self._inflight: dict[tuple[str, str], threading.Event] = {}
+        self._started = {}
         self.fetches = 0
         # Called with the home after every live fetch, outside the lock (the gateway keeps the
         # managed catalog file in step with it). A failing hook never fails a catalog request.
@@ -276,19 +279,37 @@ class ModelCatalog:
                 hit = self._rows.get(key)
                 age = None if hit is None else now - hit[0]
                 if hit is not None and age is not None and age < self.ttl_s:
-                    return list(hit[1]), hit[2]
+                    if hit[2] != "local_cache":
+                        return list(hit[1]), hit[2]
+                    # Check the file revision and its original timestamp, even during fallback TTL.
+                    local = True
+                else:
+                    local = False
                 waiter = self._inflight.get(key)
+                if waiter and now - self._started[key] >= CATALOG_FETCH_WAIT_S:
+                    waiter.set()
+                    waiter = None
                 stale_ok = hit is not None and hit[2] == "live" and age is not None and age < self.stale_max_s
-                if waiter is None:
+                if local:
+                    owner = False
+                elif waiter is None:
+                    self._started[key] = now
                     waiter = threading.Event()
                     self._inflight[key] = waiter
                     owner = True
                 else:
                     owner = False
+            if local:
+                rows = cached_models(home)
+                return rows, "local_cache" if rows else "none"
+            assert waiter is not None
             if owner and stale_ok and self.background:
-                threading.Thread(
-                    target=self._refresh, args=(backend, home, client_version, key, waiter), daemon=True
-                ).start()
+                try:
+                    threading.Thread(
+                        target=self._refresh, args=(backend, home, client_version, key, waiter), daemon=True
+                    ).start()
+                except (RuntimeError, OSError):
+                    self._finish(key, waiter)
                 assert hit is not None
                 return list(hit[1]), hit[2] + "_stale"
             if owner:
@@ -309,21 +330,32 @@ class ModelCatalog:
         done: threading.Event,
     ) -> tuple[list[dict[str, Any]], str]:
         try:
-            return self._fetch(backend, home, client_version, key)
+            from .recovery import track
+
+            with track(home, "catalog_refresh"):
+                return self._fetch(backend, home, client_version, key, done)
         finally:
-            with self._lock:
-                if self._inflight.get(key) is done:
-                    del self._inflight[key]
-            done.set()
+            self._finish(key, done)
+
+    def _finish(self, key, done):
+        with self._lock:
+            if self._inflight.get(key) is done:
+                del self._inflight[key]
+                self._started.pop(key, None)
+        done.set()
 
     def _fetch(
-        self, backend: Any, home: Path, client_version: str | None, key: tuple[str, str]
+        self, backend: Any, home: Path, client_version: str | None, key: tuple[str, str], done
     ) -> tuple[list[dict[str, Any]], str]:
         now = self.clock()
         with self._lock:
             self.fetches += 1
         rows: list[dict[str, Any]] = []
         source = "none"
+        from . import dot_limits, model_health
+        from .asb import model_hidden
+
+        account = dot_limits.scope(home)
         try:
             res = backend.get_wham_models(client_version=client_version)
             if isinstance(res, dict) and isinstance(res.get("models"), list):
@@ -333,15 +365,18 @@ class ModelCatalog:
             raise
         except BridgeError:
             rows = []
-        if rows:
-            _register(rows)
-        else:
+        if not rows:
             rows = cached_models(home)
             source = "local_cache" if rows else "none"
         with self._lock:
+            if self._inflight.get(key) is not done:
+                raise BridgeError("Catalog refresh superseded. Retry.", code="catalog_busy")
             # A fallback is cached briefly so a backend outage is retried soon.
             ttl_now = now if source == "live" else now - self.ttl_s + min(self.ttl_s, 30.0)
             self._rows[key] = (ttl_now, list(rows), source)
+        if source == "live":
+            _register(rows)
+            model_health.remember_catalog(home, account, (r["slug"] for r in base_rows(rows) if not model_hidden(r)))
         hook = self.on_live
         if source == "live" and hook is not None:
             try:

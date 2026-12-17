@@ -215,24 +215,20 @@ def test_uncertain_send_is_reconciled_not_reposted(tmp_path: Path) -> None:
     assert room.posts == ["q"] and mid == room.messages[0]["id"]
 
 
-def test_uncertain_send_absent_after_reconcile_reposts_same_token(tmp_path: Path) -> None:
+def test_uncertain_send_empty_lookup_never_reposts(tmp_path: Path) -> None:
     room = FakeRoom(tmp_path)
     tokens: list[str | None] = []
-    calls = {"n": 0}
 
     def send(text: str, **kw: Any) -> dict[str, Any]:
         tokens.append(kw.get("idempotency_token"))
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise RoomSendUncertainError("timeout before store")
-        return {"message_id": room.add("u-me", text, request_id_for_token(kw["idempotency_token"]))["id"]}
+        raise RoomSendUncertainError("lost acknowledgement")
 
     room.send_message = send  # type: ignore[method-assign]
-    mid, _, reconciled = send_room_message(
-        room, dot_id="dot-1", room_id=ROOM, text="q", token="tok-1", keyed=True, sleep_fn=lambda _: None
-    )
-    assert reconciled is False and mid
-    assert tokens == ["tok-1", "tok-1"]
+    with pytest.raises(RoomSendUncertainError, match="lost acknowledgement"):
+        send_room_message(
+            room, dot_id="dot-1", room_id=ROOM, text="q", token="tok-1", keyed=True, sleep_fn=lambda _: None
+        )
+    assert tokens == ["tok-1"]
 
 
 def test_idempotent_retry_posts_once(tmp_path: Path) -> None:

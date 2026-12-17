@@ -20,14 +20,16 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -160,7 +162,7 @@ class _ProcessRoomLock:
     holder_deadline: float | None = None
 
 
-_PROCESS_LOCKS: dict[str, _ProcessRoomLock] = {}
+_PROCESS_LOCKS = weakref.WeakValueDictionary()
 _PROCESS_LOCKS_GUARD = threading.Lock()
 
 
@@ -177,6 +179,41 @@ def _profile_dir(home: Path | None) -> Path | None:
     return folder
 
 
+def _shared_room_gate(path):
+    # A shared byte/whole-file lease conflicts with legacy FileLock and with
+    # unresolved destinations. Close releases exactly this reader's handle.
+    gate = path.open("a+b")
+    try:
+        fd = gate.fileno()
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            offset = ctypes.create_string_buffer(32)
+            if not kernel.LockFileEx(ctypes.c_void_p(msvcrt.get_osfhandle(fd)), 1, 0, 1, 0, offset):
+                if ctypes.get_last_error() != 33:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                gate.close()
+                return None
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                gate.close()
+                return None
+        # A previous FileLock may unlink the pathname after unlocking.
+        if not path.exists() or not os.path.samestat(os.fstat(fd), path.stat()):
+            gate.close()
+            return None
+        return gate
+    except BaseException:
+        gate.close()
+        raise
+
+
 @contextmanager
 def room_turn_lock(
     home: Path | None,
@@ -184,8 +221,9 @@ def room_turn_lock(
     timeout: float = DEFAULT_DELEGATE_TIMEOUT,
     *,
     cancel_event: threading.Event | None = None,
+    room_id: str | None = None,
 ) -> Iterator[None]:
-    """Hold the profile's room turn: an in-process lock plus the profile-wide file lock.
+    """Serialize a pinned room, falling back to profile exclusion for unknown destinations.
 
     interactive waits up to `timeout`; background waits at most `timeout` (callers pass a short one) and never
     overtakes a waiting interactive turn in this process. Raises RoomBusyError when the wait ends, and
@@ -194,7 +232,9 @@ def room_turn_lock(
     if priority not in ROOM_PRIORITIES:
         raise ValidationError(f"priority must be one of {ROOM_PRIORITIES}.")
     folder = _profile_dir(home)
-    key = str(folder) if folder else "<memory>"
+    scoped = folder is not None and isinstance(room_id, str) and bool(room_id.strip())
+    filename = "room-turn-" + _digest(room_id) + ".lock" if scoped else ROOM_LOCK_FILE
+    key = str(folder / filename) if folder else "<memory>"
     state = _process_lock(key)
     deadline = time.monotonic() + max(0.0, timeout)
     interactive = priority == "interactive"
@@ -228,18 +268,24 @@ def room_turn_lock(
         if interactive:
             with _PROCESS_LOCKS_GUARD:
                 state.interactive_waiting -= 1
-    file_lock = FileLock(str(folder / ROOM_LOCK_FILE), timeout=0) if folder else None
+    gate = file_lock = None
     try:
+        file_lock = FileLock(str(folder / filename), timeout=0) if folder else None
         while file_lock is not None:
             try:
                 file_lock.acquire(timeout=wait_slice())
                 break
             except Timeout:
                 continue
+        if scoped:
+            while (gate := _shared_room_gate(folder / ROOM_LOCK_FILE)) is None:
+                time.sleep(min(0.03, wait_slice()))
         state.holder_deadline = time.monotonic() + max(0.0, timeout) if interactive else None
         yield
     finally:
         state.holder_deadline = None
+        if gate is not None:
+            gate.close()
         if file_lock is not None and file_lock.is_locked:
             file_lock.release()
         if acquired:
@@ -270,6 +316,9 @@ class AbandonedRegistry:
         self.folder = _profile_dir(home)
         self._memory: dict[str, AbandonedTurn] = {}
         self._guard = threading.Lock()
+
+    def _write_guard(self):
+        return FileLock(self.folder / "room-abandoned.lock", timeout=2) if self.folder else nullcontext()
 
     def _load(self) -> dict[str, AbandonedTurn]:
         if self.folder is None:
@@ -315,13 +364,13 @@ class AbandonedRegistry:
         return row
 
     def record(self, room_id: str, turn: AbandonedTurn) -> None:
-        with self._guard:
+        with self._guard, self._write_guard():
             rows = self._load()
             rows[id_hash(room_id)] = turn
             self._save(rows)
 
     def clear(self, room_id: str) -> None:
-        with self._guard:
+        with self._guard, self._write_guard():
             rows = self._load()
             if rows.pop(id_hash(room_id), None) is not None:
                 self._save(rows)
@@ -383,6 +432,25 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _legacy_rows(path):
+    """Load the compatibility view. Never guess absent keys after truncation."""
+    try:
+        data = json.loads(path.read_text(encoding="utf8"))
+    except (FileNotFoundError, json.JSONDecodeError) as exc:
+        try:
+            mirror = json.loads(path.with_suffix(".good.json").read_text(encoding="utf8"))
+        except FileNotFoundError:
+            if isinstance(exc, FileNotFoundError):
+                return {}
+            raise ValueError from exc
+        data = mirror["data"]
+        if _digest(data) != mirror["digest"]:
+            raise ValueError from exc
+    if data["version"] != 1 or not isinstance(data["rows"], dict):
+        raise ValueError
+    return data["rows"]
+
+
 class _ReplyJournal:
     """Private proof of keyed reply ranges. Access only under the profile's room lock."""
 
@@ -391,38 +459,60 @@ class _ReplyJournal:
         self.key = _digest([room_id, token])
         self.parent = _digest([parent.request_id, parent.message_id, parent.messages]) if parent else None
         self.rows = {}
+        self.shard = folder / "room-replies" / (self.key + ".json") if folder else None
         if self.path is not None:
             try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-                if data["version"] != 1 or not isinstance(data["rows"], dict):
+                self.rows = _legacy_rows(self.path)
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                raise RoomSendUncertainError("Cannot verify prior room receipts.") from None
+        if self.shard is not None:
+            try:
+                shard = json.loads(self.shard.read_text(encoding="utf8"))
+                if shard["version"] != 1 or shard["key"] != self.key or not isinstance(shard["row"], dict):
                     raise ValueError
-                self.rows = data["rows"]
+                self.rows[self.key] = shard["row"]
             except FileNotFoundError:
                 pass
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                raise RoomSendUncertainError("Cannot verify prior room receipts.") from None
+                raise RoomSendUncertainError("Cannot verify this room receipt.") from None
         self.replaying = self.key in self.rows
         if parent and self.replaying != parent.replayed:
             raise RoomSendUncertainError("Unconfirmed room correction lineage.")
+
+    def begin(self):
+        # Publish intent before dispatch. A missing history page can never
+        # reopen this key, even if the process died before saving a post ID.
+        if self.shard:
+            from .sessions import _atomic_write_json
+
+            row = dict(dispatching=True, parent=self.parent, count=0, replies=_digest(None))
+            _atomic_write_json(self.shard, dict(version=1, key=self.key, row=row))
 
     def check(self, message_id: str | None) -> None:
         # A missing post on the newest REST page is not proof that it was never sent.
         if message_id is None and not self.replaying:
             return
         row = self.rows.get(self.key)
+        if message_id and isinstance(row, dict) and row.get("dispatching") is True and row.get("parent") == self.parent:
+            # The original request ID lookup proved the post, allowing only a
+            # history read. Persist its identifier before collecting the reply.
+            self.save(message_id)
+            return
         if (
             not message_id
             or not isinstance(row, dict)
             or row.get("post") != _digest(message_id)
             or row.get("parent") != self.parent
             or type(row.get("count")) is not int
-            or row["count"] <= 0
+            or row["count"] < 0
+            or row["count"] == 0
+            and row.get("replies") != _digest(None)
         ):
             raise RoomSendUncertainError("Cannot verify the original room post and its reply.")
 
     @property
     def replay_count(self) -> int | None:
-        return self.rows[self.key]["count"] if self.replaying else None
+        return (self.rows[self.key]["count"] or None) if self.replaying else None
 
     def save(self, message_id: str, messages: list[dict] | None = None) -> None:
         from .sessions import _atomic_write_json
@@ -435,16 +525,24 @@ class _ReplyJournal:
             "count": len(messages or []),
             "replies": _digest(messages),
         }
-        if self.replaying:
+        if self.replaying and self.replay_count is not None:
             if row != self.rows[self.key]:
                 raise RoomSendUncertainError("The original room reply is incomplete or changed.")
             return
-        self.rows[self.key] = row
-        while len(self.rows) > 1024:
-            self.rows.pop(next(iter(self.rows)))
         try:
-            _atomic_write_json(self.path, {"version": 1, "rows": self.rows})
-        except OSError:
+            # The room lock protects the authoritative per-key fence. Keep
+            # the rolling compatibility view under a short, separate lock.
+            _atomic_write_json(self.shard, {"version": 1, "key": self.key, "row": row})
+            self.rows[self.key] = row
+            with FileLock(self.path.with_suffix(".lock"), timeout=2):
+                rows = _legacy_rows(self.path)
+                rows[self.key] = row
+                while len(rows) > 1024:
+                    rows.pop(next(iter(rows)))
+                view = {"version": 1, "rows": rows}
+                _atomic_write_json(self.path.with_suffix(".good.json"), dict(data=view, digest=_digest(view)))
+                _atomic_write_json(self.path, view)
+        except (OSError, Timeout, ValueError, TypeError, KeyError):
             raise RoomSendUncertainError("Could not save the room reply receipt.") from None
 
 
@@ -467,7 +565,7 @@ def send_room_message(
     """Post once. Returns (message_id, request_id, reconciled).
 
     A keyed send first looks for an earlier post with the same token. An uncertain post is reconciled by
-    request_id before the same token is posted again, so a retry never doubles a message.
+    request_id. Only verified non-dispatch permits another post.
     """
     from .backend import request_id_for_token
 
@@ -522,6 +620,9 @@ def send_room_message(
         check_time()
         return backend.send_message(text, dot_name=dot_id, idempotency_token=token, **options)
 
+    check_time()
+    if journal:
+        journal.begin()
     try:
         sent = post()
     except RoomSendUncertainError as original:
@@ -536,10 +637,12 @@ def send_room_message(
                         sleep_fn(RECONCILE_DELAY)
                     else:
                         cancel_event.wait(RECONCILE_DELAY)
-            sent = post()
         except Exception as exc:
-            # A refused replay says nothing about delivery of the first attempt.
             raise original from exc
+        # Empty history is not proof of non-admission.
+        if not getattr(original, "before_dispatch", False):
+            raise
+        sent = post()
     attempted = True
     message_id = sent.get("message_id") if isinstance(sent, dict) else None
     if not isinstance(message_id, str) or not message_id.strip():
@@ -595,7 +698,11 @@ def run_room_turn(
     token = room_idempotency_token(room_id, idempotency_key)
     with (
         room_turn_lock(
-            home if isinstance(home, Path) else None, priority, min(wait_lock, timeout), cancel_event=cancel_event
+            home if isinstance(home, Path) else None,
+            priority,
+            min(wait_lock, timeout),
+            cancel_event=cancel_event,
+            room_id=room_id,
         ),
         request_deadline(deadline, cancel=cancel_event),
     ):
@@ -647,7 +754,7 @@ def run_room_turn(
                     keyed=idempotency_key is not None,
                     project_id=project_id,
                     room_uploads=room_uploads if correcting is None else None,
-                    pin_room=protocol is not None,
+                    pin_room=True,
                     journal=journal,
                     deadline=deadline,
                     cancel_event=cancel_event,
@@ -674,6 +781,11 @@ def run_room_turn(
                     timing=t,
                     on_progress=on_progress,
                 )
+                if journal and journal.replaying and journal.replay_count is None:
+                    if not result.complete or result.status != "completed" or not result.messages:
+                        raise RoomSendUncertainError("The prior post still lacks a complete reply.")
+                    found = backend.find_message_by_request_id(room_id, request_id)
+                    journal.check(found.get("id") if isinstance(found, dict) else None)
                 if journal and result.complete and result.status == "completed":
                     journal.save(message_id, result.messages)
                     result.replayed = journal.replaying
@@ -774,6 +886,7 @@ class DelegationRecord:
     ephemeral: bool = True
     name: str | None = None
     durable: bool = False
+    generation: str = field(default_factory=lambda: uuid.uuid4().hex, repr=False, init=False)
     background: bool = False
     complete: bool | None = None
     completion: str | None = None
@@ -833,6 +946,10 @@ class DelegationRecord:
         self.retry_after = float(retry_after) if isinstance(retry_after, (int, float)) else None
 
 
+HEARTBEAT_SECONDS = 30
+OWNER_GRACE_SECONDS = 60
+
+
 class DelegationManager:
     """Manages serialized Plane 1 room delegations (Dot credits, the default) and isolated Plane 2 aeon_child
     subagents (Codex credits, only with `allow_codex_credits`, see credits.py)."""
@@ -880,6 +997,19 @@ class DelegationManager:
         self._by_key: dict[tuple[str, str], str] = {}
         self.results_root: Path | None = None
 
+    @staticmethod
+    def _owns_checkpoint(path, rec):
+        try:
+            data = json.loads(path.read_text(encoding="utf8"))
+            return (
+                data["version"] == 1
+                and data["generation"] == rec.generation
+                and data["result"]["id"] == rec.id
+                and not data["result"].get("finished_at")
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
     def _checkpoint(self, rec):
         if not self.results_root or not rec.durable:
             return
@@ -888,7 +1018,12 @@ class DelegationManager:
         root = self.results_root
         _ensure_private_dir(root)
         with FileLock(str(root / "results.lock"), timeout=10):
-            _atomic_write_json(root / (rec.id + ".json"), {"version": 1, "result": rec.to_dict()})
+            path = root / (rec.id + ".json")
+            if path.exists() and not self._owns_checkpoint(path, rec):
+                raise DelegationError(
+                    "Delegation checkpoint changed. Preserve the current result.", code="invalid_registry"
+                )
+            _atomic_write_json(path, {"version": 1, "generation": rec.generation, "result": rec.to_dict()})
             if rec.finished_at:
                 (root / (rec.id + ".cancel")).unlink(missing_ok=True)
                 files = sorted(root.glob("dlg_*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
@@ -900,9 +1035,15 @@ class DelegationManager:
         if not self.results_root or not re.fullmatch("dlg_[a-f0-9]{16}", worker_id):
             return {}
         try:
-            item = json.loads((self.results_root / (worker_id + ".json")).read_text(encoding="utf-8"))
+            path = self.results_root / (worker_id + ".json")
+            with path.open(encoding="utf8") as stream:
+                item = json.load(stream)
+                age = time.time() - os.fstat(stream.fileno()).st_mtime
             if item["version"] == 1 and item["result"]["id"] == worker_id:
-                return item["result"]
+                result = item["result"]
+                if not result.get("finished_at") and not 0 <= age < OWNER_GRACE_SECONDS:
+                    return dict(result, status="uncertain", error_code="owner_heartbeat_lost")
+                return result
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, KeyError, TypeError):
@@ -1190,6 +1331,12 @@ class DelegationManager:
                     return
 
         def _worker() -> None:
+            from .recovery import track
+
+            with track(getattr(self.ledger, "codex_home", None), "delegation"):
+                execute()
+
+        def execute() -> None:
             outcome = "failed"
             try:
                 if rec.cancel_event.is_set():
@@ -1237,24 +1384,36 @@ class DelegationManager:
                     if rec.finished_at is None:
                         rec.status = "cancelled" if rec.cancel_event.is_set() else outcome
                         rec.finished_at = time.time()
-                    try:
-                        self._checkpoint(rec)
-                    except Exception:
-                        rec.error = rec.error or "Result checkpoint failed. Collect this result before disconnect."
+                try:
+                    self._checkpoint(rec)
+                except Exception:
+                    rec.error = rec.error or "Result checkpoint failed. Collect this result before disconnect."
+                finally:
                     rec.done_event.set()
-                self._release_slot()
+                    self._release_slot()
 
         def observe_stop():
             root = self.results_root
             if root is not None:
                 signal = root / (delegation_id + ".cancel")
+                next_beat = time.monotonic() + HEARTBEAT_SECONDS
                 while not rec.done_event.wait(0.25):
                     if signal.is_file():
                         rec.cancel_event.set()
-                        return
+                    if time.monotonic() >= next_beat:
+                        next_beat = time.monotonic() + HEARTBEAT_SECONDS
+                        try:
+                            with FileLock(root / "results.lock", timeout=1):
+                                if not rec.done_event.is_set() and not rec.finished_at:
+                                    path = root / (delegation_id + ".json")
+                                    if not self._owns_checkpoint(path, rec):
+                                        return
+                                    os.utime(path)
+                        except (OSError, Timeout):
+                            pass
 
-        worker = threading.Thread(target=_worker, name=f"dot-bridge-{delegation_id}", daemon=True)
         try:
+            worker = threading.Thread(target=_worker, name=f"dot-bridge-{delegation_id}", daemon=True)
             worker.start()
         except Exception as exc:
             with self._lock:
@@ -1263,13 +1422,20 @@ class DelegationManager:
                 rec.finished_at = time.time()
             rec.done_event.set()
             self._release_slot()
+            try:
+                self._checkpoint(rec)
+            except (BridgeError, OSError, Timeout):
+                pass
             raise
 
-        if rec.durable:
-            threading.Thread(target=observe_stop, daemon=True).start()
-        if cancel_event is not None:
-            watcher = threading.Thread(target=_bridge_cancel, name=f"dot-bridge-cancel-{delegation_id}", daemon=True)
-            watcher.start()
+        # The worker has already started. A failed observer must not make
+        # dispatch appear to have failed or cause a second launch.
+        for needed, target in ((rec.durable, observe_stop), (cancel_event is not None, _bridge_cancel)):
+            if needed:
+                try:
+                    threading.Thread(target=target, name=f"dot-bridge-observe-{delegation_id}", daemon=True).start()
+                except (RuntimeError, OSError):
+                    log.warning("Delegation observer unavailable. Check the original delegation ID.")
 
         if wait:
             return self.status(delegation_id, wait=True, timeout=timeout, cancel_event=cancel_event)
@@ -1483,7 +1649,12 @@ class DelegationManager:
             if not saved:
                 raise DelegationError("Unknown delegation id. Check dot_delegate_list.", code="unknown_id")
             deadline = time.monotonic() + timeout
-            while wait and not saved.get("finished_at") and time.monotonic() < deadline:
+            while (
+                wait
+                and saved.get("status") != "uncertain"
+                and not saved.get("finished_at")
+                and time.monotonic() < deadline
+            ):
                 if (cancel_event or threading.Event()).wait(min(0.15, max(0, deadline - time.monotonic()))):
                     raise CancelledError
                 saved = self._saved(delegation_id)

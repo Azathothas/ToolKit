@@ -136,6 +136,22 @@ def _prepare_tls(directory: Path):
                     capture_output=True,
                     timeout=10,
                 ).returncode
+                # Python 3.13 verifies strictly and refuses a leaf without an authority key identifier.
+                # Certificates made before that was added are replaced, not only expiring ones.
+                or b"Authority Key Identifier"
+                not in subprocess.run(
+                    [
+                        "openssl",
+                        "x509",
+                        "-noout",
+                        "-ext",
+                        "authorityKeyIdentifier",
+                        "-in",
+                        str(directory / "server.pem"),
+                    ],
+                    capture_output=True,
+                    timeout=10,
+                ).stdout
             ):
                 with tempfile.TemporaryDirectory(dir=directory) as tmp:
 
@@ -165,6 +181,8 @@ def _prepare_tls(directory: Path):
                         "basicConstraints=critical,CA:TRUE",
                         "-addext",
                         "keyUsage=critical,keyCertSign,cRLSign",
+                        "-addext",
+                        "subjectKeyIdentifier=hash",
                         "-keyout",
                         "ca.key",
                         "-out",
@@ -173,6 +191,7 @@ def _prepare_tls(directory: Path):
                     generate("req", *key, "-subj", "/CN=127.0.0.1", "-keyout", "server.key", "-out", "server.csr")
                     (Path(tmp) / "extensions").write_text(
                         "basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+                        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n"
                     )
                     generate(
                         "x509",

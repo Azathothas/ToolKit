@@ -215,38 +215,58 @@ class ProjectSessionRegistry:
             or type(data.get("version")) is not int
             or data.get("version") != SESSIONS_SCHEMA_VERSION
             or not isinstance(data.get("projects"), dict)
-            or any(
-                not PROJECT_ID_RE.fullmatch(pid)
-                or not isinstance(row, dict)
-                or row.get("project_id") != pid
-                or row.keys() - ALLOWED_SESSION_FIELDS
-                or (row.get("thread_id") is not None and not isinstance(row["thread_id"], str))
-                for pid, row in data["projects"].items()
-            )
         ):
             raise BridgeError("Invalid sessions.json schema. Restore a valid backup.", code="invalid_registry")
         return data
 
     def _write_locked(self, data: dict[str, Any]) -> None:
-        clean_projects: dict[str, dict[str, Any]] = {}
-        for pid, entry in (data.get("projects") or {}).items():
-            if isinstance(entry, dict):
-                clean_projects[str(pid)] = {k: v for k, v in entry.items() if k in ALLOWED_SESSION_FIELDS}
-        payload = {"version": SESSIONS_SCHEMA_VERSION, "projects": clean_projects}
-        _atomic_write_json(self.store_path, payload)
+        # Existing invalid rows remain fenced and byte values are preserved.
+        # upsert allowlists new values before they enter this document.
+        _atomic_write_json(self.store_path, data)
+
+    @staticmethod
+    def valid_row(pid, row):
+        if (
+            not PROJECT_ID_RE.fullmatch(pid)
+            or not isinstance(row, dict)
+            or row.get("project_id") != pid
+            or row.keys() - ALLOWED_SESSION_FIELDS
+        ):
+            return False
+        numeric = {"turn_count", "total_tokens", "last_context_tokens", "model_context_window"}
+        for key, value in row.items():
+            if value is None:
+                continue
+            if key in numeric:
+                if type(value) is not int or value < 0:
+                    return False
+            elif key == "ephemeral":
+                if type(value) is not bool:
+                    return False
+            elif key == "context_window" and type(value) is int:
+                continue
+            elif not isinstance(value, str):
+                return False
+        return True
+
+    def _entry(self, data, pid):
+        projects = data["projects"]
+        if pid in projects and not self.valid_row(pid, projects[pid]):
+            raise BridgeError("Invalid project record. Preserve its thread binding.", code="invalid_registry")
+        return projects.get(pid)
 
     def get(self, project_id: str) -> dict[str, Any] | None:
         pid = validate_project_id(project_id)
         _ensure_private_dir(self.state_dir)
         with FileLock(str(self.lock_path), timeout=15):
-            entry = self._read_locked()["projects"].get(pid)
+            entry = self._entry(self._read_locked(), pid)
             return dict(entry) if isinstance(entry, dict) else None
 
     def list_all(self) -> list[dict[str, Any]]:
         _ensure_private_dir(self.state_dir)
         with FileLock(str(self.lock_path), timeout=15):
             projects = self._read_locked()["projects"]
-            items = [dict(v) for v in projects.values() if isinstance(v, dict)]
+            items = [dict(v) for k, v in projects.items() if self.valid_row(k, v)]
         items.sort(key=lambda r: str(r.get("last_used") or ""), reverse=True)
         return items
 
@@ -255,7 +275,7 @@ class ProjectSessionRegistry:
         _ensure_private_dir(self.state_dir)
         with FileLock(str(self.lock_path), timeout=15):
             data = self._read_locked()
-            existing = dict(data["projects"].get(pid) or {})
+            existing = dict(self._entry(data, pid) or {})
             now_iso = _utc_now_iso()
             existing.setdefault("project_id", pid)
             existing.setdefault("created_at", now_iso)
@@ -275,6 +295,7 @@ class ProjectSessionRegistry:
         _ensure_private_dir(self.state_dir)
         with FileLock(str(self.lock_path), timeout=15):
             data = self._read_locked()
+            self._entry(data, pid)
             removed = data["projects"].pop(pid, None)
             if removed is not None:
                 self._write_locked(data)
@@ -671,8 +692,13 @@ class ProjectSessionManager:
                         on_progress=on_progress,
                         **workspace_kwargs,
                     )
-                except ThreadNotFoundError:
-                    if not existing_tid:
+                except ThreadNotFoundError as exc:
+                    # Only Resume of the original binding precedes AddUserMessage.
+                    from .asb import RPC_METHODS
+
+                    if not existing_tid or not (
+                        getattr(exc, "before_dispatch", False) or getattr(exc, "method", None) == RPC_METHODS["RESUME"]
+                    ):
                         raise
                     # Stale/archived remote thread: recreate cleanly for this project.
                     recreated = True

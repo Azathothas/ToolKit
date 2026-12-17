@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 from websockets.exceptions import WebSocketException
 
-from . import dot_limits, replay, upstream, wire
+from . import dot_limits, faults, replay, upstream, wire
 from .agent_spec import CONTEXT_WINDOW_FALLBACK
 from .analytics import estimate_tokens
 from .artifacts import FileScope
@@ -52,6 +52,7 @@ from .errors import (
     BackendError,
     BridgeError,
     CloudEnvBusyError,
+    ModelUnavailableError,
     RpcUnavailableError,
     ThreadNotFoundError,
     ToolNotAdvertisedError,
@@ -644,6 +645,18 @@ def _unwrap_asb_error(
             daily.code = dot_limits.DAILY
             return daily
         codex_error_info = _extract_codex_error_info(err_obj) or _extract_codex_error_info(parsed)
+        if (
+            status_code is None
+            and method in (RPC_METHODS["ATTACH"], RPC_METHODS["LIST_TURNS"])
+            and codex_error_info == "CODEX_ERROR_INFO_STRING_OTHER"
+            and err_obj.get("additionalDetails") == "Original Codex error code: modelNotFound"
+        ):
+            return ModelUnavailableError(
+                "Dot refused the requested model. Choose a different model.",
+                method=method,
+                rpc_code=rpc_code,
+                codex_error_info=codex_error_info,
+            )
         msg = err_obj.get("message") or parsed.get("message") or err_obj.get("detail")
         if isinstance(msg, str) and msg.strip():
             stripped = msg.strip()
@@ -1444,7 +1457,9 @@ class AsbClient:
         self.turn_timeout_s = float(turn_timeout_s) if turn_timeout_s is not None else DEFAULT_TURN_TIMEOUT_S
         self.model_resolver = model_resolver
         self._owns_client = http_client is None
-        self._client = http_client or make_httpx_client(timeout=timeout, follow_redirects=False)
+        self._client = faults.wrap_asb(
+            http_client or make_httpx_client(timeout=timeout, follow_redirects=False), RPC_METHODS, self._owns_client
+        )
 
     def close(self) -> None:
         if self._owns_client:
@@ -1474,7 +1489,7 @@ class AsbClient:
             headers[names["fedramp"]] = "true"
         return headers, creds.access_token
 
-    @guarded("asb")
+    @faults.guard_asb(guarded)
     def unary(
         self,
         method: str,
@@ -1744,6 +1759,7 @@ class AsbClient:
             raise error
         response = self.unary(RPC_METHODS["ADD_USER_MESSAGE"], req, deadline=deadline)
         _check_receipt(response, req["clientUserMessageId"], thread_id)
+        faults.record_admission(req, response)
         return response
 
     def fork_thread(
@@ -1847,7 +1863,9 @@ class AsbClient:
                     "success": bool(success),
                 }
             }
-        return self.unary(RPC_METHODS["RESPOND_SERVER_REQUEST"], req)
+        response = self.unary(RPC_METHODS["RESPOND_SERVER_REQUEST"], req)
+        faults.record("tool", thread_id, request_id)
+        return response
 
     def interrupt_turn(self, thread_id: str, turn_id: str | None = None) -> dict[str, Any]:
         req: dict[str, Any] = {"threadId": thread_id}
@@ -1920,7 +1938,7 @@ class AsbClient:
         payload = {"method": full_method, "request": {"threadId": thread_id}}
         refreshed = False
         own = make_httpx_client(timeout=timeout, follow_redirects=False) if on_response and self._owns_client else None
-        client = own or self._client
+        client = faults.wrap(own) if own is not None else self._client
         try:
             yield from self._attach_lines(
                 client, own, payload, full_method, budget, cancel_event, on_connected, on_response, refreshed
@@ -3427,6 +3445,7 @@ class AsbTurnDriver:
                 raise BridgeError("Turn already started.", code="busy")
             self._started = True
         self._cancel_event = cancel_event
+        self.requested_model = model
         self.started_at = self._clock()
         before_dispatch = True
         # Resume and Attach share one connect window. Submission also respects any outer
@@ -3840,6 +3859,14 @@ class AsbTurnDriver:
                     status, code, message = TURN_FAILED, "stream_lost", _STREAM_MISMATCH
                 else:
                     self.text = self._messages.text
+            if code == "model_unavailable" and isinstance(self.upstream_error, ModelUnavailableError):
+                from . import model_health
+
+                key = getattr(self, "limit_scope", None)
+                model = getattr(self, "requested_model", None)
+                model_health.observe(self.drift_home, key, model, accepted=False)
+                self.upstream_error = model_health.refusal(self.drift_home, key, model, self.upstream_error)
+                message = str(self.upstream_error)
             self._status = status
             self._pending.clear()
             self.error_code = code

@@ -240,6 +240,7 @@ _CLIENT_ERROR_CODES = {"usage_limit_exceeded": "insufficient_quota"}
 _ENVIRONMENT_FAILURE_STATUS = {
     dot_limits.DAILY: 429,
     "dot_worker_limit": 400,
+    "model_unavailable": 400,
     "rate_limit_exceeded": 503,
     "upstream_unavailable": 503,
     "cloud_env_busy": 429,
@@ -320,6 +321,8 @@ def _rpc_message(fields):
 def _worker_failure(ex, code, message, headers, *, pooled=False):
     if code == "turn_timeout":
         return message, {}
+    if code == "model_unavailable":
+        return message, {"retryable": False}
     cause = getattr(getattr(ex, "handle", None), "upstream_error", None)
     rpc = _rpc_fields(cause)
     suffix = " " + _rpc_summary(rpc) if rpc else ""
@@ -1317,6 +1320,8 @@ def create_http_server(
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         _access_path: str | None = None
+        _sending_json = False
+        _held_writer = None
         _live = None
         _rpc = None
         _local_wire: str | None = None
@@ -1328,6 +1333,21 @@ def create_http_server(
         def handle(self) -> None:
             try:
                 super().handle()
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                self.close_connection = True
+                if self.server.closing.is_set() or not (self._sending_json or getattr(self, "_stream_started", False)):
+                    return
+                path = getattr(self, "_path", None)
+                state.emit_access_log(
+                    {
+                        "req_id": self._request_id(),
+                        "method": self.command if self.command in ("GET", "POST", "DELETE") else "other",
+                        "path": self._access_path or (path if (self.command, path) in DISPATCH else "unknown"),
+                        "status": 499,
+                        "error_code": "client_disconnected",
+                        "wall_ms": int((time.monotonic() - self._started) * 1000),
+                    }
+                )
             except ConnectionError:
                 # The shutdown fence wakes keep-alive reads and writes on purpose.
                 if not self.server.closing.is_set():
@@ -1349,7 +1369,7 @@ def create_http_server(
         def log_request(self, code: int, size: int | str = "-") -> None:
             # BaseHTTPRequestHandler calls this from send_response. Record only fixed route
             # labels, never the raw request target, MCP client, session, arguments or result.
-            if self._access_path and self.command in ("GET", "POST"):
+            if self._access_path and not self._sending_json and self.command in ("GET", "POST"):
                 state.emit_access_log(
                     {
                         "req_id": self._request_id(),
@@ -1380,6 +1400,8 @@ def create_http_server(
             close: bool = False,
         ) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            # send_response invokes log_request before the first socket write.
+            self._sending_json = True
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -1399,6 +1421,8 @@ def create_http_server(
                         self.send_header(k, safe_header_value(v, name=k))
             self.end_headers()
             self.wfile.write(body)
+            self._sending_json = False
+            self.log_request(status)
             if status >= 400 and self.command == "POST" and not self._body_consumed:
                 drain_rejected_post(self, self._content_length())
 
@@ -1422,7 +1446,7 @@ def create_http_server(
         ) -> None:
             if self._local_wire:
                 self._log_local(self._wire_status(status, self._pool_error), err_code or err_type)
-            if self._rpc and self._pool_error:
+            if self._rpc and self._pool_error and err_code != "model_unavailable":
                 if err_code in (dot_limits.WORKER, dot_limits.DAILY) or self._pool_error.details.get("operator_action"):
                     message += " " + _rpc_summary(self._rpc)
                 else:
@@ -1449,7 +1473,7 @@ def create_http_server(
                 status = self._wire_status(status, getattr(self, "_pool_error", None))
                 body = anthropic.error_response(status, err_obj["message"])
                 body["error"].update(limit_fields or {})
-                if err_code == dot_limits.WORKER:
+                if err_code in (dot_limits.WORKER, "model_unavailable"):
                     body["error"]["code"] = err_code
                 self._send_json(status, body, hdrs)
                 return
@@ -1478,6 +1502,8 @@ def create_http_server(
             if on_refusal is not None:
                 on_refusal(exc)
             status = self._wire_status(_status_for(exc), exc)
+            if status == 499 and self._held_writer:
+                fields["outcome"] = "client_disconnected"
             self._log_generation(log, started, status=status, error_code=exc.code, **fields)
             if attempts := log.get("_attempts"):
                 headers = {**(headers or {}), **hedge.queue_headers(attempts[-1][1])}
@@ -1485,6 +1511,19 @@ def create_http_server(
 
         def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._pool_error = exc
+            if self._held_writer is not None:
+                if not isinstance(exc, _GenerationCancelled):
+                    status = _status_for(exc)
+                    error = {
+                        "message": redact_text(str(exc)),
+                        "code": exc.code,
+                        "status": status,
+                        "retryable": status == 503,
+                    }
+                    if delay := getattr(exc, "retry_after", None):
+                        error["reconcile_after"] = delay
+                    self._write_sse(json.dumps({"type": "error", "error": error}), event="error")
+                return
             extra = dict(headers or {})
             if exc.details.get("instructions") in ("not_delivered", "unconfirmed"):
                 extra["x-dot-bridge-instructions"] = exc.details["instructions"]
@@ -1949,6 +1988,8 @@ def create_http_server(
             self._output_items = None
             self._artifact_account = None
             self._stream_started = False
+            self._held_writer = None
+            self._held_encoder = None
             self._started = time.monotonic()
             self._access_path = None
             self._local_wire = None
@@ -3043,7 +3084,11 @@ def create_http_server(
                     if (
                         exc.code == "pool_uncertain"
                         and isinstance(cause, BridgeError)
-                        and (cause.details.get("reconcile_after") or cause.details.get("operator_action"))
+                        and (
+                            isinstance(cause, _GenerationCancelled)
+                            or cause.details.get("reconcile_after")
+                            or cause.details.get("operator_action")
+                        )
                     ):
                         exc = cause
                     self._generation_error(exc, log, started)
@@ -3142,17 +3187,81 @@ def create_http_server(
                 )
             self._log_generation(log, started, status=status, route="local", replay_outcome="replayed", outcome=outcome)
 
-        def _open_attempt(self, log, reason, *args, queue_ms=None, **kwargs):
+        def _hold_reconciliation(self, req, reopen):
+            """Keep one receipt owner. Only this request thread may reopen the pinned turn."""
+            receipt = req.receipt
+            enc = self._held_encoder = ResponsesEncoder(
+                receipt.response_id, req.model, reasoning=state.config.reasoning_summaries, files=req.files
+            )
+            writer = self._held_writer = _SseWriter(self, receipt)
+            receipt.send(self._start_sse)
+            writer.emit("response.created", {"response": enc.base()})
+            done = threading.Event()
+            cancelled = threading.Event()
+
+            def heartbeat():
+                while not done.wait(replay.OUTAGE_HEARTBEAT_S):
+                    writer.emit("response.in_progress", {"response": enc.base()})
+                    if receipt.disconnected and not (self._live and self._live.readers):
+                        cancelled.set()
+                        return
+
+            thread = threading.Thread(target=heartbeat, name="dot-bridge-outage", daemon=True)
+            thread.start()
+            end = time.monotonic() + max(0, replay.MAX_OUTAGE_S - receipt.outage_seconds())
+            try:
+                while True:
+                    retry = min(time.monotonic() + replay.OUTAGE_RETRY_S, end)
+                    while True:
+                        if (
+                            cancelled.is_set()
+                            or self.server.closing.is_set()
+                            or (self._disconnected() and not (self._live and self._live.readers))
+                        ):
+                            raise _GenerationCancelled("Client disconnected.")
+                        remaining = retry - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        cancelled.wait(min(remaining, 0.2))
+                    if time.monotonic() >= end:
+                        raise receipt.blocked()
+                    try:
+                        self.server.check_admission()
+                        with request_deadline(end, cancel=cancelled):
+                            return reopen()
+                    except BridgeError as exc:
+                        if not exc.details.get("outage"):
+                            raise
+            finally:
+                done.set()
+                thread.join()
+
+        def _open_attempt(self, log, reason, pctx, bundle, req, *, queue_ms=None, **kwargs):
+            def open_worker():
+                return state.bridge.open(pctx, bundle, req, **kwargs)
+
             with worker_timings() as timings:
                 log.setdefault("_attempts", []).append((reason, timings))
                 try:
                     self.server.check_admission()
                     deadline = min(time.monotonic() + replay.CIRCUIT_WAIT_S, current_deadline() or float("inf"))
+                    # A pool may do an immediate lookup on the original POST.
+                    # Keep that first 503, hold subsequent streaming requests only.
+                    hold = (
+                        req.stream
+                        and req.wire == "responses"
+                        and req.receipt
+                        and bool(req.receipt.data)
+                        and len(log["_attempts"]) == 1
+                    )
                     for attempt in range(3):
                         try:
-                            ex = state.bridge.open(*args, **kwargs)
+                            ex = open_worker()
                             break
                         except BridgeError as exc:
+                            if hold and exc.details.get("outage"):
+                                ex = self._hold_reconciliation(req, open_worker)
+                                break
                             wait = getattr(exc, "retry_after", None)
                             if (
                                 attempt == 2
@@ -3230,6 +3339,17 @@ def create_http_server(
                         wall_ms=int((time.monotonic() - started) * 1000),
                     )
 
+            def settle(attempt):
+                ctx = attempt.member.profile
+                bundle = dispatcher._get_clients(ctx)
+                request = attempt.request
+                request.account_scope = _account_id(bundle, attempt.member)
+                attempt.member.verify_account(request.account_scope)
+                with replay.claim(ctx.codex_home, attempt.receipt_key, expire=False) as prior:
+                    if not prior.data:
+                        raise pool.PoolError("pool_uncertain")
+                    state.bridge.settle_prior(ctx, bundle, request, attempt.principal_id, prior, deadline)
+
             def submit(attempt, resume=False):
                 nonlocal response_id
                 member = attempt.member
@@ -3256,6 +3376,7 @@ def create_http_server(
                 with ExitStack() as claim:
                     receipt = claim.enter_context(replay.claim(ctx.codex_home, attempt.receipt_key))
                     request.receipt = receipt
+                    receipt.pooled = True
                     member.verify_account(_account_id(bundle, member))
                     saved = receipt.data
                     response_id = saved.get("response_id") or response_id
@@ -3326,6 +3447,7 @@ def create_http_server(
                     submit=submit,
                     compatible=compatible,
                     reattach=lambda attempt: submit(attempt, True),
+                    settle=settle,
                     full_history=not req.previous_response_id,
                     artifact_account=self._artifact_account,
                     environment=environment,
@@ -3607,6 +3729,9 @@ def create_http_server(
                 if ex.mode not in ("continue", "resume"):
                     ex.handle.submitted_at = started
                 ex.response_id = response_id
+                if req.receipt and self._live and not turn:
+                    live = self._live
+                    ex.no_readers = lambda: not live.readers and (live.owner_gone or self._disconnected())
                 ex = hedge.prepare(
                     ex,
                     ledger=getattr(bundle, "ledger", None),
@@ -3670,7 +3795,7 @@ def create_http_server(
                 self._rpc = _rpc_fields(exc)
                 failure = classify_upstream(exc)
                 status = self._wire_status(_status_for(failure), failure)
-                client_gone = True
+                client_gone = failure.code != "model_unavailable"
                 if not self._stream_started:
                     self._send_classified_error(failure, extra)
                 elif req.wire == "messages":
@@ -3764,16 +3889,28 @@ def create_http_server(
                 usage=usage,
             )
 
-        def _outputs(self, ex):
+        def _outputs(self, ex, *, await_headers=False):
+            opened = time.monotonic()
             interval = min(state.keepalive_seconds(), replay.HEARTBEAT_S)
             for out in ex.stream(min(interval, replay.POLL_S)):
+                if ex.binding.fenced:
+                    raise ConnectionAbortedError
                 if self._live and self._abandoned():
                     ex.recovery = "reader_timeout"
                     ex.abandon()
                     raise ConnectionAbortedError
                 if out.kind == "end" and out.code == "turn_timeout":
                     out = replace(out, message=worker_timeout_message(config.worker_turn_timeout_s))
-                if self._stream_started and time.monotonic() - self._last_frame >= interval:
+                if (
+                    self._stream_started
+                    and time.monotonic() - self._last_frame >= interval
+                    or (
+                        await_headers
+                        and not self._stream_started
+                        and out.kind == "keepalive"
+                        and time.monotonic() - opened >= interval
+                    )
+                ):
                     yield Out("keepalive")
                 if out.kind == "keepalive":
                     continue
@@ -3783,22 +3920,34 @@ def create_http_server(
             raise BridgeError("Worker stream ended early. Retry the same request.", code="stream_lost")
 
         def _respond_responses(self, ex: Any, req: ProviderRequest, hdrs: dict[str, str]) -> dict[str, Any]:
-            enc = ResponsesEncoder(
+            enc = self._held_encoder or ResponsesEncoder(
                 ex.response_id, req.model, reasoning=state.config.reasoning_summaries, files=req.files
             )
             receipt = getattr(req, "receipt", None)
-            writer = _SseWriter(self, receipt, hdrs) if req.stream else None
-            if writer is not None:
-                if receipt:
-                    receipt.send(self._start_sse, hdrs)
-                else:
-                    self._start_sse(hdrs)
-                writer.emit("response.created", {"response": enc.base()})
+            writer = self._held_writer or (_SseWriter(self, receipt, hdrs) if req.stream else None)
+            if self._held_writer:
+                writer.headers = hdrs
                 writer.emit("response.in_progress", {"response": enc.base()})
             usage: dict[str, Any] = {}
             result: dict[str, Any] = {}
             failed: tuple[str, str] | None = None
-            for out in self._outputs(ex):
+            pending_headers = writer is not None and not self._held_writer
+            for out in self._outputs(ex, await_headers=pending_headers):
+                if pending_headers:
+                    # A run-start refusal can arrive after prime() returned a configuration signal.
+                    # Keep HTTP 400 available until the first output or the scheduled heartbeat.
+                    if out.kind == "end" and out.code == "model_unavailable":
+                        cause = getattr(ex.handle, "upstream_error", None)
+                        if isinstance(cause, BridgeError) and cause.code == out.code:
+                            raise cause
+                        raise BridgeError(out.message, code=out.code)
+                    if receipt:
+                        receipt.send(self._start_sse, hdrs)
+                    else:
+                        self._start_sse(hdrs)
+                    writer.emit("response.created", {"response": enc.base()})
+                    writer.emit("response.in_progress", {"response": enc.base()})
+                    pending_headers = False
                 events: list[tuple[str, dict[str, Any]]] = []
                 if out.kind == "keepalive":
                     if writer is not None:
@@ -3868,6 +4017,8 @@ def create_http_server(
                         ex.final_status = "failed"
                         if enc.error_code == "turn_timeout":
                             event["error"]["message"] = worker_timeout_message(config.worker_turn_timeout_s)
+                        elif enc.error_code == "model_unavailable":
+                            event["error"].update(type="invalid_request_error", code=enc.error_code, retryable=False)
                         elif rpc := _rpc_fields(getattr(ex.handle, "upstream_error", None)):
                             event["error"]["message"] = _rpc_message(rpc)
                     if event["type"] == "error" and enc.error_code in (dot_limits.WORKER, dot_limits.DAILY):

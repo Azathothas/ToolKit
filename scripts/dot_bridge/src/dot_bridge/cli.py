@@ -164,6 +164,13 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     )
     prune.add_argument("--confirm", help="Confirmation code from the reviewed backup list.")
     prune.add_argument("--dry-run", action="store_true", help="Preview removals without changing files.")
+    repair = _add("recovery", "Inspect local blockers and recheck one generation.")
+    actions = repair.add_subparsers(dest="recovery_action", required=True)
+    actions.add_parser("status", parents=[sub_globals], help="Show local recovery evidence without changing it.")
+    recheck = actions.add_parser(
+        "reconcile", parents=[sub_globals], help="Recheck one blocker and preserve uncertain work."
+    )
+    recheck.add_argument("ref", help="Generation reference from recovery status.")
     recovery = _add("replay", "Check pending submissions and request recovery.")
     actions = recovery.add_subparsers(dest="replay_action", required=True)
     actions.add_parser("status", parents=[sub_globals], help="List pending submissions and remote evidence.")
@@ -186,6 +193,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         help="Preview local setup only. Exit 11 if CLI installation needs confirmation.",
     )
     post.add_argument("--uninstall", action="store_true", help="Detach this command from the selected home.")
+    post.add_argument("--force", action="store_true", help="Back up and replace edited managed documents during setup.")
     _add("profiles", "List discovered cg_profile entries.")
 
     watch = _add("watch-codex", "Follow codex exec --json files.")
@@ -739,7 +747,11 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         type=Path,
         help="Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).",
     )
-    p_imcp.add_argument("--tool-set", choices=("agents", "full"), default="agents")
+    p_imcp.add_argument(
+        "--tool-set",
+        choices=("agents", "full"),
+        help="Keep an existing Claude tool set by default. New entries use agents.",
+    )
     p_imcp.add_argument("--default-effort", help="Default reasoning effort for delegated workers.")
     p_imcp.add_argument(
         "--required",
@@ -1852,6 +1864,30 @@ def main(argv: list[str] | None = None) -> int:
             from .status import run_status
 
             return run_status(args)
+        if args.command == "recovery":
+            from . import recovery
+
+            home = resolve_profile(
+                codex_home=args.codex_home,
+                profile=args.profile,
+                config_path=args.cg_config,
+                require_existing_codex_home=False,
+            ).codex_home
+            if args.recovery_action == "status":
+                result = recovery.status(home)
+            else:
+                result = recovery.reconcile(
+                    home,
+                    args.ref,
+                    base_url=args.base_url,
+                    asb_url=args.asb_url,
+                    allow_direct_refresh=args.allow_direct_refresh,
+                )
+            _emit(result, as_json=args.as_json)
+            return int(
+                result.get("status") in ("blocked", "stale", "still_fenced")
+                or bool(result.get("managed_recovery_error"))
+            )
         if args.command == "backups":
             from .install_mcp import backup_report, config_lock
 
@@ -1928,6 +1964,7 @@ def main(argv: list[str] | None = None) -> int:
                 uninstall=args.uninstall,
                 as_json=args.as_json,
                 no_agents_md=args.no_agents_md,
+                force=args.force,
             )
 
         if args.command == "profiles":
@@ -2028,7 +2065,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValidationError("Select a Claude target for Claude settings.")
             results = install_mcp_for_targets(
                 required=args.required,
-                tool_set=args.tool_set,
+                tool_set=args.tool_set or "agents",
                 default_effort=args.default_effort,
                 codex_home=explicit_home,
                 profile_name=args.profile,
@@ -2329,7 +2366,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(result["token"], as_json=False)
             else:
                 _emit(result, as_json=args.as_json)
-            return 0
+            return int(bool(result.get("refused")))
 
         if args.command == "doctor" and args.docs_only:
             from .documentation import inspect_docs

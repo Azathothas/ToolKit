@@ -693,6 +693,8 @@ class _Views:
         credit = _credit(rec)
         if credit == "Unknown" and rec.route == "gateway":
             self.gateway_tokens += rec.total
+            if rec.source == "codex":
+                credit = "Gateway unassigned"
         # The configured pool digest (legacy JSON key) is independent of billing.
         # One digest, especially the absent one, can span both credit systems.
         if self.by == "pool":
@@ -726,7 +728,8 @@ class _Views:
             if known:
                 if day not in self.daily_tokens:
                     self.daily_tokens[day] = Counter()
-                self.daily_tokens[day][credit] += rec.total
+                # The daily chart combines both kinds of unassigned usage.
+                self.daily_tokens[day]["Unknown" if credit == "Gateway unassigned" else credit] += rec.total
             if partial:
                 self.gaps[day] += 1
         if loser:
@@ -865,7 +868,9 @@ class _Views:
             ),
             models=models[:5],
             pools=[
-                self.pools[k][1].report(self.pools[k][0], total) for k in ("Dot", "Codex", "Unknown") if k in self.pools
+                self.pools[k][1].report(self.pools[k][0], total)
+                for k in ("Dot", "Codex", "Gateway unassigned", "Unknown")
+                if k in self.pools
             ],
             details=details,
             activity=activity,
@@ -1150,20 +1155,14 @@ def _stats_dict(stats: ScanStats, **extra: Any) -> dict[str, Any]:
     }
 
 
+_usage_mix = attrgetter("model", "input", "cached_input", "cache_write", "output", "reasoning", "total")
+
+
 def _legacy_matches(records, attempts, rollouts, claims, origins, profile_counts):
     """Infer only mutually unique legacy pairs. A timing match alone is never sufficient."""
 
     def fingerprint(rec):
-        return (
-            rec.profile,
-            rec.model,
-            rec.input,
-            rec.cached_input,
-            rec.cache_write,
-            rec.output,
-            rec.reasoning,
-            rec.total,
-        )
+        return rec.profile, _usage_mix(rec)
 
     candidates = {}
     for key, indexes in rollouts.items():
@@ -1205,6 +1204,69 @@ def _legacy_matches(records, attempts, rollouts, claims, origins, profile_counts
             # The attempt could match multiple rollouts, so none can be used.
             claims.update(possible)
     return matches
+
+
+def _other_ledgers(pctx, warnings):
+    """Read only configured ledgers. Never scan another profile's sessions or limit state."""
+    if pctx.locked_codex_home and not pctx.allow_cross_profile:
+        return
+    seen = {client_scope(pctx.codex_home)}
+    for home in pctx.discovered:
+        scope = client_scope(home.codex_home)
+        if scope in seen:
+            continue
+        seen.add(scope)
+        recs, stats = read_bridge(home.codex_home, home.name)
+        if stats.scope.get("read_error") or stats.scope.get("malformed"):
+            warnings.append("Incomplete gateway evidence in another profile ledger.")
+        for rec, _, metered in _attempt_usage(recs, stats.ledger_rows, home.name):
+            if metered and rec.response_key:
+                yield None, home.name, scope, rec
+
+
+def _cross_home_matches(records, rollouts, claims, candidates, *, since=None, until=None):
+    """A gateway may record its own home as client_scope. Require independent corroboration."""
+    counts = Counter(digest for _, digest in rollouts)
+    pending = {}
+    for key, indexes in rollouts.items():
+        if key in claims or len(indexes) != 1 or counts[key[1]] != 1:
+            continue
+        rec = records[indexes[0]]
+        if rec.route == "gateway" and rec.cache_known and rec.requests == 1 and _in_window(rec.ts, since, until):
+            pending[key[1]] = key
+    if not pending:
+        return {}
+
+    pairs = {}
+    for index, profile, scope, rec in candidates:
+        key = pending.get(rec.response_key)
+        if not key or key[0] == scope or rec.profile != profile:
+            continue
+        event = rec.event
+        if event.get("client_scope") and event["client_scope"] not in (scope, key[0]):
+            continue
+        # Older digest-bearing rows predate surface and winner fields.
+        selected = rec.surface == "responses" and event.get("winner") is True
+        historical = not rec.surface and "winner" not in event
+        original = records[rollouts[key][0]]
+        if not (
+            (selected or historical)
+            and event.get("status") in ("completed", "tool_pause")
+            and not rec.estimated
+            and rec.cache_known
+            and rec.model != UNKNOWN_MODEL
+            and rec.input + rec.cached_input
+            and rec.output
+            and _usage_mix(rec) == _usage_mix(original)
+        ):
+            continue
+        at, logged = _parse_ts(original.ts), _parse_ts(rec.ts)
+        if not at or not logged or abs((at - logged).total_seconds()) > 5:
+            continue
+        claims[key] += 1
+        if (rec.route in _DOT_PLANES or rec.route in _CODEX_PLANES) and _credit(rec) != "Unknown":
+            pairs[key] = index, rec.route
+    return {key: pair for key, pair in pairs.items() if claims[key] == 1}
 
 
 def _limit_report(snapshot, rows, number):
@@ -1373,8 +1435,7 @@ def collect(
                         and profile_counts[home.profile] == 1
                     )
                     messages.setdefault(rec.response_key, []).append(rec if verified else None)
-                # Legacy unscoped rows can only match their own profile. Never
-                # infer a cross-home owner from the response id alone.
+                # A digest alone can only join within its recorded or implicit scope.
                 scope = row.get("client_scope") or origins[home.profile]
                 key = (scope, rec.response_key)
                 if rec.profile != home.profile or (scope != origins[home.profile] and row.get("winner") is not True):
@@ -1387,10 +1448,33 @@ def collect(
 
         # A second home can also claim a winner. Resolve after seeing all claims.
         inferred = _legacy_matches(records, attempts, rollouts, claims, origins, profile_counts) if rollouts else {}
+        cross = {}
+        cross_count = cross_tokens = 0
+        if rollouts and not (wire or project or client):
+            if all_profiles:
+                # The serving ledger timestamp determines the window after a merge.
+                candidates = ((i, h.profile, origins[h.profile], r) for i, (h, r, _) in enumerate(attempts))
+                matches = _cross_home_matches(records, rollouts, claims, candidates)
+            else:
+                matches = _cross_home_matches(
+                    records, rollouts, claims, _other_ledgers(pctx, warnings), since=since, until=until
+                )
+            for key, (index, route) in matches.items():
+                match = rollouts[key][0]
+                if index is None:
+                    # Evidence only. Keep the client's profile, time, counters and turn.
+                    rec = records[match] = replace(records[match], route=route)
+                else:
+                    # With --all-profiles the attempt itself is in the report. Merge it once.
+                    cross[index] = key
+                    rec = attempts[index][1]
+                if _in_window(rec.ts, since, until):
+                    cross_count += 1
+                    cross_tokens += rec.total
         inferred_count = inferred_tokens = 0
         conflicts = {key for key, n in claims.items() if n != 1 or len(rollouts[key]) != 1}
         for index, (home, rec, key) in enumerate(attempts):
-            key = inferred.get(index, key)
+            key = cross.get(index, inferred.get(index, key))
             if key in rollouts and key not in conflicts:
                 match = rollouts[key][0]
                 # Price the ledger counters as a unit, retaining rollout attribution.
@@ -1418,6 +1502,7 @@ def collect(
                     )
                 records[match] = replace(
                     rec,
+                    profile=original.profile,
                     source=original.source,
                     session_key=original.session_key,
                     turn_key=original.turn_key,
@@ -1455,6 +1540,8 @@ def collect(
             "ambiguous_overlap": ambiguous + len(conflicts),
             "inferred_matches": inferred_count,
             "inferred_tokens": inferred_tokens,
+            "cross_home_matches": cross_count,
+            "cross_home_tokens": cross_tokens,
             "dot_limits": limits,
             "estimated_rows": estimated,
             "scope": scopes,
@@ -1534,7 +1621,7 @@ def collect(
             elif key in conflicts:
                 reason = "ambiguous matches"
             else:
-                reason = "no matching bridge record in selected homes"
+                reason = "no matching bridge record"
             reasons[reason] += rec.total
         out_sources["codex"]["unmatched_gateway_tokens"] = dict(reasons)
     return Collected(records, out_sources, warnings, unmetered, gaps, ledger_rows, primary_dot)
@@ -1670,6 +1757,11 @@ def _data_notes(collected, total, unpriced, warnings, book, views, data, quota, 
     gaps = list(collected.gaps)
     for name, info in collected.sources.items():
         if name == "bridge":
+            if info["cross_home_matches"]:
+                notes.append(
+                    f"{info['cross_home_matches']:,} cross-home gateway matches required a unique response digest, "
+                    "matching model and token mix, and timestamps within five seconds."
+                )
             if info["inferred_matches"]:
                 notes.append(
                     f"{info['inferred_matches']:,} inferred legacy matches required the same home, "
@@ -1803,6 +1895,7 @@ def _data_notes(collected, total, unpriced, warnings, book, views, data, quota, 
         or views.unknown_codes
         or views.invalid_dates
         or "Unknown" in views.pools
+        or "Gateway unassigned" in views.pools
         or views.legacy
         or not data["details"]
         or unpriced
@@ -1930,6 +2023,7 @@ def run_usage(
     data["overlap"] = bridge.get("ambiguous_overlap", 0)
     data["coverage"] = bridge.get("scope", [])
     data["inferred_tokens"] = bridge.get("inferred_tokens", 0)
+    data["cross_home_tokens"] = bridge.get("cross_home_tokens", 0)
     data["gateway_reasons"] = collected.sources.get("codex", {}).get("unmatched_gateway_tokens", {})
     warnings = [*collected.warnings, *book.warnings, *server.errors]
     if views.contradictions:

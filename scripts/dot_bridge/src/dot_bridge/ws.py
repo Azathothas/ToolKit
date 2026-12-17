@@ -35,7 +35,7 @@ from typing import Any
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect as ws_connect
 
-from . import wire
+from . import faults, wire
 from .auth import AccountPin
 from .backend import (
     CHATGPT_ORIGIN,
@@ -585,7 +585,11 @@ class DotsWsClient:
         next_id = len(batch) + 1
 
         try:
-            with self._ws_connect(ws_url, additional_headers=headers, open_timeout=15) as sock:
+            generation = faults.check_connection()
+            with (
+                self._ws_connect(ws_url, additional_headers=headers, open_timeout=15) as sock,
+                faults.watch_socket(getattr(sock, "socket", None), generation),
+            ):
                 peer_closed = False
                 try:
                     sock.send(json.dumps(batch))

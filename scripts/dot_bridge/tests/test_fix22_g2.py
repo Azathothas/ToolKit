@@ -181,7 +181,8 @@ def test_superseded_broadcast_reads_whole_replacement(dispatcher):
     wait_ready(d, ["team"], all=True)
     old = call(d, "result", name="team", turn=2, all=True)
     assert old["terminal_state"] == "superseded" and old["superseded_by"] == 3
-    assert old["suggested_action"] in old["error"] and not old["retry_safe"]
+    assert old["error"] == "Every assignment failed (upstream_unavailable)."
+    assert old["suggested_action"] == "Delivery complete." and not old["retry_safe"]
     assert old["next_call"] is None
     current = call(d, "result", name="team", turn=old["superseded_by"], all=True)
     assert current["turn"] == 3 and current["status"] == "completed"
@@ -196,7 +197,8 @@ def test_terminal_timeout(dispatcher, tmp_path, draft):
         assert page["terminal_state"] == "timeout_draft"
         saved = follow(d, page, save_to="partial")
         assert saved["text_omitted"] and (tmp_path / "partial").read_text() == draft
-        read = follow(d, saved)
+        assert saved["acknowledged"] and saved["next_call"] is None
+        read = call(d, "result", name="team", turn=1)
         assert read["text"] == draft and read["next_call"] is None
     else:
         assert page["terminal_state"] == "timeout_empty" and page["next_call"] is None
@@ -264,7 +266,8 @@ def test_queue_retry_member(dispatcher, monkeypatch):
     assert all(diag[f] == page[f] for f in ("retryable", "retry_safe", "request_key_reusable"))
     replay = call(d, "spawn", **args)
     assert replay["replayed"] and not replay["retry_safe"]
-    assert replay["suggested_action"] in replay["error"]
+    assert replay["error"] == "Some assignments failed."
+    assert replay["suggested_action"] == page["suggested_action"]
     assert replay["next_call"] == page["next_call"] and page["next_call"]["arguments"]["name"] == "team"
     assert page["next_call"]["tool"] == "agent_spawn" and "assignments" in page["next_call"]["required"]
     monkeypatch.setattr(pool, "acquire", acquire)

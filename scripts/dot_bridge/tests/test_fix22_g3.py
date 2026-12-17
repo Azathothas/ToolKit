@@ -52,6 +52,12 @@ def snapshot(client):
         return client.team._load(client.team._path("job"))
 
 
+def captured_blob(client, name="first", turn=1):
+    row = snapshot(client)
+    item = row["captures"][str(turn)]["job"]["items"][name]
+    return client.team.artifacts._blob(row["id"], turn, item)
+
+
 def exit_at(client, row):
     # Restore the durable record from the chosen crash boundary and release both process leases.
     with client.team.lock:
@@ -247,9 +253,7 @@ def test_missing_blob_repaired_on_adoption(clients, managed, tmp_path):
     owner = clients()
     spawn(owner, ["first"])
     wait_ready(owner, ["job"])
-    blobs = list(owner.team.root.glob("*.blob"))
-    assert blobs
-    blobs[0].unlink()
+    captured_blob(owner).unlink()
     exit_at(owner, snapshot(owner))
     adopter = clients()
     assert call(adopter, "adopt")["status"] == "completed"
@@ -303,9 +307,8 @@ def test_corrupt_blob_never_substitutes_changed_bytes(clients, managed, tmp_path
     owner = clients()
     spawn(owner, ["first"])
     page = wait_ready(owner, ["job"])[0]
-    blobs = list(owner.team.root.glob("*.blob"))
-    assert len(blobs) == 1
-    blobs[0].write_bytes(b"wrong")
+    blob = captured_blob(owner)
+    blob.write_bytes(b"wrong")
     workspace = next(iter(managed.asb.files.values()))
     workspace["/workspace/first"] = b"newer"
     owner.close()
@@ -335,7 +338,7 @@ def test_corrupt_blob_never_substitutes_changed_bytes(clients, managed, tmp_path
     assert export(adopter, ack=True, expected_completion_id=page["completion_id"])["claimed"]
     assert len(managed.asb.added) == 1
     assert call(adopter, "close")["status"] == "closed"
-    assert not blobs[0].exists()
+    assert not blob.exists()
 
 
 def test_missing_output_blocks_close_after_delivery(clients, managed, monkeypatch):
@@ -646,7 +649,7 @@ def test_recollection_does_not_offer_an_empty_wait(clients, managed, monkeypatch
     owner, peer = clients(), clients()
     spawn(owner, ["first"])
     wait_ready(owner, ["job"])
-    next(owner.team.root.glob("*.blob")).unlink()
+    captured_blob(owner).unlink()
     started, resume = threading.Event(), threading.Event()
     original = managed.asb._exec
 
@@ -723,7 +726,7 @@ def test_missing_historical_bytes_do_not_recommend_permanent_retry(clients, mana
     spawn(owner, ["first"])
     wait_ready(owner, ["job"])
     owner.close()
-    next(peer.team.root.glob("*.blob")).unlink()
+    captured_blob(peer).unlink()
     adopted = call(peer, "adopt")
     for view in (adopted, call(peer, "result", turn=1), call(peer, "close")):
         assert view["outputs_incomplete"] and view["available"] is False
@@ -853,7 +856,7 @@ def test_disk_verification_precedes_checkpoint(clients, managed, monkeypatch, tm
     original = fileio.atomic_write_bytes
 
     def damaged(path, data, **options):
-        if path.suffix == ".blob":
+        if path.suffix == ".blob" and managed.asb.added:
             data = b"x" * len(data)
         return original(path, data, **options)
 

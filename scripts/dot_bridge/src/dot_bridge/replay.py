@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: 0BSD
 """Durable provider receipts. File ownership spans admission through terminal publication."""
 
+import errno
 import hashlib
 import json
 import math
 import re
+import socket
+import ssl
 import threading
 import time
 import uuid
@@ -13,6 +16,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+import httpx
 from filelock import FileLock, Timeout
 
 from .errors import BridgeError
@@ -24,6 +28,13 @@ MAX_CHECKS = 3
 IDENTITY_BATCH = 32
 MANUAL_ACTION = "Check the original turn and tool results. Start a new conversation only after you verify the outcome."
 MAX_UNCERTAIN_S = 20
+MAX_OUTAGE_S = 15 * 60
+OUTAGE_RETRY_S = 4
+OUTAGE_HEARTBEAT_S = 15
+JOIN_IDLE_S = 60
+PRIOR_WAIT_S = 8
+TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed"})
+_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds")
 READER_GRACE_S = 12
 SILENCE_S = 45
 POLL_S = 1
@@ -382,6 +393,41 @@ def lookup_message(asb, thread, message_id):
     return result
 
 
+def transport_failure(exc):
+    """A failed connection is different from a reply with ambiguous evidence."""
+    for _ in range(8):
+        if isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError, socket.gaierror, ssl.SSLError)):
+            return True
+        if isinstance(exc, OSError) and exc.errno in (
+            errno.ENETUNREACH,
+            errno.EHOSTUNREACH,
+            errno.ENETDOWN,
+            errno.ETIMEDOUT,
+        ):
+            return True
+        if isinstance(exc, BridgeError):
+            if exc.code == "timeout" or (exc.details.get("circuit") and exc.details.get("local")):
+                return True
+            # ASB retry budgets can re-raise the first disconnected read without its httpx cause.
+            if (
+                exc.code == "asb_rpc_error"
+                and getattr(exc, "status_code", None) is None
+                and getattr(exc, "rpc_code", None) is None
+            ):
+                return True
+            if getattr(exc, "status_code", None) in (408, 504) or str(getattr(exc, "rpc_code", "")) in (
+                "4",
+                "14",
+                "DEADLINE_EXCEEDED",
+                "UNAVAILABLE",
+            ):
+                return True
+        if exc.__cause__ is None:
+            break
+        exc = exc.__cause__
+    return False
+
+
 def lookup(asb, thread, saved):
     """A missing or truncated read is not proof that an upstream mutation failed."""
     from .upstream import request_deadline
@@ -395,7 +441,9 @@ def lookup(asb, thread, saved):
     except ValueError:
         saved.pop("identity_scan", None)
         return Lookup()
-    except Exception:
+    except Exception as exc:
+        if transport_failure(exc):
+            return Lookup("unreachable")
         return Lookup("incomplete") if "identity_scan" in saved else Lookup()
 
 
@@ -542,6 +590,7 @@ class Receipt:
         self.events = []
         self.disconnected = False
         self.response_id = None
+        self.pooled = False
         self.attempt_id = None
         self.before_publish = None
         self.after_publish = None
@@ -560,9 +609,11 @@ class Receipt:
 
     def save(self, **data):
         if data.get("state") in ("active", "submitting"):
-            for key in ("rebuilt", "safe", "checks", "first_seen"):
+            for key in ("rebuilt", "safe", *_CLOCK_FIELDS):
                 if key in self.data:
                     data.setdefault(key, self.data[key])
+            if self.pooled or self.data.get("pooled"):
+                data.setdefault("pooled", True)
             if self.safe:
                 data.setdefault("safe", True)
             if self.attempt_id:
@@ -599,20 +650,54 @@ class Receipt:
 
     def reference(self):
         # Backoff changes are not new submissions. All admission evidence remains versioned.
-        stable = {
-            k: v for k, v in self.data.items() if k not in ("checks", "reconcile_at", "first_seen", "identity_scan")
-        }
+        stable = {k: v for k, v in self.data.items() if k not in (*_CLOCK_FIELDS, "reconcile_at", "identity_scan")}
         return self.path.stem[:12] + "-" + _digest(stable)[:16]
 
     def age(self):
         created = self.data.get("created_at") or self.data.get("first_seen") or self.path.stat().st_mtime
         return max(0, int(time.time() - created))
 
+    def outage_seconds(self):
+        elapsed = self.data.get("outage_seconds", 0)
+        if "outage_started" in self.data:
+            elapsed += max(0, time.time() - self.data["outage_started"])
+        return elapsed
+
+    def uncertain_age(self):
+        return max(0, self.age() - self.outage_seconds())
+
+    def unavailable(self, started):
+        if "outage_started" not in self.data:
+            if "created_at" not in self.data and "first_seen" not in self.data:
+                self.data["first_seen"] = self.path.stat().st_mtime
+            self.save(**(self.data | dict(outage_started=started)))
+        if self.outage_seconds() >= MAX_OUTAGE_S:
+            return self.blocked()
+        exc = self.unresolved(schedule=False)
+        exc.details["outage"] = True
+        return exc
+
+    def evidence(self, asb, thread):
+        started = time.time()
+        result = lookup(asb, thread, self.data)
+        if result.outcome == "unreachable":
+            raise self.unavailable(started)
+        self.answered()
+        return result
+
+    def answered(self):
+        if "outage_started" in self.data:
+            self.data["outage_seconds"] = self.outage_seconds()
+            del self.data["outage_started"]
+            self.save(**self.data)
+
     def due(self):
+        if "outage_started" in self.data:
+            return self.outage_seconds() >= MAX_OUTAGE_S
         return bool(
             self.data.get("resolve_requested")
             or self.data.get("checks", 0) >= MAX_CHECKS - 1
-            or self.age() >= MAX_UNCERTAIN_S
+            or self.uncertain_age() >= MAX_UNCERTAIN_S
         )
 
     def delay(self):
@@ -628,10 +713,20 @@ class Receipt:
             return True
         if result.status == "completed":
             return self.data["phase"] == "pause_verification"
+        if "outage_started" in self.data and result.status == "in_progress":
+            # resolve may request another verified Attach, never a blind delivery.
+            return False
         can_isolate = self.data.get("safe") is True and not self.data.get("rebuilt")
         return not can_isolate and self.due()
 
     def blocked(self):
+        if "outage_started" in self.data and self.outage_seconds() >= MAX_OUTAGE_S:
+            action = f"dot_bridge replay resolve {self.reference()}"
+            return BridgeError(
+                f"Outage recovery expired. Check the original result, then run {action}.",
+                code="conversation_conflict",
+                details={"operator_action": action},
+            )
         return BridgeError(
             "The prior turn cannot be safely repeated. Check its result before starting a new conversation.",
             code="conversation_conflict",
@@ -642,13 +737,13 @@ class Receipt:
         if schedule and self.due():
             return self.blocked()
         delay = self.delay()
-        if not delay and schedule:
+        if not delay and schedule and "outage_started" not in self.data:
             checks = self.data.get("checks", 0) + 1
             delay = min(4, 2**checks)
             if "created_at" not in self.data and "first_seen" not in self.data:
                 self.data["first_seen"] = self.path.stat().st_mtime
             self.save(**(self.data | dict(checks=checks, reconcile_at=time.time() + delay)))
-        delay = delay or 1
+        delay = OUTAGE_RETRY_S if "outage_started" in self.data else delay or 1
         stage = {"tool_delivery": "Tool result delivery", "pause_verification": "Tool pause verification"}.get(
             self.data.get("phase"), "Submission"
         )
@@ -660,12 +755,86 @@ class Receipt:
         exc.retry_after = delay
         return exc
 
-    def retire(self):
-        if self.data.get("state") in ("submitting", "active") and self.age() >= PENDING_TTL:
-            # Keep a small fence. Deleting an uncertain mutation permits accidental resubmission.
-            self.save(state="retired", phase="expired", created_at=time.time())
-            return True
-        return False
+    def prior_error(self, cause):
+        action = f"dot_bridge replay resolve {self.reference()}"
+        error = BridgeError(
+            f"Prior request ({self.age()} seconds old) {cause}. Check the result and run {action}.",
+            code="upstream_unavailable",
+            details={"operator_action": action, "reconcile_after": OUTAGE_RETRY_S},
+        )
+        error.retry_after = OUTAGE_RETRY_S
+        return error
+
+    def settle(self, home, asb, deadline):
+        """Only positive evidence permits a different request to advance the route."""
+        from .upstream import request_deadline
+
+        if self.data.get("state") == "retired" and self.data.get("phase") in ("terminal", "not_admitted"):
+            return
+        saved = self.data.copy()
+        if saved.get("phase") == "expired":
+            saved["phase"] = saved.get("prior_phase")
+        end = min(deadline, time.monotonic() + PRIOR_WAIT_S)
+        with request_deadline(end):
+            while True:
+                result = _operator_lookup(home, asb, saved)
+                if self.retire(result, require_proof=True):
+                    return
+                if result.status != "in_progress":
+                    raise self.prior_error("could not be verified")
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    raise self.prior_error("is still running")
+                time.sleep(min(POLL_S, remaining))
+
+    def retire(self, result=None, *, require_proof=False):
+        saved = self.data
+        expired = saved.get("state") == "retired" and saved.get("phase") == "expired"
+        if saved.get("state") not in ("submitting", "active") and not expired:
+            return False
+        if (
+            result
+            and result.outcome == "admitted"
+            and result.status in TERMINAL_STATUSES
+            and (saved.get("turn_id") or saved.get("client_message_id"))
+        ):
+            phase = "terminal"
+        elif (
+            result
+            and result.outcome == "not_admitted"
+            and not self.data.get("turn_id")
+            and not self.data.get("submitted")
+        ):
+            phase = "not_admitted"
+        elif not expired and not require_proof and self.age() >= PENDING_TTL:
+            phase = "expired"
+        else:
+            return False
+        # A pool intent can outlive status cleanup. Keep enough hashes to reconcile
+        # just that binding and input boundary, never a reusable submission.
+        prefix = saved.get("prefix") or []
+        fence = dict(
+            state="retired",
+            phase=phase,
+            created_at=saved.get("created_at", time.time()),
+            key=saved.get("key"),
+            generation=saved.get("generation"),
+            thread_hash=saved.get("thread_hash"),
+            turn_digest=_digest(result.turn_id if result else saved.get("turn_id")),
+            prefix_length=saved.get("prefix_length", len(prefix)),
+            prefix_digest=saved.get("prefix_digest", _digest(prefix)),
+            last_hash=saved.get("last_hash", prefix[-1] if prefix else None),
+            previous_digest=saved.get("previous_digest", _digest(saved.get("previous_prefix") or [])),
+        )
+        if phase == "expired":
+            # The replay window closed offline. Keep only the lookup identity until
+            # a later pool request can positively settle the outstanding intent.
+            fence.update(prior_phase=saved.get("phase"), submitted=bool(saved.get("submitted")))
+            for key in ("turn_id", "client_message_id", "baseline"):
+                if key in saved:
+                    fence[key] = saved[key]
+        self.save(**fence)
+        return True
 
     def publish(self, headers, result=None, *, output_items=None):
         if self.before_publish:
@@ -861,12 +1030,21 @@ class LiveStream:
     def follow(self, handler):
         index = 0
         started = False
+        last_progress = time.monotonic()
         handler._joined_status = 499
         handler._joined_outcome = "client_disconnected"
         try:
             while not handler._disconnected():
                 with self.changed:
+                    stalled = time.monotonic() - last_progress >= JOIN_IDLE_S
                     if self.headers is None and not self.closed:
+                        if stalled:
+                            error = BridgeError(
+                                "Waiting for stream producer headers. Retry the same request.",
+                                code="upstream_unavailable",
+                            )
+                            error.retry_after = 2
+                            raise error
                         self.changed.wait(POLL_S)
                         continue
                     if self.headers is None:
@@ -876,7 +1054,7 @@ class LiveStream:
                     elif index < len(self.frames):
                         frame = self.frames[index]
                         index += 1
-                    elif self.closed:
+                    elif self.closed or stalled:
                         if self.terminal:
                             return True
                         frame = (
@@ -885,8 +1063,9 @@ class LiveStream:
                                 {
                                     "type": "error",
                                     "error": {
-                                        "message": "Stream interrupted. Retry the same request.",
-                                        "code": "stream_lost",
+                                        "message": "Stream producer stopped sending events. Retry the same request.",
+                                        "code": "upstream_unavailable" if stalled else "stream_lost",
+                                        "retryable": True,
                                     },
                                 }
                             ),
@@ -894,6 +1073,7 @@ class LiveStream:
                     else:
                         self.changed.wait(POLL_S)
                         continue
+                last_progress = time.monotonic()
                 if not started:
                     handler._start_sse({**self.headers, "x-dot-bridge-replayed": "true"})
                     handler.request.settimeout(3.0)
@@ -1024,10 +1204,18 @@ def status(home, asb):
             created = saved.get("created_at") or saved.get("first_seen") or path.stat().st_mtime
         except FileNotFoundError:
             continue
-        if time.time() - created >= PENDING_TTL:
+        result = _operator_lookup(home, asb, saved) if asb is not None else Lookup()
+        # Preserve the short identity-resolution window for a lost dispatch reply.
+        terminal = result.outcome == "admitted" and result.status in TERMINAL_STATUSES
+        if time.time() - created >= PENDING_TTL or (
+            terminal and (saved.get("turn_id") or time.time() - created >= TTL)
+        ):
             try:
                 with FileLock(str(path.parent / (path.stem[:3] + ".lock")), timeout=0):
-                    if Receipt(path).retire():
+                    current = Receipt(path)
+                    if current.reference() != receipt.reference():
+                        continue
+                    if current.retire(result):
                         retired += 1
                         continue
             except Timeout:
@@ -1035,7 +1223,6 @@ def status(home, asb):
         phase = saved.get("phase")
         if phase not in ("prepared", "dispatching", "admitted", "tool_delivery", "pause_verification"):
             phase = saved["state"]
-        result = _operator_lookup(home, asb, saved) if asb is not None else Lookup()
         blocked = receipt.delivery_blocked(result)
         entries.append(
             dict(
@@ -1064,7 +1251,9 @@ def _verified_receipt(home, ref):
     matches = list(_pending_paths(home, ref[:12]))
     if len(matches) == 1:
         with claim(home, matches[0].stem, expire=False) as receipt:
-            if receipt.data.get("state") in ("submitting", "active") and receipt.reference() == ref:
+            if (
+                receipt.data.get("state") in ("submitting", "active") or receipt.data.get("phase") == "expired"
+            ) and receipt.reference() == ref:
                 yield receipt
                 return
     raise ValueError("Submission missing, ambiguous or changed. Run dot_bridge replay status.")
@@ -1072,6 +1261,11 @@ def _verified_receipt(home, ref):
 
 def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
     with _verified_receipt(home, ref) as receipt:
+        if receipt.data.get("phase") == "expired":
+            if confirm_not_admitted:
+                raise ValueError("An expired request cannot be resubmitted.")
+            receipt.settle(home, asb, time.monotonic() + PRIOR_WAIT_S)
+            return dict(status="retired", cleared=False, lookup=receipt.data["phase"])
         result = _operator_lookup(home, asb, receipt.data)
         saved = receipt.data
         if receipt.retire():
@@ -1085,7 +1279,12 @@ def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
                 suggested_action="Repeat the lookup to continue the history search.",
             )
         if result.outcome == "not_admitted" and not saved.get("turn_id") and not saved.get("submitted"):
-            receipt.rejected()
+            # Affinity is owned by the gateway, not the CLI. Leave its proof in
+            # place until the next conversation request commits the route.
+            if saved.get("pooled"):
+                receipt.retire(result, require_proof=True)
+            else:
+                receipt.rejected()
             return {"status": "cleared", "cleared": True, "lookup": result.outcome}
         if confirm_not_admitted:
             raise ValueError("No verified refusal exists. Run dot_bridge replay status before resolving this request.")

@@ -60,6 +60,22 @@ def load_preflight(codex_home: Path) -> dict[str, Any] | None:
     return {"fetched_at": payload["fetched_at"], "preflight": payload["preflight"]}
 
 
+def reset_due(snapshot, fetched_at, now):
+    """Invalidate a refusal once per reset crossed since observation."""
+    if snapshot.get("allowed") is not False and not snapshot.get("limit_reached"):
+        return False
+    for name in ("five_hour_window", "weekly_window"):
+        window = snapshot.get(name)
+        stamp = window.get("reset_at") if isinstance(window, dict) else None
+        if (
+            isinstance(stamp, str)
+            and reset_passed(stamp, now=now)
+            and (fetched_at is None or not reset_passed(stamp, now=fetched_at))
+        ):
+            return True
+    return False
+
+
 def reset_passed(reset_at: str | None, *, now: dt.datetime | None = None) -> bool:
     if not reset_at:
         return False

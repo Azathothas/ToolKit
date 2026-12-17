@@ -301,7 +301,12 @@ def test_common_png_prepared_once(dispatcher, with_private):
         until(lambda: not d.team.jobs)
         replay = call(d, "spawn", **args)
         assert normalize.call_count == 1
-        assert persist.call_count == 1
+        snapshots = [(c.args[2]["path"], c.args[3]) for c in persist.call_args_list]
+        assert [path for path, _ in snapshots].count("main.png") == 1
+        assert sorted(body for path, body in snapshots if path == "own.txt") == [
+            f"{name}-body".encode() for name in sorted(with_private)
+        ]
+        assert len(snapshots) == 1 + len(with_private)
     assert replay["assignment_files"] == original["assignment_files"]
     assert len(b.asb.added) == 4
     for item in b.asb.added:

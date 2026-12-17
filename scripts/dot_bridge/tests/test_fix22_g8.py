@@ -111,11 +111,11 @@ def test_summary_and_full_details(dispatcher, tmp_path, monkeypatch):
     assert full["gpu"] == dict(selection="unsupported", measured_base="none", current="unknown")
     monkeypatch.setattr(server.team._models, "cache_age", lambda home: 36000)
     stale = tool(server, "capabilities")["structuredContent"]
-    assert stale["status"] == "stale" and stale["next_call"]["arguments"]["refresh"]
+    assert stale["status"] == "ready" and "models" in stale["stale"] and not stale.get("next_call")
     monkeypatch.setattr(server.team._models, "cache_age", lambda home: None)
     unknown = tool(server, "capabilities")["structuredContent"]
-    assert unknown["status"] == "partial" and "models_age_s" in unknown["unknown"]
-    retry = follow(server, unknown)
+    assert unknown["status"] == "ready" and "models_age_s" in unknown["unknown"]
+    retry = tool(server, "capabilities", refresh=True)["structuredContent"]
     assert retry["next_call"] is None and not retry["retryable"]
 
 
@@ -162,8 +162,8 @@ def test_refresh_resolution(dispatcher, tmp_path, monkeypatch, fallback):
 
     monkeypatch.setattr(capability_cache, "capability_snapshot", probe)
     summary = tool(client, "capabilities")["structuredContent"]
-    assert summary["retryable"] and summary["retry_safe"]
-    detailed = follow(client, summary)
+    assert summary["status"] == "ready" and not summary.get("next_call")
+    detailed = tool(client, "capabilities", refresh=True)["structuredContent"]
     assert not detailed.get("next_call")
     if fallback:
         assert detailed["models_source"] == "local_cache"
@@ -292,7 +292,9 @@ def test_export_before_close(tmp_path, managed, monkeypatch, guides):
         page = wait_ready(owner, ["job"])[0]
         pin = dict(name="job", ack=True, expected_completion_id=page["completion_id"])
         assert tool(owner, "result", **pin)["structuredContent"]["claimed"]
-        (blob,) = owner.team.root.glob("*.blob")
+        row = owner.team._load(owner.team._path("job"))
+        item = row["captures"]["1"]["job"]["items"]["checkpoint"]
+        blob = owner.team.artifacts._blob(row["id"], 1, item)
         blob.write_bytes(b"corrupt")
         workspace = next(iter(managed.asb.files.values()))
         workspace["/workspace/checkpoint"] = b"later"

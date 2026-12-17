@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 
-from . import agent_spec, cli, msys_paths, registry
+from . import agent_spec, cli, faults, msys_paths, registry
 from .arguments import check
 from .capabilities import CAPABILITIES
 from .mcp_stdio import McpDispatcher, advertisements
@@ -215,7 +215,7 @@ def parse(parser, argv):
 def commands():
     token = registry.inputs.set({})
     try:
-        parser = cli._build_parser()
+        parser = faults.executable_parser(cli._build_parser())
     finally:
         registry.inputs.reset(token)
     result = {}

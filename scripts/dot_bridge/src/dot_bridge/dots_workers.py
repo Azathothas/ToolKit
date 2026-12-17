@@ -11,7 +11,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import FileLock
 
 from . import agent_spec as spec
 from . import dot_limits
@@ -156,6 +156,16 @@ def catalog_window(row: dict | None) -> int:
     return spec.CONTEXT_WINDOW_FALLBACK
 
 
+# Conservative Dot request ceiling after the 2026-12-17 ajam probe:
+# 872000 requested, 258400 effective. This is a bridge policy, not a catalog limit.
+DOT_WINDOW_CEILINGS = {"gpt-6.2-sol": 272000}
+
+
+def dot_window(model, row):
+    maximum = catalog_window(row)
+    return min(maximum, DOT_WINDOW_CEILINGS.get(model, maximum))
+
+
 def worker_efforts(efforts) -> list[str]:
     """The efforts a Dot worker can run, in the given order: spec.WORKER_UNSUPPORTED_EFFORTS removed."""
     return [e for e in efforts if e not in spec.WORKER_UNSUPPORTED_EFFORTS]
@@ -219,6 +229,13 @@ def _one_setting(model, effort, window, home, catalog=None):
                 details={"minimum": minimum, "maximum": maximum},
             )
         window = _validate_context_window(window)
+    if model in DOT_WINDOW_CEILINGS:
+        ceiling = dot_window(model, row)
+        standard = (row or {}).get("context_window")
+        if window is not None:
+            window = min(window, ceiling)
+        elif type(standard) is int and standard > ceiling:
+            window = ceiling
     return model, effort.strip().lower(), window
 
 
@@ -422,21 +439,11 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
     )
     deadline = _startup_deadline(row)
     _check_submission(deadline, stop)
-    lock = room_lock(home, 0)
-    while True:
-        if stop.is_set():
-            raise CancelledError
-        if time.monotonic() >= deadline:
-            raise BridgeError("Dot coordinator is busy.", code="busy")
-        try:
-            lock.acquire(timeout=max(0, min(0.2, deadline - time.monotonic())))
-            break
-        except Timeout:
-            continue
-    try:
-        with request_deadline(deadline):
-            _check_submission(deadline, stop)
-            dot, room = bundle.backend.resolve_dot(None)
+    from .delegate import room_turn_lock
+
+    with request_deadline(deadline):
+        dot, room = bundle.backend.resolve_dot(None)
+    with room_turn_lock(home, timeout=max(0, deadline - time.monotonic()), cancel_event=stop, room_id=room):
         _check_submission(deadline, stop)
         if receipt:
             if room != receipt["room"]:
@@ -445,7 +452,9 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
         else:
             with request_deadline(deadline):
                 _check_submission(deadline, stop)
-                sent = bundle.backend.send_message(task, dot_name=dot["id"], idempotency_token=run)
+                sent = bundle.backend.send_message(
+                    task, dot_name=dot["id"], idempotency_token=run, expected_room_id=room
+                )
             cursor = sent.get("message_id")
             if not cursor:
                 raise BridgeError(spec.error_text("dots_unconfirmed"), code="dots_unconfirmed")
@@ -488,8 +497,6 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
             if replies:
                 stop.wait(0.2)
         raise CancelledError
-    finally:
-        lock.release()
 
 
 # --- direct Dot workers (WorkerPool) ---
@@ -595,6 +602,32 @@ def read_call(row, member, turn, **options):
     return {"tool": "agent_result", "arguments": args}
 
 
+def _fork_connection_error(exc):
+    """Distinguish connection failures from timeouts and malformed creation receipts."""
+    import httpx
+
+    for _ in range(8):
+        if isinstance(exc, (ConnectionError, httpx.NetworkError)):
+            return True
+        if getattr(exc, "status_code", None) in (502, 503) or str(getattr(exc, "rpc_code", "")) in (
+            "14",
+            "UNAVAILABLE",
+        ):
+            return True
+        if not (exc := getattr(exc, "__cause__", None)):
+            break
+    return False
+
+
+def _unsent_fork(data):
+    return (
+        data.get("error_stage") == "fork"
+        and data.get("submission") == "rejected"
+        and data.get("remote_turn_created") is False
+        and data.get("fork_cleanup_pending") is True
+    )
+
+
 def admission_action(data):
     """Evidence outranks cached advice, including flags persisted by older bridges."""
     submission = data.get("submission")
@@ -606,7 +639,7 @@ def admission_action(data):
         submission in ("rejected", None)
         and data.get("retry_safe")
         and data.get("retryable")
-        and data.get("remote_archive") not in ("failed", "unknown")
+        and (data.get("remote_archive") not in ("failed", "unknown") or _unsent_fork(data))
     ):
         return "retry"
     return "inspect"
@@ -641,7 +674,25 @@ def _receipt(row, name, startup, code=None, exc=None):
         if delivery := getattr(startup.cause or exc, "details", {}).get("instructions"):
             data["instructions"] = delivery
         archive = getattr(exc, "details", {}).get("remote_archive", startup.archive)
-        safe = startup.submission == "rejected" and archive not in ("failed", "unknown")
+        # A lost Fork reply can leave an empty thread. AddUserMessage has
+        # not run. Keep the archive uncertainty separate from turn admission.
+        if (
+            startup.stage == "fork"
+            and startup.turn_created is False
+            and archive == "unknown"
+            and data.get("uncertain_forks")
+            and _fork_connection_error(startup.cause or exc)
+            and code in RETRYABLE_START_CODES
+            and (row.get("environment") or {}).get("mode") != "managed"
+        ):
+            data.update(
+                submission="rejected",
+                fork_cleanup_pending=True,
+                retry_after_ms=max(1000, data.get("retry_after_ms") or 0),
+            )
+        safe = data["submission"] == "rejected" and (
+            archive not in ("failed", "unknown") or data.get("fork_cleanup_pending") is True
+        )
         retryable = safe and code in RETRYABLE_START_CODES
         data.update(
             error_code=code,
@@ -777,6 +828,8 @@ def _helper_history(row, name):
 def _can_replace(row, name):
     turn, data = next(_helper_history(row, name), ({}, {}))
     own = ((turn.get("settings") or {}).get("confirmed") or {}).get(name, {})
+    if _unsent_fork(data):
+        return True
     # A member whose start failed before any worker existed has no history to lose either.
     failed_start = own.get("status") == "failed" and data.get("error_stage") in ("queue", "acquire", "fork", "verify")
     if turn.get("error_code") == "queue_timeout" and not own:
@@ -1444,6 +1497,8 @@ def run_dot_workers(
         )
         if outcome.get("text_complete") is False:
             info["partial"] = bool(outcome["text"])
+        if info.get("error_code") == "model_unavailable" and startups[name].cause:
+            info["model_error"] = str(startups[name].cause)
         if info.get("error_code") == "cloud_env_connecting":
             info["retry_after_s"] = 5
         if name in uploads:
@@ -1631,6 +1686,10 @@ def run_dot_workers(
             # Marks a refusal by the platform itself (it teaches the learned cool-down), not a local gate.
             refused.platform_refusal = not getattr(startups[helpers[0]].cause, "capacity_recorded", False)
             raise refused
+        cause = startups[helpers[0]].cause
+        if first["error_code"] == "model_unavailable" and getattr(cause, "code", None) == "model_unavailable":
+            cause.settings = settings
+            raise cause
         failure = BridgeError("Every Dot worker turn failed.", code=first["error_code"] or "worker_failed")
         failure.settings = settings
         raise failure
@@ -1780,8 +1839,16 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
     if reservation:
         out["reservation"] = reservation
     if settleable and archive in ("unknown", "ambiguous"):
-        # Settled by the fork ledger: nothing was archived for it and nothing is left to retry.
+        # Managed and legacy lookups end here. Direct lookups can be deferred by close.
         out["fork_final"] = True
+    if (
+        refs
+        and archive in ("ambiguous", "pending")
+        and not containers
+        and not reservation
+        and (row.get("environment") or {}).get("mode") != "managed"
+    ):
+        out["cleanup_refs"] = sorted(set(refs))
     if settled or trimmed or refs:
         if archive in ("pending", "failed"):
             out["uncertain_forks"] = sorted(set(refs))

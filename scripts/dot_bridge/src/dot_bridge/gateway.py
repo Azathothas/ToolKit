@@ -22,6 +22,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -533,6 +534,9 @@ def _child(argv: list[str]) -> int:
             stop.unlink(missing_ok=True)
 
 
+SUPERVISOR_MAX_DELAY = 30.0
+
+
 def _supervise(root, instance, argv):
     crashes = 0
     recent = []
@@ -547,17 +551,40 @@ def _supervise(root, instance, argv):
             str(crashes),
             *argv,
         ]
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as listener:
-            result = listener.wait()
+        try:
+            listener = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        except OSError:
+            result = -1
+        else:
+            with listener as child:
+                result = child.wait()
         if result == 0 or stop.exists() or draining.exists():
             return result
         now = time.monotonic()
         crashes += 1
         recent = [stamp for stamp in recent if stamp > now - 60] + [now]
+        delay = min(SUPERVISOR_MAX_DELAY, 0.2 * 2 ** min(8, len(recent) - 1))
         if len(recent) >= 5:
-            print("Managed gateway crash loop stopped after five failures in one minute.", file=sys.stderr)
-            return result
-        time.sleep(0.2 * 2 ** (len(recent) - 1))
+            # The caller holds gateway.owner. Never revive an unpublished
+            # generation, even if the launcher died during startup.
+            try:
+                if _read_record(root / "managed.json")["instance"] != instance:
+                    return result
+            except BridgeError:
+                return result
+        try:
+            atomic_write_text(
+                root / "gateway-exit.json",
+                json.dumps(dict(instance=instance, exit_code=result, crashes=crashes, retry_at=time.time() + delay)),
+            )
+        except OSError:
+            pass
+        while delay > 0:
+            if stop.exists() or draining.exists():
+                return result
+            step = min(2.0, delay)
+            time.sleep(step)
+            delay -= step
     return 0
 
 
@@ -587,10 +614,16 @@ def _listen(crashes, argv):
     from .cli import main
 
     os.environ["DOT_BRIDGE_MANAGED_INSTANCE"] = instance
+    from .recovery import start_checks
+
+    stopping = threading.Event()
+    start_checks(home, stopping, instance)
     try:
         return main(["--codex-home", str(home), "serve", *argv[split + 1 :]])
     except KeyboardInterrupt:
         return 0
+    finally:
+        stopping.set()
 
 
 class GatewayActivity:
@@ -609,6 +642,8 @@ class GatewayActivity:
             self._pending = root / f"gateway-update-{instance}"
         self._lock = threading.Lock()
         self._in_flight = 0
+        self._background = 0
+        self._background_since = None
         self._last_finished = time.monotonic()
         self._draining = False
 
@@ -629,6 +664,13 @@ class GatewayActivity:
     def background(self, delta: int) -> None:
         """Transfer admission to a job before its parent request or job exits."""
         with self._lock:
+            if delta < 0 and self._background < -delta:
+                return
+            if delta > 0 and not self._background:
+                self._background_since = time.monotonic()
+            self._background += delta
+            if not self._background:
+                self._background_since = None
             self._in_flight += delta
             if delta < 0:
                 self._last_finished = time.monotonic()
@@ -639,12 +681,41 @@ class GatewayActivity:
                 code_version=self.code_version,
                 crash_count=_crashes,
                 in_flight=self._in_flight,
+                background=self._background,
+                background_age_s=0 if self._background_since is None else time.monotonic() - self._background_since,
                 idle_seconds=0.0 if self._in_flight else time.monotonic() - self._last_finished,
             )
 
+    def _idle_stop(self, request: Path) -> bool:
+        # Only the accept loop claims requests. A timeout can unlink either stage,
+        # and the next caller cannot replace the file being checked.
+        checking = request.with_suffix(".checking")
+        try:
+            request.replace(checking)
+            seconds, deadline = checking.read_text(encoding="ascii").split()
+            threshold = int(seconds)
+            with self._lock:
+                now = time.monotonic()
+                if (
+                    self._in_flight
+                    or not 0 <= threshold <= now - self._last_finished
+                    or not 0 <= float(deadline) - now <= 2
+                ):
+                    return False
+                checking.replace(request.with_suffix(".draining"))
+                self._draining = True
+                return True
+        except (OSError, ValueError):
+            return False
+
     def begin_drain(self) -> bool:
         pending = self._pending
-        if pending is None or not pending.exists():
+        if pending is None:
+            return False
+        request = pending.with_suffix(".idle")
+        if request.exists() and self._idle_stop(request):
+            return True
+        if not pending.exists():
             return False
         with self._lock:
             if self._in_flight or time.monotonic() - self._last_finished < UPDATE_IDLE_SECONDS:
@@ -1038,11 +1109,33 @@ def _read_record(path: Path) -> dict[str, Any]:
         ) from exc
 
 
+def _journal_policy(root):
+    path = root / "gateway-settings.good.json"
+    if path.is_symlink():
+        return None
+    try:
+        row = json.loads(path.read_text(encoding="utf8"))
+        text = row["policy"]
+        if hashlib.sha256(text.encode()).hexdigest() != row["digest"]:
+            return None
+        saved = json.loads(text)
+        if not isinstance(saved, dict):
+            return None
+        settings, _ = gateway_settings(**saved, environ={})
+        if dict(settings.serve_settings(), codex_bin=settings.codex_bin) == saved:
+            return saved
+    except (BridgeError, TypeError, KeyError, ValueError, OSError, AttributeError):
+        pass
+    return None
+
+
 def _saved_settings(home: Path, *, ignored: list[str] | None = None) -> dict[str, Any]:
     root = home / ".dot_bridge"
     try:
         settings = json.loads((root / "gateway-settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if not _active(root) and (policy := _journal_policy(root)):
+            return policy
         # Upgrade a profile last launched before settings survived an orderly stop.
         try:
             record = json.loads((root / "managed.json").read_text(encoding="utf-8"))
@@ -1060,6 +1153,8 @@ def _saved_settings(home: Path, *, ignored: list[str] | None = None) -> dict[str
         except (OSError, ValueError) as exc:
             raise ValidationError("Cannot read the previous gateway settings.") from exc
     except (OSError, ValueError) as exc:
+        if isinstance(exc, ValueError) and not _active(root) and (policy := _journal_policy(root)):
+            return policy
         raise ValidationError("Cannot read gateway-settings.json. Run profile setup again.") from exc
     if not isinstance(settings, dict):
         raise ValidationError("Invalid saved gateway settings. Run profile setup again.")
@@ -1074,10 +1169,17 @@ def _save_settings(root: Path, settings: GatewaySettings) -> bool:
     # Keep the 0.1.6 schema by omitting unset log_model_names and dot_pool.
     saved = dict(settings.serve_settings(), codex_bin=settings.codex_bin)
     text = json.dumps(saved, sort_keys=True)
-    if path.is_file() and path.read_text(encoding="utf-8") == text:
-        return False
-    atomic_write_text(path, text)
-    return True
+    journal = root / "gateway-settings.good.json"
+    changed = not path.is_file() or path.read_bytes() != text.encode()
+    if changed:
+        # A failed policy change must never resurrect an older opt-in.
+        journal.unlink(missing_ok=True)
+        atomic_write_text(path, text)
+    if changed or _journal_policy(root) != saved:
+        atomic_write_text(
+            journal, json.dumps(dict(policy=text, digest=hashlib.sha256(text.encode()).hexdigest())), private=True
+        )
+    return changed
 
 
 @contextmanager
@@ -1126,6 +1228,7 @@ def provider_port(home: Path, port: int, *, dry_run: bool, max_models: bool | No
         try:
             yield True
         except BaseException:
+            (root / "gateway-settings.good.json").unlink(missing_ok=True)
             if previous is None:
                 path.unlink(missing_ok=True)
             else:
@@ -1150,12 +1253,18 @@ def advertise_options(home: Path) -> dict[str, Any]:
     }
 
 
+def lifecycle_marker(path):
+    return re.fullmatch(
+        r"(?:stop-[0-9a-f]{32}|gateway-update-[0-9a-f]{32}(?:[.](?:draining|idle|checking))?)", path.name
+    )
+
+
 def _clean_stale(root: Path) -> bool:
     """Remove the record and lifecycle signals of a dead owner under gateway.lock."""
     stale = [root / "managed.json", *root.glob("stop-*"), *root.glob("gateway-update-*")]
     removed = False
     for path in stale:
-        if path.is_file():
+        if path.is_file() and (path.name == "managed.json" or lifecycle_marker(path)):
             path.unlink(missing_ok=True)
             removed = True
     return removed
@@ -1298,6 +1407,39 @@ def _request_update(pending: Path, proof: dict[str, Any] | bool) -> bool:
     return True
 
 
+def _activity(proof):
+    if isinstance(proof, dict):
+        count, idle = proof.get("in_flight"), proof.get("idle_seconds")
+        if type(count) is int and count >= 0 and type(idle) in (float, int) and math.isfinite(idle) and idle >= 0:
+            return {"in_flight": count, "idle_seconds": idle}
+    return {"in_flight": None, "idle_seconds": None}
+
+
+def _stop_if_idle(root, record, seconds):
+    """Under gateway.lock, ask only this listener to stop. Never escalate to a forced stop."""
+    instance = record["instance"]
+    proof = _probe(record["port"], _reusable_token(root / "managed-token.txt"), instance)
+    stats = _activity(proof)
+    refusal = dict(stopped=False, refused=True, **stats)
+    if stats["in_flight"] is None:
+        return dict(refusal, warning="Could not verify gateway activity.")
+    if stats["in_flight"] or stats["idle_seconds"] < seconds:
+        return dict(refusal, warning="Gateway is busy or was recently active.")
+    request = root / f"gateway-update-{instance}.idle"
+    try:
+        atomic_write_text(request, f"{seconds} {time.monotonic() + 2}")
+        stopped = _wait_inactive(root, 2)
+    finally:
+        request.unlink(missing_ok=True)
+        request.with_suffix(".checking").unlink(missing_ok=True)
+    if not stopped:
+        if not request.with_suffix(".draining").exists():
+            return dict(refusal, warning="Listener did not confirm an idle stop. Check gateway status.")
+        _wait_for_drain(root)
+    _clean_stale(root)
+    return dict(stopped=True, running=False, forced=False, **stats)
+
+
 def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
     """Stop the active lease holder under gateway.lock. Return whether force was needed."""
     (root / f"stop-{record['instance']}").touch()
@@ -1419,11 +1561,14 @@ def manage(
     environ: Mapping[str, str] | None = None,
     rotate_token: bool = False,
     expected_owner: str | None = None,
+    if_idle: int | None = None,
     **options: Any,
 ) -> dict[str, Any]:
     """Serialize lifecycle and token reads under the same per-home lock."""
     if action not in ("start", "status", "stop", "configure", "token"):
         raise ValidationError("Expected gateway start, status, stop, configure or token.")
+    if if_idle is not None and (action != "stop" or type(if_idle) is not int or if_idle < 0):
+        raise ValidationError("--if-idle requires gateway stop and a nonnegative number of seconds.")
     if rotate_token and action != "start":
         raise ValidationError("--rotate-token applies to gateway start only.")
     if expected_owner is not None and action != "configure":
@@ -1444,8 +1589,15 @@ def manage(
                     environ={},
                 )
             if not _active(root):
-                return {"running": False, "healthy": False, "stale_cleaned": _clean_stale(root)}
+                return {
+                    "running": False,
+                    "healthy": False,
+                    "stale_cleaned": _clean_stale(root),
+                    **({"stopped": False} if if_idle is not None else {}),
+                }
             record = _read_record(root / "managed.json")
+            if if_idle is not None:
+                return _stop_if_idle(root, record, if_idle)
             forced = _stop_managed(root, record)
             match = False
             try:
@@ -1539,6 +1691,7 @@ def manage(
                 try:
                     _stop_managed(root, owner)
                 except (BridgeError, OSError):
+                    (root / "gateway-settings.good.json").unlink(missing_ok=True)
                     if previous is None:
                         path.unlink(missing_ok=True)
                     else:
@@ -1570,6 +1723,12 @@ def manage(
             from .dot_limits import quota
 
             out["dot_quota"] = quota(home)
+        if action == "status":
+            from .model_health import refused_models
+
+            if refused := refused_models(home):
+                out["refused_models"] = refused
+            out.update(_activity(None))
         if action == "status" and ignored:
             out["ignored_settings"] = ignored
         if notes:
@@ -1618,6 +1777,8 @@ def manage(
             if proof is None and action == "start":
                 raise BridgeError("Gateway is busy. Retry shortly.", code="gateway_busy")
             out["healthy"] = bool(proof)
+            if action == "status":
+                out.update(_activity(proof))
             if isinstance(proof, dict):
                 out["crash_count"] = proof.get("crash_count", 0)
                 if waits := proof.get("fork_queue"):
@@ -1823,7 +1984,14 @@ def add_idle_refresh_argument(parser: argparse.ArgumentParser) -> None:
 def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     """`dot_bridge gateway` options, mirroring the settings cg_profile passes."""
     parser.add_argument("action", choices=("start", "status", "stop", "token", "configure"))
-    parser.add_argument("--if-unused", action="store_true", help="Stop only an unused, unchanged managed gateway.")
+    guard = parser.add_mutually_exclusive_group()
+    guard.add_argument("--if-unused", action="store_true", help="Stop only an unused, unchanged managed gateway.")
+    guard.add_argument(
+        "--if-idle",
+        type=int,
+        metavar="SECONDS",
+        help="Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.",
+    )
     parser.add_argument("--owner-only", action="store_true", help="For status, check only the managed child lease.")
     parser.add_argument(
         "--expected-owner",
@@ -1909,6 +2077,9 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         raise ValidationError("Idle refresh applies to gateway start, configure or status only.")
     if expected is not None and args.action != "configure":
         raise ValidationError("--expected-owner applies to gateway configure only.")
+    idle = getattr(args, "if_idle", None)
+    if idle is not None and (args.action != "stop" or args.owner_only):
+        raise ValidationError("--if-idle requires gateway stop.")
     if getattr(args, "if_unused", False):
         if args.action != "stop" or args.owner_only:
             raise ValidationError("--if-unused requires gateway stop.")
@@ -1930,6 +2101,7 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         default_context_window=args.default_context_window,
         codex_bin=args.codex_bin,
         rotate_token=args.rotate_token,
+        **({"if_idle": idle} if idle is not None else {}),
         **({"confirm_wait_seconds": wait} if wait is not None else {}),
         **({"worker_turn_timeout_s": limit} if limit is not None else {}),
         **({"idle_refresh_days": days} if days is not None else {}),

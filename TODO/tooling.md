@@ -7571,7 +7571,7 @@ Open. The design is approved. Implementation, measured host budgets and L1 to L9
 ## TOOL-95. Attribute every gateway token to its credit pool
 
 **Source** The operator, 2026-12-17: "check why the usage says Not recorded".
-**Category** tooling, **Priority** P1, **Effort** M, **Status** open
+**Category** tooling, **Priority** P1, **Effort** M, **Status** done
 
 ---
 
@@ -7607,4 +7607,74 @@ ledger rows covers matched, unmatched and ambiguous sessions.
 
 ## Closing
 
-Open. Scheduled beside the scoring round of 0.1.7 in the work order.
+**Closed 2026-12-17T12:57:29Z.** MEASURED locally on 2026-12-17 with the fixed-clock offline
+`run_usage` replay through 06:43:54Z (U2). Serving-profile ledgers supplied a unique
+match for 13,613 responses. The unmatched rows in that sample postdate the first
+ledger row. The report can resolve the matched rows from existing records.
+
+```text
+Dot                         4,660,148,849
+Codex                       2,757,366,548
+Gateway unassigned             33,781,783
+Total                       7,451,297,180
+```
+
+The total is unchanged. Of the gateway remainder, 33,210,605 tokens have ambiguous
+legacy evidence and 571,178 lack a qualifying match. See
+`.tmp/t57/fix31/U2-result.md` for the replay command, matching controls and 195 passing tests.
+
+## TOOL-96. Integrate outage recovery, self-healing state, scorer fixes and reporter fixes for 0.1.8
+
+**Source** The operator, outage audit, three 0.1.7 scorer reports and issues #142 and #143, 2026-12-17.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+After an outage, a gateway retry can strand a conversation. Workers can ask for
+an answer that was already saved, and a profile upgrade can change its MCP tool set.
+
+## Premise
+
+MEASURED on 2026-12-17 in the 0.1.7 gateway access logs and scorer call ledgers.
+Six interrupted pooled sessions ended after retries. QA16 and QA17 each collected
+files and still had to acknowledge the text to close. See the outage and QA reports
+under `.tmp/t57/fix32/`.
+
+## Approach
+
+Extend receipt reconciliation in `replay.py`, turn delivery in `agents.py`, and
+the install planner in `install_mcp.py`. Show managed and local evidence through
+`recovery status`. Preserve ownership checks, existing routes and unread protection.
+
+## Consumers
+
+See [Bridge installation](../docs/consumers.md). Codex and Claude Code profiles use
+the tagged package, generated skills and MCP tool listing. Test fresh and pinned entries.
+
+## Prove
+
+Run from `scripts/dot_bridge` with the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest tests/test_tool95_usage.py tests/test_mcp_privacy_defaults.py::test_default_inventory_and_explicit_full tests/test_mcp_privacy_defaults.py::test_install_explicit_tool_set tests/test_fix32_f3.py::test_preserve_claude_pin_and_override --tb=short
+```
+
+Require exit zero. Check the focused integration shards, both MCP transports and the record check before publication.
+
+## Closing
+
+**Closed 2026-12-17T12:57:29Z.** Assembled the 0.1.8 checkout and release recipe. Publication and independent scoring follow separately.
+
+- MEASURED locally on 2026-12-17, generated CLI and MCP coverage and focused usage/installer checks:
+
+```text
+Bridge coverage 100%: 117 commands, 251 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 171 inputs, 238 files, 221 codes, 960 examples
+24 passed in 6.40s
+```
+
+- MEASURED locally on 2026-12-17, `doc_spec.listings()`, eight tools per agents listing. Maximum JSON size was 8,171 bytes for stdio and 8,189 for HTTP.
+- MEASURED locally on 2026-12-17, 195 focused files, 5,444 passed, 5 failed and 12 skipped after reruns. All five TLS failures also reproduced on unchanged 705be71: the remote setup server certificate had no authority key identifier, which Python 3.13 refuses under strict verification. `remote_mcp._prepare_tls` now adds subject and authority key identifiers and replaces an existing certificate that lacks one; `tests/test_fix32_tls_aki.py` covers strict verification, a kept trust anchor and the replacement. MEASURED locally on 2026-12-17, the five TLS cases and the new file pass.
+- The 2026-12-17 G3 offline drill covers a simulated 420-second outage. The disposable live drill and release rescoring remain open. See `.tmp/t57/fix32/INT18-result.md` for shard counts and release disposition.

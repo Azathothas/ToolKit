@@ -77,6 +77,15 @@ def run() -> None:
     except ValidationError as exc:
         sys.stderr.write(f"dot_bridge: {exc}\n")
         raise SystemExit(2) from None
+    args = sys.argv[1:]
+    if (
+        "--test-faults" in args
+        or ("gateway" in args and "status" in args)
+        or ("serve" in args and {"-h", "--help"}.intersection(args))
+    ) and Path(sys.argv[0]).stem.lower() not in ("dot_executor", "dot-executor"):
+        from .faults import entry
+
+        raise SystemExit(entry(args, _build_parser(), main))
     raise SystemExit(main())
 
 

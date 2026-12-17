@@ -254,40 +254,28 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     assert all(f"answer to: {QUAD[n]}" in page["text"] for n in done_members)
     actions = {m["name"]: m for m in page["member_actions"]}
     assert set(actions) == {failed["name"]}
-    inspect = actions[failed["name"]]
-    assert inspect["action"] == "inspect" and not inspect["retry_safe"]
-    assert (
-        page["next_call"]
-        == inspect["next_call"]
-        == dict(
-            tool="agent_result",
-            arguments=dict(
-                name=failed["name"], turn=1, verbose=True, ack=True, expected_generation_id=page["generation_id"]
-            ),
-        )
-    )
-    checked = call(a, "result", **page["next_call"]["arguments"])["structuredContent"]
-    assert checked["next_call"] is None and not checked["retry_safe"]
-    assert out["isError"] is False  # other members returned usable answers
+    retry = actions[failed["name"]]
+    assert retry["action"] == "retry" and retry["retry_safe"]
+    assert retry["next_call"]["template"]
+    assert out["isError"] is False
     assert len(asb.forks) == 4  # no blind second Fork for the uncertain one
 
-    # The lookup is still impossible: close names the exact next call instead of an operator task.
     monkeypatch.setattr(worker_plane, "FORK_SETTLE_S", 3600.0)
     first = call(a, "close", name="team")["structuredContent"]
-    assert first["status"] == "cleanup_pending" and first["remote_archive"] == "pending"
-    assert first["retry_after_s"] > 0
-    assert first["next_call"] == dict(
-        tool="agent_close", arguments=dict(name="team", expected_generation_id=first["generation_id"])
-    )
-    assert "reconciliation_required" not in first
-    listed = call(a, "list")["structuredContent"]["agents"][0]
-    assert listed["status"] == "cleanup_pending" and listed["next_call"]["tool"] == "agent_close"
+    assert first["status"] == "closed" and first["remote_archive"] == "pending"
+    assert first["name_free"] and "reconciliation_required" not in first
+    listed = call(a, "list")["structuredContent"]
+    assert listed["agents"] == []
+    (job,) = listed["fork_cleanup"]
+    assert job["generation_id"] == first["generation_id"] and job["retry_after_s"] > 0
 
-    # The listing works again and the settle delay has passed: the next close is final.
     asb.asb_threads_error = None
     monkeypatch.setattr(worker_plane, "FORK_SETTLE_S", 0.0)
-    final = call(a, "close", **first["next_call"]["arguments"])["structuredContent"]
-    assert final["status"] == "closed" and final["remote_archive"] == "ambiguous", final
+    pool = a.team._pool
+    clock = pool.clock
+    monkeypatch.setattr(pool, "clock", lambda: clock() + 120)
+    outcome = pool.janitor_pass()
+    assert list(outcome["uncertain_forks"].values()) == ["ambiguous"]
     assert asb.lost_ids[0] not in asb.archived
     assert call(a, "list")["structuredContent"]["agents"] == []
     a.close()

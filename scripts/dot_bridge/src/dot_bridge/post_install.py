@@ -247,7 +247,7 @@ def _documents(rows: dict) -> dict:
     return {key: dict(row) for key, row in rows.items()}
 
 
-def plan_post_install(home: Path, *, yes: bool, uninstall: bool, no_agents_md=False) -> dict:
+def plan_post_install(home: Path, *, yes: bool, uninstall: bool, no_agents_md=False, force=False) -> dict:
     """One plan for both modes: Codex CLI, MCP entry, documents and sign-in, in the order the real run applies
     them. Raises ValidationError for a document conflict on uninstall (strict reconciliation)."""
     from .documentation import refresh
@@ -271,8 +271,21 @@ def plan_post_install(home: Path, *, yes: bool, uninstall: bool, no_agents_md=Fa
     elif uninstall:
         plan["documents"] = _documents(refresh(home, preview=True, remove=True, strict=True))
     else:
-        plan["documents"] = _documents(refresh(home, preview=True, no_agents_md=no_agents_md))
+        plan["documents"] = _documents(refresh(home, preview=True, no_agents_md=no_agents_md, force=force))
     return plan
+
+
+def _kept_edits(plan):
+    return any(row["problem"] and row["problem"] != "unmanaged guidance" for row in (plan["documents"] or {}).values())
+
+
+def _render_document(key, row):
+    detail = row["problem"] or row["action"]
+    if summary := row.get("diff_summary"):
+        detail += f" (local lines +{summary['added']} -{summary['removed']})"
+    print(key, detail, row["path"])
+    if row.get("backup_path"):
+        print("Backup", row["backup_path"])
 
 
 def _render(plan: dict) -> None:
@@ -284,18 +297,20 @@ def _render(plan: dict) -> None:
         if codex["error"]:
             return
     for key, row in (plan["documents"] or {}).items():
-        print(key, row["problem"] or row["action"], row["path"])
+        _render_document(key, row)
     print("MCP detach" if plan["uninstall"] else "MCP setup", plan["mcp"]["status"])
 
 
 def post_install(
-    home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_json: bool = False, no_agents_md=False
+    home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_json: bool = False, no_agents_md=False, force=False
 ) -> int:
     def emit(payload: dict) -> None:
         if as_json:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
 
     if uninstall:
+        if force:
+            raise ValidationError("--force is for setup only. Omit it with --uninstall.")
         # Strict reconciliation plans the entire bundle before changing any file.
         # A conflict must leave the MCP command available for a later repair. Another command's entry is
         # refused before any plan.
@@ -332,11 +347,17 @@ def post_install(
             _render(plan)
         return 0
 
-    plan = plan_post_install(home, yes=yes, uninstall=False, no_agents_md=no_agents_md)
+    plan = plan_post_install(home, yes=yes, uninstall=False, no_agents_md=no_agents_md, force=force)
     codex_plan = plan["codex_cli"]
     if dry_run:
         plan["mode"] = "dry_run"
-        code = 1 if codex_plan["action"] == "error" else NEEDS_CONFIRMATION if codex_plan["confirm"] else 0
+        code = (
+            1
+            if codex_plan["action"] == "error"
+            else NEEDS_CONFIRMATION
+            if codex_plan["confirm"]
+            else int(_kept_edits(plan))
+        )
         plan["exit_code"] = code
         if as_json:
             emit(plan)
@@ -365,19 +386,19 @@ def post_install(
     with config_lock(home):
         result = update_codex_config(home, bootstrap=True)
         plan["mcp"] = {key: result[key] for key in plan["mcp"]}
-        plan["documents"] = _documents(refresh(home, no_agents_md=no_agents_md))
+        plan["documents"] = _documents(refresh(home, no_agents_md=no_agents_md, force=force))
     if result["switching"] and not as_json:
         print(result["switching"])
     plan["codex_cli"]["used"] = str(codex)
     if not as_json:
         for key, row in plan["documents"].items():
-            if row["problem"]:
-                print(key, row["problem"])
+            if row["problem"] or row.get("diff_summary"):
+                _render_document(key, row)
         print("MCP setup", result["status"])
 
     code = _check_sign_in(plan, home, codex)
     if code == 0:
-        code = _offer_cloud_update(plan, home, yes=yes, as_json=as_json)
+        code = _offer_cloud_update(plan, home, yes=yes, as_json=as_json) or int(_kept_edits(plan))
     plan["exit_code"] = code
     if as_json:
         emit(plan)

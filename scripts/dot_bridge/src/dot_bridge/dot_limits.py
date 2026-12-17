@@ -3,9 +3,11 @@
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import statistics
+import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -260,6 +262,44 @@ def remember_success(home, key, *, code=WORKER, observed=None, turn=None):
         _record(home, code, key, observed or time.time(), success=True, turn=turn)
 
 
+PROBE_SECONDS = 600
+PROBE_GRACE_SECONDS = 60
+PASS_SECONDS = 300
+
+
+def _probe_dead(row):
+    """A denied process query or reused PID is not death evidence."""
+    pid = row.get("probe_pid")
+    if type(pid) is not int or not 0 < pid < 2**31 or pid == os.getpid():
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x100000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == 87
+        try:
+            return kernel.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _retire_probe(row, now):
+    until = row.get("probe_until", 0)
+    if until and (until <= now or (now >= until - PROBE_SECONDS + PROBE_GRACE_SECONDS and _probe_dead(row))):
+        return {k: v for k, v in row.items() if k not in ("probe", "probe_pid", "probe_until")}
+    return row
+
+
 def _state(home, key, code, now):
     row = _read(_path(home, code)).get(key, {})
     if not row:
@@ -288,7 +328,11 @@ def _state(home, key, code, now):
             result["state"] = "unknown"
         result.update(retry)
     else:
-        deadline = max(at + min(3600, 600 * 2 ** min(3, count - 1)), row.get("probe_until", 0))
+        if row.get("probe_until", 0) > now:
+            result.update(
+                probe_owner="recorded" if row.get("probe_pid") else "legacy", probe_until=_stamp(row["probe_until"])
+            )
+        deadline = max(at + min(3600, 600 * 2 ** min(3, count - 1)), _retire_probe(row, now).get("probe_until", 0))
         result.update(retry_after=_stamp(deadline), retry_after_source="bridge backoff", probe_due=deadline <= now)
     return result
 
@@ -301,20 +345,25 @@ def health(home):
 def fleet_force(home, token=None):
     """A fleet CLI invocation can emit many HTTP requests. Bind its pass to this refusal only."""
     key = scope(home)
-    if not key or not blocked(_state(home, key, WORKER, time.time())):
+    now = time.time()
+    observed = _read(_path(home, WORKER)).get(key, {}) if key else {}
+    if not key or not blocked(_state(home, key, WORKER, now)):
         return None
     issued = token is None
     value = token or secrets.token_hex(16)
 
     def update(row):
-        if not row.get("count"):
+        if not row.get("count") or any(row.get(k) != observed.get(k) for k in ("turn", "at", "count", "hint")):
             return row
-        pending = row.get("passes", [])
+        times = row.get("pass_times", {})
+        pending = [p for p in row.get("passes", []) if p in times and 0 <= now - times[p] < PASS_SECONDS]
         if issued:
-            return dict(row, passes=(pending + [value])[-32:])
-        if value in pending:
-            return dict(row, passes=[p for p in pending if p != value], consumed=receipt)
-        return row
+            pending = (pending + [value])[-32:]
+            times = {**times, value: now}
+        elif value in pending:
+            pending.remove(value)
+            row = dict(row, consumed=receipt)
+        return dict(row, passes=pending, pass_times={p: times[p] for p in pending})
 
     receipt = secrets.token_hex(16)
     result = _update(home, WORKER, key, update)
@@ -348,6 +397,7 @@ def admit(home, *, claim=False):
     if not key or forced():
         return
     now = time.time()
+    observed = _read(_path(home, WORKER)).get(key, {})
     data = _state(home, key, WORKER, now)
     if data.get("state") != "refused":
         return
@@ -356,17 +406,20 @@ def admit(home, *, claim=False):
     token = (_REQUEST.get() or (False, None))[1]
 
     def reserve(row):
+        if row != observed:
+            return row
+        row = _retire_probe(row, now)
         if (
             data.get("probe_due")
             and claim
             and row.get("probe_until", 0) <= now
             and _stamp(row.get("at")) == data["observed_at"]
         ):
-            return dict(row, probe=token, probe_until=now + 600)
+            return dict(row, probe=token, probe_pid=os.getpid(), probe_until=now + PROBE_SECONDS)
         return row
 
     row = _update(home, WORKER, key, reserve) if claim else _read(_path(home, WORKER)).get(key, {})
-    if token and row.get("probe") == token:
+    if token and row.get("probe") == token and now < row.get("probe_until", 0):
         return
     if blocked(data) or claim:
         current = _state(home, key, WORKER, now)

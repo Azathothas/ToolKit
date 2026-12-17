@@ -400,7 +400,7 @@ def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
     spawned = call(a, "spawn", name="team", prompt="common", backend="dots", assignments=tasks)["structuredContent"]
     assert spawned["helper_settings"] == {
         "alpha": {"model": "gpt-6.3-astra", "effort": "high", "context_window": 872000},
-        "bravo": {"model": "gpt-6.2-sol", "effort": "medium", "context_window": 400000},
+        "bravo": {"model": "gpt-6.2-sol", "effort": "medium", "context_window": 272000},
         "charlie": {"model": "gpt-6.3-astra", "effort": "low", "context_window": 872000},
     }
     ready = call(a, "wait", timeout=2, all=True)["structuredContent"]["ready"][0]
@@ -412,7 +412,7 @@ def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
     assert sent["b"]["effort"] == "medium" and sent["b"]["model"] == "gpt-6.2-sol"
     assert sent["c"]["effort"] == "low"
     windows = sorted(str(f["config"]) for f in dots.asb.forks)
-    assert "{'model_context_window': 400000, 'model_auto_compact_token_limit': 300000}" in windows
+    assert "{'model_context_window': 272000, 'model_auto_compact_token_limit': 204000}" in windows
     assert windows.count("{'model_context_window': 872000, 'model_auto_compact_token_limit': 654000}") == 2
     call(a, "close", name="team")
     a.close()

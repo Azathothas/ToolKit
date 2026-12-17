@@ -47,15 +47,11 @@ def _pid_alive(pid: Any) -> bool:
     if pid == os.getpid():
         return True
     if sys.platform == "win32":
-        import ctypes
+        # An inaccessible process is not evidence of death. Use the same
+        # Windows check as the durable reservation verifier.
+        from .worker_plane import _process_start
 
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        code = ctypes.c_ulong()
-        ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return bool(ok) and code.value == 259  # STILL_ACTIVE
+        return _process_start(pid) != ""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -307,9 +303,34 @@ class ContainerLock:
             return float(min(COOLDOWN_MAX_S, max(COOLDOWN_MIN_S, est)))
         return 0.0
 
-    def cooldown_left(self) -> float:
-        until = self._cooldown().get("retry_at", 0)
-        return min(COOLDOWN_MAX_S, max(0.0, until - self.clock()))
+    def cooldown_left(self, rec=None) -> float:
+        if rec is None:
+            rec = self._cooldown()
+        until = rec.get("retry_at", 0)
+        now = self.clock()
+        start = rec.get("refused_at", until - COOLDOWN_MAX_S)
+        # A wall clock rollback must not renew the delay at each poll. Across a
+        # reboot (or a legacy record), a future observation is no longer usable.
+        elapsed = now - start
+        if "refused_mono" in rec:
+            steady = time.monotonic() - rec["refused_mono"]
+            if steady >= 0:
+                # Ignore sub-second differences between the two samples.
+                elapsed = steady if elapsed < 0 else max(math.floor(steady), elapsed)
+        if elapsed < 0:
+            return 0.0
+        return max(0.0, min(COOLDOWN_MAX_S, until - start) - elapsed)
+
+    def retire_cooldown(self, expected):
+        """Remove only a spent veto. Keep the estimate and all release receipts."""
+        with self.mutex.acquire(timeout=0):
+            rec = self._cooldown()
+            if rec != expected or self.cooldown_left(rec) > 0:
+                return False
+            if "retry_at" in rec:
+                rec.pop("retry_at")
+                self._write(self.cooldown_path, rec)
+            return True
 
     def note_close(self) -> None:
         rec = self._cooldown()
@@ -320,9 +341,10 @@ class ContainerLock:
         """Back off on repeated capacity signals only. Never delay unrelated slots."""
         with self.mutex:
             rec = self._cooldown()
-            previous = self.cooldown_estimate() if self.clock() - rec.get("refused_at", 0) < COOLDOWN_MAX_S else 0
+            now = self.clock()
+            previous = self.cooldown_estimate() if 0 <= now - rec.get("refused_at", 0) < COOLDOWN_MAX_S else 0
             delay = min(COOLDOWN_MAX_S, max(COOLDOWN_MIN_S, 2 * previous, retry_after or 0))
-            rec.update(estimate_s=delay, refused_at=self.clock(), retry_at=self.clock() + delay)
+            rec.update(estimate_s=delay, refused_at=now, retry_at=now + delay, refused_mono=time.monotonic())
             self._write(self.cooldown_path, rec)
             return math.ceil(delay)
 
@@ -330,7 +352,7 @@ class ContainerLock:
         with self.mutex:
             rec = self._cooldown()
             if "refused_at" in rec and rec["refused_at"] <= started_at:
-                for name in ("refused_at", "retry_at", "estimate_s"):
+                for name in ("refused_at", "retry_at", "estimate_s", "refused_mono"):
                     rec.pop(name, None)
                 self._write(self.cooldown_path, {**rec, "last_ok_at": started_at})
 
@@ -341,7 +363,9 @@ class ContainerLock:
             out.update(holder=rec.get("holder"), worker=rec.get("worker"), state=rec.get("state"))
         left = self.cooldown_left()
         if left > 0:
-            out["cool_down_left_s"] = int(left) + 1
+            out["cool_down_left_s"] = math.ceil(left)
+            out["cool_down_reason"] = "capacity_refused"
+            out["cool_down_age_s"] = max(0, int(self.cooldown_estimate() - left))
         return out
 
 

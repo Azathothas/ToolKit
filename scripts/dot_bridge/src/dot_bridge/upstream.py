@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """REST and ASB transport decisions shared with direct OAuth and doctor."""
 
+import hashlib
 import json
 import math
 import random
@@ -327,6 +328,8 @@ class Circuit:
         # Faults of overlapping operations count once: concurrent siblings that see one transient error
         # (a batch of helper starts) are one failed observation of upstream, not three.
         self.fault_seq = 0
+        self.fault_scope = None
+        self.reserve_until = 0.0
 
     def _wait_open(self, left, kind):
         """Queue behind an open circuit or a half-open probe while the caller's budget allows it.
@@ -349,7 +352,7 @@ class Circuit:
         self.changed.wait(min(left, 0.05))
 
     @contextmanager
-    def call(self, home, kind):
+    def call(self, home, kind, scope=None):
         with self.lock:
             while True:
                 if any(signal is not None and signal.is_set() for signal in (_cancel.get(), _admission_cancel.get())):
@@ -357,8 +360,13 @@ class Circuit:
                 left = self.until - time.monotonic()
                 if left <= 0:
                     break
+                # One independent operation may probe during an outage.
+                # No retry is issued here and no two probes overlap.
+                if scope and self.fault_scope and scope != self.fault_scope and time.monotonic() >= self.reserve_until:
+                    break
                 self._wait_open(left, kind)
             if self.until:
+                self.reserve_until = time.monotonic() + OPEN_S
                 self.generation += 1
                 self.until = time.monotonic() + OPEN_S  # bounded half-open probe
             probe_until = self.until
@@ -418,6 +426,7 @@ class Circuit:
                     previous = self.until
                     if fault:
                         self.fault_seq += 1
+                        self.fault_scope = scope if not self.failures or self.fault_scope == scope else None
                     self.failures = self.failures + 1 if fault else 0
                     self.until = time.monotonic() + OPEN_S if self.failures >= 3 else 0
                     if self.until or previous:
@@ -450,6 +459,24 @@ def circuits(home):
     return report
 
 
+def _request_scope(group, args, kwargs):
+    def arg(i, name):
+        return args[i] if len(args) > i else kwargs.get(name)
+
+    if group in ("asb", "attach"):
+        payload = arg(1, "request") if group == "asb" else arg(2, "payload")
+        if group == "attach" and isinstance(payload, dict):
+            payload = payload.get("request", payload)
+        identity = payload.get("threadId") if isinstance(payload, dict) else None
+    elif group in ("room", "rest"):
+        identity = arg(1, "path")
+    else:
+        identity = arg(0, "url")
+    if isinstance(identity, str) and identity:
+        return hashlib.sha256(identity.partition("?")[0].encode()).digest()
+    return None
+
+
 def guarded(kind):
     """Count exhausted operations, never each nested attempt. Clients are profile scoped."""
 
@@ -464,17 +491,17 @@ def guarded(kind):
             if operation := _operation.get():
                 stack, entered = operation
                 if circuit not in entered:
-                    stack.enter_context(circuit.call(home, group))
+                    stack.enter_context(circuit.call(home, group, _request_scope(group, args, kwargs)))
                     entered.add(circuit)
                 return fn(self, *args, **kwargs)
-            with circuit.call(home, group):
+            with circuit.call(home, group, _request_scope(group, args, kwargs)):
                 return fn(self, *args, **kwargs)
 
         @wraps(fn)
         def stream(self, *args, **kwargs):
             circuit = vars(self).setdefault("_circuit_" + kind, Circuit())
             try:
-                with circuit.call(getattr(self.auth, "codex_home", None), kind):
+                with circuit.call(getattr(self.auth, "codex_home", None), kind, _request_scope(kind, args, kwargs)):
                     yield from fn(self, *args, **kwargs)
             except LocalCancel:
                 return  # A stream we closed ends quietly, as a cancel seen between lines always did.

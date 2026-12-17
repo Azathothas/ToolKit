@@ -206,7 +206,7 @@ def test_last_successful_extracts_valid_files(dispatcher, tmp_path):
     latest = call(d, "result", name="team", last_successful=True)["assignments"][0]
     assert latest["turn"] == 2 and latest["artifact_validation"] == "invalid"
     out = call(d, "result", name="team", last_successful=True, extract_files=True)
-    assert out["turn"] == 1 and out["artifact_validation"] == "valid"
+    assert out["turn"] == 1 and out["artifact_validation"] == "block_format"
     assert (tmp_path / "hello.txt").read_bytes() == b"hello\n"
 
 

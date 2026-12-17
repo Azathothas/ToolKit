@@ -70,8 +70,13 @@ def _claude_settings():
 
 def gateway_lease_active(root: Path) -> bool:
     """Probe an existing lease without FileLock's create, truncate or unlink behavior."""
+    return lease_active(root / "gateway.owner")
+
+
+def lease_active(path: Path) -> bool:
+    """Observe a FileLock without creating, truncating or unlinking it."""
     try:
-        lease = (root / "gateway.owner").open("rb")
+        lease = path.open("rb")
     except FileNotFoundError:
         return False
     with lease:

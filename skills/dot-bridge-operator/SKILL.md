@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=f69981425e33f60ec519a740b98a6f8fc6a993fd69414776269c23d60ef30a28 -->
+<!-- bridge-sha256: PinnedSha256=5e66603f86df8bd6c72b79c1f217cfc682d212a1f9e4474d3ab5f445c4da70a7 -->
 
 # dot-bridge-operator
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.7#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.8#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -36,6 +36,13 @@ Use `dot_bridge gateway configure --port 18426` to save settings.
 
 Start with `dot_bridge gateway start`. Stop an unused instance with `dot_bridge gateway stop --if-unused`.
 Compare health, settings and backend. A matching port alone cannot prove ownership.
+`dot_bridge gateway status --json` reports `in_flight` and `idle_seconds`. Null means unverified.
+`dot_bridge gateway stop --if-idle 60` requires a full minute of inactivity. A refusal exits 1.
+
+Use `dot_bridge recovery status --json` to inspect local blockers and managed reservations for this profile.
+Run `dot_bridge recovery reconcile REF` with the exact reference from that list.
+For managed references this runs the same verified recheck as `dot_bridge env gc --recheck REF`.
+A stale reference or inconclusive check leaves the reservation in place. Never resend an uncertain post.
 
 Room projects share the selected room and label their prompts. Check visibility before sending data.
 A persistent subagent can reuse a separate thread.
@@ -444,6 +451,34 @@ dot_bridge backups prune --dry-run
 | `--confirm CONFIRM` | `optional` | `Confirmation code from the reviewed backup list.` |
 | `--dry-run` | `optional` | `Preview removals without changing files.` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
+
+### recovery
+
+`Inspect local blockers and recheck one generation.`
+
+```sh
+dot_bridge recovery status
+```
+
+### recovery status
+
+`Show local recovery evidence without changing it.`
+
+```sh
+dot_bridge recovery status --json
+```
+
+### recovery reconcile
+
+`Recheck one blocker and preserve uncertain work.`
+
+```sh
+dot_bridge recovery reconcile REF
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `REF` | `required` | `Generation reference from recovery status.` |
 
 ### replay
 
@@ -1159,19 +1194,20 @@ dot_bridge gateway status --owner-only
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `{start,status,stop,token,configure}` | `required` | `action` |
-| `--if-unused` | `optional` | `Stop only an unused, unchanged managed gateway.` |
+| `--if-unused` | `at most one in group 1` | `Stop only an unused, unchanged managed gateway.` |
+| `--if-idle SECONDS` | `at most one in group 1` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
 | `--owner-only` | `optional` | `For status, check only the managed child lease.` |
 | `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
 | `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Plane before client overrides (saved mode, otherwise worker, Dot credits). subagent spends Codex credits and needs --allow-codex-credits.` |
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
-| `--dot-pool DOT_POOL` | `at most one in group 1` | `Configure a consented worker pool for the next gateway start.` |
-| `--no-dot-pool` | `at most one in group 1` | `Configure single-profile routing.` |
+| `--dot-pool DOT_POOL` | `at most one in group 2` | `Configure a consented worker pool for the next gateway start.` |
+| `--no-dot-pool` | `at most one in group 2` | `Configure single-profile routing.` |
 | `--fallback {none,room,subagent}` | `optional` | `none (default) or room.` |
 | `--allow-codex-credits` | `optional` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
 | `--max-body-mib N` | `optional` | `max body mib` |
 | `--rate-limit-per-minute N` | `optional` | `rate limit per minute` |
-| `--idle-refresh-days N` | `at most one in group 2` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `at most one in group 2` | `Disable idle refresh.` |
+| `--idle-refresh-days N` | `at most one in group 3` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 3` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
 | `--default-model DEFAULT_MODEL` | `optional` | `default model` |
@@ -2298,7 +2334,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
 | `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
+| `D/analytics.pending-*.jsonl` | `Sessions and reporting` | `analytics` | `Pending analytics records` |
 | `D/analytics.{serial}.jsonl` | `Sessions and reporting` | `analytics` | `Rotated telemetry with a 12-digit serial` |
+| `D/backup-index.good.json` | `Setup and client` | `install_mcp` | `Checksummed backup index for verified repair` |
 | `D/backup-index.json` | `Setup and client` | `install_mcp` | `Ownership of config and catalog backups` |
 | `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
@@ -2333,7 +2371,10 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/fleet/{name}/stop` | `Fleet` | `fleet` | `Supervisor stop request` |
 | `D/gateway-access.jsonl or --log-file` | `Managed gateway, remote plan and logs` | `cli gateway` | `Request ledger` |
 | `D/gateway-child.log[.1 through .3]` | `Managed gateway, remote plan and logs` | `gateway` | `Rotating child output` |
+| `D/gateway-exit.json` | `Managed gateway, remote plan and logs` | `gateway` | `Supervisor exit and retry record` |
+| `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
+| `D/gateway-update-{instance}.idle or .checking` | `Managed gateway, remote plan and logs` | `gateway` | `One-shot idle stop request and listener claim` |
 | `D/gateway-update-{instance}[.draining]` | `Managed gateway, remote plan and logs` | `gateway` | `Queued replacement` |
 | `D/gateway.lock` | `Managed gateway, remote plan and logs` | `gateway` | `Lifecycle serialization` |
 | `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
@@ -2350,13 +2391,20 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
 | `D/pricing.json` | `Sessions and reporting` | `pricing` | `Pricing override` |
 | `D/quota-preflight.json` | `Sessions and reporting` | `quota_cache` | `Quota cache` |
+| `D/recovery-live.json` | `Managed gateway, remote plan and logs` | `recovery` | `Local activity sample for recovery status` |
+| `D/recovery-live.lock` | `Managed gateway, remote plan and logs` | `recovery` | `Serializes activity samples` |
 | `D/refresh-last.json` | `Setup and client` | `auth` | `Refresh report` |
 | `D/remote-mcp-{port}-{target-hash}.tls/prepare.lock` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Serialize relay preparation` |
 | `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
 | `D/replay/*` | `Setup and client` | `replay` | `Private account-scoped worker turn receipts and locks` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
+| `D/room-abandoned.lock` | `Sessions and reporting` | `delegate` | `Serializes abandoned turn updates` |
+| `D/room-replies.good.json` | `Sessions and reporting` | `delegate` | `Checksummed room receipt index` |
 | `D/room-replies.json` | `Sessions and reporting` | `delegate` | `Private keyed post and ordered reply digests` |
+| `D/room-replies.lock` | `Sessions and reporting` | `delegate` | `Serializes room receipt index writes` |
+| `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent and reply receipt` |
+| `D/room-turn-{digest}.lock` | `Sessions and reporting` | `delegate` | `Per-room admission lock` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
 | `D/sessions.lock` | `Sessions and reporting` | `sessions` | `Registry lock` |
@@ -2370,6 +2418,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
 | `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |
 | `D/wire.json or DOT_BRIDGE_WIRE_FILE` | `Setup and client` | `wire` | `Wire overrides` |
+| `D/worker-model-health.json` | `Setup and client` | `model_health` | `Recent per-account Dot model outcomes and catalog` |
+| `D/worker-model-health.json.lock` | `Setup and client` | `model_health` | `Serializes model observation updates` |
 | `D/workers/drift.json` | `Workers and cloud` | `worker_plane` | `Protocol drift counts` |
 | `D/workers/fork-ledger.json` | `Workers and cloud` | `fork_ledger` | `Record slot recovery checks. Prune created thread IDs after six hours and settled attempts after seven days on the next update` |
 | `D/workers/fork-ledger.json.lock` | `Workers and cloud` | `fork_ledger` | `Persistent lock for fork ledger updates` |
@@ -2561,6 +2611,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `expired` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
 | `failed` | `sessions` | `Inspect the redacted cause and operation status before retrying.` |
 | `file_auth_required` | `artifacts` | `Authenticate before using files.` |
+| `file_digest_mismatch` | `agent_spec` | `Output missing or SHA-256 differs. Check expected_sha256 before repeating extraction.` |
 | `file_not_found` | `artifacts` | `Upload the file again in the same scope.` |
 | `file_output_disabled` | `agent_spec` | `save_to and export_artifacts require serve --mcp-result-root DIR. Use extract_files for client-side files.` |
 | `file_purpose` | `artifacts` | `Use user_data or vision for images.` |
@@ -2577,6 +2628,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `gateway_stop_timeout` | `gateway` | `Check the managed PID and active requests before another stop.` |
 | `gateway_unhealthy` | `gateway` | `The gateway failed verification. Check the selected port, ownership and recent child log.` |
 | `generation_mismatch` | `agent_spec` | `The expected_generation_id ended or was replaced. Check agent_list before new work.` |
+| `history_temporarily_unavailable` | `agent_spec` | `The pinned history is being recovered. Retry the same generation and turn.` |
 | `image_generation_failed` | `result_recovery` | `Verify inline bytes and file scope. Try a client tool or managed render.` |
 | `incomplete` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `incomplete_body` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2613,6 +2665,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `missing_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
 | `missing_host` | `http_server` | `Correct the input or enable the required server feature.` |
 | `model_not_found` | `catalog http_server` | `The selected route cannot resolve this model. Check the profile catalog and aliases.` |
+| `model_unavailable` | `agent_spec` | `Dot refused this model for the account. Choose another model in agent_capabilities. refused_since and age_s remain visible for one hour after the latest refusal. A successful turn on that model clears the observation.` |
 | `name_in_use` | `agent_spec` | `That name is taken. Pick another name for agent_spawn. For recovery, call agent_adopt on the parent after its owner exits.` |
 | `network_isolation_unsupported` | `agent_spec` | `The offline config could not be verified. The worker did not start.` |
 | `newer_turn_pending` | `agent_spec` | `Older servers refused exports while work was pending. Wait or pin a completed turn.` |

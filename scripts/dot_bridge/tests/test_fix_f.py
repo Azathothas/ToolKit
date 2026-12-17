@@ -199,7 +199,7 @@ def test_failed_turns_carry_the_same_error_code_field_and_no_server_text(tmp_pat
     page = wait_ready(d, ["bad"])[0]
     assert page["status"] == "failed" and page["error_code"] == "asb_rpc_error"
     assert "oaiproto" not in page["text"] and "oaiproto" not in page["error"]
-    assert "asb_rpc_error" in page["error"] and page["suggested_action"] in page["error"]
+    assert "asb_rpc_error" in page["error"] and page["suggested_action"] not in page["error"]
     d.close()
 
 
@@ -288,7 +288,9 @@ def test_capabilities_reports_backends_models_limits_and_slot_without_network(tm
             "model": "gpt-6.3-astra",
             "efforts": ["low", "high"],
             "catalog_effort_hint": "low",
+            "max_context_window": spec_mod.CONTEXT_WINDOW_FALLBACK,
             "dots_default_context_window": spec_mod.CONTEXT_WINDOW_FALLBACK,
+            "estimated_effective_at_max": spec_mod.CONTEXT_WINDOW_FALLBACK * 95 // 100,
         },
     ]
     assert "dots_default_context_window" in cap["defaults"]["context_window"]

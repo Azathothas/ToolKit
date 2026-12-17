@@ -104,7 +104,7 @@ def test_worker_diagnostics(dispatcher, spawn):
         assert "results" in row["error"]
     if spawn:
         keyed = tool(d, "send", name="check", message="again", request_key="second")["structuredContent"]
-        assert "request_key" in keyed["error"]
+        assert "seven days" not in keyed["error"] and "key_expires_at" not in keyed
 
 
 @pytest.fixture(autouse=True)

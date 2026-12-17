@@ -101,8 +101,8 @@ def test_resolved_windows(tmp_path, bundle):
     try:
         view = _team(d, [dict(name="cli", prompt="hi", context_window="default"), dict(name="max", prompt="p")])
         assert view["window_policy"] == "mixed" and view["resolved_context_window"] == "mixed"
-        assert view["windows"]["cli"] == dict(policy="standard", resolved=272000)
-        assert view["windows"]["max"] == dict(policy="max", resolved=872000)
+        assert view["windows"]["cli"] == dict(policy="standard", resolved=272000, estimated_effective=258400)
+        assert view["windows"]["max"] == dict(policy="max", resolved=872000, estimated_effective=828400)
         _wait(d)
         page = call(d, "result", name="cli")["structuredContent"]
         assert page["resolved_context_window"] == 272000 and page["window_policy"] == "standard"

@@ -68,7 +68,7 @@ READINESS_RULE = (
 LAST_SUCCESSFUL_RULE = (
     "last_successful=true selects each member's latest completed turn. "
     "Completion alone does not validate files. "
-    "Check artifact_validation for valid, signatures_only, digest_verified, invalid or no_files."
+    "Check artifact_validation for block_format, signatures_only, digest_verified, invalid or no_files."
 )
 CANCELLED_BY_REQUEST = "cancelled_by_request"
 DRAFT_RECOVERY = "For a partial draft, call agent_result with save_to and allow_partial=true."
@@ -158,6 +158,7 @@ ERROR_CODES: dict[str, str] = {
     "backend=dots (Dot credits). To allow Codex credits: " + CODEX_OPT_IN_HOW + ".",
     "out_of_credits": "Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).",
     "usage_limit_exceeded": "The Codex quota refused the turn. Use backend=dots or wait for the reset.",
+    "model_unavailable": "Dot refused this model for the account. Choose another model in agent_capabilities.",
     "orbit_daily_limit": "Dot reached its daily limit. Check agent_capabilities before retrying.",
     "dot_worker_limit": "Dot refused this turn at a worker limit. "
     "The Dot reset time is unknown. Check quota.limits and honor retry_after when present. "
@@ -180,6 +181,7 @@ ERROR_CODES: dict[str, str] = {
     "batch_aborted": "A sibling could not start. Check member_actions with agent_result on the batch.",
     "newer_turn_pending": "Older servers refused exports while work was pending. Wait or pin a completed turn.",
     "generation_mismatch": "The expected_generation_id ended or was replaced. Check agent_list before new work.",
+    "history_temporarily_unavailable": "The pinned history is being recovered. Retry the same generation and turn.",
     "completion_mismatch": "The completion does not match this worker and turn. Check agent_wait.",
     "worker_closing": "The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close.",
     "unknown_id": "No worker or resource matches that name or ID. Check agent_list or the resource list.",
@@ -198,6 +200,7 @@ ERROR_CODES: dict[str, str] = {
     "media_too_large": "The media exceeds a limit. Reduce file size, pixels or duration.",
     "file_output_disabled": "save_to and export_artifacts require serve --mcp-result-root DIR. "
     "Use extract_files for client-side files.",
+    "file_digest_mismatch": "Output missing or SHA-256 differs. Check expected_sha256 before repeating extraction.",
     "result_file_refused": "The bridge refused a file operation. Check paths, FILE markers and limits. "
     "Retry agent_result with corrected arguments.",
     "file_type_mismatch": "The bytes do not match the file extension. "
@@ -286,6 +289,7 @@ OWN_MESSAGE_CODES = frozenset(
         "execution_deadline",
         "validation_error",
         "unsupported_effort",
+        "model_unavailable",
         "unsupported_service_tier",
         "name_in_use",
         "unknown_id",
@@ -332,9 +336,9 @@ SPAWN_RULE = (
 
 def spawn_description() -> str:
     return (
-        f"Start on Dot credits: {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
+        f"Start workers on Dot credits with {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
         f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running workers total. "
-        "extract_files. Lost reply? Reuse request_key."
+        "Lost reply? Reuse request_key."
     )
 
 
@@ -349,8 +353,8 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send batch turn. Use request_key."
-LIST_DESCRIPTION = "List team."
+SEND_DESCRIPTION = "Send a turn to a worker or batch. Retry with request_key."
+LIST_DESCRIPTION = "List workers and unread results."
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -358,7 +362,7 @@ WAIT_TEXT_DESCRIPTION = "false for UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect. Poll pending. UTF-8 total_bytes."
+    return "Collect pending results. total_bytes counts UTF-8 bytes."
 
 
 def wait_receipt(page, generation=None):
@@ -386,7 +390,12 @@ def wait_receipt(page, generation=None):
         "question_current",
         "missing_outputs",
         "next_call",
+        "read_cursor",
+        "ack_gap",
         "outcome",
+        "require_fresh",
+        "allowed_unchanged",
+        "superseded_by",
         "unchanged_since_turn",
         "stale_outputs",
         "freshness_unknown",
@@ -437,21 +446,21 @@ FILE_EXAMPLE = (
 QUESTION_RULE = (
     " Answer questions in text. Return requested files as one complete block per relative path. "
     "Use === FILE: path === for text or === FILE: path (base64) === for binary. "
-    "To copy an attached image exactly, replace the base64 body with @input followed by a space "
-    "and its input path. Put each delimiter on its own line. "
+    "For an exact copy put @input followed by a space and the exact attached path alone in the body "
+    "(text block for text, base64 block for an image). Put each delimiter on its own line. "
     "Close each block with === END FILE ===. Encode literal FILE markers as base64. Follow these examples."
     + FILE_EXAMPLE
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch/member turn. last_completed=finished, last_successful, all. ack=delivery. "
+_RESULT_OPTIONS = "Read a batch or member turn. last_completed=finished, last_successful, all. ack=delivery. "
 RESULT_DESCRIPTION = _RESULT_OPTIONS + "save_scope=page_only. Check eof, hashes."
 REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? extract_files returns content. save_scope=page_only. Check eof."
 )
-ADOPT_DESCRIPTION = "Take ownership."
-CLOSE_DESCRIPTION = "Close worker."
-CAPABILITIES_DESCRIPTION = "Check models. refresh=true."
+ADOPT_DESCRIPTION = "Take ownership of orphaned workers."
+CLOSE_DESCRIPTION = "Close worker and archive threads."
+CAPABILITIES_DESCRIPTION = "Check models, limits and roots. refresh=true probes."
 
 
 def fork_observations(ledger):
@@ -527,7 +536,7 @@ def server_instructions(
         + files
         + f"agent_spawn: {MAX_ASSIGNMENTS} assignments max. "
         f"agent_list: {MAX_RUNNING_WORKERS} running workers max. "
-        f"{fork_concurrency()} forks/profile across processes. Session ranks. ETA needs samples. "
+        f"{fork_concurrency()} forks/profile across processes. Queue ranks per session. ETA needs samples. "
         f"agent_wait \u2264{max_wait}s. needs_input: agent_send. "
         f"agent_result: {page_chars} characters/page. "
         "Verify route, fallback and settings. agent_adopt after exit. Export before agent_close."
@@ -583,10 +592,12 @@ WINDOW_DEFAULTS = {
     "omit": "max",
     "default": "standard",
     "integer": "explicit",
-    "dots_default_context_window": "maximum tokens",
+    "dots_default_context_window": "Dot maximum request",
+    "standard": "model context_window",
+    "effective": "95% estimate. Check settings.confirmed.",
     "usual_effective_percent": 95,
     "window_policy": "Mixed? See windows.",
-    "resolved_context_window": "Requested tokens before adjustment.",
+    "resolved_context_window": "Request after clamp, before overhead.",
     "settings.confirmed": "effective window",
 }
 
@@ -626,8 +637,17 @@ def capability_summary(report: dict) -> dict:
             "*": common["efforts"],
             **{m["model"]: m["efforts"] for m in report["models"] if m["efforts"] != common["efforts"]},
         }
-        report["models"] = [row for row in report["models"] if row["model"] == DEFAULT_MODEL]
-        report["models_scope"] = "default only"
+        windows = {
+            m["model"]: [m.get("context_window"), m["dots_default_context_window"], m["estimated_effective_at_max"]]
+            for m in report["models"]
+        }
+        report["models"] = [
+            row for row in report["models"] if row["model"] == DEFAULT_MODEL or row.get("refused_since")
+        ]
+        if len({tuple(w) for w in windows.values()}) == 1:
+            windows = {"*": next(iter(windows.values()))}
+        report["model_windows"] = windows
+        report["window_columns"] = ["standard", "max", "estimated_effective_at_max"]
     return report
 
 
@@ -649,7 +669,9 @@ WINDOW_POLICY = (
     "`window_policy` shows the requested policy. `resolved_context_window` gives the token count before adjustment. "
     "A missing standard size gives `unknown`. "
     "For `mixed`, check each assignment's `policy` and `resolved` in `windows`. "
-    "Check `settings.confirmed` for the effective window."
+    "Check `settings.confirmed` for the effective window. "
+    "As a precaution, the bridge caps `gpt-6.2-sol` requests at 272000 tokens. "
+    "Check `clamped_from` and `estimated_effective` in the spawn receipt."
 )
 WINDOW_RULE = (
     "The bridge sets `context_window_mismatch` only when the confirmed window falls below 90% of the request. "
@@ -752,6 +774,9 @@ def _backends_block() -> str:
             "Use `allow_partial=true` to save any failed or partial draft, even for a single worker. "
             "For strict extraction or managed export, set `expected_files` to the exact paths before adding `dest`. "
             "An incomplete block or manifest mismatch prevents all writes even with `allow_partial=true`. "
+            "Use `expected_sha256` with `extract_files` to check bytes by output path.",
+            "",
+            "Use `@input fixtures/a.txt` as the entire text block body to copy that exact attached path. "
             "For a completed answer, combine `save_to` and `extract_files` to save both. "
             "Check `newer_pending` before using an unpinned read.",
             "",
@@ -761,6 +786,8 @@ def _backends_block() -> str:
             "To discard unread results, set `discard_unread=true`.",
             "",
             "`unknown` means evidence is missing. `ambiguous` means the bridge cannot identify the fork safely. "
+            "Check `agent_list.fork_cleanup` for bounded background lookups after close. "
+            "To stop a lookup use `agent_close` with its name, `expected_generation_id` and `clear_fork_cleanup=true`. "
             "With `fork_final=true`, review the warning before repeating work. Otherwise follow `retry_advice`.",
             "",
             "`save_to` writes the whole answer unless you supply a positive `offset` or a `limit`. "
@@ -855,6 +882,11 @@ def documented_errors() -> dict[str, str]:
     errors["dot_worker_limit"] = (
         "Check quota.limits.worker for reset_at and retry_after. Without a reset clock, wait for the probe delay. "
         "Use force=true to try once despite a recorded refusal."
+    )
+    errors["model_unavailable"] = (
+        "Dot refused this model for the account. Choose another model in agent_capabilities. "
+        "refused_since and age_s remain visible for one hour after the latest refusal. "
+        "A successful turn on that model clears the observation."
     )
     errors["rpc_unavailable"] = "A required worker method is unavailable. Check the bridge version."
     errors["outputs_incomplete"] = (

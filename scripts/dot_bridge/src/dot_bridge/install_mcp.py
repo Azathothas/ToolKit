@@ -354,15 +354,51 @@ def _backup_index(home):
     return path, data
 
 
+def _index_copy(path):
+    return path.with_name("backup-index.good.json")
+
+
+def _write_index(path, index):
+    text = json.dumps(index)
+    _atomic_write_text(path, text, mode=0o600)
+    _atomic_write_text(
+        _index_copy(path), json.dumps(dict(index=text, digest=hashlib.sha256(text.encode()).hexdigest())), mode=0o600
+    )
+
+
+def _recover_index(home):
+    path = registered_path(home, "D/backup-index.json")
+    backup = _index_copy(path)
+    if path.is_symlink() or backup.is_symlink():
+        return False
+    try:
+        if path.exists():
+            try:
+                if isinstance(json.loads(path.read_text(encoding="utf8")), dict):
+                    return False
+            except ValueError:
+                pass
+        row = json.loads(backup.read_text(encoding="utf8"))
+        text = row["index"]
+        if hashlib.sha256(text.encode()).hexdigest() != row["digest"] or not isinstance(json.loads(text), dict):
+            return False
+    except (TypeError, ValueError, AttributeError, KeyError, OSError):
+        return False
+    # Never infer ownership from names. Prune still checks each file identity.
+    _atomic_write_text(path, text, mode=0o600)
+    return True
+
+
 def _tracked_backup(home, target):
     """Record ownership before replacing the target. Only setup's locked writers call this."""
     if not target.is_file():
         return None
+    _recover_index(home)
     path, index = _backup_index(home)
     backup = _backup_file(target)
     if backup and (identity := _backup_identity(backup)):
         index[backup.name] = identity
-        _atomic_write_text(path, json.dumps(index), mode=0o600)
+        _write_index(path, index)
     return backup
 
 
@@ -434,7 +470,7 @@ def backup_report(home, *, prune=False, dry_run=False, created=(), include_unind
                 raise ValidationError("A backup changed. Review backups before pruning again.")
             item.unlink()
     if prune and not dry_run and index != prior:
-        _atomic_write_text(path, json.dumps(index), mode=0o600)
+        _write_index(path, index)
     return dict(keep_backups=keep, targets=targets, dry_run=dry_run, **review)
 
 
@@ -1048,7 +1084,9 @@ def _account_setup(
     stamp = root / "setup-cloud.json"
     key = hashlib.sha256(account.encode()).hexdigest()
     try:
-        last = json.loads(stamp.read_text(encoding="utf-8"))
+        with stamp.open(encoding="utf8") as stream:
+            last = json.load(stream)
+            modified = os.fstat(stream.fileno()).st_mtime
     except (ValueError, OSError):
         last = None
     current = isinstance(last, dict) and last.get("account") == key
@@ -1064,7 +1102,7 @@ def _account_setup(
         and not any(row.get("snapshot") for row in Environments(home, None, None).records().values())
     )
     if ready:
-        ready = dt.datetime.now(dt.UTC).timestamp() - stamp.stat().st_mtime < 86400
+        ready = 0 <= dt.datetime.now(dt.UTC).timestamp() - modified < 86400
     if ready and not catalog_pending:
         return ""
     if not background:
@@ -1087,7 +1125,8 @@ def _account_setup(
         if not ready:
             _atomic_write_text(stamp, json.dumps({"account": key, "ready": False}))
             _prepare_cloud(home, auth)
-            _atomic_write_text(stamp, json.dumps({"account": key, "ready": True, "fingerprint": fingerprint}))
+            if load_auth_file(home).account_id == account:
+                _atomic_write_text(stamp, json.dumps({"account": key, "ready": True, "fingerprint": fingerprint}))
     return ""
 
 

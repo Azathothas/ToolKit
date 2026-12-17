@@ -126,6 +126,9 @@ OWNERS = {
             "gateway": "gateway status --owner-only",
             "pool": "pool --help",
             "pool create": "pool create team --members primary,secondary --same-workspace --share-history",
+            "recovery": "recovery status",
+            "recovery status": "recovery status --json",
+            "recovery reconcile": "recovery reconcile REF",
             "replay": "replay status",
             "replay status": "replay status --json",
             "replay resolve": "replay resolve REF",
@@ -261,6 +264,13 @@ Use `dot_bridge gateway configure --port 18426` to save settings.
 
 Start with `dot_bridge gateway start`. Stop an unused instance with `dot_bridge gateway stop --if-unused`.
 Compare health, settings and backend. A matching port alone cannot prove ownership.
+`dot_bridge gateway status --json` reports `in_flight` and `idle_seconds`. Null means unverified.
+`dot_bridge gateway stop --if-idle 60` requires a full minute of inactivity. A refusal exits 1.
+
+Use `dot_bridge recovery status --json` to inspect local blockers and managed reservations for this profile.
+Run `dot_bridge recovery reconcile REF` with the exact reference from that list.
+For managed references this runs the same verified recheck as `dot_bridge env gc --recheck REF`.
+A stale reference or inconclusive check leaves the reservation in place. Never resend an uncertain post.
 
 Room projects share the selected room and label their prompts. Check visibility before sending data.
 A persistent subagent can reuse a separate thread.
@@ -375,7 +385,11 @@ If leave is unverified, check the node separately before retrying. Review the re
 
 If setup exits with code 10, sign in on that host. Repeat `dot_bridge post-install`.
 After sign-in, setup can offer an update for a recognized cloud release. Review custom edits manually.
+
 Use `post-install --no-agents-md` to omit the managed guidance and keep the skills.
+Setup keeps edited skills, reports local line counts and continues with the other targets.
+Retained edits alone give exit 1. Review `dot_bridge post-install --force --dry-run` before using
+`dot_bridge post-install --force` to back up and replace edited managed documents.
 
 Preview removal with `dot_bridge post-install --uninstall --dry-run`.
 Run `dot_bridge post-install --uninstall` for each home.
@@ -384,6 +398,8 @@ Exit 6 means document removal is incomplete. Resolve the reported conflict and r
 Detach the homes before `uv tool uninstall dot-bridge`.
 
 For Claude Code select the profile and user configuration folder. Project scope writes the project MCP file.
+The installer maps `--claude-config-dir ~/.claude` to `~/.claude.json` and preserves the existing tool set
+unless you specify `--tool-set`. Imported guidance stays in its source file.
 Local scope uses a project entry in the user configuration. Desktop Chat has no file skills.
 
 Use `dot_bridge install-skill --target agents --dry-run` to inspect shared user skills.

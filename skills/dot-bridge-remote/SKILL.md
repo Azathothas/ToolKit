@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=3a3fb0e4401476b15df6c578715e9797af2cd7c142e2095e5b1eeec50eb67a75 -->
+<!-- bridge-sha256: PinnedSha256=c886b1806df28cec04b685f602d5cf8cd69db6699cdb09e14e540d2625709ad1 -->
 
 # dot-bridge-remote
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.7#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.8#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -32,7 +32,11 @@ The default provider display name is "Dot Bridge". Monthly estimates use the API
 
 If setup exits with code 10, sign in on that host. Repeat `dot_bridge post-install`.
 After sign-in, setup can offer an update for a recognized cloud release. Review custom edits manually.
+
 Use `post-install --no-agents-md` to omit the managed guidance and keep the skills.
+Setup keeps edited skills, reports local line counts and continues with the other targets.
+Retained edits alone give exit 1. Review `dot_bridge post-install --force --dry-run` before using
+`dot_bridge post-install --force` to back up and replace edited managed documents.
 
 Preview removal with `dot_bridge post-install --uninstall --dry-run`.
 Run `dot_bridge post-install --uninstall` for each home.
@@ -41,6 +45,8 @@ Exit 6 means document removal is incomplete. Resolve the reported conflict and r
 Detach the homes before `uv tool uninstall dot-bridge`.
 
 For Claude Code select the profile and user configuration folder. Project scope writes the project MCP file.
+The installer maps `--claude-config-dir ~/.claude` to `~/.claude.json` and preserves the existing tool set
+unless you specify `--tool-set`. Imported guidance stays in its source file.
 Local scope uses a project entry in the user configuration. Desktop Chat has no file skills.
 
 Use `dot_bridge install-skill --target agents --dry-run` to inspect shared user skills.
@@ -166,6 +172,7 @@ dot_bridge post-install --dry-run
 | `--yes` | `optional` | `Accept private Codex CLI installation or cleanup and an offered cloud worker update (80 to 140 seconds).` |
 | `--dry-run` | `optional` | `Preview local setup only. Exit 11 if CLI installation needs confirmation.` |
 | `--uninstall` | `optional` | `Detach this command from the selected home.` |
+| `--force` | `optional` | `Back up and replace edited managed documents during setup.` |
 | `--no-agents-md` | `optional` | `Remove or omit the managed AGENTS.md block and remember this preference.` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
@@ -213,7 +220,7 @@ dot_bridge install-mcp --dry-run
 | `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
 | `--scope {user,project,local}` | `optional, default user` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
-| `--tool-set {agents,full}` | `optional, default agents` | `tool set` |
+| `--tool-set {agents,full}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for delegated workers.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |
@@ -402,3 +409,4 @@ dot_bridge serve --token-file FILE
 | `--expose-hidden-models` | `optional` | `Mark hidden models visible in GET /v1/codex/models.` |
 | `--log-requests` | `optional` | `Emit zero-PII JSONL request and turn logs to stderr.` |
 | `--log-file LOG_FILE` | `optional` | `Append zero-PII JSONL logs here (default: CODEX_HOME/.dot_bridge/gateway-access.jsonl).` |
+| `--test-faults` | `optional` | `Test-only loopback outage drill. Enable private process-local fault controls. Off by default.` |

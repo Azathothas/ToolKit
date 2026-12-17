@@ -158,7 +158,8 @@ def test_crash_table(team, point, expected):
 
         with patch.object(wp, "reconcile_managed_fork"):
             closed = a.call("close", {"name": "job"}, CTX)
-        assert closed["status"] == "interrupted" and "discard_unread" in closed["error"]
+        assert closed["status"] == "interrupted" and "unresolved" in closed["error"]
+        assert "discard_unread" in closed["suggested_action"]
     else:
         assert any(x.get("generated") for x in turn["settings"]["confirmed"]["job"]["artifacts"])
         assert turn["usage"]["usage_partial"]

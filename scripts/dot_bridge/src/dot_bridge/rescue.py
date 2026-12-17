@@ -36,17 +36,57 @@ def progress(row, turn, member):
     return 0
 
 
-def record(row, reads, inspected=()):
+def record(row, reads, inspected=(), *, acknowledge=True):
     for number, member in inspected:
         seen = row.setdefault("inspected", {}).setdefault(str(number), [])
         if member not in seen:
             seen.append(member)
-    for number, member, end, digest in reads:
+    for number, member, end, digest, *offset in reads:
         offsets = row.setdefault("answer_reads", {}).setdefault(str(number), {})
         old = offsets.get(member)
-        if isinstance(old, dict) and old["digest"] == digest:
-            end = max(end, old["end"])
-        offsets[member] = dict(end=end, digest=digest)
+        if not isinstance(old, dict) or old.get("digest") != digest:
+            old = {"end": 0}
+        # Persist flushed intervals, including out-of-order pages. A gap never
+        # grants delivery credit. Old receipts contain only the contiguous end.
+        prefix = old["end"]
+        spans = []
+        intervals = list(old.get("spans", []))
+        if acknowledge:
+            intervals.append([offset[0] if offset else 0, end])
+        for start, stop in sorted(intervals):
+            if start <= prefix:
+                prefix = max(prefix, stop)
+            elif spans and start <= spans[-1][1]:
+                spans[-1][1] = max(spans[-1][1], stop)
+            elif stop > start:
+                spans.append([start, stop])
+        receipt = offsets[member] = dict(end=prefix, digest=digest)
+        cursor = max(old.get("cursor", 0), end, spans[-1][1] if spans else 0)
+        if cursor > prefix:
+            receipt["cursor"] = cursor
+        if spans:
+            # Bound sparse reads. Forgetting intermediate spans can only require a reread.
+            receipt["spans"] = spans[:127] + spans[127:][-1:]
+
+
+def file_reads(turn, deliveries, page, args):
+    """Credit only answers covered by a successful full save or complete extraction."""
+    files = page.get("written") or page.get("files")
+    if not files or not page.get("text_omitted"):
+        return []
+    saved = page.get("save_scope") and page["eof"] and not args.get("offset")
+    extracted = set()
+    if page.get("extract_scope") and not args.get("unpublished_only"):
+        # A combined save appends the raw answer after the extracted blocks.
+        blocks = files[:-1] if page.get("save_scope") else files
+        extracted = {item["source_span"]["name"] for item in blocks}
+    reads = []
+    for source, targets, _ in deliveries:
+        for member in targets:
+            body = answer(source, member)
+            if body and (member in extracted or (saved and body == answer(turn, member))):
+                reads.append((source["turn"], member, len(body), hashlib.sha256(body.encode()).hexdigest()))
+    return reads
 
 
 def displayed(row, turn, targets, page, offset=0):
@@ -62,8 +102,8 @@ def displayed(row, turn, targets, page, offset=0):
         if not turn.get("assignment") and turn.get("parts"):
             if page.get("eof") and not offset and body in page["text"]:
                 reads.append((turn["turn"], member, len(body), digest))
-        elif offset <= progress(row, turn, member) and body.startswith(page["text"], offset):
-            reads.append((turn["turn"], member, offset + len(page["text"]), digest))
+        elif body.startswith(page["text"], offset):
+            reads.append((turn["turn"], member, offset + len(page["text"]), digest, offset))
     return reads
 
 
@@ -101,6 +141,20 @@ def retry_key(row, member, number, tool):
     return hashlib.sha256(f"retry-{tool}:{row['id']}:{member}:{number}".encode()).hexdigest()[:24]
 
 
+def rejected(turn, member):
+    evidence = turn.get("submission_evidence", {}).get(member, {})
+    info = ((turn.get("settings") or {}).get("confirmed") or {}).get(member, {})
+    data = info.get("diagnostics") or ({} if turn.get("parts") else turn.get("diagnostics")) or {}
+    return (
+        info.get("status", turn.get("status")) not in ("completed", "needs_input")
+        and not data.get("helper_diagnostics")
+        and evidence.get("state") in (None, "prepared", "rejected")
+        and not evidence.get("turn_id")
+        and data.get("submission") == "rejected"
+        and data.get("remote_turn_created") is False
+    )
+
+
 def retry_fields(row, turn, member):
     saved = row.get("original_calls", {}).get(str(turn["turn"]), {})
     spawn = saved.get("tool") == "spawn" or turn.get("retry_spawn") or turn["turn"] == 1
@@ -115,6 +169,8 @@ def retry_fields(row, turn, member):
     if turn.get("error_code") == "input_upload_failed":
         required.append("files")
     args = dict(turn.get("retry_arguments", {}))
+    if saved.get("interrupt") and (turn.get("diagnostics") or {}).get("fork_cleanup_pending"):
+        args["interrupt"] = True
     receipt = turn.get("submission_evidence", {}).get(member, {})
     for field in ("timeout_s", "queue_timeout_s"):
         if field in required and field in receipt:
@@ -144,6 +200,7 @@ def observations(row, store):
     for t in turns:
         number = t["turn"]
         key = str(number)
+        batch_key = None
         for h in members(row, t):
             info = ((t.get("settings") or {}).get("confirmed") or {}).get(h, {})
             status = info.get("status", t["status"])
@@ -170,9 +227,17 @@ def observations(row, store):
             if code == "dots_incomplete":
                 unsent = False
                 item.update(uncertain=True, inspected=h in row.get("inspected", {}).get(key, ()))
-            if unsent and not cancelled:
+            if unsent and not cancelled and receipt.get("state") not in ("admitted", "dispatching"):
                 if latest.get(h, number) <= number and (h, number) not in repairs:
-                    item["unsent"] = retry_fields(row, t, h)
+                    retry = item["unsent"] = retry_fields(row, t, h)
+                    if retry["tool"] == "agent_spawn" and not retry["reusable"] and not row.get("held_workspace"):
+                        batch_key = batch_key or retry["arguments"]["request_key"]
+                        retry["arguments"]["request_key"] = batch_key
+                yield item
+                continue
+            if rejected(t, h):
+                # A verified rejection can still be ineligible for retry (for
+                # example, archive pending). No output declaration came due.
                 yield item
                 continue
             if asking.get(h) is t and body:
@@ -182,7 +247,21 @@ def observations(row, store):
                     missing = [p for p in text_outputs if p not in present]
                 item.update(question=body, missing=missing)
             if body and (offset := progress(row, t, h)) < len(body):
+                read_receipt = row.get("answer_reads", {}).get(key, {}).get(h, {})
                 item["offset"] = offset
+                if (
+                    isinstance(read_receipt, dict)
+                    and read_receipt.get("digest") == hashlib.sha256(body.encode()).hexdigest()
+                ):
+                    spans = read_receipt.get("spans", [])
+                    cursor = read_receipt.get("cursor", spans[-1][1] if spans else offset)
+                    if cursor > offset:
+                        item["ack_gap"] = dict(offset=offset, end=spans[0][0] if spans else cursor)
+                        item["cursor"] = cursor
+                        if cursor < len(body):
+                            item["offset"] = cursor
+                        else:
+                            item["gap_fill"] = True
                 if code in ("turn_timeout", "stream_lost"):
                     item["draft"] = True
             if not cancelled and (
@@ -200,6 +279,14 @@ def observations(row, store):
                 item.update(uncertain=True, inspected=h in row.get("inspected", {}).get(key, ()))
                 if diagnostics.get("error_stage") == "start" and diagnostics.get("submission") == "unknown":
                     item["uncertain_start"] = True
+            if plan or text_outputs:
+                flags = delivery_files.freshness(store, row, t, h)
+                if "require_fresh" in flags:
+                    item["require_fresh"] = flags["require_fresh"]
+                if (flags.get("stale_outputs") or (flags.get("require_fresh") and delivery_files.risky(flags))) and (
+                    plan or latest.get(h) == number
+                ):
+                    item["freshness_warning"] = True
             if text_outputs and number == latest.get(h) and status == "completed":
                 manifest = delivery_files.evidence(store, row, t, h)
                 if manifest.get("outputs_incomplete"):
@@ -214,6 +301,8 @@ def observations(row, store):
                 files.update({i["path"]: i for i in info.get("artifacts", ()) if i.get("generated") or not plan})
                 verified = [i for i in files.values() if store.available(row["id"], number, i)]
                 item["unpublished"] = [i["path"] for i in verified if not published(t, plan, h, i)]
+                if not item["unpublished"] and len(verified) == len(plan.get("paths", ())):
+                    item.pop("freshness_warning", None)
                 if len(verified) != len(files):
                     gone = plan.get("retired") or plan.get("capture_error") in ("worker_lost", "cloud_env_expired")
                     item.update(unverified="damaged", stop=bool(plan.get("rechecked") or gone or not plan))

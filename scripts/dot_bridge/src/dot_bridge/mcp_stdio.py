@@ -411,15 +411,20 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
             }
             properties = {**properties, "assignments": {**batch, "items": {**item, "properties": fields}}}
         if spec.name.startswith("agent_"):
-            # String enums already constrain type. Keep both one-request force flags within 8 KiB.
-            properties = {
-                name: (
-                    {k: v for k, v in field.items() if k != "type"}
-                    if field.get("type") == "string" and field.get("enum")
-                    else field
-                )
-                for name, field in properties.items()
-            }
+            # Omit repeated type and nonempty-string hints
+            # from discovery only. Dispatch still validates the full schemas.
+            def compact(field):
+                if field == {"type": "string", "minLength": 1}:
+                    return {"type": "string"}
+                if field.get("type") == "string" and field.get("enum"):
+                    return {k: v for k, v in field.items() if k != "type"}
+                if "items" in field:
+                    return {**field, "items": compact(field["items"])}
+                if "properties" in field:
+                    return {**field, "properties": {k: compact(v) for k, v in field["properties"].items()}}
+                return field
+
+            properties = {name: compact(field) for name, field in properties.items()}
         tools.append(
             {
                 "name": spec.name,
@@ -2644,6 +2649,8 @@ _META_KEYS = (
     "available_turns",
     "artifact_validation",
     "manifest_checked",
+    "require_fresh",
+    "allowed_unchanged",
     "unchanged_since_turn",
     "stale_outputs",
     "freshness_unknown",
@@ -2666,6 +2673,8 @@ _META_KEYS = (
 
 def _meta_line(row: dict[str, Any]) -> str:
     parts = []
+    if "acknowledged" in row:
+        parts.extend(f"{k}={row[k]}" for k in ("acknowledged", "generation_id") if k in row)
     for key in _META_KEYS:
         value = row.get(key)
         if value is None and key != "next_offset":
@@ -2858,7 +2867,11 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
         text = _wire_json(structured) if name == "agent_wait" else json.dumps(structured, ensure_ascii=False)
         return [{"type": "text", "text": text}]
     if len(answered) == 1:
-        text = answered[0]["text"]
+        first = answered[0]
+        text = first["text"]
+        if name == "agent_result" and "acknowledged" in first:
+            keys = ("acknowledged", "claimed", "claimed_by", "generation_id", "status", "turn")
+            text = " ".join(f"{k}={first[k]}" for k in keys if k in first) + "\n" + text
     else:
         text = "\n\n".join(
             f"=== {r.get('name') or r.get('id')} turn {r.get('turn')} ===\n{r['text']}" for r in answered

@@ -208,6 +208,12 @@ def test_gateway_owned_lifecycle(tmp_path):
     from dot_bridge.gateway import manage
     from dot_bridge.install_mcp import update_codex_provider_config
 
+    def check_status():
+        status = manage(home, "status", "dots-only", port)
+        assert status.pop("in_flight") == 0
+        assert status.pop("idle_seconds") >= 0
+        assert status == info
+
     home = _make_auth_home(tmp_path)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -219,10 +225,10 @@ def test_gateway_owned_lifecycle(tmp_path):
         info = manage(home, "start", "dots-only", port)
         assert info["healthy"] and info["wired"]
         assert manage(home, "start", "dots-only", port) == info
-        assert manage(home, "status", "dots-only", port) == info
+        check_status()
         with pytest.raises(BridgeError):
             manage(home, "stop", "subagent", port)
-        assert manage(home, "status", "dots-only", port) == info
+        check_status()
     finally:
         manage(home, "stop", "dots-only", port)
     assert not manage(home, "status", "dots-only", port)["healthy"]

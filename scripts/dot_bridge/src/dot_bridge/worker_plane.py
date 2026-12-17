@@ -1517,6 +1517,12 @@ class WorkerSession:
         if isinstance(rerouted, dict) and rerouted.get("to_model"):
             confirmed["rerouted_to"] = rerouted["to_model"]
             confirmed["model"] = rerouted["to_model"]
+        if driver.status == TURN_COMPLETED and self.route != ROUTE_CODEX_PREWARM:
+            from . import model_health
+
+            model_health.observe(
+                self.pool.home, getattr(driver, "limit_scope", None), confirmed.get("model"), accepted=True
+            )
         if driver.usage:
             confirmed["usage"] = dict(driver.usage)
         context = driver.context_report() if hasattr(driver, "context_report") else {}
@@ -1838,7 +1844,7 @@ def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only
             view["journal_state"] = "prepared"
 
 
-def _reconcile_profile_stop(leases, held, inspect_only):
+def _reconcile_profile_stop(leases, held, inspect_only, *, gate=None):
     """The legacy queue gate records a team name, not the account fork's worker hash."""
     from .env_access import _verified_computers
 
@@ -1857,13 +1863,15 @@ def _reconcile_profile_stop(leases, held, inspect_only):
         retry_after_s=120,
         recovery=f'dot_bridge --codex-home "{leases.home}" env gc --json',
     )
-    if not all(isinstance(k, str) and k for k in (session, name)) or inspect_only:
+    if not all(isinstance(k, str) and k for k in (session, name)) or session.startswith("env-"):
         return view
     try:
         since = epoch_of(held.get("since"))
         if since is None or since > slot.clock() or slot.path.is_symlink():
             return view
         view["age_s"] = int(slot.clock() - since)
+        if inspect_only:
+            return view
         account = leases.slot
 
         def proof():
@@ -1929,7 +1937,7 @@ def _reconcile_profile_stop(leases, held, inspect_only):
         view["blocked_check"] = "owner_lock"
         with ExitStack() as locks:
             for lock in (
-                FileLock(str(registry.root / "managed.lock")),
+                gate or FileLock(str(registry.root / "managed.lock")),
                 FileLock(str(agents / "team.lock")),
                 registry.lock,
                 journal.lock,
@@ -1985,13 +1993,15 @@ def reconcile_managed_fork(
 
 
 def _reconcile_account_fork(
-    home, backend, asb, *, registry=None, gate=None, workers=None, inspect_only=False, diagnose=False
+    home, backend, asb, *, registry=None, gate=None, workers=None, inspect_only=False, diagnose=False, expected=None
 ):
     """Inspect one account fork. Exclude standalone leases and never archive a remote candidate."""
     from .env_access import Environments, _verified_computers
 
     slot = ContainerLock.compute(compute_root(home, asb))
     held = slot.holder()
+    if expected is not None and expected != (slot.dir.parent.name, held):
+        return None
     if not held or str(held.get("session", "")).startswith("env-"):
         return None
     if workers is not None and held.get("worker") not in workers:
@@ -2061,6 +2071,35 @@ def _reconcile_account_fork(
     return view
 
 
+def recheck_account_reservation(home, backend, asb, expected):
+    """Probe the selected fork independently of the worker archive budget."""
+    detail = _reconcile_account_fork(home, backend, asb, expected=expected)
+    if not detail or detail["phase"] != "registered":
+        return bool(detail and detail["state"] == "released")
+    account, held = expected
+    key = held["worker"]
+    registry = WorkerRegistry(home / ".dot_bridge" / "workers")
+    with registry.lock.acquire(timeout=0):
+        row = _parse_registry(registry.path.read_text(encoding="utf-8")).get(key)
+    if (
+        not row
+        or row.get("status") != "archived"
+        or row.get("compute_released")
+        or row.get("compute_owner") != held["session"]
+        or row.get("compute_account") != account
+        or not row.get("container")
+    ):
+        return False
+    # Reuse the generation-checked stop path only. Never call release_hash,
+    # which could dispatch an archive if the worker changed under us.
+    pool = WorkerPool(home, backend, asb, diagnostics_only=True, spares=0, fork_seed="off")
+    try:
+        result = pool._recheck_stop(key, row, 3)
+        return result["container"] in ("stopped", "not_provisioned")
+    finally:
+        pool.close()
+
+
 def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry=None, gate=None):
     from .env_access import Environments
 
@@ -2076,7 +2115,8 @@ def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry
                 "reason": "live_managed_worker" if live else "container_stopping",
                 "retry_after_s": int(CLOUD_ENV_BUSY_RETRY_S),
             }
-    if any("account" not in r or r["mode"] == "fork" for r in Environments(home, backend, asb).records().values()):
+    leases = Environments(home, backend, asb)
+    if any("account" not in r or r["mode"] == "fork" for r in leases.records().values()):
         return {"state": "held", "reason": "standalone", "retry_after_s": 120}
     slot = ContainerLock.compute(compute_root(home, asb))
     detail = reconcile_managed_fork(home, backend, asb, registry=registry, gate=gate)
@@ -2085,6 +2125,11 @@ def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry
         if detail and detail["state"] != "released":
             return {**detail, "held_s": detail["age_s"]}
         return {"state": "held", "reason": "reserved", "retry_after_s": 120}
+    profile = leases.legacy_slot.holder()
+    if profile and profile.get("state") == "stopping":
+        detail = _reconcile_profile_stop(leases, profile, False, gate=gate)
+        if detail["state"] != "released":
+            return detail
     if left := slot.cooldown_left():
         return {"state": "cooldown", "reason": "capacity", "retry_after_s": int(left) + 1}
     return None
@@ -2300,10 +2345,22 @@ class WorkerPool:
             t = threading.Thread(target=self._janitor_loop, args=(interval_s,), name="worker-gc", daemon=True)
             self._janitor = t
         t.start()
+        if not self._diagnostics_only:
+            from .env_access import Environments, ManagedRecovery
+
+            recovery = ManagedRecovery(Environments(self.home, self.backend, self.asb), self._janitor_stop)
+            try:
+                threading.Thread(target=recovery.run, name="managed-recovery", daemon=True).start()
+            except RuntimeError:
+                # A transient failure to start the timer cannot veto admission.
+                _log.warning("Managed recovery timer unavailable, retrying from worker GC")
+                self._managed_recovery = recovery
 
     def _janitor_loop(self, interval_s: float) -> None:
         while True:
             self.janitor_pass()
+            if recovery := getattr(self, "_managed_recovery", None):
+                recovery.tick()
             if self._janitor_stop.wait(interval_s):
                 return
 
@@ -2318,6 +2375,8 @@ class WorkerPool:
                 out["pruned"] = pruned
             remaining = limit - sum(out.get(k, 0) for k in ("archived", "failed", "released"))
             settled = self.reconcile_forks(limit=max(0, remaining))
+            for ref in self.forks.due(self.clock())[: max(0, remaining - len(settled))]:
+                settled[ref] = self._settle_fork(ref, cleanup=True)
             if settled:
                 out["uncertain_forks"] = settled
         except Exception as exc:  # noqa: BLE001 - the janitor must outlive one failed pass
@@ -3497,18 +3556,31 @@ class WorkerPool:
                 return None
         return None
 
-    def _settle_fork(self, ref: str, *, gated: bool = False, witness: bool = False) -> str:
+    def _settle_fork(self, ref: str, *, gated: bool = False, witness: bool = False, cleanup: bool = False) -> str:
         """Reload and commit under the dispatch gate. Leave incomplete work to the janitor."""
         try:
             startup_timeout(1)
             entry = self.forks.entry(ref)
-            if not entry or entry["state"] in FINAL_STATES:
+            if not entry or (entry["state"] in FINAL_STATES and not (cleanup and entry.get("cleanup"))):
                 return entry["state"] if entry else "unknown"
             gate = nullcontext() if gated else self._source_gate(entry["source"]).acquire(timeout=startup_timeout(0.25))
             with gate:
                 entry = self.forks.entry(ref)
-                if not entry or entry["state"] in FINAL_STATES:
+                if not entry or (entry["state"] in FINAL_STATES and not (cleanup and entry.get("cleanup"))):
                     return entry["state"] if entry else "unknown"
+                if job := entry.get("cleanup"):
+                    now = self.clock()
+                    if now >= job["expires"]:
+                        self.forks.record(ref, [], state="ambiguous", reason="lookup_expired")
+                        return "ambiguous"
+                    if now < job["next"]:
+                        return "pending"
+                    if tid := job.get("receipt"):
+                        if self._archive_quietly(tid) == "confirmed":
+                            self.forks.record(ref, [tid], state="confirmed")
+                            return "confirmed"
+                        self.forks.record(ref, [])
+                        return "pending"
                 try:
                     startup = worker_startup.get()
                     with request_deadline(startup.deadline, cancel=startup.stop) if startup else nullcontext():

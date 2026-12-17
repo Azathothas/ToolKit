@@ -19,6 +19,7 @@ from .install_mcp import (
     _atomic_write_bytes,
     _atomic_write_text,
     _backup_file,
+    _configured_tool_set,
     build_mcp_server_entry,
     inspect_server,
     launcher_directory,
@@ -92,7 +93,7 @@ def claude_path(target, directory, scope="user"):
     if scope == "project":
         return Path.cwd() / ".mcp.json"
     root = directory or bridge_env.get("CLAUDE_CONFIG_DIR")
-    if root:
+    if root and Path(root).expanduser().resolve() != (Path.home() / ".claude").resolve():
         return Path(root).expanduser().resolve() / ".claude.json"
     return Path.home() / ".claude.json"
 
@@ -258,13 +259,11 @@ def install_claude(
 ):
     path = claude_path(target, directory, scope)
     home = ctx.codex_home
-    entry = None if uninstall else claude_entry(home, tool_set, default_effort)
     out = {
         "target": target,
         "config_path": str(path),
         "profile": ctx.name,
         "codex_home": str(home),
-        "entry": entry,
         "scope": scope,
         "dry_run": dry_run,
         "backup_path": None,
@@ -293,7 +292,7 @@ def install_claude(
         current = servers.get(MCP_SERVER_NAME)
         if current is not None:
             args = current.get("args") if isinstance(current, dict) else None
-            if not isinstance(args, list) or "mcp" not in args:
+            if not isinstance(args, list) or not all(isinstance(a, str) for a in args) or "mcp" not in args:
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
             if args[:3] == ["-P", "-m", "dot_bridge"]:
                 args = args[3:]
@@ -301,6 +300,12 @@ def install_claude(
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
             if args[:2] != ["--codex-home", str(home)]:
                 raise ValidationError("Claude entry belongs to a different Codex home.")
+        selected = tool_set or "agents"
+        if current and not uninstall and tool_set is None:
+            selected = _configured_tool_set(args[args.index("mcp") + 1 :], "agents")
+            out["tool_set_reason"] = f"Keeping {selected} from the existing entry because --tool-set was omitted."
+        entry = None if uninstall else claude_entry(home, selected, default_effort)
+        out["entry"] = entry
         out["changed"] = entry != current
         # The dry run checks the same prerequisites as the real run.
         cli = find_claude_cli(claude_cli) if target == "claude-code" else None
@@ -316,7 +321,7 @@ def install_claude(
                     f"--scope local --uninstall --claude-cli {_quote(cli['path'])}"
                 )
                 if directory or bridge_env.get("CLAUDE_CONFIG_DIR"):
-                    repair += f" --claude-config-dir {_quote(path.parent)}"
+                    repair += f" --claude-config-dir {_quote(directory or bridge_env.get('CLAUDE_CONFIG_DIR'))}"
                 raise ValidationError(
                     f"Local entry already exists. Run `{repair}` in this project. Repeat install-mcp."
                 )
@@ -350,8 +355,13 @@ def install_claude(
             if not uninstall:
                 command.append(json.dumps(entry))
             env = bridge_env.copy()
-            if directory:
-                env["CLAUDE_CONFIG_DIR"] = str(Path(directory).expanduser().resolve())
+            folder = directory or env.get("CLAUDE_CONFIG_DIR")
+            if folder:
+                resolved = Path(folder).expanduser().resolve()
+                if resolved == (Path.home() / ".claude").resolve():
+                    env.pop("CLAUDE_CONFIG_DIR", None)
+                else:
+                    env["CLAUDE_CONFIG_DIR"] = str(resolved)
             try:
                 subprocess.run(command, env=env, check=True, capture_output=True, timeout=30)
             except (OSError, subprocess.SubprocessError) as exc:
@@ -441,7 +451,7 @@ def inspect_hosts(home, code_dirs, desktop_dir, probe, *, all_claude_profiles=Fa
         else:
             if directory is not None:
                 row["repair"] += f" --claude-config-dir {_quote(directory)}"
-                path = Path(directory).expanduser().resolve() / ".claude.json"
+                path = claude_path(target, directory)
                 skills = Path(directory).expanduser() / "skills"
             else:
                 path = Path.home() / ".claude.json"

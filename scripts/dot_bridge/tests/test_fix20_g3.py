@@ -142,7 +142,9 @@ def test_timeout_explains_admission_and_next_call(workers):
     tool(client, "spawn", name="slow", prompt="work", timeout_s=1)
     page = wait_ready(client, ["slow"], verbose=True)[0]
     assert page["error_code"] == "turn_timeout"
-    assert "admission" in page["error"] and "agent_result" in page["error"]
+    assert "admission" in page["error"] and "agent_result" not in page["error"]
+    assert page["terminal_state"] == "timeout_empty" and page["next_call"] is None
+    assert page["suggested_action"] == "Delivery complete."
     assert "admission" in agents.TIMEOUT_S["description"]
 
 

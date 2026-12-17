@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from . import upstream, wire
+from . import faults, upstream, wire
 from .auth import AccountPin, AuthManager
 from .errors import AuthError, BackendError, BridgeError, UpstreamClientError, UsageLimitExceededError, ValidationError
 from .fileio import atomic_replace
@@ -546,7 +546,7 @@ class DotsBackendClient:
         self._sleep = sleep_fn or time.sleep
         self._cache = _TtlCache(ttl_seconds=cache_ttl)
         self._owns_client = http_client is None
-        self._client = http_client or make_httpx_client(timeout=timeout, follow_redirects=False)
+        self._client = faults.wrap(http_client or make_httpx_client(timeout=timeout, follow_redirects=False))
         self._rl_lock = threading.Lock()
         self._last_codex_headers: dict[str, str] = {}
         self._last_codex_headers_at: float = 0.0

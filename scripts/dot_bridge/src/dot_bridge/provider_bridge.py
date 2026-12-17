@@ -1127,6 +1127,10 @@ class Binding:
     effort_confirmation: tuple[str, int, str | None, str] | None = None
     calls: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    owner: Exchange | None = field(default=None, repr=False)
+    owner_guard: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    fenced: bool = False
+    orphan: replay.Receipt | None = field(default=None, repr=False)
 
     def live_handle(self) -> Any:
         h = self.handle
@@ -1275,6 +1279,14 @@ class BindingStore:
         return None
 
     def save(self, binding: Binding, *, required=False) -> None:
+        with binding.owner_guard:
+            if binding.fenced:
+                if required:
+                    raise BridgeError("Conversation owner retired.", code="conversation_conflict")
+                return
+            self._save(binding, required=required)
+
+    def _save(self, binding: Binding, *, required=False) -> None:
         binding.updated_at = self.clock()
         try:
             current = binding.link_ids()
@@ -1291,6 +1303,26 @@ class BindingStore:
                 raise BridgeError("Cannot persist response binding.", code="upstream_unavailable") from exc
             # Memory stays authoritative in this process; only restart recovery is weakened.
             log.warning("binding record not saved: %s", type(exc).__name__)
+
+    def replace_orphan(self, old, owner, receipt):
+        """Return a locked successor. The stale writer can release only its own lock."""
+        with old.owner_guard:
+            if old.owner is not owner or old.fenced or owner._committed or not owner.no_readers():
+                return None
+            new = Binding.from_record(old.key, old.to_record())
+            new.linked = set(old.linked)
+            new.prefix = list(receipt.data["prefix"])
+            new.paused = {}
+            new.last_response_id = None
+            new.orphan = receipt
+            new.handle = owner.handle
+            with self._lock:
+                if self._bindings.get(old.key) is not old:
+                    return None
+                new.lock.acquire()
+                old.fenced = True
+                self._bindings[old.key] = new
+            return new
 
     def forget(self, binding: Binding) -> None:
         with self._lock:
@@ -1458,6 +1490,7 @@ class Exchange:
         self._ordered: list[str] = []
         self._closed = False
         self._committed = False
+        self.no_readers: Callable[[], bool] | None = None
         self.environment: EnvironmentSpec = getattr(self.session, "environment", NONE)
         self.instruction_delivery = getattr(handle, "signals", {}).get("instructions", "unverified")
         # Tool outputs resume an existing submission. They do not admit a new developer field.
@@ -1893,7 +1926,10 @@ class Exchange:
                     # A paused handle can still contain counters from the previous tool call.
                     yield Out("end", status="completed", usage=self.response_usage)
                     return
-                # Every pending call was already given to the client; wait for its outputs elsewhere.
+                # Let the HTTP owner check its readers even when a stale pause keeps recurring.
+                yield Out("keepalive")
+                if self.binding.fenced:
+                    return
                 self._fail_calls([c.request_id for c in self.handle.pending_tool_calls()], "superseded")
                 continue
             if not got and self.handle.status in TERMINAL_TURN_STATES:
@@ -1920,6 +1956,14 @@ class Exchange:
 
     def commit(self, *, required=True):
         """Make the continuation durable under the binding lock before success can escape."""
+        with self.binding.owner_guard:
+            if self.binding.fenced:
+                if required:
+                    raise BridgeError("Conversation owner retired.", code="conversation_conflict")
+                return
+            self._commit(required=required)
+
+    def _commit(self, *, required):
         if not self._committed:
             texts = ["".join(parts) for parts in self._texts.values()]
             whole = "".join(self._ordered)
@@ -1963,7 +2007,9 @@ class Exchange:
             if not self._committed:
                 self.commit(required=False)
         finally:
-            self.binding.lock.release()
+            with self.binding.owner_guard:
+                self.binding.owner = None
+                self.binding.lock.release()
 
 
 @dataclass
@@ -2165,6 +2211,129 @@ class WorkerBridge:
         key = "gw1:one:" + secrets.token_hex(16)
         return st.store.create(key, "one_shot", scope), "one_shot"
 
+    def _lock_binding(self, st, binding):
+        """Fence a disconnected HTTP owner without releasing another thread's mutex."""
+        acquired = binding.lock.acquire(blocking=False)
+        owner = binding.owner
+        if not acquired and owner and owner.no_readers and owner.no_readers() and owner.req.receipt:
+            prior = owner.req.receipt
+            saved = prior.data
+            handle = owner.handle
+            if (
+                saved.get("state") == "active"
+                and saved.get("key") == binding.key
+                and saved.get("generation") == handle.session.generation
+                and saved.get("turn_id") == handle.turn_id
+                and saved.get("prefix")
+            ):
+                successor = st.store.replace_orphan(binding, owner, prior)
+                if successor:
+                    binding = successor
+                    acquired = True
+        if not acquired and not binding.lock.acquire(timeout=BINDING_LOCK_TIMEOUT_S):
+            raise BridgeError("Another request on this conversation is still running.", code="busy")
+        try:
+            if binding.fenced:
+                raise BridgeError("Conversation owner changed. Retry the request.", code="upstream_unavailable")
+            if binding.orphan:
+                prior = binding.orphan
+                handle = binding.handle
+                result = replay.lookup(st.pool.asb, handle.session.thread_id, prior.data.copy())
+                if result.outcome != "admitted" or result.status not in replay.TERMINAL_STATUSES:
+                    cause = "is still running" if result.status == "in_progress" else "cannot be verified"
+                    raise prior.prior_error(f"lost its client and {cause}")
+                if handle.status not in TERMINAL_TURN_STATES:
+                    handle._driver.detach()
+                st.store.save(binding, required=True)
+                binding.handle = None
+                binding.orphan = None
+            return binding
+        except BaseException:
+            binding.lock.release()
+            raise
+
+    @staticmethod
+    def _detach_terminal(live, fence):
+        from .affinity import PoolError
+
+        if (
+            fence["phase"] != "terminal"
+            or replay._digest(live.turn_id) != fence["turn_digest"]
+            or short_hash(live.session.thread_id, 32) != fence["thread_hash"]
+            or live.session.generation != fence["generation"]
+        ):
+            raise PoolError("pool_uncertain")
+        live._driver.detach()
+
+    def settle_prior(self, pctx, bundle, req, principal_id, receipt, deadline):
+        """Consume only a verified earlier input prefix on its original pool member."""
+        from .affinity import PoolError
+
+        owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
+        key = binding_key(owner, req.conv_id, req.agent_name, req.lane)
+        if receipt.data.get("key") != key:
+            raise PoolError("pool_uncertain")
+        st = self.state(pctx, bundle)
+        binding = st.store.get(key)
+        if binding and binding.scope != binding_scope(owner, req.agent_name, req.lane):
+            raise PoolError("pool_uncertain")
+        # A changed transport envelope alone must not consume the original retry.
+        saved = receipt.data
+        prefix = saved.get("prefix") or []
+        count = saved.get("prefix_length", len(prefix))
+        digest = saved.get("prefix_digest") or replay._digest(prefix)
+        hashes = [item_hash(i) for i in req.items]
+        extends = count and replay._digest(hashes[:count]) == digest
+        if extends:
+            if not any(i.get("role") == "user" for i in req.items[count:]):
+                raise PoolError("pool_replay_required")
+        elif (
+            not hashes
+            or req.items[-1].get("role") != "user"
+            or hashes[-1] == saved.get("last_hash")
+            or hashes[-1] in prefix
+            or (binding and hashes[-1] in binding.prefix)
+        ):
+            raise PoolError("pool_replay_required")
+        if not binding:
+            # Status may record terminal proof before the binding is evicted. A
+            # cached worker can still own the exact old reader after that eviction.
+            receipt.settle(pctx.codex_home, st.pool.asb, deadline)
+            session = st.pool.get(key)
+            if session and session.busy:
+                with session._lock:
+                    live = session._turn
+                if live:
+                    self._detach_terminal(live, receipt.data)
+            return
+        if not binding.lock.acquire(timeout=min(replay.PRIOR_WAIT_S, max(0, deadline - time.monotonic()))):
+            raise receipt.prior_error("still owns the conversation")
+        try:
+            receipt.settle(pctx.codex_home, st.pool.asb, deadline)
+            fence = receipt.data
+            if fence["phase"] == "not_admitted":
+                return
+            if binding.generation > fence["generation"] or replay._digest(binding.prefix) not in (
+                fence["prefix_digest"],
+                fence["previous_digest"],
+            ):
+                raise PoolError("pool_uncertain")
+            live = binding.live_handle()
+            if live:
+                self._detach_terminal(live, fence)
+            if extends:
+                binding.prefix = hashes[:count]
+            else:
+                # Compacted or edited history uses the normal transcript bootstrap on this member.
+                binding.hash_version = 0
+            binding.calls = {}
+            binding.paused = {}
+            binding.handle = None
+            binding.last_response_id = None
+            st.store.save(binding, required=True)
+        finally:
+            binding.lock.release()
+
     def open(
         self,
         pctx: Any,
@@ -2215,6 +2384,8 @@ class WorkerBridge:
         if resume_only and not saved:
             raise BridgeError("An active receipt is required to reattach.", code="conversation_conflict")
         if saved:
+            if "outage_started" in saved and receipt.due() and not saved.get("resolve_requested"):
+                raise receipt.blocked()
             if receipt.delay():
                 raise receipt.unresolved()
             if not saved.get("key"):
@@ -2227,17 +2398,21 @@ class WorkerBridge:
             kind = "previous_response" if req.previous_response_id else binding.kind
         else:
             binding, kind = self._resolve_binding(st, req, owner, hashes)
-        if not binding.lock.acquire(timeout=BINDING_LOCK_TIMEOUT_S):
-            raise BridgeError("Another request on this conversation is still running.", code="busy")
+        binding = self._lock_binding(st, binding)
         try:
+            evidence_start = time.time()
             if saved and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned")):
                 expected = saved.get("prefix", [])
                 if (expected[-len(hashes) :] if req.previous_response_id else expected) != hashes:
                     raise BridgeError("Submission history changed.", code="conversation_conflict")
                 try:
-                    resume_delivery = self._reconcile(st, binding, req, plane, environment, resume_only)
+                    resume_delivery = self._reconcile(st, binding, req, plane, environment)
                 except BridgeError as exc:
-                    if exc.code != "conversation_conflict" or not exc.details.get("operator_action"):
+                    if (
+                        "outage_started" in receipt.data
+                        or exc.code != "conversation_conflict"
+                        or not exc.details.get("operator_action")
+                    ):
                         raise
                     self._isolate(st, binding, req)
                     resume_delivery = True
@@ -2266,6 +2441,7 @@ class WorkerBridge:
                 if short_hash(session.thread_id, 32) != saved["thread_hash"]:
                     raise BridgeError("Worker changed. Check the original thread.", code="conversation_conflict")
                 binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
+                receipt.answered()
                 binding.calls = {}
                 exchange = Exchange(
                     self,
@@ -2303,6 +2479,9 @@ class WorkerBridge:
                         not in ("upstream_unavailable", "asb_rpc_error", "worker_unavailable", "timeout", "stream_lost")
                     ):
                         raise
+                    if replay.transport_failure(exc):
+                        raise receipt.unavailable(evidence_start) from exc
+                    receipt.answered()
                     if not receipt.due():
                         raise receipt.unresolved() from exc
                     self._isolate(st, binding, req)
@@ -2326,10 +2505,19 @@ class WorkerBridge:
                     )
             if receipt:
                 receipt.before_publish = exchange.commit
+            binding.owner = exchange
         except BaseException as exc:
             if pool_admission and isinstance(exc, BridgeError) and receipt and not receipt.data:
                 exc.before_dispatch = True
             binding.lock.release()
+            # Only recovery reads qualify. A failed fresh dispatch keeps its own admission semantics.
+            if (
+                receipt
+                and (saved or receipt.data.get("phase") == "pause_verification")
+                and not (isinstance(exc, BridgeError) and exc.details.get("operator_action"))
+                and replay.transport_failure(exc)
+            ):
+                raise receipt.unavailable(evidence_start) from exc
             raise
         return exchange
 
@@ -2341,6 +2529,7 @@ class WorkerBridge:
             not receipt.safe
             or saved.get("phase") not in ("dispatching", "tool_delivery", "admitted", "pause_verification")
             or saved.get("rebuilt")
+            or saved.get("redelivered")
             or binding.environment != "none"
             or binding.prefix not in (saved.get("previous_prefix"), saved.get("prefix"))
             or binding.generation > saved.get("generation", -1)
@@ -2364,7 +2553,7 @@ class WorkerBridge:
         binding.effort_confirmation = None
         st.store.save(binding, required=True)
 
-    def _reconcile(self, st, binding, req, plane, environment, resume_only):
+    def _reconcile(self, st, binding, req, plane, environment):
         """Rebuild an active receipt, or return True to finish a verified pending delivery."""
         from .upstream import current_deadline, request_deadline
 
@@ -2394,8 +2583,12 @@ class WorkerBridge:
                 binding=saved,
             )
         except BridgeError as exc:
+            if replay.transport_failure(exc):
+                raise
+            receipt.answered()
             raise receipt.unresolved() from exc
-        result = replay.lookup(session.pool.asb, session.thread_id, saved)
+
+        result = receipt.evidence(session.pool.asb, session.thread_id)
         if result.outcome == "incomplete":
             receipt.save(**saved)
             raise BridgeError(
@@ -2444,7 +2637,7 @@ class WorkerBridge:
                     time.sleep(min(0.025, check_at - now))
                     continue
                 with request_deadline(end):
-                    result = replay.lookup(session.pool.asb, session.thread_id, saved)
+                    result = receipt.evidence(session.pool.asb, session.thread_id)
                 status = result.status or status
                 if status == "completed":
                     # open() will recover this turn from history instead of reusing a silent reader.
@@ -2479,7 +2672,9 @@ class WorkerBridge:
                     original_calls = binding.paused.get("calls", {})
                     acknowledged = set(saved.get("acknowledged", []))
                     waiting = {rid for cid, rid in original_calls.items() if cid not in acknowledged}
-                    if resume_only or set(remap) != waiting or set(original_calls.values()) != set(submitted):
+                    # A pool retry stays on the pinned member. Only a new reader proving
+                    # the entire pending batch can authorize redelivery there.
+                    if live is prior_reader or set(remap) != waiting or set(original_calls.values()) != set(submitted):
                         raise receipt.unresolved()
                     if saved.get("redelivered"):
                         raise receipt.blocked()
@@ -2591,7 +2786,11 @@ class WorkerBridge:
                 raise BridgeError("Tool pause changed.", code="conversation_conflict")
             # Consume replayed text and tool notifications up to the prior pause only.
             if not binding.calls:
-                wait = min(PAUSE_WAIT_S, max(0, replay.MAX_UNCERTAIN_S - receipt.age())) if receipt else PAUSE_WAIT_S
+                wait = (
+                    min(PAUSE_WAIT_S, max(0, replay.MAX_UNCERTAIN_S - receipt.uncertain_age()))
+                    if receipt
+                    else PAUSE_WAIT_S
+                )
                 deadline = time.monotonic() + wait
                 while time.monotonic() < deadline:
                     for _ in live.events(timeout=min(0.2, max(0, deadline - time.monotonic()))):
@@ -2637,6 +2836,7 @@ class WorkerBridge:
         ):
             try:
                 if req.receipt:
+                    req.receipt.answered()
                     req.receipt.save(
                         state="submitting",
                         phase="tool_delivery",

@@ -431,10 +431,11 @@ class _IdleAttempt:
 
 
 class _Flight:
-    __slots__ = ("done", "error", "result")
+    __slots__ = ("done", "error", "result", "started")
 
     def __init__(self) -> None:
         self.done = threading.Event()
+        self.started = time.monotonic()
         self.result: AuthCredentials | None = None
         self.error: BaseException | None = None
 
@@ -446,6 +447,7 @@ _FLIGHTS_LOCK = threading.Lock()
 _FLIGHTS: dict[str, _Flight] = {}
 _IDLE_WATCHES: dict[str, set[_IdleWatch]] = {}
 _COOLDOWN_UNTIL: dict[str, float] = {}
+_COOLDOWN_REVISION: dict[str, bytes] = {}
 FLIGHT_WAIT_SECONDS = 120.0
 PROACTIVE_REFRESH_SECONDS = EXPIRY_SKEW_SECONDS
 FAILED_REFRESH_COOLDOWN_SECONDS = 60.0
@@ -669,7 +671,7 @@ class AuthManager:
         """Never queue background work behind another refresh or bypass its cooldown."""
         self._pin.check(idle.observed)
         with _FLIGHTS_LOCK:
-            if self._key in _FLIGHTS or self._monotonic() < _COOLDOWN_UNTIL.get(self._key, -math.inf):
+            if self._key in _FLIGHTS or self._cooling(idle.observed):
                 return None
             flight = _FLIGHTS[self._key] = _Flight()
         return self._lead(flight, idle.observed.access_token, "forced", idle=idle)
@@ -688,7 +690,7 @@ class AuthManager:
         if creds.claims.is_expired(now=now, skew_seconds=0.0):
             return self.refresh(previous_access_token=creds.access_token, refresh_reason="proactive_expiry")
         with _FLIGHTS_LOCK:
-            if _COOLDOWN_UNTIL.get(self._key, float("-inf")) > self._monotonic():
+            if self._cooling(creds):
                 return creds
         try:
             return self.refresh(previous_access_token=creds.access_token, refresh_reason="proactive_expiry")
@@ -696,15 +698,26 @@ class AuthManager:
             if isinstance(exc, _AccountChanged) or exc.code == "reauth_required":
                 raise
             # The token still works; the failure is in last_refresh / refresh-last.json.
-            self._cool_down()
+            self._cool_down(creds)
             return creds
         except BackendError:
             # Transient network or 5xx failure while the current token still works.
-            self._cool_down()
+            self._cool_down(creds)
             return creds
 
-    def _cool_down(self) -> None:
+    def _cooling(self, creds):
+        if (
+            self._monotonic() < _COOLDOWN_UNTIL.get(self._key, -math.inf)
+            and _COOLDOWN_REVISION.get(self._key) == hashlib.sha256(creds.access_token.encode()).digest()
+        ):
+            return True
+        _COOLDOWN_REVISION.pop(self._key, None)
+        _COOLDOWN_UNTIL.pop(self._key, None)
+        return False
+
+    def _cool_down(self, creds) -> None:
         with _FLIGHTS_LOCK:
+            _COOLDOWN_REVISION[self._key] = hashlib.sha256(creds.access_token.encode()).digest()
             _COOLDOWN_UNTIL[self._key] = self._monotonic() + FAILED_REFRESH_COOLDOWN_SECONDS
 
     def refresh(
@@ -729,28 +742,43 @@ class AuthManager:
                 if leader:
                     flight = _FLIGHTS[self._key] = _Flight()
             assert flight is not None
-            if leader and deadline is None:
-                result = self._lead(flight, previous_access_token, refresh_reason)
-                assert result is not None  # Only idle leaders can yield before dispatch.
-                return self._pin.check(result)
             if leader:
                 # Callers can leave while the owner finishes persisting a single-use rotation.
-                thread = threading.Thread(
-                    target=self._bounded_lead,
-                    args=(flight, previous_access_token, refresh_reason, deadline),
-                    name="bridge-refresh",
-                    daemon=False,
-                )
                 try:
+                    until = flight.started + FLIGHT_WAIT_SECONDS
+                    thread = threading.Thread(
+                        target=self._bounded_lead,
+                        args=(
+                            flight,
+                            previous_access_token,
+                            refresh_reason,
+                            min(until, deadline) if deadline else until,
+                        ),
+                        name="bridge-refresh",
+                        daemon=False,
+                    )
                     thread.start()
-                except RuntimeError as exc:
+                except (RuntimeError, OSError) as exc:
                     with _FLIGHTS_LOCK:
                         _FLIGHTS.pop(self._key, None)
                     flight.error = BackendError("Cannot start credential refresh.", status_code=503)
                     flight.done.set()
                     raise flight.error from exc
-            wait = FLIGHT_WAIT_SECONDS if deadline is None else max(0.0, deadline - time.monotonic())
-            if not flight.done.wait(wait):
+            # Do not replace a live rotation on timeout. A persisted successor
+            # can satisfy followers even if its owner is stuck after publication.
+            until = flight.started + FLIGHT_WAIT_SECONDS
+            if deadline is not None:
+                until = min(until, deadline)
+            while not flight.done.is_set():
+                if not leader and previous_access_token and (deadline is None or deadline > time.monotonic()):
+                    current = self._published_successor(previous_access_token)
+                    if current is not None:
+                        return current
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    break
+                flight.done.wait(min(1.0, remaining))
+            if not flight.done.is_set():
                 if deadline is not None:
                     raise BackendError("Token refresh timed out.", status_code=504)
                 raise AuthError("Token refresh is still running in another thread. Retry later.", code="refresh_busy")
@@ -762,6 +790,17 @@ class AuthManager:
             if leader:
                 break
         raise AuthError("Token refresh returned the rejected token. Run `codex login`.", code="refresh_failed")
+
+    def _published_successor(self, previous):
+        # A follower only reads. Do not contend with a live file publisher.
+        try:
+            with FileLock(self.codex_home / "auth.lock", timeout=0):
+                current = load_auth_file(self.codex_home)
+        except (AuthError, FileLockTimeout, OSError):
+            return None
+        if current.access_token != previous and not current.claims.is_expired(now=self._now(), skew_seconds=0):
+            return self._pin.check(current)
+        return None
 
     def _bounded_lead(self, flight, previous, reason, deadline):
         with request_deadline(deadline):
@@ -780,7 +819,10 @@ class AuthManager:
         idle: _IdleAttempt | None = None,
     ) -> AuthCredentials | None:
         try:
-            flight.result = self._refresh_locked(previous_access_token, refresh_reason, idle=idle)
+            from .recovery import track
+
+            with track(self.codex_home, "credential_refresh"):
+                flight.result = self._refresh_locked(previous_access_token, refresh_reason, idle=idle)
             if flight.result is None:
                 # An idle attempt yielded to activity. Foreground waiters elect
                 # a new leader instead of accepting a skipped rotation.
@@ -788,6 +830,7 @@ class AuthManager:
             self._note_use()
             with _FLIGHTS_LOCK:
                 _COOLDOWN_UNTIL.pop(self._key, None)
+                _COOLDOWN_REVISION.pop(self._key, None)
             return flight.result
         except BaseException as exc:
             if isinstance(exc, AuthError) and exc.code == "reauth_required":

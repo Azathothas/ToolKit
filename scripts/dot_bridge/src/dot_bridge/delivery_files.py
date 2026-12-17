@@ -8,21 +8,41 @@ from .result_files import ResultFileError, check_extraction_paths, file_blocks
 
 
 def blocks(store, row, member, number, body):
-    def image(path):
-        versions = row.get("input_images", {})
-        for key in sorted(versions, key=int, reverse=True):
-            if int(key) <= number and (item := versions[key].get(member, {}).get(path)):
+    def attachment(path, binary):
+        images, texts = row.get("input_images", {}), row.get("input_text", {})
+        for key in sorted(images.keys() | texts.keys(), key=int, reverse=True):
+            image = images.get(key, {}).get(member, {}).get(path)
+            item = image or texts.get(key, {}).get(member, {}).get(path)
+            if int(key) <= number and item:
                 pending = row.get("submissions", {}).get(key, {})
                 turn = next((t for t in row["turns"] if t["turn"] == int(key)), {})
                 receipt = turn.get("submission_evidence", pending).get(member, {})
                 if receipt.get("state") in ("prepared", "rejected"):
                     continue
                 if not (receipt.get("admitted_at") or receipt.get("state") == "admitted"):
-                    raise ResultFileError("Image admission is uncertain. Attach the image again.")
-                return store.read(dict(generation_id=row["id"], turn=int(key)), item)
-        raise ResultFileError("Unknown input image. Use the exact attached path after @input.")
+                    raise ResultFileError("Input admission is uncertain. Attach the file again.")
+                if bool(image) != binary:
+                    break
+                raw = store.read(dict(generation_id=row["id"], turn=int(key)), item)
+                return raw if binary else raw.decode("utf-8")
+        kind = "image" if binary else "text file"
+        raise ResultFileError(f"Unknown input {kind}. Use the exact attached path after @input.")
 
-    return file_blocks(body, input_image=image)
+    return file_blocks(body, attachment=attachment)
+
+
+def verify_bytes(files, checks):
+    """Verify before publication, including combined answer saves and inline receipts."""
+    by_path = dict(files)
+    for path, expected in checks.items():
+        actual = _digest(by_path[path]) if path in by_path else None
+        if actual != expected.lower():
+            raise ResultFileError(
+                f"SHA-256 mismatch for {path!r}. Expected {expected}, "
+                f"got {actual or 'no such output'}. No files written.",
+                code="file_digest_mismatch",
+                details=dict(written=[], path=path, actual_sha256=actual),
+            )
 
 
 def _digest(content):
@@ -68,6 +88,24 @@ def repair_turn(row, member, number):
     if receipt.get("name") == member and receipt["turn"] > number:
         return receipt["turn"]
     return None
+
+
+FRESHNESS_FIELDS = ("require_fresh", "unchanged_since_turn", "stale_outputs", "freshness_unknown", "allowed_unchanged")
+
+
+def policy(row, number):
+    """An explicit send policy overrides the generation default for that turn only."""
+    calls = row.get("original_calls", {})
+    return calls.get(str(number), {}).get("require_fresh", calls.get("1", {}).get("require_fresh"))
+
+
+def risky(flags):
+    return any(flags.get(key) for key in ("unchanged_since_turn", "stale_outputs", "freshness_unknown"))
+
+
+def freshness(store, row, t, member):
+    view = evidence(store, row, t, member)
+    return {k: view[k] for k in FRESHNESS_FIELDS if k in view}
 
 
 def evidence(store, row, t, member):
@@ -138,6 +176,11 @@ def evidence(store, row, t, member):
             result["stale_outputs"] = sorted(stale)
         if unknown:
             result["freshness_unknown"] = sorted(unknown)
+    strict = policy(row, number)
+    if strict is not None:
+        result["require_fresh"] = strict
+        if not strict and unchanged:
+            result["allowed_unchanged"] = sorted(unchanged)
     return result
 
 
@@ -176,10 +219,14 @@ def check_blocks(row, t, member, blocks):
         check_source(row, t, member, block.path, _digest(block.content))
 
 
-def check_fresh(page, args):
-    if not args.get("require_fresh"):
-        return
+def strict(row, turn, member, args):
+    return args.get("require_fresh") or policy(row, turn.get("member_turns", {}).get(member, turn["turn"]))
+
+
+def check_fresh(page, args, *, row, turn):
     for part in page.get("assignments") or [page]:
+        if not strict(row, turn, part.get("name"), args):
+            continue
         if not part.get("manifest_checked"):
             raise ResultFileError(
                 "Declare outputs on agent_spawn or agent_send before requiring fresh files.", details=dict(written=[])

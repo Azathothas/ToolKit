@@ -1438,8 +1438,15 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
             raise CloudEnvConfigError("Cannot verify the approval receipt. Run dot_bridge cloudenv update.")
         if _pending_record(pending) != record:
             raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
-        record = {**record, "operation": operation}
-        _atomic_write_json(pending, record)
+        # Keep a second, generation-bound receipt if the pending file write fails.
+        lease["approval_operation"] = operation
+        try:
+            _store_snapshot(service.asb, lease)
+        finally:
+            if _pending_record(pending) != record:
+                raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+            record = {**record, "operation": operation}
+            _atomic_write_json(pending, record)
     if not record.get("published_version"):
         try:
             op = service.wait_operation(operation, timeout_s=timeout_s, environment=record["environment_id"])
@@ -1580,7 +1587,28 @@ def _store_snapshot(asb, lease):
     Environments(asb.auth.codex_home, None, asb)._store(lease["worker"], lease)
 
 
-def _resume_snapshot(service, pending, config_id, timeout_s):
+def observe_snapshot(asb, home, expected):
+    """Read only the journaled operation. Never issue Begin or create a draft here."""
+    from .container_lock import compute_root
+    from .env_access import RECOVERY_BUDGET_S
+
+    def defer(_seconds):
+        # One sample per tick. Never sleep holding cloud-config.lock.
+        raise CloudEnvConfigError("Snapshot verification pending.")
+
+    pending = _snapshot_pending(home)
+    with FileLock(str(pending.parent / "cloud-config.lock"), timeout=0):
+        if (
+            not expected.get("generation")
+            or expected.get("account") != compute_root(home, asb).name
+            or _pending_record(pending) != expected
+        ):
+            return False
+        service = ConfigService(asb, sleep=defer)
+        return bool(_resume_snapshot(service, pending, expected["config"], RECOVERY_BUDGET_S, observe=True))
+
+
+def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
     from .env_access import Environments, cleanup_report
 
     record = _pending_record(pending)
@@ -1632,12 +1660,27 @@ def _resume_snapshot(service, pending, config_id, timeout_s):
             or not manager._reservation(lease).owns(worker)
         ):
             raise CloudEnvConfigError("Snapshot lease changed. Check dot_bridge env gc.")
+        if lease and lease.get("approval_operation"):
+            operation = lease["approval_operation"]
+            if record.get("operation", operation) != operation or _pending_record(pending) != record:
+                raise CloudEnvConfigError("Conflicting snapshot operation receipts.")
+            if not record.get("operation"):
+                from .sessions import _atomic_write_json
+
+                record = {**record, "operation": operation}
+                _atomic_write_json(pending, record)
+        if observe and not record.get("operation"):
+            # A changed version alone does not identify the operation that produced it.
+            return None
         try:
             cfg = _finish_approval(service, pending, record, timeout_s, lease=lease)
         except BaseException as exc:
-            if lease and lease.get("approval_failed"):
+            if not observe and lease and lease.get("approval_failed"):
                 manager.settle(worker, lease, exc)
             raise
+        if observe:
+            # The independent lease pass will verify termination, even after a crash.
+            return cfg
         build = {"published": True, "recovered": True, "config": config_view(cfg)}
         if lease:
             try:
@@ -1789,13 +1832,15 @@ def _publish(service, config_id, spec, pending, timeout_s):
 
 
 def _show_cleanup(result, asb, home, config_id, *, exclude=None):
-    from .env_access import Environments, cleanup_report
+    from .env_access import Environments, _recovery_ref, cleanup_report
 
     for worker, row in Environments(home, None, asb).records().items():
         if exclude and row.get("environment_id") == exclude:
             continue
         if row.get("environment_config_id") == config_id and row.get("state") == "cleanup_pending":
             cleanup = cleanup_report(row, worker)
+            ref = _recovery_ref("lease", worker, row)
+            cleanup.update(ref=ref, command=f'dot_bridge --codex-home "{home}" env gc --recheck {ref} --json')
             result.update(
                 status="published_cleanup_pending" if row.get("published") else "cleanup_pending",
                 cleanup=cleanup,
@@ -1946,6 +1991,17 @@ def cloudenv_command(
             report["status"] = "publication_pending" if report["publication_pending"] else "unverified"
             checks = report["checks"]
             pending_receipt = _pending_record(_snapshot_pending(home))
+            if pending_receipt.get("generation"):
+                from .env_access import RECHECK_S, _age, _recovery_ref
+
+                ref = _recovery_ref("snapshot", "", pending_receipt)
+                report["snapshot_recovery"] = dict(
+                    ref=ref,
+                    age_s=_age(pending_receipt.get("created")),
+                    next_check_s=RECHECK_S,
+                    cause="publication_pending" if pending_receipt.get("operation") else "approval_receipt_pending",
+                    command=f'dot_bridge --codex-home "{home}" env gc --recheck {ref} --json',
+                )
             action, call = _publication_exit(pending_receipt, home)
             if not call:
                 report.update(action=action, next_call=call)
@@ -2260,32 +2316,28 @@ def _snapshot_lease(asb, config_id):
             try:
                 with draft_mutex(root):
                     slot = manager._claim(None, worker, row, root, [config_id])
-                    service = ConfigService(asb)
-                    cfg = service.read(config_id)
-                    if _field(cfg, "draft") is not None:
-                        raise CloudEnvBusyError("The selected configuration has a draft.", retry_after=120)
-                    if cfg.get("id") != config_id or not verify(cfg, build_spec())["ok"]:
-                        raise CloudEnvConfigError("Cannot verify the selected snapshot configuration.")
-                    try:
-                        manager._create(None, row, lambda: manager._store(worker, row))
-                    except AsbRpcError as exc:
-                        from .asb import rejected_before_commit
+                service = ConfigService(asb)
+                cfg = service.read(config_id)
+                if _field(cfg, "draft") is not None:
+                    raise CloudEnvBusyError("The selected configuration has a draft.", retry_after=120)
+                if cfg.get("id") != config_id or not verify(cfg, build_spec())["ok"]:
+                    raise CloudEnvConfigError("Cannot verify the selected snapshot configuration.")
+                try:
+                    manager._create(None, row, lambda: manager._store(worker, row))
+                except AsbRpcError as exc:
+                    from .asb import rejected_before_commit
 
-                        if rejected_before_commit(exc):
-                            row["create_intent"] = False
-                        if (
-                            exc.status_code == 409
-                            and str(exc.rpc_code).upper() in ("10", "ABORTED")
-                            and not exc.__cause__
-                        ):
-                            row["create_intent"] = False
-                            service.read(config_id)
-                            raise CloudEnvBusyError(
-                                "The server refused this draft. Run dot_bridge cloudenv show.", retry_after=5
-                            ) from exc
-                        if isinstance(exc, CloudEnvBusyError):
-                            exc.retry_after = slot.note_refused(exc.retry_after)
-                        raise
+                    if rejected_before_commit(exc):
+                        row["create_intent"] = False
+                    if exc.status_code == 409 and str(exc.rpc_code).upper() in ("10", "ABORTED") and not exc.__cause__:
+                        row["create_intent"] = False
+                        service.read(config_id)
+                        raise CloudEnvBusyError(
+                            "The server refused this draft. Run dot_bridge cloudenv show.", retry_after=5
+                        ) from exc
+                    if isinstance(exc, CloudEnvBusyError):
+                        exc.retry_after = slot.note_refused(exc.retry_after)
+                    raise
                 try:
                     yield row
                 except CloudEnvBusyError as exc:
@@ -2423,6 +2475,7 @@ def _build_snapshot(
             record = dict(
                 marker,
                 generation=req["idempotency_key"],
+                created=time.time(),
                 onboarding_thread=lease["onboarding_thread"],
                 worker=lease["worker"],
                 account=lease["account"],

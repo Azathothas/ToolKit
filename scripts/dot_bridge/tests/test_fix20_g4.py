@@ -108,7 +108,7 @@ def test_timeout_receipt(dispatcher):
     tool(server, "spawn", name="slow", prompt="hello", timeout_s=1)
     page = wait_ready(server, ["slow"])[0]
     assert page["error_code"] == "turn_timeout"
-    assert "starts at admission" in page["error"] and "agent_result" in page["error"]
+    assert "starts at admission" in page["error"] and "agent_result" not in page["error"]
 
 
 def test_draft_recovery(rendered):

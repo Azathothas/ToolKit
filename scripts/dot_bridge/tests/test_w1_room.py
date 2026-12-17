@@ -60,13 +60,13 @@ def test_r02_malformed_success_is_uncertain(tmp_path, body):
             backend.send_message("test", dot_name="test")
 
 
-def test_r02_repost_refusal_cannot_erase_initial_uncertainty(tmp_path, monkeypatch):
+def test_r02_inconclusive_lookup_preserves_uncertainty_without_repost(tmp_path, monkeypatch):
     monkeypatch.setattr(delegate, "RECONCILE_DELAY", 0)
     room = FakeRoom(tmp_path)
     room.send_message = Mock(side_effect=[RoomSendUncertainError("lost"), BridgeError("refused")])
     with pytest.raises(RoomSendUncertainError):
         run(room)
-    assert room.send_message.call_count == 2
+    assert room.send_message.call_count == 1
     assert delegate.AbandonedRegistry(tmp_path).get(ROOM)
 
 

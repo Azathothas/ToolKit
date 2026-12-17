@@ -25,8 +25,17 @@ def decide(facts):
     if facts.get("discard"):  # 4
         return dict(tool="agent_close", arguments=dict(target, discard_unread=True)), "Discard is draining. Poll close."
     if facts.get("pending"):
-        args = dict(names=[facts.get("member") or name], **pin)
-        return dict(tool="agent_wait", arguments=args), "Work or file collection is pending. Wait for completion."
+        args = dict(names=[name if facts.get("batch_retry_pending") else facts.get("member") or name], **pin)
+        if facts.get("batch_retry_pending"):
+            return dict(
+                tool="agent_wait", arguments=args
+            ), "Wait for the current batch operation before retrying rejected assignments."
+        reason = (
+            "This turn was cancelled. Wait for the remaining work."
+            if facts.get("cancelled_turn")
+            else "Work or file collection is pending. Wait for completion."
+        )
+        return dict(tool="agent_wait", arguments=args), reason
     for item in items:  # 5
         if item.get("question"):
             if item.get("send_blocked"):
@@ -43,10 +52,18 @@ def decide(facts):
                 args["allow_partial"] = True
             if item["offset"]:
                 args["offset"] = item["offset"]
+            if item.get("gap_fill"):
+                args["limit"] = item["ack_gap"]["end"] - item["ack_gap"]["offset"]
+                call = read_call(facts, item["name"], item["turn"], **args)
+                call["gap_fill"] = True
+                return call, f"Fill the acknowledgement gap on turn {item['turn']} at offset {item['offset']}."
             return read_call(
                 facts, item["name"], item["turn"], **args
             ), f"Read {item['name']!r} turn {item['turn']} with agent_result."
+    warnings = [item for item in items if item.get("freshness_warning") and item.get("require_fresh") is not False]
     for item in items:  # 7
+        if item in warnings:
+            continue
         if item.get("unpublished"):
             if not facts.get("writable", True):
                 return None, "Export requires a writable result root."
@@ -60,12 +77,19 @@ def decide(facts):
                 args.update(extract_files=True, expected_files=item["text_files"], **item["selection"])
             else:
                 args["export_artifacts"] = True
+            if "require_fresh" in item:
+                args["require_fresh"] = item["require_fresh"]
             return read_call(facts, item["name"], item["turn"], **args), f"Export {item['name']!r} turn {item['turn']}."
+    if warnings:
+        item = warnings[0]
+        return None, f"Review {item['name']!r} turn {item['turn']}. Output freshness is unverified."
     for item in items:  # 8
         if cause := item.get("unverified"):
             if item.get("stop") or not facts.get("writable", True):
                 return None, f"Cannot verify declared files ({cause}). Restore access before retrying."
             call = read_call(facts, item["name"], item["turn"], export_artifacts=True, inline_artifacts=False)
+            if "require_fresh" in item:
+                call["arguments"]["require_fresh"] = item["require_fresh"]
             if cause == "missing manifest":
                 call.update(template=True, required=["expected_files"])
             else:
@@ -85,11 +109,22 @@ def decide(facts):
                 **pin,
             )
             return dict(tool="agent_send", arguments=args), "Request the complete set of FILE blocks once."
+    if facts.get("cleanup_pending") and not facts.get("member"):
+        return dict(tool="agent_close", arguments=target), "Repeat close to reconcile this generation."
     for item in items:  # 10
         if retry := item.get("unsent"):
             if item.get("send_blocked"):
                 return None, item["send_blocked"]
             if retry.get("repeated"):
+                if (
+                    retry.get("tool") == "agent_spawn"
+                    and not facts.get("member")
+                    and not any(i.get("uncertain") for i in items)
+                    and facts.get("retire")
+                ):
+                    return dict(
+                        tool="agent_close", arguments=target
+                    ), "Startup failed again. Close this generation before a new spawn."
                 return None, "The retry was not submitted. Review the original arguments before trying again."
             args = dict(retry.get("arguments", {}))
             args.update(pin)
@@ -123,9 +158,20 @@ def decide(facts):
 def guidance(facts):
     """Project the decision without choosing a different operation for smaller replies."""
     call, reason = decide(facts)
+    if facts.get("close_unresolved"):
+        reason += " Closing discards unresolved work. Use discard_unread=true only to accept that loss."
     if call is None and reason == DELIVERED:
         return dict(next_call=None, suggested_action=reason)
     out = dict(next_call=call, suggested_action=reason, retryable=False, retry_safe=False)
+    if call and call["tool"] == "agent_result":
+        for item in facts.get("items", ()):
+            if (
+                item.get("ack_gap")
+                and item["turn"] == call["arguments"]["turn"]
+                and item["name"] == call["arguments"]["name"]
+            ):
+                out.update(ack_gap=item["ack_gap"], read_cursor=item["cursor"])
+                break
     if facts.get("lost") and call:
         out["terminal_state"] = "owner_lost"
     if call and call.get("template") and call["tool"] in ("agent_send", "agent_spawn"):

@@ -35,7 +35,7 @@ VERSION_TTL_SECONDS = 600.0
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:\.\d+)?)\b")
 _CACHE_LOCK = threading.Lock()
 _VERSION_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
-_REFRESHING: set[str] = set()
+_REFRESHING: dict[str, float] = {}
 _BINARY_VERSIONS: dict[str, tuple[tuple[int, ...], str]] = {}
 _H2_AVAILABLE: bool | None = None
 
@@ -227,13 +227,13 @@ def _ttl_cached(name: str, compute) -> dict[str, Any]:
         entry = _VERSION_CACHE.get(name)
         if entry is not None:
             value, stamp = entry
-            if now - stamp < VERSION_TTL_SECONDS or name in _REFRESHING:
+            if now - stamp < VERSION_TTL_SECONDS or now - _REFRESHING.get(name, float("-inf")) < VERSION_TTL_SECONDS:
                 return value
-            _REFRESHING.add(name)
+            _REFRESHING[name] = now
             try:
-                threading.Thread(target=_refresh_cached, args=(name, compute), daemon=True).start()
+                threading.Thread(target=_refresh_cached, args=(name, compute, now), daemon=True).start()
             except RuntimeError:
-                _REFRESHING.discard(name)
+                _REFRESHING.pop(name, None)
             return value
     value = compute()
     with _CACHE_LOCK:
@@ -241,14 +241,19 @@ def _ttl_cached(name: str, compute) -> dict[str, Any]:
     return value
 
 
-def _refresh_cached(name: str, compute) -> None:
+def _refresh_cached(name: str, compute, owner) -> None:
     try:
-        value = compute()
+        from .recovery import track
+
+        with track(None, "version_refresh"):
+            value = compute()
         with _CACHE_LOCK:
-            _VERSION_CACHE[name] = (value, time.monotonic())
+            if _REFRESHING.get(name) == owner:
+                _VERSION_CACHE[name] = (value, time.monotonic())
     finally:
         with _CACHE_LOCK:
-            _REFRESHING.discard(name)
+            if _REFRESHING.get(name) == owner:
+                _REFRESHING.pop(name, None)
 
 
 def _scan_hkcu_codex_packages() -> list[tuple[tuple[int, ...], str, Path | None]]:
@@ -652,7 +657,7 @@ def observe_desktop(home, agent, method, status, body=""):
     version = match[1]
     with _desktop_lock:
         if status == 200:
-            if _desktop_refusals.get(home) == (version, method):
+            if _desktop_refusals.get(home, ())[:2] == (version, method):
                 _desktop_refusals.pop(home, None)
             return
         if status not in (400, 403, 426):
@@ -671,12 +676,15 @@ def observe_desktop(home, agent, method, status, body=""):
             body.strip(),
             re.I,
         ):
-            _desktop_refusals[home] = (version, method)
+            _desktop_refusals[home] = (version, method, time.monotonic())
 
 
 def desktop_refused(home):
     with _desktop_lock:
         evidence = _desktop_refusals.get(home)
+        if evidence and time.monotonic() - evidence[2] >= VERSION_TTL_SECONDS:
+            _desktop_refusals.pop(home)
+            return None
     return evidence[0] if evidence and evidence[0] == detect_codex_desktop_version() else None
 
 

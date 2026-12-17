@@ -275,10 +275,13 @@ class Display:
                 ]
             )
         self.table(["Credit pool", "", "Tokens", "Cost", "Turns", "Share"], pools, label_min=18)
-        if any(r["label"] == "Unknown" for r in data["pools"]):
-            if data["gateway_tokens"]:
-                self.gateway(data)
-            else:
+        if data["gateway_tokens"]:
+            self.gateway(data)
+        unknown = next((r for r in data["pools"] if r["label"] == "Unknown"), None)
+        if unknown:
+            if unknown["tokens"] is None:
+                self.paragraph(f"No token counts for unassigned records ({unknown['records']:,}).", "dim")
+            elif not data["gateway_tokens"]:
                 self.line("Older or incomplete rows lack a verified billing route.", "dim")
 
     def detail(self, data, by, limit, *, plain=False):
@@ -498,6 +501,8 @@ class Display:
             self.paragraph(f"Gateway   {_number(tokens)} tokens unassigned ({reason}).")
 
     def bridge(self, data):
+        if data["cross_home_tokens"]:
+            self.paragraph(f"Matched {_number(data['cross_home_tokens'])} gateway tokens using other profile ledgers.")
         ledger = data["ledger"]
         if not ledger:
             return

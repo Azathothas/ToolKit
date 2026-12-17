@@ -26,9 +26,11 @@ import os
 import posixpath
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +43,7 @@ from .cloud_env import EnvService, computer_environment, managed_cwd
 from .container_lock import ContainerLock, compute_root, draft_mutex
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .fileio import atomic_replace
-from .upstream import current_deadline
+from .upstream import current_deadline, request_deadline
 from .worker_plane import ACTIVE_STATES, WorkerRegistry, key_hash, short_hash
 
 AUDIT_SCHEMA_VERSION = 1
@@ -244,6 +246,7 @@ class _Attachment:
 
     def __init__(self, home):
         self.path = home / ".dot_bridge" / "env" / "attachment.json"
+        self.lock = FileLock(str(self.path) + ".lock", timeout=0)
         self.check = None
         self.proof = {}
         self.started = time.time()
@@ -276,11 +279,17 @@ class _Attachment:
             pass
 
     def discard(self):
-        self.proof = {}
-        if self.check:
+        previous, self.proof = self.proof, {}
+        if self.check and previous:
             try:
-                self.path.unlink(missing_ok=True)
-            except OSError:
+                with self.lock:
+                    if (
+                        not self.path.is_symlink()
+                        and self.path.stat().st_size <= 1024
+                        and json.loads(self.path.read_bytes()) == dict(previous, binding=self.binding)
+                    ):
+                        self.path.unlink(missing_ok=True)
+            except (OSError, Timeout, ValueError):
                 pass
 
     def validate(self):
@@ -320,8 +329,9 @@ class _Attachment:
 
         try:
             _ensure_private_dir(self.path.parent)
-            _atomic_write_json(self.path, dict(self.proof, binding=self.binding))
-        except OSError:
+            with self.lock:
+                _atomic_write_json(self.path, dict(self.proof, binding=self.binding))
+        except (OSError, Timeout):
             pass
 
     def match(self, candidates):
@@ -433,11 +443,23 @@ def managed_environment_id(asb: Any, backend: Any, thread_id: str, *, attachment
         return None
     if len(candidates) != len(values):
         raise BridgeError("Ambiguous managed attachments. Check agent_list.", code="environment_unverified")
+    previous = None
     if inventory is None:
-        return attachment.match(candidates)
-    remaining = candidates - inventory.result()
+        previous = attachment.proof["selected"]
+        try:
+            return attachment.match(candidates)
+        except BridgeError:
+            # A new PC can change the set without changing the managed target.
+            # Rebuild the proof once, before a caller can issue a command.
+            attachment.validate()
+            attachment.started = time.time()
+            remaining = _other_environments(backend, candidates)
+    else:
+        remaining = candidates - inventory.result()
     if len(remaining) == 1:
         selected = remaining.pop()
+        if previous and _sha(selected, 64) != previous:
+            raise BridgeError("Managed attachment changed.", code="environment_unverified")
         if attachment:
             attachment.remember(candidates, selected)
         return selected
@@ -583,6 +605,9 @@ class EnvAccess:
             raise
         if self.timings:
             out.update(self.timings, rpc_ms=round((self.clock() - start) * 1000))
+        if self.attachment.proof:
+            out["attachment_age_s"] = max(0, int(time.time() - self.attachment.started))
+            out["attachment_ttl_s"] = ATTACHMENT_TTL_S
         self._record_probe("status")
         if self.target.mode:
             activity = {
@@ -1051,8 +1076,29 @@ def lifecycle(started, state, mode, activity=None):
 
 # A draft create call times out after 120 s. A lease with no receipt is judged only after this long, so a
 # late create cannot land after the lease was released (GitHub issue 54).
+ORPHAN_GRACE_S = 60
+RECHECK_S = 30
+RECOVERY_BUDGET_S = 10
+FENCE_AFTER_S = 3600
 DRAFT_SETTLE_S = 180.0
 ONBOARDING_DELETE_WAIT_S = 75.0
+
+
+def _age(since):
+    if type(since) in (int, float) and math.isfinite(since):
+        return max(0, int(time.time() - since))
+    return None
+
+
+def _recovery_ref(scope, key, record):
+    if scope == "lease":
+        # Poll timestamps can change between status and an operator's recheck.
+        record = {
+            k: v
+            for k, v in record.items()
+            if k not in ("last_phase", "observed_at", "next_check", "observation_failed")
+        }
+    return "managed-" + _sha(json.dumps([scope, key, record], sort_keys=True), 32)
 
 
 def cleanup_report(row, worker=None):
@@ -1069,7 +1115,7 @@ def cleanup_report(row, worker=None):
         action = "The approval receipt does not match. Ask cloud support to check the original approval."
         next_call = None
     elif row.get("observation_failed"):
-        action = "The status lookup failed. Run dot_bridge env gc."
+        action = f"The status lookup failed. The running gateway checks again every {RECHECK_S} s."
         next_call = "dot_bridge env gc"
     elif row.get("approval") and not row.get("published") and not row.get("approval_failed"):
         action = "Run dot_bridge cloudenv update to reconcile the original approval."
@@ -1078,19 +1124,21 @@ def cleanup_report(row, worker=None):
         reason in ("non_editable", "approved", "legacy_closed", "missing_approval_receipt", "deletion_unconfirmed")
         and phase != "deleted"
     ):
-        action = "Ask cloud support to verify deletion of the onboarding environment."
+        action = f"The running gateway or worker checks again every {RECHECK_S} s. No support request is needed."
         next_call = None
         if worker and row.get("closed") and not row.get("onboarding_thread") and row.get("discard_revision") is None:
             next_call = f"dot_bridge env gc --recheck {worker}"
-            action = f"Run {next_call} after new binding evidence. Otherwise ask cloud support to verify deletion."
+            action += f" To check now, run {next_call}."
         elif worker:
-            action += f" Then run dot_bridge env gc --recheck {worker}."
+            action += f" To check now, run dot_bridge env gc --recheck {worker}."
     else:
-        action = "Run dot_bridge env gc."
+        action = f"The running gateway checks again every {RECHECK_S} s. To check now, run dot_bridge env gc."
         next_call = "dot_bridge env gc"
     return {
         "state": "cleanup_pending",
         "phase": phase,
+        "age_s": _age(row.get("cleanup_since", row.get("created"))),
+        "recheck_interval_s": RECHECK_S,
         "reason": reason,
         "observation": "stale" if row.get("observation_failed") else "last_known",
         **({"completion_error": row["completion_error"]} if row.get("completion_error") else {}),
@@ -1196,7 +1244,7 @@ class Environments:
             row["create_intent"] = True
             row["create_at"] = time.time()
             save()
-            # Both launch paths select a vacant, private, owned config under the account draft mutex.
+            # The durable reservation pins this configuration throughout creation.
             try:
                 res = service._call(
                     "CREATE_ONBOARDING",
@@ -1365,6 +1413,10 @@ class Environments:
         return True
 
     def _claim(self, pool, worker, row, root, candidates):
+        # Inventory may need a network request. The atomic compute claim below
+        # still arbitrates between simultaneous admissions, including other homes.
+        if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
+            raise CloudEnvBusyError("Managed fork slot busy.", retry_after=busy["retry_after_s"])
         with self.lock:
             rows = self.records()
             legacy = self.legacy_slot.holder()
@@ -1372,8 +1424,6 @@ class Environments:
                 legacy and (row["mode"] == "fork" or str(legacy.get("session", "")).startswith("env-"))
             ):
                 raise CloudEnvBusyError("Check existing compute leases.", retry_after=120)
-            if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
-                raise CloudEnvBusyError("Managed fork slot busy.", retry_after=busy["retry_after_s"])
             retry = None
             for config in candidates:
                 slot = ContainerLock.compute(root, config)
@@ -1405,12 +1455,13 @@ class Environments:
         draft = row["mode"] == "draft"
         rejected = set()
         while True:
-            candidates = (
-                [c for c in ConfigService(self.asb).draft_candidates(self.home) if c not in rejected]
-                if draft
-                else [None]
-            )
-            slot = self._claim(pool, worker, row, root, candidates)
+            with draft_mutex(root) if draft else nullcontext():
+                candidates = (
+                    [c for c in ConfigService(self.asb).draft_candidates(self.home) if c not in rejected]
+                    if draft
+                    else [None]
+                )
+                slot = self._claim(pool, worker, row, root, candidates)
             try:
                 if cancel and cancel.is_set():
                     raise BridgeError("Environment startup cancelled.", code="cancelled")
@@ -1506,8 +1557,6 @@ class Environments:
             ) from exc
 
     def start(self, *, draft=False, cancel=None, owner=None, proxy=False, transferable=False):
-        from contextlib import nullcontext
-
         from .worker_plane import WorkerPool
 
         root = compute_root(self.home, self.asb)
@@ -1521,13 +1570,24 @@ class Environments:
             owner=_sha(owner, 64) if owner is not None else None,
             create_intent=False,
         )
+        # Short-lived CLI launches may have no running gateway. Check a
+        # predecessor of this mode outside the draft and registry locks.
+        for handle, previous in self.records().items():
+            if previous["mode"] != row["mode"] or previous.get("account") != root.name:
+                continue
+            if previous.get("state") == "running" and not previous.get("guarded"):
+                continue
+            try:
+                self._recheck("lease", handle, previous)
+            except (BridgeError, Timeout, OSError):
+                pass
+            break
         pool = WorkerPool(self.home, self.backend, self.asb, diagnostics_only=True, spares=0, fork_seed="off")
         try:
             with self._operation(worker):
                 failure = None
                 try:
-                    with draft_mutex(root) if draft else nullcontext():
-                        slot, verified = self._launch(pool, worker, row, root, cancel)
+                    slot, verified = self._launch(pool, worker, row, root, cancel)
                     try:
                         status = self._wait(row["environment_id"], starting=True, cancel=cancel)
                     except CloudEnvBusyError as exc:
@@ -1695,7 +1755,7 @@ class Environments:
         return {"draft_id": ident, "environment_id": _environment_id(draft), "revision": _field(draft, "revision")}
 
     def _observe_lost_create(self, service, row, save):
-        # Pin a candidate while we still hold the creation mutex. A later GC must never guess
+        # Pin a candidate while we still hold the configuration slot. A later GC must never guess
         # based only on the config name or adopt a replacement draft.
         row["create_ended_at"] = time.time()
         try:
@@ -1784,8 +1844,8 @@ class Environments:
             "observation": "current" if status.get("phase") else "unknown",
         }
 
-    def _observe_cleanup(self, worker, row):
-        row["next_check"] = time.time() + 30
+    def _observe_cleanup(self, worker, row, *, expected=None):
+        row["next_check"] = time.time() + RECHECK_S
         try:
             from .cloud_worker_env import _remaining
 
@@ -1799,7 +1859,10 @@ class Environments:
             row["observation_failed"] = True
             raise
         finally:
-            self._store(worker, row)
+            with self.lock:
+                if expected is not None and self.records().get(worker) != expected:
+                    raise BridgeError("Cleanup generation changed.", code="environment_unverified")
+                self._store(worker, row)
 
     def _recover_onboarding_thread(self, worker, row):
         """A legacy close can lack the original thread. Never substitute a new fork."""
@@ -1950,6 +2013,7 @@ class Environments:
         from .errors import ThreadNotFoundError
 
         row["state"] = "cleanup_pending"
+        row.setdefault("cleanup_since", time.time())
         # Some older intent records lack both timestamps. Persist the first
         # observation once so a later GC can honor the full grace period.
         row.setdefault("created", time.time())
@@ -2158,7 +2222,166 @@ class Environments:
                 "Environment transition in progress. Retry environment status.", code="cleanup_pending"
             ) from exc
 
+    def _check_lease(self, worker, expected, *, force=False):
+        """Probe one generation. A running orphan is never stopped by the probe."""
+        with self._operation(worker):
+            row = self.records().get(worker)
+            if not row or row != expected:
+                return False
+            running = row.get("state") == "running"
+            if not force and not running:
+                due = row.get("next_check")
+                if type(due) in (int, float) and 0 < due - time.time() <= RECHECK_S:
+                    return False
+            slot = self._reservation(row)
+            if (
+                not running
+                and row.get("create_intent") is False
+                and not any(row.get(k) for k in ("draft_id", "thread_id", "environment_id", "approval"))
+            ):
+                if not force and (_age(row.get("created")) or 0) < ORPHAN_GRACE_S:
+                    return False
+                self._stop(worker, row)
+                return True
+            if slot.released(worker, worker):
+                self._remove_released(slot, worker)
+                return True
+            held = slot.holder()
+            if not held or not slot.owns(worker) or not row.get("account") or row.get("identity_conflict"):
+                return False
+            # A different Environments object holds the dispatcher guard. Never
+            # overwrite its owner_guard, even when running in the same process.
+            with FileLock(str(self.path.parent / (worker + ".owner")), timeout=0):
+                if not row.get("environment_id"):
+                    if not running and row.get("mode") == "draft" and self._reconcile_draft(worker, row):
+                        row["create_intent"] = False
+                        self._stop(worker, row)
+                        return True
+                    return False
+                if running:
+                    status = self.service.status(row["environment_id"], timeout=RECOVERY_BUDGET_S)
+                else:
+                    status = self._observe_cleanup(worker, row, expected=expected)
+                    if row.get("approval") and not (row.get("published") or row.get("approval_failed")):
+                        return False
+                    age = _age(row.get("cleanup_since", row.get("created")))
+                    if age is not None and age < FENCE_AFTER_S and not row.get("archive_sent"):
+                        if status["phase"] != "deleted" and not row.get("onboarding_thread") and row.get("closed"):
+                            row.pop("thread_checked", None)
+                            self._recover_onboarding_thread(worker, row)
+                        if row.get("onboarding_thread") and row.get("cleanup_reason") != "non_editable":
+                            status = self._finish_onboarding(worker, row, status)
+                if status.get("phase") != "deleted" or row.get("identity_conflict"):
+                    return False
+                with self.lock.acquire(timeout=0), slot.mutex.acquire(timeout=0):
+                    if (
+                        self.records().get(worker) != row
+                        or slot.holder() != held
+                        or self._reservation(row).dir != slot.dir
+                    ):
+                        return False
+                    if slot.release(session=worker, worker=worker, stopped=True) != "released":
+                        return False
+                    self._remove_released(slot, worker)
+                    return True
+
+    def _cooldowns(self):
+        fork = self.slot
+        yield "profile", self.legacy_slot
+        yield "fork", fork
+        for path in fork.dir.parent.glob("draft-*"):
+            if re.fullmatch("draft-[a-f0-9]{64}", path.name) and not path.is_symlink():
+                yield path.name, ContainerLock(path, durable=True)
+
+    def _recovery_targets(self):
+        from .cloud_worker_env import _pending_record, _snapshot_pending
+
+        for worker, row in self.records().items():
+            yield "lease", worker, row
+        for scope, slot in (("profile", self.legacy_slot), ("account", self.slot)):
+            held = slot.holder()
+            if (
+                held
+                and (scope == "account" or held.get("state") == "stopping")
+                and not str(held.get("session")).startswith("env-")
+            ):
+                yield scope, slot.dir.parent.name if slot.durable else "", held
+        pending = _snapshot_pending(self.home)
+        if pending.exists():
+            yield "snapshot", "", _pending_record(pending)
+        for key, slot in self._cooldowns():
+            rec = slot._cooldown()
+            if "retry_at" in rec:
+                yield "cooldown", key, rec
+
+    def recovery_status(self):
+        """Only hashed identities leave the recovery journal."""
+        out = []
+        for scope, key, record in self._recovery_targets():
+            ref = _recovery_ref(scope, key, record)
+            since = record.get("cleanup_since", record.get("created", record.get("since")))
+            if scope == "snapshot" and since is None:
+                from .cloud_worker_env import _snapshot_pending
+
+                since = _snapshot_pending(self.home).stat().st_mtime
+            age = _age(since)
+            reason = record.get("cleanup_reason") or record.get("state", "publication_pending")
+            expires = FENCE_AFTER_S
+            if scope == "cooldown":
+                reason = "capacity_refused"
+                expires = record.get("estimate_s", 600)
+                age = max(0, int(expires - self.legacy_slot.cooldown_left(record)))
+            elif scope == "snapshot" and record.get("generation") and not record.get("operation"):
+                reason = "approval_receipt_pending"
+            out.append(
+                dict(
+                    scope=scope,
+                    ref=ref,
+                    generation=ref[8:],
+                    age_s=age,
+                    cause="observation_failed" if record.get("observation_failed") else reason,
+                    last_proof=record.get("last_phase") or ("operation" if record.get("operation") else None),
+                    next_check_s=RECHECK_S,
+                    expires_in_s=max(0, expires - age) if age is not None else None,
+                    fenced=scope != "cooldown" and age is not None and age >= FENCE_AFTER_S,
+                    command=f'dot_bridge --codex-home "{self.home}" env gc --recheck {ref} --json',
+                )
+            )
+        return out
+
+    def _recheck(self, scope, key, expected, *, force=False):
+        from .cloud_worker_env import observe_snapshot
+        from .worker_plane import _reconcile_profile_stop, recheck_account_reservation
+
+        with request_deadline(time.monotonic() + RECOVERY_BUDGET_S):
+            if scope == "lease":
+                return self._check_lease(key, expected, force=force)
+            if scope == "cooldown":
+                return any(k == key and slot.retire_cooldown(expected) for k, slot in self._cooldowns())
+            if scope == "snapshot":
+                return observe_snapshot(self.asb, self.home, expected)
+            if scope == "account":
+                return recheck_account_reservation(self.home, self.backend, self.asb, (key, expected))
+            view = _reconcile_profile_stop(self, expected, False)
+            return bool(view and view["state"] == "released")
+
+    def _recheck_ref(self, ref):
+        result = dict(released=[], pending=[ref], active=[], status="still_fenced", reason="generation_changed")
+        for scope, key, record in self._recovery_targets():
+            if ref != _recovery_ref(scope, key, record):
+                continue
+            try:
+                if self._recheck(scope, key, record, force=True):
+                    return dict(released=[ref], pending=[], active=[], status="reconciled")
+                result["reason"] = "proof_pending"
+            except (BridgeError, OSError, Timeout, ValueError) as exc:
+                result["reason"] = getattr(exc, "code", type(exc).__name__)
+            break
+        return result
+
     def gc(self, *, automatic=False, recheck=None):
+        if isinstance(recheck, str) and re.fullmatch("managed-[a-f0-9]{32}", recheck):
+            return self._recheck_ref(recheck)
         released, pending, active = [], [], []
         try:
             rows = self.records()
@@ -2173,6 +2396,15 @@ class Environments:
         ):
             raise ValidationError("Choose a pending lease from dot_bridge env gc.")
         for worker in [recheck] if recheck is not None else rows:
+            if automatic and rows[worker].get("state") == "running" and rows[worker].get("guarded"):
+                try:
+                    if self._recheck("lease", worker, rows[worker]):
+                        released.append(worker)
+                        continue
+                except (Timeout, BridgeError, OSError):
+                    pass
+                active.append(worker)
+                continue
             try:
                 with self._operation(worker):
                     row = self.records().get(worker)
@@ -2186,7 +2418,7 @@ class Environments:
                         and row.get("cleanup_reason")
                         in ("approved", "legacy_closed", "non_editable", "deleting", "deletion_unconfirmed")
                         and type(row.get("next_check")) in (float, int)
-                        and 0 < row["next_check"] - time.time() <= 30
+                        and 0 < row["next_check"] - time.time() <= RECHECK_S
                         and row.get("last_phase") != "deleted"
                     ):
                         pending.append(worker)
@@ -2233,8 +2465,126 @@ class Environments:
                 result["pending"].append("managed_fork")
 
 
+class ManagedRecovery:
+    """Independent of worker archive budgets. Each probe holds only its own operation lock."""
+
+    LEASE_BATCH = 8
+
+    def __init__(self, manager, stop):
+        self.manager = manager
+        self.stop = stop
+        self.tasks = {}
+        self.cursor = 0
+
+    def run(self):
+        while not self.stop.is_set():
+            self.tick()
+            if self.stop.wait(RECHECK_S):
+                break
+
+    def tick(self):
+        from .cloud_worker_env import _pending_record, _snapshot_pending
+
+        self.tasks = {k: t for k, t in self.tasks.items() if t.is_alive()}
+        started = []
+        manager = self.manager
+
+        def launch(scope, key, probe):
+            identity = (scope, key)
+            if self.stop.is_set() or identity in self.tasks:
+                return
+
+            def run():
+                try:
+                    if not self.stop.is_set():
+                        with request_deadline(time.monotonic() + RECOVERY_BUDGET_S):
+                            probe()
+                except Exception:
+                    # A failed read, busy writer or unavailable transport leaves the
+                    # reservation intact. Retry from the current record next tick.
+                    return
+
+            task = threading.Thread(target=run, daemon=True, name="managed-recheck-" + scope)
+            try:
+                task.start()
+            except RuntimeError:
+                return
+            self.tasks[identity] = task
+            started.append(task)
+
+        def account():
+            slot = manager.slot
+            if held := slot.holder():
+                manager._recheck("account", slot.dir.parent.name, held)
+
+        def profile():
+            held = manager.legacy_slot.holder()
+            if held and held.get("state") == "stopping" and not str(held.get("session")).startswith("env-"):
+                manager._recheck("profile", "", held)
+
+        def cooldowns():
+            for _, slot in manager._cooldowns():
+                try:
+                    record = slot._cooldown()
+                    if "retry_at" in record and not slot.cooldown_left(record):
+                        slot.retire_cooldown(record)
+                except (OSError, Timeout, BridgeError):
+                    continue
+
+        launch("cooldown", "", cooldowns)
+        launch("account", "", account)
+        launch("profile", "", profile)
+        pending = _snapshot_pending(manager.home)
+        if pending.exists():
+            launch("snapshot", "", lambda: manager._recheck("snapshot", "", _pending_record(pending)))
+        try:
+            rows = list(manager.records().items())
+        except BridgeError:
+            return started
+        if rows:
+            offset = self.cursor % len(rows)
+            capacity = self.LEASE_BATCH - sum(scope == "lease" for scope, _ in self.tasks)
+            for worker, row in rows[offset:] + rows[:offset]:
+                if capacity <= 0:
+                    break
+                self.cursor += 1
+                if row.get("approval") and not (row.get("published") or row.get("approval_failed")):
+                    continue
+                if ("lease", worker) not in self.tasks:
+                    launch("lease", worker, lambda w=worker, r=row: manager._recheck("lease", w, r))
+                    capacity -= 1
+        return started
+
+
 def doctor_environments(home, backend, asb):
     return Environments(home, backend, asb).gc(automatic=True)
+
+
+def local_managed_recovery(home, report, *, inspect_fork=False):
+    """Share the same read-only view between local doctor and recovery status."""
+    from types import SimpleNamespace
+
+    from .auth import AuthManager
+
+    # Only a shared compute directory needs an account identity. Never refresh
+    # credentials or open a transport to enumerate the profile's local evidence.
+    account = None
+    if (Path.home() / ".dot_bridge" / "compute").is_dir():
+        account = SimpleNamespace(auth=AuthManager(home))
+    manager = Environments(home, None, account)
+    try:
+        targets = manager.recovery_status()
+    except (BridgeError, OSError, Timeout, ValueError) as exc:
+        report["recovery_status_error"] = getattr(exc, "code", type(exc).__name__)
+        if account is None:
+            return
+        # Preserve profile evidence when the shared account cannot be verified.
+        manager = Environments(home, None, None)
+        targets = manager.recovery_status()
+    if targets:
+        report["managed_recovery"] = targets
+    if inspect_fork:
+        manager._check_fork(report, inspect_only=True)
 
 
 def doctor_cleanup(home, args):
@@ -2250,6 +2600,7 @@ def doctor_cleanup(home, args):
         try:
             records = Environments(home, None, None).records()
         except BridgeError as exc:
+            records = {}
             pending = ["leases"]
             report = {"released": [], "pending": pending, "active": [], "error_code": exc.code}
             local = True
@@ -2263,14 +2614,26 @@ def doctor_cleanup(home, args):
             return report
         # Account reservations outlive both the registry and the managed gate. Check even a cold profile.
         roots = (home / ".dot_bridge" / "compute", Path.home() / ".dot_bridge" / "compute")
-        if not stopping and (local or not pending) and not any(root.is_dir() for root in roots):
+        if (
+            not stopping
+            and not records
+            and not (home / ".dot_bridge" / "cloud-snapshot.pending").exists()
+            and not any(root.is_dir() for root in roots)
+        ):
+            return report
+        if local:
+            local_managed_recovery(home, report, inspect_fork=True)
             return report
         auth = AuthManager(home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
-            if local:
-                Environments(home, backend, asb)._check_fork(report, inspect_only=True)
-                return report
-            return doctor_environments(home, backend, asb)
+            manager = Environments(home, backend, asb)
+            report = doctor_environments(home, backend, asb)
+            try:
+                if "error_code" not in report and (targets := manager.recovery_status()):
+                    report["managed_recovery"] = targets
+            except (BridgeError, OSError, Timeout) as exc:
+                report["recovery_status_error"] = getattr(exc, "code", type(exc).__name__)
+            return report
     except (BridgeError, OSError, Timeout) as exc:
         return {"pending": True, "error_code": getattr(exc, "code", "registry_unavailable")}
 

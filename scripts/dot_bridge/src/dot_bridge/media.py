@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
+from . import faults
 from .errors import ValidationError
 
 if TYPE_CHECKING:
@@ -285,11 +286,14 @@ def _public_address(host: str) -> str:
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
     def __init__(self, host, deadline):
+        self._generation = faults.check_connection()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        faults.download_context(context, self._generation)
         context.load_default_certs()
         super().__init__(host, context=context)
         self.deadline = deadline
         self._cutoff = None
+        self._watch = None
 
     def _remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -308,6 +312,8 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         if self._cutoff:
             self._cutoff.cancel()
         self.close()
+        if self._watch:
+            self._watch.__exit__(None, None, None)
 
     def connect(self):
         self._remaining()
@@ -322,6 +328,9 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         self._cutoff = threading.Timer(self._remaining(), self._interrupt, args=(self.sock,))
         self._cutoff.daemon = True
         self._cutoff.start()
+        watch = faults.watch_socket(self.sock, self._generation)
+        watch.__enter__()
+        self._watch = watch
 
 
 def _download(url: str, deadline: float) -> tuple[bytes, str]:

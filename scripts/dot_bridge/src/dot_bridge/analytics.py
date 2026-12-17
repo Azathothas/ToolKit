@@ -26,11 +26,11 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from .agent_spec import ERROR_CODES
 from .errors import FORBIDDEN_MESSAGES, GRPC_NAMES, AsbRpcError, BackendError, BridgeError, ValidationError, redact_text
-from .fileio import restrict_to_owner
+from .fileio import atomic_write_text, restrict_to_owner
 from .registry import FAILURES
 from .registry import process as bridge_env
 
@@ -455,6 +455,8 @@ def action_for(data):
         return "Reconcile remote work and cleanup before resubmitting."
     if data.get("error_stage") == "close":
         return "Check agent_list and retry agent_close once the worker is idle."
+    if code == "model_unavailable":
+        return "Choose another model from agent_capabilities."
     if code == "worker_lost":
         return "Close the worker and spawn again after checking the original failure."
     if code in ("auth_error", "forbidden", "edge_blocked"):
@@ -920,7 +922,15 @@ class AnalyticsLedger:
 
         _ensure_private_dir(self.state_dir)
         line_bytes = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
-        with FileLock(str(self.lock_path), timeout=15):
+        try:
+            held = FileLock(str(self.lock_path), timeout=0.1).acquire()
+        except Timeout:
+            # Publish an immutable segment instead of queuing behind a stalled
+            # writer. The primary writer retains exclusive ownership of rollover.
+            name = f"analytics.pending-{time.time_ns()}-{secrets.token_hex(12)}.jsonl"
+            atomic_write_text(self.state_dir / name, line_bytes.decode("utf8"), private=True)
+            return entry
+        with held:
             if self.ledger_path.exists() and self.ledger_path.stat().st_size >= LEDGER_ROTATE_BYTES:
                 # Writers hold the same lock across rollover and append. Never reuse a segment.
                 segments = self._segments()
@@ -962,6 +972,13 @@ class AnalyticsLedger:
         """Stream immutable segments oldest first, applying an optional byte budget across files."""
         segments = self._segments()
         paths = segments + ([self.ledger_path] if self.ledger_path.exists() else [])
+        overflow = sorted(
+            p
+            for p in self.state_dir.glob("analytics.pending-*.jsonl")
+            if re.fullmatch(r"analytics[.]pending-[0-9]+-[0-9a-f]{24}[.]jsonl", p.name) and not p.is_symlink()
+        )
+        if overflow:
+            paths = sorted(paths + overflow, key=lambda path: path.stat().st_mtime_ns)
         scope["segments"] = len(paths)
         skip = max(0, sum(p.stat().st_size for p in paths) - max_bytes) if max_bytes else 0
         scope["truncated_bytes"] = bool(skip)
@@ -1934,21 +1951,57 @@ class QuotaInspector:
         self._cached_at: float = 0.0
         self._cached_preflight: dict[str, Any] | None = None
 
+        self._observed = None
+        self._flight = None
+
     def invalidate(self) -> None:
         with self._lock:
             self._cached_at = 0.0
             self._cached_preflight = None
+            if self._flight:
+                self._flight[0].set()
+                self._flight = None
 
     def preflight(self, *, use_cache: bool = True) -> dict[str, Any]:
-        """Lightweight quota check for Plane 2 admission and failover decisions."""
-        # Share cold admission probes within this profile, including the advisory file update.
-        with self._lock:
-            now = time.monotonic()
-            if use_cache and self._cached_preflight is not None and now - self._cached_at < self.cache_ttl:
-                return dict(self._cached_preflight)
-            self._cached_preflight = self._fetch_preflight(now)
-            self._cached_at = time.monotonic()
-            return dict(self._cached_preflight)
+        """Coalesce reads without holding the admission lock across disk or network I/O."""
+        from .quota_cache import reset_due
+
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                observed = dt.datetime.now(dt.UTC)
+                if (
+                    use_cache
+                    and self._cached_preflight is not None
+                    and now - self._cached_at < self.cache_ttl
+                    and not reset_due(self._cached_preflight, self._observed, observed)
+                ):
+                    return dict(self._cached_preflight)
+                if self._flight is None or now >= self._flight[1]:
+                    done = threading.Event()
+                    self._flight = (done, now + DEFAULT_QUOTA_CACHE_TTL)
+                    break
+                done, until = self._flight
+            if not done.wait(max(0, until - time.monotonic())):
+                raise BridgeError("Quota check is still running. Retry shortly.", code="quota_busy")
+            use_cache = True
+        try:
+            from .recovery import track
+
+            with track(getattr(self.ledger, "codex_home", None), "quota_refresh"):
+                snap = self._fetch_preflight(now)
+            with self._lock:
+                if not self._flight or self._flight[0] is not done:
+                    raise BridgeError("Quota check superseded. Retry.", code="quota_busy")
+                self._cached_preflight = snap
+                self._cached_at = time.monotonic()
+                self._observed = observed
+                return dict(snap)
+        finally:
+            with self._lock:
+                if self._flight and self._flight[0] is done:
+                    self._flight = None
+            done.set()
 
     def _fetch_preflight(self, now: float) -> dict[str, Any]:
         allowed: bool | None = None

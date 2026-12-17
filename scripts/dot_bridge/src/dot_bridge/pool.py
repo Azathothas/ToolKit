@@ -465,6 +465,7 @@ class DotPool:
         submit: Callable[[Attempt], Any],
         compatible: Callable[[Member, ProviderRequest], bool],
         reattach: Callable[[Attempt], Any] | None = None,
+        settle: Callable[[Attempt], None] | None = None,
         full_history: bool = False,
         artifact_account: str | None = None,
         environment: str = "none",
@@ -537,12 +538,38 @@ class DotPool:
                 yield Turn(exchange, attempt, None, "", False)
                 return
             route = conv.route
-            if route.intent and route.intent.fingerprint != fingerprint:
-                raise PoolError("pool_uncertain")
             if route.account and route.environment != environment:
                 raise ProfileIsolationError("A pooled conversation cannot change its worker environment.")
             if route.account and artifact_account is not None and route.account != artifact_account:
                 raise ProfileIsolationError("A pooled conversation cannot use another account's artifacts.")
+            advancing = bool(route.intent and route.intent.fingerprint != fingerprint)
+            if advancing:
+                prior = route.intent
+                member = next((m for m in self.config.members if m.account == prior.account), None)
+                if (
+                    not settle
+                    or not member
+                    or not prior.keyed
+                    or prior.receipt_key != digest(seed, prior.account, explicit, prior.fingerprint)
+                ):
+                    raise PoolError("pool_uncertain")
+                if artifact_account not in (None, member.account):
+                    raise ProfileIsolationError("A pooled conversation cannot use another account's artifacts.")
+                if previous or not full_history:
+                    raise PoolError("pool_replay_required")
+                # Still holding the scoped conversation lock. Commit the historical pointer
+                # and clear the old pause atomically, before creating a different intent.
+                settle(_attempt(member, req, seed, prior))
+                route = replace(
+                    route,
+                    intent=None,
+                    account=prior.account,
+                    binding=prior.binding,
+                    environment=environment,
+                    pending=(),
+                    refused=False,
+                )
+                conv.save(route, response="", completed=prior)
             matched = bool(conv.prefix and conv.prefix in tips)
             if not previous and not matched and set(outputs).intersection(route.pending):
                 raise PoolError("pool_replay_required")
@@ -568,7 +595,7 @@ class DotPool:
             else:
                 tip = tips[-1] if tips else seed
                 replayable = complete or (matched and route.replayable)
-            pinned = bool(route.pending or environment != "none" or artifact_account is not None)
+            pinned = bool(advancing or route.pending or environment != "none" or artifact_account is not None)
             can_move = not pinned and complete
             if not route.account and not route.intent and outputs and (not complete or not _portable(req)):
                 raise PoolError("pool_replay_required")
@@ -628,6 +655,8 @@ class DotPool:
                         bool(identity),
                     )
                     attempt = _attempt(member, req, seed, intent)
+                    if advancing:
+                        attempt.request.full_history = True
                     if route.intent:
                         exchange = self._recover(reattach, attempt)
                     else:

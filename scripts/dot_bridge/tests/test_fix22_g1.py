@@ -76,7 +76,7 @@ def test_batch_matrix(dispatcher, monkeypatch, updates, selector):
         if paging:
             args.update(offset=3, limit=17)
         page = call(d, "result", **args)
-        assert page["status"] == "completed" and page["artifact_validation"] == "valid"
+        assert page["status"] == "completed" and page["artifact_validation"] == "block_format"
         assert bool(page.get("acknowledged")) == ack
         paths = {x["path"]: x["source_span"] for x in page["written"]}
         for member, n in turns.items():

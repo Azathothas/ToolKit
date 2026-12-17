@@ -529,6 +529,11 @@ class AsbRpcError(BridgeError):
         self.retry_after = retry_after
 
 
+class ModelUnavailableError(AsbRpcError):
+    code = "model_unavailable"
+    retryable = False
+
+
 class ThreadNotFoundError(AsbRpcError):
     code = "thread_not_found"
 

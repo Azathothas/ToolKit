@@ -266,6 +266,8 @@ def test_63_claude_cli_option_and_existing_entry(project, capsys, tmp_path):
     config = Path.home() / ".claude.json"
     config.write_text(json.dumps({"projects": {folder.as_posix(): {"mcpServers": {"dot_bridge": entry}}}}))
     code, out, _ = _run([*base, "--claude-cli", str(stub), "--dry-run", "--json"], capsys)
+    assert code == 0 and not json.loads(out)["results"][0]["changed"]
+    code, out, _ = _run([*base, "--claude-cli", str(stub), "--tool-set", "agents", "--dry-run", "--json"], capsys)
     assert code == 1
     assert "--scope local --uninstall --claude-cli" in json.loads(out)["error"]
     code, out, _ = _run([*base, "--claude-cli", str(stub), "--uninstall", "--json"], capsys)
@@ -340,6 +342,7 @@ def _offline_cases(home: Path, tmp: Path):
         "backups": ["--codex-home", str(home), "backups", "list"],
         "status": ["--codex-home", str(home), "status"],
         "profiles": ["profiles"],
+        "recovery": ["--codex-home", str(home), "recovery", "status"],
         "replay": ["--codex-home", str(home), "replay", "status"],
         "analytics": ["--codex-home", str(home), "analytics"],
         "stats": ["--codex-home", str(home), "stats"],

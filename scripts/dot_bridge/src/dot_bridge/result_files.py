@@ -699,7 +699,7 @@ def validation_scope(files):
         ext = Path(path).suffix[1:].lower()
         if _ALIASES.get(ext, ext) in _SIGNATURES:
             return "signatures_only"
-    return "valid"
+    return "block_format"
 
 
 def _check_signature(path: str, body: str | bytes) -> None:
@@ -723,7 +723,7 @@ def _literal_help(path: str | None) -> str:
     return f"For literal examples, call agent_send to request base64 under '=== FILE: {path or 'x'} (base64) ==='."
 
 
-def file_blocks(text: str, *, input_image=None) -> list[FileBlock]:
+def file_blocks(text: str, *, input_image=None, attachment=None) -> list[FileBlock]:
     """Parse complete blocks, slicing the original answer between delimiter lines.
 
     Path-labelled fences treat FILE markers as content. FILE blocks treat fences
@@ -803,7 +803,10 @@ def file_blocks(text: str, *, input_image=None) -> list[FileBlock]:
             raise ResultFileError(f"At most {MAX_FILES} files per call.")
         stop = line_start - 1 if no_eol and text[start:line_start].endswith("\n") else line_start
         body = text[start:stop]
-        if binary and input_image and body.startswith("@input "):
+        if attachment and (copy := re.fullmatch(r"@input ([^\r\n]+)(?:\r?\n)?", body)):
+            body = attachment(copy[1], binary)
+            binary = False
+        elif binary and input_image and body.startswith("@input "):
             body = input_image(body[7:].rstrip("\r\n"))
             binary = False
         if binary:

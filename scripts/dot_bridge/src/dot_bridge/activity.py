@@ -67,6 +67,7 @@ class LiveActivity:
         self.first = {}
         # Monotonic time of each running member's last upstream event (its turn's admission at first).
         self.last = {}
+        self.awaiting_first = set()
 
     def add(self, helper, kind, text):
         if not text:
@@ -78,12 +79,15 @@ class LiveActivity:
                 # Any upstream event: only the idle clock moves; nothing is queued or woken.
                 if helper in self.last:
                     self.last[helper] = now
+                    self.awaiting_first.discard(helper)
                 return
             if kind == "status":
                 if text == "running":
                     self.last[helper] = now
+                    self.awaiting_first.add(helper)
                 elif text != "starting":
                     self.last.pop(helper, None)
+                    self.awaiting_first.discard(helper)
             if kind == "status" and text == "starting":
                 self.starts[helper] = now
                 self.first[helper] = self.changes.sequence + 1
@@ -123,6 +127,12 @@ class LiveActivity:
                 self.evicted.setdefault(name, deque(maxlen=1024)).append(old["cursor"])
                 self.evicted_count[name] = self.evicted_count.get(name, 0) + 1
             self.events.append(event)
+
+    def liveness(self):
+        """Report complete stream silence without declaring a slow turn dead."""
+        with self.changes.condition:
+            idle = self.idle()
+            return idle, {h for h in self.awaiting_first if idle[h] >= 60}
 
     def idle(self, helpers=None):
         """Whole seconds since each running member's last upstream event."""

@@ -87,7 +87,7 @@ def test_slot(dispatcher, monkeypatch):
 
 def test_hints():
     assert "--draft" not in agent_spec.DRAFT_HINT
-    assert "extract_files" in agent_spec.spawn_description()
+    assert "extract_files" not in agent_spec.spawn_description()
 
 
 def test_empty_files(dispatcher):

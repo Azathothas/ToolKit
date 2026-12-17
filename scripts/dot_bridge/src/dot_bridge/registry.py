@@ -359,6 +359,9 @@ FILES = {
     "L/dot_executor{,.cmd,.ps1}": FileFamily(
         "L/dot_executor{,.cmd,.ps1}", "Setup and client", "install_mcp", "Recorder shims"
     ),
+    "D/backup-index.good.json": FileFamily(
+        "D/backup-index.good.json", "Setup and client", "install_mcp", "Checksummed backup index for verified repair"
+    ),
     "D/backup-index.json": FileFamily(
         "D/backup-index.json", "Setup and client", "install_mcp", "Ownership of config and catalog backups"
     ),
@@ -384,6 +387,15 @@ FILES = {
     ),
     "D/replay/*": FileFamily(
         "D/replay/*", "Setup and client", "replay", "Private account-scoped worker turn receipts and locks"
+    ),
+    "D/worker-model-health.json": FileFamily(
+        "D/worker-model-health.json",
+        "Setup and client",
+        "model_health",
+        "Recent per-account Dot model outcomes and catalog",
+    ),
+    "D/worker-model-health.json.lock": FileFamily(
+        "D/worker-model-health.json.lock", "Setup and client", "model_health", "Serializes model observation updates"
     ),
     "D/dot_worker_limit.json": FileFamily(
         "D/dot_worker_limit.json",
@@ -460,6 +472,24 @@ FILES = {
     "{dir}/.{leaf}.{unique}.tmp": FileFamily(
         "{dir}/.{leaf}.{unique}.tmp", "Setup and client", "fileio backend", "Atomic updates and staged downloads"
     ),
+    "D/gateway-settings.good.json": FileFamily(
+        "D/gateway-settings.good.json",
+        "Managed gateway, remote plan and logs",
+        "gateway",
+        "Checksummed settings for verified repair",
+    ),
+    "D/gateway-exit.json": FileFamily(
+        "D/gateway-exit.json", "Managed gateway, remote plan and logs", "gateway", "Supervisor exit and retry record"
+    ),
+    "D/recovery-live.json": FileFamily(
+        "D/recovery-live.json",
+        "Managed gateway, remote plan and logs",
+        "recovery",
+        "Local activity sample for recovery status",
+    ),
+    "D/recovery-live.lock": FileFamily(
+        "D/recovery-live.lock", "Managed gateway, remote plan and logs", "recovery", "Serializes activity samples"
+    ),
     "D/gateway-settings.json": FileFamily(
         "D/gateway-settings.json", "Managed gateway, remote plan and logs", "gateway", "Saved settings"
     ),
@@ -479,6 +509,12 @@ FILES = {
         "Managed gateway, remote plan and logs",
         "gateway",
         "Queued replacement",
+    ),
+    "D/gateway-update-{instance}.idle or .checking": FileFamily(
+        "D/gateway-update-{instance}.idle or .checking",
+        "Managed gateway, remote plan and logs",
+        "gateway",
+        "One-shot idle stop request and listener claim",
     ),
     "D/gateway-child.log[.1 through .3]": FileFamily(
         "D/gateway-child.log[.1 through .3]",
@@ -553,6 +589,27 @@ FILES = {
     "D/sessions.lock": FileFamily("D/sessions.lock", "Sessions and reporting", "sessions", "Registry lock"),
     "D/locks/{key}.lock": FileFamily(
         "D/locks/{key}.lock", "Sessions and reporting", "sessions", "Project serialization"
+    ),
+    "D/room-replies/{digest}.json": FileFamily(
+        "D/room-replies/{digest}.json",
+        "Sessions and reporting",
+        "delegate",
+        "Per-key dispatch intent and reply receipt",
+    ),
+    "D/room-replies.good.json": FileFamily(
+        "D/room-replies.good.json", "Sessions and reporting", "delegate", "Checksummed room receipt index"
+    ),
+    "D/room-replies.lock": FileFamily(
+        "D/room-replies.lock", "Sessions and reporting", "delegate", "Serializes room receipt index writes"
+    ),
+    "D/room-abandoned.lock": FileFamily(
+        "D/room-abandoned.lock", "Sessions and reporting", "delegate", "Serializes abandoned turn updates"
+    ),
+    "D/room-turn-{digest}.lock": FileFamily(
+        "D/room-turn-{digest}.lock", "Sessions and reporting", "delegate", "Per-room admission lock"
+    ),
+    "D/analytics.pending-*.jsonl": FileFamily(
+        "D/analytics.pending-*.jsonl", "Sessions and reporting", "analytics", "Pending analytics records"
     ),
     "D/room-replies.json": FileFamily(
         "D/room-replies.json", "Sessions and reporting", "delegate", "Private keyed post and ordered reply digests"

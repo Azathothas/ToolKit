@@ -26,6 +26,8 @@ LEDGER_FILE = "fork-ledger.json"
 MADE_RETENTION_S = 6 * 3600.0
 SETTLED_RETENTION_S = 7 * 86400.0
 MAX_OPEN = 200
+CLEANUP_TRIES = 4
+CLEANUP_TTL_S = 3600
 FINAL_STATES = ("confirmed", "not_needed", "ambiguous", "unknown")
 
 
@@ -84,6 +86,14 @@ def _valid(data):
             return False
         if not stamp(item.get("checked_at", 0)) or type(item.get("checks", 0)) is not int:
             return False
+        if "cleanup" in item:
+            job = item["cleanup"]
+            if not isinstance(job, dict) or not all(identity(job.get(k)) for k in ("owner", "name", "generation_id")):
+                return False
+            if type(job.get("attempts")) is not int or not all(stamp(job.get(k)) for k in ("next", "expires")):
+                return False
+            if "receipt" in job and (not identity(job["receipt"]) or job["receipt"] == item["source"]):
+                return False
         if "reservation" in item:
             claim = item["reservation"]
             if not isinstance(claim, dict) or not all(
@@ -169,6 +179,10 @@ class ForkLedger:
         """Replace a successful dispatch intent with the receipt in one write."""
         with self._edit() as data:
             item = data["uncertain"].get(ref)
+            if item and "cleanup" in item and made:
+                # Only the creation receipt for this dispatch can authorize archival.
+                item["cleanup"]["receipt"] = made
+                return
             if not item or item["state"] != "open":
                 return
             if uncertain:
@@ -177,6 +191,69 @@ class ForkLedger:
                 del data["uncertain"][ref]
                 if made:
                     data["made"][made] = self.clock()
+
+    def defer(self, refs, owner, name, generation_id):
+        """Move closed direct attempts outside the admission journal's open budget."""
+        pending = False
+        with self._edit() as data:
+            now = self.clock()
+            for ref in refs:
+                item = data["uncertain"].get(ref)
+                if not item or item.get("reservation") or item["state"] not in ("open", "ambiguous"):
+                    continue
+                item.update(state="ambiguous", settled_at=now)
+                item.setdefault(
+                    "cleanup",
+                    dict(
+                        owner=owner,
+                        name=name,
+                        generation_id=generation_id,
+                        attempts=0,
+                        next=now + 30,
+                        expires=now + CLEANUP_TTL_S,
+                    ),
+                )
+                pending = True
+        return pending
+
+    def cleanup_view(self, owner, name=None, generation=None):
+        now = self.clock()
+        return [
+            dict(
+                name=j["name"],
+                generation_id=j["generation_id"],
+                attempts=j["attempts"],
+                retry_after_s=max(0, math.ceil(j["next"] - now)),
+                expires_in_s=math.ceil(j["expires"] - now),
+            )
+            for item in self._load()["uncertain"].values()
+            if (j := item.get("cleanup"))
+            and j["owner"] == owner
+            and now < j["expires"]
+            and (not name or j["name"] == name)
+            and (not generation or j["generation_id"] == generation)
+        ]
+
+    def clear_cleanup(self, owner, name, generation):
+        count = 0
+        with self._edit() as data:
+            for item in data["uncertain"].values():
+                if (j := item.get("cleanup")) and (j["owner"], j["name"], j["generation_id"]) == (
+                    owner,
+                    name,
+                    generation,
+                ):
+                    del item["cleanup"]
+                    item["reason"] = "lookup_cleared"
+                    count += 1
+        return count
+
+    def due(self, now):
+        return [
+            ref
+            for ref, item in self._load()["uncertain"].items()
+            if (job := item.get("cleanup")) and now >= job["next"]
+        ]
 
     def entry(self, ref: str) -> dict[str, Any] | None:
         # Atomic replacement gives readers a complete snapshot without waiting for writers.
@@ -198,7 +275,23 @@ class ForkLedger:
     def record(self, ref: str, archived: list[str], *, state: str | None = None, reason: str | None = None) -> None:
         with self._edit() as data:
             value = data["uncertain"].get(ref)
-            if value is None or value["state"] in FINAL_STATES:
+            if value is None:
+                return
+            if job := value.get("cleanup"):
+                job["attempts"] += 1
+                if (
+                    state in ("confirmed", "not_needed")
+                    or job["attempts"] >= CLEANUP_TRIES
+                    or self.clock() >= job["expires"]
+                ):
+                    del value["cleanup"]
+                    if state not in ("confirmed", "not_needed"):
+                        state = "ambiguous"
+                        if reason != "lookup_expired":
+                            reason = "lookup_exhausted"
+                else:
+                    job["next"] = self.clock() + 60 * job["attempts"]
+            elif value["state"] in FINAL_STATES:
                 return
             value["archived"] = sorted({*value.get("archived", []), *archived})
             value["checked_at"] = self.clock()

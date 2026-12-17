@@ -645,7 +645,10 @@ def test_managed_gateway_lifecycle(tmp_path, monkeypatch):
         info = gw.manage(home, "start", "worker", port, fallback="room", environ=env)
         assert info["running"] and info["healthy"] and info["wired"] and info["settings_match"]
         assert gw.manage(home, "start", "worker", port, fallback="room", environ=env) == info
-        assert gw.manage(home, "status", "worker", port, fallback="room", environ=env) == info
+        status = gw.manage(home, "status", "worker", port, fallback="room", environ=env)
+        assert status.pop("in_flight") == 0
+        assert status.pop("idle_seconds") >= 0
+        assert status == info
         changed = gw.manage(home, "status", "worker", port, environ=env)
         assert changed["settings_match"] is False and changed["fallback"] == "room"
         with pytest.raises(BridgeError) as info_changed:

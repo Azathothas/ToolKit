@@ -106,6 +106,46 @@ def reconcile(
             if staged is not None:
                 staged.unlink(missing_ok=True)
 
+    def imported_block(path, text, pattern):
+        """Read standalone Claude imports only within this profile or the default config."""
+        roots = (home.resolve(), (Path.home() / ".claude").resolve())
+        seen = {path.resolve()}
+        queue = [(path.parent, text, 0)]
+        while queue:
+            parent, source, depth = queue.pop(0)
+            if depth >= 5:
+                continue
+            fence = None
+            for line in source.splitlines():
+                line = line.strip()
+                if line.startswith(("```", "~~~")):
+                    if not fence:
+                        fence = line[:3]
+                    elif line.startswith(fence):
+                        fence = None
+                    continue
+                if fence or not line.startswith("@") or len(line) < 2:
+                    continue
+                name = line[1:].strip()
+                if name.startswith(("//", "\\\\")) or (name.startswith("~") and not name.startswith(("~/", "~\\"))):
+                    continue
+                try:
+                    target = (parent / Path(name).expanduser()).resolve()
+                    if target in seen or not any(target.is_relative_to(root) for root in roots):
+                        continue
+                    if len(seen) >= 65:
+                        return None
+                    seen.add(target)
+                    if not target.is_file() or target.stat().st_size > 1024 * 1024:
+                        continue
+                    child = target.read_text(encoding="utf-8-sig")
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                if re.search(pattern, child):
+                    return str(target)
+                queue.append((target.parent, child, depth + 1))
+        return None
+
     def plan(key, desired, remove):
         path = home / key
         hint = "/" not in key
@@ -132,6 +172,21 @@ def reconcile(
                 if "agent_spawn" in text and re.search("dot[-_]bridge", text, re.I):
                     conflict = "unmanaged guidance"
                 left, current = text, ""
+                if key == "CLAUDE.md" and (source := imported_block(path, text, pattern)):
+                    # Never take ownership of imported content, including on force or uninstall.
+                    row = dict(
+                        status="imported",
+                        action="none",
+                        imported_from=source,
+                        path=os.path.abspath(path),
+                        creates_folder=False,
+                        shared=shared,
+                        problem=None,
+                        backup_path=None,
+                        actual=None,
+                        expected=expected,
+                    )
+                    return row, path, before, raw
         normalized = current.replace("\r\n", "\n")
         actual, intact = content(normalized)
         raw_hash = digest(current.encode()) if hint else digest(raw)
@@ -195,6 +250,12 @@ def reconcile(
             actual=None if status == "missing" else actual,
             expected=expected,
         )
+        if status == "modified" and not inspect_only and not hint:
+            from difflib import SequenceMatcher
+
+            packaged, local = desired.splitlines(), normalized.splitlines()
+            same = sum(block.size for block in SequenceMatcher(None, packaged, local).get_matching_blocks())
+            row["diff_summary"] = {"added": len(local) - same, "removed": len(packaged) - same}
         if not remove and not conflict:
             after = span.encode() if hint and action != "none" else current.encode() if hint else payload
             next_manifest[key] = {"content": expected, "raw": digest(after)}

@@ -284,8 +284,10 @@ def test_wires_and_replay(gateway, variant, path, stream):
 
 
 @pytest.mark.parametrize("path", PATHS)
-def test_live_join(gateway, variant, path):
+def test_live_join(gateway, variant, path, monkeypatch):
     h = gateway
+    # The producer holds the answer until both clients see the stream headers.
+    monkeypatch.setattr(h.server.state, "keepalive_seconds", lambda: 1.0)
     scenario = Turn(h.asb, variant)
     body = request(path, True)
     for i in range(2):
